@@ -65,8 +65,34 @@ async fn replacement_provider_does_not_inherit_live_websocket_chain() {
         );
         drop(old);
         assert_eq!(response_socket_retry_after(&mut slots), None);
-        let replacement = prefix_test_provider().await;
-        prefix_test_complete(&replacement, &replay, "resp_replacement").await;
+        let parent = prefix_test_provider().await;
+        let replacement = parent.fork();
+        let mut events = replacement
+            .complete(&replay, &[], "prefix fixture", None)
+            .await
+            .unwrap();
+        let mut text = String::new();
+        while let Some(event) = events.next().await {
+            match event.expect("valid completion event") {
+                StreamEvent::TextDelta(delta) => text.push_str(&delta),
+                StreamEvent::Error { message, .. } => panic!("completion failed: {message}"),
+                _ => {}
+            }
+        }
+        assert_eq!(text, "resp_replacement");
+        let registry = LIVE_RESPONSE_SOCKETS
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        assert!(
+            registry.iter().filter_map(Weak::upgrade).any(|slot| {
+                slot.try_lock().ok().is_some_and(|guard| {
+                    guard
+                        .as_ref()
+                        .is_some_and(|state| state.last_response_id == "resp_replacement")
+                })
+            }),
+            "fork socket was not registered"
+        );
     })
     .await;
     if result.is_err() {
