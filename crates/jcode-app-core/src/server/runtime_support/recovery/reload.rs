@@ -422,6 +422,26 @@ pub(super) async fn await_reload_signal(
         } else {
             None
         };
+        let _transport_freeze = if signal.rollout.is_some() {
+            let Some(freeze) = jcode_provider_openai_runtime::try_freeze_response_transports()
+            else {
+                reload_deferred(
+                    &signal,
+                    "a provider request or prewarm is active; retry after it completes or expires",
+                );
+                continue;
+            };
+            if jcode_provider_openai_runtime::live_response_socket_retry_after().is_some() {
+                reload_deferred(
+                    &signal,
+                    "a provider transport became active during admission; retry after it expires",
+                );
+                continue;
+            }
+            Some(freeze)
+        } else {
+            None
+        };
         let prepare = async {
             let mut snapshot = activity.snapshot();
             if signal

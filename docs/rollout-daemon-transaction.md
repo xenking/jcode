@@ -119,10 +119,19 @@ repeating it. Status shows the blocking session ID and activity. A shell already
 handed off to the durable Bash supervisor can keep running across exec. An
 arbitrary in-process tool does not have that guarantee.
 
+A daemon replacement also waits while a live Responses WebSocket owns cached
+state. During `waiting`, status reports `hot_provider_transport`. A matching
+`rollout_wait` is exempt from turn drain but not from transport protection, so a
+waiter's own hot connection can defer its rollout. The drain deadline remains
+finite. On timeout the transaction rolls back and reports that the operator can
+retry after active sessions finish or their cached connections expire. `--now`
+does not override this protection. A Desktop-only update that leaves the daemon
+unchanged does not need to wait for its transports.
+
 | Transport | Safe boundary and continuation |
 | --- | --- |
 | Anthropic Messages | Complete response, including thinking signatures. Replay the saved blocks through the normal Messages serializer. This keeps the existing cache prefix rules, not a guarantee of cache hits. |
-| OpenAI Responses over HTTP or WebSocket | Complete response and persist encrypted reasoning and tool items carried by the provider. Exec does not preserve a WebSocket or its in-memory `previous_response_id`. The new connection starts with the saved input history. |
+| OpenAI Responses over HTTP or WebSocket | Complete the response and persist encrypted reasoning and tool items. A live cached WebSocket defers replacement. Once it has expired or closed, exec cannot transfer its in-memory `previous_response_id`; a new connection starts with the saved input history. |
 | OpenRouter and OpenAI-compatible chat completions | Complete response and persist assistant text and tool calls. Rebuild the next request from the transcript using the route's existing reasoning retention rules. |
 | Provider-owned agent loops | The whole provider stream is the boundary. Jcode cannot stop or resume an internal provider tool independently. |
 

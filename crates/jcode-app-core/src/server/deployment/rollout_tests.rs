@@ -4,9 +4,28 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 #[test]
 fn reviewed_update_capability_is_routed_to_the_daemon_handler() {
-    let command = "rollout_reviewed_v1";
-    assert!(is_control_command(command));
-    assert_eq!(control(command).unwrap(), "true");
+    for command in ["rollout_reviewed_v1", "rollout_preserves_hot_transport_v1"] {
+        assert!(is_control_command(command));
+        assert_eq!(control(command).unwrap(), "true");
+    }
+}
+
+#[tokio::test]
+async fn provider_transport_wait_is_bounded_and_accepts_cold_state() {
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(30);
+    let mut probes = 0;
+    let result = wait_for_cold_transport(deadline, || {
+        probes += 1;
+        Some(Duration::from_secs(1))
+    })
+    .await;
+    assert!(result.unwrap_err().to_string().contains("retry after"));
+    assert!(probes >= 2);
+    wait_for_cold_transport(tokio::time::Instant::now() + Duration::from_secs(1), || {
+        None
+    })
+    .await
+    .unwrap();
 }
 
 fn fixture() -> (tempfile::TempDir, Store, Journal) {
@@ -601,7 +620,7 @@ fn reviewed_drain_waits_for_computation_but_not_a_checkpointable_question() {
     let concurrent = activity.snapshot();
     assert_eq!(drain_blockers(&concurrent, &journal, "0000000").len(), 2);
     journal.intent.now = true;
-    assert!(drain_blockers(&concurrent, &journal, "0000000").is_empty());
+    assert_eq!(drain_blockers(&concurrent, &journal, "0000000").len(), 2);
 }
 
 #[test]
