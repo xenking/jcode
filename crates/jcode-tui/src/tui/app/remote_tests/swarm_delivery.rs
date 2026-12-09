@@ -514,6 +514,7 @@ fn history_restore_renders_swarm_deliveries_as_one_row() {
             ("assistant", format!("DM from fox: {long}")),
         ] {
             messages.push(crate::protocol::HistoryMessage {
+                ask_receipt: false,
                 author: None,
                 memory: None,
                 codemode: None,

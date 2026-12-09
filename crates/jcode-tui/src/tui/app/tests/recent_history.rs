@@ -22,6 +22,7 @@ fn recent_history_bootstrap_renders_latest_frame_without_older_transcript() {
             DisplayMessage::assistant(format!("RECENT{i:03} {}", "bounded history ".repeat(128)))
         }))
         .map(|message| crate::protocol::HistoryMessage {
+            ask_receipt: false,
             author: None,
             memory: None,
             codemode: None,

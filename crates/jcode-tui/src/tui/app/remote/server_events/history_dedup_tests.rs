@@ -7,6 +7,7 @@ use crate::session::{RenderedImage, RenderedImageSource};
 
 fn message(role: &str, content: &str) -> HistoryMessage {
     HistoryMessage {
+        ask_receipt: false,
         author: None,
         memory: None,
         codemode: None,
