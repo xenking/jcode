@@ -83,7 +83,7 @@ fn settled_open_wait_has_one_paged_ordinal() {
     );
     assert_eq!(
         previews[0].text,
-        "Which?\nyes\nNote: first line\nsecond line"
+        "Which?\nyes\nNote: first line\nsecond line\nImage attached"
     );
     assert!(!previews[0].text.contains("SECRET_IMAGE_DATA"));
     assert_eq!(previews[1].ordinal, 1);
