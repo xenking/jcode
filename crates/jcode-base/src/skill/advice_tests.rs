@@ -1,5 +1,9 @@
+use super::judge::{JudgeInput, SYSTEM};
+use super::state::JudgeVerdict;
 use super::*;
-use crate::skill::{SkillRegistry, SkillSource};
+use crate::skill::{SkillRegistry, SkillSource, SkillState};
+use jcode_protocol::{ModeState, ModeStateSource};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 fn parse(frontmatter: &str) -> crate::skill::Skill {
@@ -48,6 +52,32 @@ fn verdict(skill: Option<&str>, confidence: f64, state: Option<&str>) -> JudgeVe
     }
 }
 
+fn candidate(name: &str, is_mode: bool) -> Candidate {
+    Candidate {
+        name: name.into(),
+        description: format!("Helps with {name}"),
+        is_mode,
+    }
+}
+
+/// Runs `test` with `JCODE_HOME` pointing at a fresh directory.
+fn with_home(test: impl FnOnce()) {
+    let _lock = crate::storage::lock_test_env();
+    let dir = tempfile::tempdir().unwrap();
+    struct RestoreHome(Option<std::ffi::OsString>);
+    impl Drop for RestoreHome {
+        fn drop(&mut self) {
+            match self.0.take() {
+                Some(home) => crate::env::set_var("JCODE_HOME", home),
+                None => crate::env::remove_var("JCODE_HOME"),
+            }
+        }
+    }
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
+    crate::env::set_var("JCODE_HOME", dir.path());
+    test();
+}
+
 const FLOW_MODE: &str = "name: flow-mode\ndescription: A staged workflow\nsuggests: review-helper, test-helper\nstates:\n  - plan | Planning | P\n  - build | Building\n  - verify\n";
 
 #[test]
@@ -63,9 +93,8 @@ fn frontmatter_reads_suggests_and_states_in_both_list_forms() {
         ]
     );
 
-    let sequence = parse(
-        "name: seq\ndescription: d\nsuggests:\n  - one\n  - two\nstates: [plan, ship]\n",
-    );
+    let sequence =
+        parse("name: seq\ndescription: d\nsuggests:\n  - one\n  - two\nstates: [plan, ship]\n");
     assert_eq!(sequence.suggests(), ["one", "two"]);
     assert_eq!(
         sequence.states(),
@@ -76,12 +105,18 @@ fn frontmatter_reads_suggests_and_states_in_both_list_forms() {
     assert!(plain.suggests().is_empty() && plain.states().is_empty());
 
     let listing = skill.listing_entry();
-    assert_eq!(listing["suggests"], serde_json::json!(["review-helper", "test-helper"]));
+    assert_eq!(
+        listing["suggests"],
+        serde_json::json!(["review-helper", "test-helper"])
+    );
     assert_eq!(
         listing["states"][0],
         serde_json::json!({"id": "plan", "label": "Planning", "icon": "P"})
     );
-    assert_eq!(listing["states"][1], serde_json::json!({"id": "build", "label": "Building"}));
+    assert_eq!(
+        listing["states"][1],
+        serde_json::json!({"id": "build", "label": "Building"})
+    );
 }
 
 #[test]
@@ -110,7 +145,7 @@ fn candidates_follow_pinned_mode_suggests_or_the_whole_catalog() {
     ]);
     let none = BTreeSet::new();
 
-    let unpinned: Vec<_> = candidates(&registry, &[], &none)
+    let unpinned: Vec<_> = state::candidates(&registry, &[], &none)
         .into_iter()
         .map(|c| (c.name, c.is_mode))
         .collect();
@@ -125,9 +160,9 @@ fn candidates_follow_pinned_mode_suggests_or_the_whole_catalog() {
         ]
     );
 
-    let pinned = pinned_modes(&registry, &["flow-mode".into()]);
+    let pinned = PinnedMode::from_registry(&registry, &["flow-mode".into()]);
     let names = |excluded: &BTreeSet<String>| -> Vec<String> {
-        candidates(&registry, &pinned, excluded)
+        state::candidates(&registry, &pinned, excluded)
             .into_iter()
             .map(|c| c.name)
             .collect()
@@ -136,22 +171,21 @@ fn candidates_follow_pinned_mode_suggests_or_the_whole_catalog() {
     let excluded = BTreeSet::from(["review-helper".to_owned()]);
     assert_eq!(names(&excluded), ["test-helper"]);
 
-    let mut state = AdviceState::default();
-    state.sync_pins(pinned);
-    assert!(state.excluded("").contains("flow-mode"));
+    let mut advice = AdviceState::default();
+    advice.sync_pins(pinned);
+    assert!(advice.excluded("").contains("flow-mode"));
 }
 
 #[test]
 fn mode_state_comes_from_todos_before_the_judge() {
-    let states = vec![
-        state("plan", "Planning", None),
-        state("build", "Building", Some("B")),
-        state("phase-2", "Second", None),
-    ];
     let mut advice = AdviceState::default();
     advice.sync_pins(vec![PinnedMode {
         name: "flow-mode".into(),
-        states: states.clone(),
+        states: vec![
+            state("plan", "Planning", None),
+            state("build", "Building", Some("B")),
+            state("phase-2", "Second", None),
+        ],
         suggests: Vec::new(),
     }]);
 
@@ -201,24 +235,26 @@ fn mode_state_comes_from_todos_before_the_judge() {
 
 #[test]
 fn suggestion_requires_threshold_candidate_and_not_excluded() {
-    let candidates = vec![
-        Candidate {
-            name: "review-helper".into(),
-            description: "Reviews".into(),
-            is_mode: false,
-        },
-        Candidate {
-            name: "flow-mode".into(),
-            description: "Flow".into(),
-            is_mode: true,
-        },
+    let candidates = [
+        candidate("review-helper", false),
+        candidate("flow-mode", true),
     ];
     let mut advice = AdviceState::default();
 
-    advice.apply_verdict(&verdict(Some("review-helper"), 0.59, None), &candidates, 0.6, "");
+    advice.apply_verdict(
+        &verdict(Some("review-helper"), 0.59, None),
+        &candidates,
+        0.6,
+        "",
+    );
     assert!(advice.snapshot(&[]).suggestion.is_none(), "below threshold");
 
-    advice.apply_verdict(&verdict(Some("not-a-candidate"), 0.9, None), &candidates, 0.6, "");
+    advice.apply_verdict(
+        &verdict(Some("not-a-candidate"), 0.9, None),
+        &candidates,
+        0.6,
+        "",
+    );
     assert!(advice.snapshot(&[]).suggestion.is_none(), "unknown skill");
 
     advice.apply_verdict(&verdict(Some("flow-mode"), 0.6, None), &candidates, 0.6, "");
@@ -231,12 +267,22 @@ fn suggestion_requires_threshold_candidate_and_not_excluded() {
     advice.apply_verdict(&verdict(None, 0.9, None), &candidates, 0.6, "");
     assert!(advice.snapshot(&[]).suggestion.is_none());
 
-    // Used and pinned skills are never proposed; using a pending one resolves it.
-    advice.apply_verdict(&verdict(Some("review-helper"), 0.9, None), &candidates, 0.6, "");
+    // Used skills are never proposed; using a pending one resolves it.
+    advice.apply_verdict(
+        &verdict(Some("review-helper"), 0.9, None),
+        &candidates,
+        0.6,
+        "",
+    );
     assert!(advice.snapshot(&[]).suggestion.is_some());
     advice.mark_used("review-helper");
     assert!(advice.snapshot(&[]).suggestion.is_none());
-    advice.apply_verdict(&verdict(Some("review-helper"), 0.9, None), &candidates, 0.6, "");
+    advice.apply_verdict(
+        &verdict(Some("review-helper"), 0.9, None),
+        &candidates,
+        0.6,
+        "",
+    );
     assert!(advice.snapshot(&[]).suggestion.is_none());
 }
 
@@ -264,24 +310,24 @@ fn verdict_parser_is_strict_about_shape_and_range() {
         expected
     });
     assert!(parse_verdict("no json here").is_err());
-    assert!(parse_verdict("{\"skill\": null}").is_err(), "confidence is required");
+    assert!(
+        parse_verdict("{\"skill\": null}").is_err(),
+        "confidence is required"
+    );
     assert!(parse_verdict("{\"skill\": null, \"confidence\": 1.5}").is_err());
     assert!(parse_verdict("{\"skill\": 3, \"confidence\": 0.5}").is_err());
 }
 
 #[test]
 fn prompt_lists_digest_candidates_states_and_exclusions() {
+    let mut turn = TurnDigest::new("  add a parser ");
+    turn.push_tool("read");
+    turn.push_tool("edit");
+    turn.set_reply("Added it.");
+    turn.set_reply("   ");
     let input = JudgeInput {
-        turns: vec![TurnDigest {
-            user: "add a parser".into(),
-            assistant: "Added it.".into(),
-            tools: vec!["read".into(), "edit".into()],
-        }],
-        candidates: vec![Candidate {
-            name: "review-helper".into(),
-            description: "Reviews".into(),
-            is_mode: false,
-        }],
+        turns: vec![turn],
+        candidates: vec![candidate("review-helper", false)],
         modes: vec![PinnedMode {
             name: "flow-mode".into(),
             states: vec![state("plan", "Planning", None)],
@@ -290,13 +336,13 @@ fn prompt_lists_digest_candidates_states_and_exclusions() {
         used: vec!["flow-mode".into()],
         dismissed: vec!["test-helper".into()],
     };
-    let (system, user) = render_prompt(&input);
-    assert!(system.contains("\"confidence\""));
+    let user = input.render();
+    assert!(SYSTEM.contains("\"confidence\""));
     for needle in [
-        "User: add a parser",
+        "User: add a parser\n",
         "Tools: read, edit",
         "Assistant: Added it.",
-        "- review-helper: Reviews",
+        "- review-helper: Helps with review-helper",
         "- flow-mode: plan (Planning)",
         "Used skills: flow-mode",
         "Dismissed skills: test-helper",
@@ -305,56 +351,129 @@ fn prompt_lists_digest_candidates_states_and_exclusions() {
     }
     assert!(input.has_work(true), "states alone justify a call");
     assert!(!JudgeInput::default().has_work(false));
+    let long = JudgeInput {
+        turns: vec![TurnDigest::new(&"x".repeat(2_000))],
+        ..JudgeInput::default()
+    }
+    .render();
+    assert!(long.contains(&"x".repeat(500)) && !long.contains(&"x".repeat(501)));
 }
 
 #[test]
-fn dismissals_and_mute_persist_in_the_session_store() {
-    let _lock = crate::storage::lock_test_env();
-    let dir = tempfile::tempdir().unwrap();
-    struct RestoreHome(Option<std::ffi::OsString>);
-    impl Drop for RestoreHome {
-        fn drop(&mut self) {
-            match self.0.take() {
-                Some(home) => crate::env::set_var("JCODE_HOME", home),
-                None => crate::env::remove_var("JCODE_HOME"),
-            }
+fn judge_runs_every_third_turn_and_dismissals_and_mute_persist() {
+    with_home(|| {
+        let session = "advice_persist";
+        let registry = registry(&[
+            "name: review-helper\ndescription: Reviews\n",
+            "name: test-helper\ndescription: Tests\n",
+        ]);
+        let task_a = TodoView::default();
+        let task_b = TodoView::new(Vec::new(), Some("Other task".into()));
+        let digests = || vec![TurnDigest::new("go")];
+        let plan =
+            |todos: &TodoView| plan_judge(session, 3, todos, &registry, None, digests).unwrap();
+
+        assert!(plan(&task_a).is_none());
+        assert!(plan(&task_a).is_none());
+        let request = plan(&task_a).expect("third turn runs the judge");
+        assert!(request.user_prompt().contains("- review-helper: Reviews"));
+        assert!(request.system_prompt().contains("JSON"));
+        // A malformed reply is dropped and changes nothing.
+        assert!(request.apply(session, "not json", 0.6).is_err());
+        assert!(snapshot(session, &task_a).suggestion.is_none());
+        let reply =
+            r#"{"skill": "review-helper", "reason": "fits", "confidence": 0.9, "state": null}"#;
+        request.apply(session, reply, 0.6).unwrap();
+        let first = snapshot(session, &task_a).suggestion.expect("proposed");
+
+        // A stale id changes nothing; the real one is dismissed for this task.
+        assert!(!dismiss(session, "sug-999", false, &task_a).unwrap());
+        assert!(dismiss(session, &first.id, false, &task_a).unwrap());
+        assert!(snapshot(session, &task_a).suggestion.is_none());
+        assert_eq!(
+            load(session).dismissed_for(&task_a.task()),
+            ["review-helper"]
+        );
+
+        // The dismissal survives a reload: the next prompt names it and the
+        // skill is no candidate for this task.
+        for _ in 0..2 {
+            assert!(plan(&task_a).is_none());
         }
-    }
-    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
-    crate::env::set_var("JCODE_HOME", dir.path());
+        let request = plan(&task_a).unwrap();
+        assert!(
+            request
+                .user_prompt()
+                .contains("Dismissed skills: review-helper")
+        );
+        assert!(!request.user_prompt().contains("- review-helper:"));
+        request.apply(session, reply, 0.6).unwrap();
+        assert!(snapshot(session, &task_a).suggestion.is_none());
 
-    let session = "advice_persist";
-    let candidates = vec![Candidate {
-        name: "review-helper".into(),
-        description: "Reviews".into(),
-        is_mode: false,
-    }];
-    let propose = |task: &str| {
-        update(session, |state| {
-            state.apply_verdict(&verdict(Some("review-helper"), 0.9, None), &candidates, 0.6, task)
-        })
+        // A new task may propose it again, and the task change runs early.
+        let request = plan(&task_b).expect("task change runs the judge");
+        request.apply(session, reply, 0.6).unwrap();
+        let again = snapshot(session, &task_b).suggestion.expect("new task");
+        assert_ne!(again.id, first.id);
+
+        // Mute persists and blocks suggestions; unmute lifts it.
+        assert!(dismiss(session, &again.id, true, &task_b).unwrap());
+        let muted = snapshot(session, &task_b);
+        assert!(muted.muted && muted.suggestion.is_none());
+        assert!(load(session).is_muted());
+        set_muted(session, false).unwrap();
+        assert!(!snapshot(session, &task_b).muted);
+
+        // Using a skill excludes it from every later candidate list, and with
+        // nothing left to propose the judge is not called at all.
+        record_used(session, "test-helper").unwrap();
+        for _ in 0..3 {
+            assert!(plan(&task_b).is_none());
+        }
+        assert!(store_path("../escape").is_err());
+    });
+}
+
+#[test]
+fn pinned_modes_are_recorded_and_resolve_an_accepted_suggestion() {
+    with_home(|| {
+        let session = "advice_pins";
+        let registry = registry(&[FLOW_MODE, "name: review-helper\ndescription: Reviews\n"]);
+        let todos = TodoView::new(vec![todo("build", "in_progress", None, None)], None);
+        record_pins(session, &registry, &["flow-mode".into()]).unwrap();
+        assert_eq!(snapshot(session, &todos).mode_states[0].label, "Building");
+
+        let request = plan_judge(session, 1, &todos, &registry, Some("flow-mode"), Vec::new)
+            .unwrap()
+            .expect("states justify a call");
+        assert!(request.user_prompt().contains("- review-helper:"));
+        assert!(
+            !request
+                .user_prompt()
+                .contains("- flow-mode (mode): A staged workflow")
+        );
+        assert!(
+            request
+                .user_prompt()
+                .contains("- flow-mode: plan (Planning)")
+        );
+        request
+            .apply(
+                session,
+                r#"{"skill": "review-helper", "reason": "r", "confidence": 1.0, "state": "verify"}"#,
+                0.6,
+            )
+            .unwrap();
+        assert!(snapshot(session, &todos).suggestion.is_some());
+        record_pins(
+            session,
+            &registry,
+            &["flow-mode".into(), "review-helper".into()],
+        )
         .unwrap();
-        snapshot(session).suggestion
-    };
-
-    let first = propose("task-a").expect("proposed");
-    // A stale id changes nothing.
-    assert!(!update(session, |state| state.dismiss("sug-999", false, "task-a")).unwrap());
-    assert!(update(session, |state| state.dismiss(&first.id, false, "task-a")).unwrap());
-    assert!(snapshot(session).suggestion.is_none());
-
-    // The dismissal survives a reload and blocks this task only.
-    assert_eq!(load(session).dismissed_for("task-a"), ["review-helper"]);
-    assert!(propose("task-a").is_none());
-    let again = propose("task-b").expect("a new task may propose it again");
-    assert_ne!(again.id, first.id);
-
-    assert!(update(session, |state| state.dismiss(&again.id, true, "task-b")).unwrap());
-    let muted = snapshot(session);
-    assert!(muted.muted && muted.suggestion.is_none());
-    assert!(load(session).is_muted());
-    assert!(propose("task-c").is_none(), "muted sessions get no suggestions");
-
-    assert!(update(session, |state| state.dismiss("x", false, "")).is_ok());
-    assert!(store_path("../escape").is_err());
+        let accepted = snapshot(session, &TodoView::default());
+        assert!(accepted.suggestion.is_none(), "pinning resolves it");
+        assert_eq!(accepted.mode_states[0].state, "verify", "judge state");
+        assert_eq!(accepted.mode_states[0].source, ModeStateSource::Judge);
+    });
 }

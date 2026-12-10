@@ -93,7 +93,7 @@ impl Agent {
             "source": skill.source, "install": skill.install, "installed": registry.contains(skill.name),
         })).collect();
         serde_json::json!({"skills": skills, "endorsed": endorsed, "active_skill": self.active_skill, "pinned_skills": self.session.pinned_skill_names(),
-            "skill_advice": crate::skill::advice::snapshot(self.session.id())})
+            "skill_advice": super::skill_advice::snapshot(self.session.id())})
     }
 
     pub(crate) fn runtime_agent_model_overrides(&self) -> serde_json::Value {

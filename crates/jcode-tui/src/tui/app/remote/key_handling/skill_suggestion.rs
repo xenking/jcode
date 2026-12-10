@@ -5,18 +5,22 @@
 //! through the same path a typed `/<skill>` takes, `d` dismisses it, `m`
 //! mutes suggestions for the session and Esc leaves the row.
 
-use super::App;
 use crate::protocol::{ModeState, SkillAdvice, SkillSuggestion};
+use crate::tui::app::App;
 use crate::tui::backend::RemoteConnection;
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyModifiers};
 
 /// Notice shown while the suggestion row has focus.
-pub(super) const FOCUS_HELP: &str = "Suggestion: Enter run · d dismiss · m mute · Esc back";
+const FOCUS_HELP: &str = "Suggestion: Enter run · d dismiss · m mute · Esc back";
 
 impl App {
     /// Adopt a pushed advice snapshot for the attached session.
-    pub(super) fn apply_skill_advice(&mut self, session_id: &str, advice: SkillAdvice) {
+    pub(in crate::tui::app) fn apply_skill_advice(
+        &mut self,
+        session_id: &str,
+        advice: SkillAdvice,
+    ) {
         if self
             .remote_session_id
             .as_deref()
@@ -41,19 +45,19 @@ impl App {
     }
 
     /// The suggestion to show, if any.
-    pub(super) fn visible_skill_suggestion(&self) -> Option<&SkillSuggestion> {
+    pub(in crate::tui::app) fn visible_skill_suggestion(&self) -> Option<&SkillSuggestion> {
         self.current_skill_advice()
             .filter(|advice| !advice.muted)?
             .suggestion
             .as_ref()
     }
 
-    pub(super) fn skill_suggestion_has_focus(&self) -> bool {
+    pub(in crate::tui::app) fn skill_suggestion_has_focus(&self) -> bool {
         self.skill_suggestion_focused && self.visible_skill_suggestion().is_some()
     }
 
     /// State of the primary pinned mode, the one the status line names.
-    pub(super) fn active_mode_state(&self) -> Option<&ModeState> {
+    pub(in crate::tui::app) fn active_mode_state(&self) -> Option<&ModeState> {
         let mode = self.active_skill.as_deref()?;
         self.current_skill_advice()?
             .mode_states
@@ -74,10 +78,10 @@ async fn accept(app: &mut App, remote: &mut RemoteConnection, skill: String) -> 
     app.cursor_pos = 0;
     app.clear_skill_suggestion();
     let command = format!("/{skill}");
-    let result = super::remote::submit_remote_slash_input(
+    let result = super::submit_remote_slash_input(
         app,
         remote,
-        super::input::PreparedInput {
+        crate::tui::app::input::PreparedInput {
             pasted_contents: Vec::new(),
             raw_input: command.clone(),
             expanded: command,
@@ -133,5 +137,5 @@ pub(super) async fn handle_skill_suggestion_key(
 }
 
 #[cfg(test)]
-#[path = "skill_advice_tests.rs"]
+#[path = "skill_suggestion_tests.rs"]
 mod tests;

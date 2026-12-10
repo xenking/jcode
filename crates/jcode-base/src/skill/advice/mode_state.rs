@@ -2,13 +2,16 @@
 //! named after a declared state wins over anything the judge inferred.
 
 use crate::skill::SkillState;
-use crate::todo::stages::{lane_group, stage_layout};
-use crate::todo::{TodoItem, is_incomplete_todo};
+use jcode_task_types::TodoItem;
+use jcode_todo_policy::is_incomplete_todo;
+use jcode_todo_policy::stages::{lane_group, stage_layout};
 
 /// The declared state whose id equals `id`, ignoring ASCII case.
 pub(super) fn declared<'a>(states: &'a [SkillState], id: &str) -> Option<&'a SkillState> {
     let id = id.trim();
-    states.iter().find(|state| state.id.eq_ignore_ascii_case(id))
+    states
+        .iter()
+        .find(|state| state.id.eq_ignore_ascii_case(id))
 }
 
 fn in_progress(todo: &TodoItem) -> bool {
@@ -39,7 +42,10 @@ fn phase_names(number: u32) -> [String; 4] {
 /// Resolve a state from todos, most specific first: an in-progress item,
 /// then the lane of an in-progress item (or of open work in the active
 /// phase), then the active phase itself.
-pub(super) fn from_todos<'a>(states: &'a [SkillState], todos: &[TodoItem]) -> Option<&'a SkillState> {
+pub(super) fn from_todos<'a>(
+    states: &'a [SkillState],
+    todos: &[TodoItem],
+) -> Option<&'a SkillState> {
     if states.is_empty() {
         return None;
     }

@@ -74,7 +74,6 @@ pub use keybindings::{
 };
 pub use launch_hotkeys::{LaunchHotkeyEntry, LaunchHotkeysConfig};
 pub use menubar::MenubarConfig;
-pub use skill_suggestions::SkillSuggestionsConfig;
 pub use model_offers::ModelsConfig;
 pub use modes::{
     DiagramDisplayMode, DiagramPanePosition, DiffDisplayMode, LatexRenderingMode,
@@ -87,6 +86,7 @@ pub use named_providers::{
 pub use power::PowerConfig;
 pub use provider::{AuthConfig, ProviderConfig};
 pub use session::{HibernationMode, SessionConfig};
+pub use skill_suggestions::SkillSuggestionsConfig;
 pub use terminal::{AutoJudgeConfig, AutoReviewConfig, HookCommands, HooksConfig, TerminalConfig};
 pub use update_policy::{AutoResetTrigger, CrossProviderFailoverMode, UpdateChannel};
 pub use web_search::*;

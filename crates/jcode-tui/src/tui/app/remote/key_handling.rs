@@ -40,6 +40,8 @@ pub(in crate::tui::app) async fn handle_remote_key(
 
 #[path = "key_handling/key_events.rs"]
 mod key_events;
+#[path = "key_handling/skill_suggestion.rs"]
+mod skill_suggestion;
 pub(in crate::tui::app) use key_events::handle_remote_key_event;
 use key_events::handle_remote_key_internal;
 

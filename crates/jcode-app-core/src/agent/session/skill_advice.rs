@@ -6,12 +6,10 @@
 //! result goes to the advice store, never into the session transcript.
 
 use super::*;
-use crate::skill::advice::{self, AdviceState, JudgeInput, TurnDigest};
+use crate::skill::advice::{self, JudgeRequest, TodoView, TurnDigest};
 
 /// Completed turns the judge reads.
 const DIGEST_TURNS: usize = 4;
-const USER_BYTES: usize = 500;
-const ASSISTANT_BYTES: usize = 700;
 
 /// Completion backend for the judge. The sidecar in production; tests stub it.
 #[async_trait::async_trait]
@@ -44,27 +42,23 @@ pub(crate) fn install_test_judge(session_id: &str, judge: Arc<dyn SkillJudge>) {
         .insert(session_id.to_owned(), judge);
 }
 
-fn judge_for(session: &Session, model: Option<&str>) -> Arc<dyn SkillJudge> {
-    #[cfg(test)]
-    if let Some(judge) = test_judges()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(session.id())
-        .cloned()
-    {
-        return judge;
-    }
-    let sidecar = match model.map(|model| (model, crate::provider::provider_for_model(model))) {
-        Some((model, Some("openai"))) => crate::sidecar::Sidecar::with_openai_model(model, None),
-        Some((model, Some("claude"))) => crate::sidecar::Sidecar::with_claude_model(model),
-        _ => crate::sidecar::Sidecar::for_session(session),
-    };
-    Arc::new(SidecarJudge(sidecar))
+/// The session's todos as skill advice reads them.
+pub(crate) fn todo_view(session_id: &str) -> TodoView {
+    TodoView::new(
+        crate::todo::load_todos(session_id).unwrap_or_default(),
+        crate::todo::load_plan(session_id)
+            .ok()
+            .and_then(|plan| plan.title),
+    )
+}
+
+/// Current advice snapshot for a session.
+pub(crate) fn snapshot(session_id: &str) -> crate::protocol::SkillAdvice {
+    advice::snapshot(session_id, &todo_view(session_id))
 }
 
 fn user_text(stored: &StoredMessage) -> Option<String> {
-    if stored.role != Role::User || matches!(stored.display_role, Some(StoredDisplayRole::System))
-    {
+    if stored.role != Role::User || matches!(stored.display_role, Some(StoredDisplayRole::System)) {
         return None;
     }
     let text: Vec<&str> = stored
@@ -96,17 +90,19 @@ impl Agent {
         if !self.skill_advice_eligible() {
             return;
         }
-        let modes = advice::pinned_modes(
+        if let Err(error) = advice::record_pins(
+            self.session.id(),
             &self.current_skills_snapshot(),
             self.session.pinned_skill_names(),
-        );
-        if let Err(error) = advice::update(self.session.id(), |state| state.sync_pins(modes)) {
-            logging::warn(&format!("Skill advice: failed to record pinned modes: {error}"));
+        ) {
+            logging::warn(&format!(
+                "Skill advice: failed to record pinned modes: {error}"
+            ));
         }
     }
 
     /// The last few completed turns: user text, final assistant text and
-    /// tool names, truncated.
+    /// tool names.
     fn skill_judge_turns(&self) -> Vec<TurnDigest> {
         let start = self
             .session
@@ -116,10 +112,7 @@ impl Agent {
         let mut turns: Vec<TurnDigest> = Vec::new();
         for stored in self.session.iter_messages_from(start) {
             if let Some(text) = user_text(stored) {
-                turns.push(TurnDigest {
-                    user: crate::util::truncate_str(&text, USER_BYTES).to_owned(),
-                    ..TurnDigest::default()
-                });
+                turns.push(TurnDigest::new(&text));
                 continue;
             }
             let Some(turn) = turns.last_mut() else {
@@ -130,11 +123,8 @@ impl Agent {
             }
             for block in stored.content.iter() {
                 match block {
-                    ContentBlock::ToolUse { name, .. } => turn.tools.push(name.clone()),
-                    ContentBlock::Text { text, .. } if !text.trim().is_empty() => {
-                        turn.assistant =
-                            crate::util::truncate_str(text, ASSISTANT_BYTES).to_owned();
-                    }
+                    ContentBlock::ToolUse { name, .. } => turn.push_tool(name),
+                    ContentBlock::Text { text, .. } => turn.set_reply(text),
                     _ => {}
                 }
             }
@@ -143,62 +133,76 @@ impl Agent {
         turns.split_off(skip)
     }
 
-    fn skill_judge_input(&self, state: &AdviceState, task: &str) -> JudgeInput {
-        let registry = self.current_skills_snapshot();
-        let mut excluded = state.excluded(task);
-        excluded.extend(self.active_skill.iter().cloned());
-        JudgeInput {
-            turns: self.skill_judge_turns(),
-            candidates: advice::candidates(&registry, state.modes(), &excluded),
-            modes: state.modes().to_vec(),
-            used: state.used(),
-            dismissed: state.dismissed_for(task),
+    /// Count this completed turn and, when the judge is due, return its
+    /// request and backend. Only reads in-memory state and the small advice
+    /// store, so the lock is held briefly.
+    fn plan_skill_judge(
+        &self,
+        config: &crate::config::SkillSuggestionsConfig,
+    ) -> Result<Option<(JudgeRequest, Arc<dyn SkillJudge>)>> {
+        if !self.skill_advice_eligible() {
+            return Ok(None);
         }
+        self.sync_skill_advice_pins();
+        let session_id = self.session.id();
+        let request = advice::plan_judge(
+            session_id,
+            config.every_turns,
+            &todo_view(session_id),
+            &self.current_skills_snapshot(),
+            self.active_skill.as_deref(),
+            || self.skill_judge_turns(),
+        )?;
+        Ok(request.map(|request| (request, self.skill_judge(config.model.as_deref()))))
+    }
+
+    fn skill_judge(&self, model: Option<&str>) -> Arc<dyn SkillJudge> {
+        #[cfg(test)]
+        if let Some(judge) = test_judges()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(self.session.id())
+            .cloned()
+        {
+            return judge;
+        }
+        let sidecar = match model.map(|model| (model, crate::provider::provider_for_model(model))) {
+            Some((model, Some("openai"))) => {
+                crate::sidecar::Sidecar::with_openai_model(model, None)
+            }
+            Some((model, Some("claude"))) => crate::sidecar::Sidecar::with_claude_model(model),
+            _ => crate::sidecar::Sidecar::for_session(&self.session),
+        };
+        Arc::new(SidecarJudge(sidecar))
     }
 }
 
 /// Count a completed user-driven turn and, when due, run the judge on a
-/// detached task. Never blocks the caller.
+/// detached task. Never blocks the caller. Failures are logged and dropped.
 pub(crate) fn after_user_turn(agent: Arc<tokio::sync::Mutex<Agent>>, session_id: String) {
     let config = crate::config::config().skill_suggestions.clone();
     if !config.enabled {
         return;
     }
     tokio::spawn(async move {
-        if let Err(error) = run_judge(agent, &session_id, &config).await {
+        let planned = agent.lock().await.plan_skill_judge(&config);
+        let result = match planned {
+            Ok(Some((request, judge))) => {
+                match judge
+                    .complete(request.system_prompt(), request.user_prompt())
+                    .await
+                {
+                    Ok(reply) => request.apply(&session_id, &reply, config.min_confidence),
+                    Err(error) => Err(error),
+                }
+            }
+            Ok(None) => Ok(()),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = result {
             logging::info(&format!(
                 "Skill advice: judge skipped for {session_id}: {error:#}"
             ));
         }
     });
-}
-
-async fn run_judge(
-    agent: Arc<tokio::sync::Mutex<Agent>>,
-    session_id: &str,
-    config: &crate::config::SkillSuggestionsConfig,
-) -> Result<()> {
-    if !agent.lock().await.skill_advice_eligible() {
-        return Ok(());
-    }
-    let task = advice::task_key(session_id);
-    if !advice::update(session_id, |state| state.note_turn(config.every_turns, &task))? {
-        return Ok(());
-    }
-    let (input, judge) = {
-        let agent = agent.lock().await;
-        agent.sync_skill_advice_pins();
-        let state = advice::load(session_id);
-        let input = agent.skill_judge_input(&state, &task);
-        if !input.has_work(state.is_muted()) {
-            return Ok(());
-        }
-        (input, judge_for(&agent.session, config.model.as_deref()))
-    };
-    let (system, user) = advice::render_prompt(&input);
-    let verdict = advice::parse_verdict(&judge.complete(system, &user).await?)?;
-    advice::update(session_id, |state| {
-        state.apply_verdict(&verdict, &input.candidates, config.min_confidence, &task)
-    })?;
-    Ok(())
 }

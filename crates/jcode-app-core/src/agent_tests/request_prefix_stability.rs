@@ -157,7 +157,10 @@ async fn pending_skill_suggestion_leaves_requests_byte_identical() {
     }
     // The third completed turn runs the judge in the background.
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        while crate::skill::advice::snapshot(&session_id).suggestion.is_none() {
+        while crate::agent::skill_advice::snapshot(&session_id)
+            .suggestion
+            .is_none()
+        {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
     })

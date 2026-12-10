@@ -98,13 +98,13 @@ fn status_only(args: &[String]) -> Result<()> {
 /// its own per-session store.
 pub(super) fn skill_suggestion(session_id: &str, args: &[String]) -> Result<(Value, String)> {
     use crate::skill::advice;
+    let todos = crate::agent::skill_advice::todo_view(session_id);
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let (changed, message) = match args.as_slice() {
         [] | ["status"] => (false, String::new()),
         ["dismiss", id] | ["dismiss", id, "--mute"] => {
             let mute = args.len() == 3;
-            let task = advice::task_key(session_id);
-            let changed = advice::update(session_id, |state| state.dismiss(id, mute, &task))?;
+            let changed = advice::dismiss(session_id, id, mute, &todos)?;
             let message = match (changed, mute) {
                 (_, true) => "Skill suggestions muted for this session.",
                 (true, false) => "Suggestion dismissed.",
@@ -113,17 +113,16 @@ pub(super) fn skill_suggestion(session_id: &str, args: &[String]) -> Result<(Val
             (changed, message.to_owned())
         }
         ["mute"] => {
-            let task = advice::task_key(session_id);
-            advice::update(session_id, |state| state.dismiss("", true, &task))?;
+            advice::set_muted(session_id, true)?;
             (true, "Skill suggestions muted for this session.".to_owned())
         }
         ["unmute"] => {
-            advice::update(session_id, advice::AdviceState::unmute)?;
+            advice::set_muted(session_id, false)?;
             (true, "Skill suggestions unmuted.".to_owned())
         }
         _ => bail!("Usage: skill_suggestion [status | dismiss <id> [--mute] | mute | unmute]"),
     };
-    let mut data = serde_json::to_value(advice::snapshot(session_id))?;
+    let mut data = serde_json::to_value(advice::snapshot(session_id, &todos))?;
     data["changed"] = json!(changed);
     Ok((data, message))
 }
@@ -704,6 +703,48 @@ mod tests {
             SpeedMode::Standard
         );
         assert!(load().speed_state().selection.is_none());
+    }
+
+    #[test]
+    fn skill_suggestion_command_mutes_unmutes_and_rejects_unknown_args() {
+        let _lock = crate::storage::lock_test_env();
+        let home = tempfile::TempDir::new().unwrap();
+        let old = jcode_env::var_os("JCODE_HOME");
+        crate::env::set_var("JCODE_HOME", home.path());
+        struct Restore(Option<std::ffi::OsString>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                if let Some(value) = &self.0 {
+                    crate::env::set_var("JCODE_HOME", value);
+                } else {
+                    crate::env::remove_var("JCODE_HOME");
+                }
+            }
+        }
+        let _restore = Restore(old);
+        let session = "session_skill_command";
+        let run = |args: &[&str]| {
+            let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+            skill_suggestion(session, &args)
+        };
+
+        let (status, message) = run(&["status"]).unwrap();
+        assert_eq!(
+            status,
+            json!({"suggestion": null, "mode_states": [], "muted": false, "changed": false})
+        );
+        assert!(message.is_empty());
+        assert_eq!(run(&["mute"]).unwrap().0["muted"], true);
+        assert!(
+            crate::agent::skill_advice::snapshot(session).muted,
+            "mute persists"
+        );
+        let (stale, message) = run(&["dismiss", "sug-404"]).unwrap();
+        assert_eq!(stale["changed"], false);
+        assert_eq!(message, "That suggestion is no longer pending.");
+        assert_eq!(run(&["unmute"]).unwrap().0["muted"], false);
+        assert!(run(&["dismiss"]).is_err());
+        assert!(run(&["dismiss", "a", "--loud"]).is_err());
     }
 
     #[tokio::test]

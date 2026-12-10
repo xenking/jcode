@@ -13,6 +13,8 @@ mod idle_unload_tests;
 mod desktop_capabilities;
 #[path = "client_lifecycle_socket_tests/rollout.rs"]
 mod rollout;
+#[path = "client_lifecycle_socket_tests/skill_advice.rs"]
+mod skill_advice;
 
 include!("socket_workflow_tests.rs");
 

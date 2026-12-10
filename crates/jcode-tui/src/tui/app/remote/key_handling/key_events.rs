@@ -210,7 +210,7 @@ pub(super) async fn handle_remote_key_internal(
     } else {
         crate::tui::keybind::shortcut_char_for_macos_option_key(code, modifiers).map(KeyCode::Char)
     };
-    if crate::tui::app::skill_advice::handle_skill_suggestion_key(
+    if super::skill_suggestion::handle_skill_suggestion_key(
         app,
         remote,
         code,

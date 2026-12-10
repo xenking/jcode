@@ -52,16 +52,25 @@ fn advice_follows_the_attached_session_and_mute() {
     };
 
     app.apply_skill_advice("session_b", advice.clone());
-    assert!(app.visible_skill_suggestion().is_none(), "other sessions are ignored");
+    assert!(
+        app.visible_skill_suggestion().is_none(),
+        "other sessions are ignored"
+    );
 
     app.apply_skill_advice("session_a", advice.clone());
-    assert_eq!(app.visible_skill_suggestion().unwrap().skill, "review-helper");
+    assert_eq!(
+        app.visible_skill_suggestion().unwrap().skill,
+        "review-helper"
+    );
     assert!(app.active_mode_state().is_none(), "no pinned mode yet");
     app.active_skill = Some("flow-mode".into());
     assert_eq!(app.active_mode_state().unwrap().label, "Planning");
 
     app.remote_session_id = Some("session_c".into());
-    assert!(app.visible_skill_suggestion().is_none(), "left session's advice");
+    assert!(
+        app.visible_skill_suggestion().is_none(),
+        "left session's advice"
+    );
     assert!(app.active_mode_state().is_none());
     app.remote_session_id = Some("session_a".into());
 
@@ -72,7 +81,10 @@ fn advice_follows_the_attached_session_and_mute() {
             ..advice
         },
     );
-    assert!(app.visible_skill_suggestion().is_none(), "muted hides the row");
+    assert!(
+        app.visible_skill_suggestion().is_none(),
+        "muted hides the row"
+    );
 }
 
 #[test]
@@ -109,12 +121,20 @@ fn alt_s_focuses_and_enter_runs_the_skill_through_the_slash_path() {
     let (peer, _peer_write) = remote.take_dummy_peer().unwrap().into_split();
     let mut peer = tokio::io::BufReader::new(peer);
     let key = |app: &mut App, remote: &mut RemoteConnection, code, modifiers, alt| {
-        rt.block_on(handle_skill_suggestion_key(app, remote, code, modifiers, alt))
-            .expect("key")
+        rt.block_on(handle_skill_suggestion_key(
+            app, remote, code, modifiers, alt,
+        ))
+        .expect("key")
     };
 
     // Plain keys pass through until the row has focus.
-    assert!(!key(&mut app, &mut remote, KeyCode::Enter, KeyModifiers::NONE, None));
+    assert!(!key(
+        &mut app,
+        &mut remote,
+        KeyCode::Enter,
+        KeyModifiers::NONE,
+        None
+    ));
     assert!(key(
         &mut app,
         &mut remote,
@@ -124,17 +144,31 @@ fn alt_s_focuses_and_enter_runs_the_skill_through_the_slash_path() {
     ));
     assert!(app.skill_suggestion_has_focus());
 
-    assert!(key(&mut app, &mut remote, KeyCode::Enter, KeyModifiers::NONE, None));
+    assert!(key(
+        &mut app,
+        &mut remote,
+        KeyCode::Enter,
+        KeyModifiers::NONE,
+        None
+    ));
     // Exactly what a typed `/review-helper` sends; the daemon's reply pins it.
     assert_eq!(
         sent_runtime_commands(&rt, &mut peer),
         [(
             "mode".to_owned(),
-            vec!["--invoke-skill".into(), "review-helper".into(), String::new()]
+            vec![
+                "--invoke-skill".into(),
+                "review-helper".into(),
+                String::new()
+            ]
         )]
     );
     assert!(app.visible_skill_suggestion().is_none());
-    assert_eq!((app.input.as_str(), app.cursor_pos), ("draft", 5), "draft kept");
+    assert_eq!(
+        (app.input.as_str(), app.cursor_pos),
+        ("draft", 5),
+        "draft kept"
+    );
 }
 
 #[test]

@@ -42,7 +42,8 @@ pub(crate) fn skill_suggestion_line(
     if width <= hint_width + 8 {
         return jcode_tui_render::truncate_line_with_ellipsis_to_width(&body, width);
     }
-    let mut line = jcode_tui_render::truncate_line_with_ellipsis_to_width(&body, width - hint_width);
+    let mut line =
+        jcode_tui_render::truncate_line_with_ellipsis_to_width(&body, width - hint_width);
     let hint_style = if focused {
         Style::default().fg(accent_color())
     } else {
@@ -66,7 +67,12 @@ pub(super) fn mode_state_suffix(app: &dyn TuiState) -> String {
         return String::new();
     };
     let label = state.label.replace(['\r', '\n', '\t'], " ");
-    match state.icon.as_deref().map(str::trim).filter(|icon| !icon.is_empty()) {
+    match state
+        .icon
+        .as_deref()
+        .map(str::trim)
+        .filter(|icon| !icon.is_empty())
+    {
         Some(icon) => format!(" › {icon} {label}"),
         None => format!(" › {label}"),
     }

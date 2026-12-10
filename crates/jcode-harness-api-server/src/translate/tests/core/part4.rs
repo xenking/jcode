@@ -166,5 +166,8 @@ fn skill_advice_is_forwarded_whole_and_malformed_snapshots_are_ignored() {
     let frames = state.legacy_event_to_api(&json!({
         "type": "skill_advice", "session_id": "s1", "mode_states": "nope"
     }));
-    assert!(frames.is_empty(), "display-only garbage must not reach a client");
+    assert!(
+        frames.is_empty(),
+        "display-only garbage must not reach a client"
+    );
 }

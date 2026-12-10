@@ -66,10 +66,10 @@ mod routing;
 mod runtime_recovery;
 #[path = "agent/session/session_title.rs"]
 mod session_title;
-#[path = "agent/session/skill_advice.rs"]
-pub(crate) mod skill_advice;
 #[path = "agent/tools/shake_tools.rs"]
 mod shake_tools;
+#[path = "agent/session/skill_advice.rs"]
+pub(crate) mod skill_advice;
 #[path = "agent/turn/spawn_budget.rs"]
 mod spawn_budget;
 #[path = "agent/session/status.rs"]

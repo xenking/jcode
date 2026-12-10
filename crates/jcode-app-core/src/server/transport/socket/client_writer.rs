@@ -94,7 +94,7 @@ pub(super) async fn write_direct_event(
 pub(in crate::server) fn skill_advice_event(session_id: &str) -> ServerEvent {
     ServerEvent::SkillAdvice {
         session_id: session_id.to_owned(),
-        advice: crate::skill::advice::snapshot(session_id),
+        advice: crate::agent::skill_advice::snapshot(session_id),
     }
 }
 

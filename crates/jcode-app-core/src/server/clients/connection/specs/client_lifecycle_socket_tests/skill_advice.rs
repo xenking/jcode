@@ -112,9 +112,7 @@ impl Client {
     }
 
     async fn suggestion(&mut self) -> Value {
-        self.until(|event| event["type"] == "skill_advice")
-            .await["suggestion"]
-            .clone()
+        self.until(|event| event["type"] == "skill_advice").await["suggestion"].clone()
     }
 }
 
@@ -181,7 +179,10 @@ async fn judge_suggests_after_three_turns_then_dismiss_and_accept_follow_the_nor
 
     client.turn(10, "Add a parser for the config format").await;
     client.turn(11, "Handle the error cases too").await;
-    assert!(judge.prompts.lock().unwrap().is_empty(), "no judge before three turns");
+    assert!(
+        judge.prompts.lock().unwrap().is_empty(),
+        "no judge before three turns"
+    );
     client.turn(12, "Looks good, what is next?").await;
     let first = client.suggestion().await;
     assert_eq!(first["skill"], "review-helper");
@@ -192,11 +193,17 @@ async fn judge_suggests_after_three_turns_then_dismiss_and_accept_follow_the_nor
 
     // The suggestion never reaches the model.
     let requests = provider.requests.lock().unwrap().clone();
-    assert!(requests.iter().all(|text| !text.contains("review-helper fits")));
+    assert!(
+        requests
+            .iter()
+            .all(|text| !text.contains("review-helper fits"))
+    );
 
     client
-        .send(json!({"type": "runtime_command", "id": 20, "command": "skill_suggestion",
-            "args": ["dismiss", first["id"]]}))
+        .send(
+            json!({"type": "runtime_command", "id": 20, "command": "skill_suggestion",
+            "args": ["dismiss", first["id"]]}),
+        )
         .await;
     let dismissed = client
         .until(|event| event["type"] == "runtime_command_result" && event["id"] == 20)
@@ -205,19 +212,28 @@ async fn judge_suggests_after_three_turns_then_dismiss_and_accept_follow_the_nor
     assert_eq!(dismissed["data"]["changed"], true);
     assert!(client.suggestion().await.is_null(), "dismissal is pushed");
 
-    for (id, text) in [(30, "Now the docs"), (31, "And the changelog"), (32, "Ship it")] {
+    for (id, text) in [
+        (30, "Now the docs"),
+        (31, "And the changelog"),
+        (32, "Ship it"),
+    ] {
         client.turn(id, text).await;
     }
     let second = client.suggestion().await;
     assert_eq!(second["skill"], "test-helper");
     let prompt = judge.prompts.lock().unwrap()[1].clone();
     assert!(prompt.contains("Dismissed skills: review-helper"));
-    assert!(!prompt.contains("- review-helper:"), "dismissed skill is no candidate");
+    assert!(
+        !prompt.contains("- review-helper:"),
+        "dismissed skill is no candidate"
+    );
 
     // Accept: exactly what a typed `/test-helper` sends.
     client
-        .send(json!({"type": "runtime_command", "id": 40, "command": "mode",
-            "args": ["--invoke-skill", "test-helper", ""]}))
+        .send(
+            json!({"type": "runtime_command", "id": 40, "command": "mode",
+            "args": ["--invoke-skill", "test-helper", ""]}),
+        )
         .await;
     let pinned = client
         .until(|event| event["type"] == "runtime_command_result" && event["id"] == 40)
@@ -226,7 +242,10 @@ async fn judge_suggests_after_three_turns_then_dismiss_and_accept_follow_the_nor
     assert!(client.suggestion().await.is_null(), "accepting resolves it");
     client.turn(41, "Go").await;
     let last = provider.requests.lock().unwrap().last().cloned().unwrap();
-    assert!(last.contains("Write the missing tests."), "skill ran: {last}");
+    assert!(
+        last.contains("Write the missing tests."),
+        "skill ran: {last}"
+    );
 
     handle.abort();
 }

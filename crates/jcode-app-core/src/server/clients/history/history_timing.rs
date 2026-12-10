@@ -107,7 +107,9 @@ pub(in crate::server) async fn send_resume_todos(
         session_id: session_id.to_owned(),
         payload: payload.to_string(),
         pushes: true,
-    }) + &encode_event(&crate::server::client_writer::skill_advice_event(session_id));
+    }) + &encode_event(&crate::server::client_writer::skill_advice_event(
+        session_id,
+    ));
     timing.stage("writer_lock");
     let mut writer = writer.lock().await;
     timing.stage("write");

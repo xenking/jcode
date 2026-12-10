@@ -127,9 +127,7 @@ impl Tool for SkillTool {
                 // A skill the agent loaded is not worth suggesting again.
                 if loaded.is_ok()
                     && let Ok(name) = normalize_skill_name(params.name, "load")
-                    && let Err(error) = crate::skill::advice::update(&ctx.session_id, |state| {
-                        state.mark_used(&name)
-                    })
+                    && let Err(error) = crate::skill::advice::record_used(&ctx.session_id, &name)
                 {
                     crate::logging::warn(&format!("Skill advice: {error}"));
                 }
