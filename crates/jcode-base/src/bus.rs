@@ -496,6 +496,9 @@ pub enum BusEvent {
     /// client connections consume it, to push a fresh snapshot to windows
     /// showing that session.
     TodoStateStored(String),
+    /// A session's skill advice (suggestion, mute, mode states) changed.
+    /// Carries the session id. Client connections resend the snapshot.
+    SkillAdviceUpdated(String),
     /// The coordinator changed a lane a worker owns; the worker's todo list
     /// was rewritten to match and the worker should be told.
     LaneEdited(LaneEdited),

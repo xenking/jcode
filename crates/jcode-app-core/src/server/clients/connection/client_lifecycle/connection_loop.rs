@@ -116,6 +116,13 @@ impl ClientConnection {
                                     self.last_pushed_todos = key;
                                     send_client_event_best_effort(&self.client_event_tx, event, "client_lifecycle: forwarded event");
                                 }
+                                // Todos can move a pinned mode to another state.
+                                self.push_skill_advice();
+                            }
+                        }
+                        Ok(BusEvent::SkillAdviceUpdated(session_id)) => {
+                            if session_id == self.client_session_id {
+                                self.push_skill_advice();
                             }
                         }
                         // Missed bus events may include a todo write. The client no
@@ -1199,5 +1206,23 @@ impl ClientConnection {
         }
 
         Ok(())
+    }
+}
+
+impl ClientConnection {
+    /// Send this session's skill advice unless the client already has it.
+    fn push_skill_advice(&mut self) {
+        let event = super::super::client_writer::skill_advice_event(&self.client_session_id);
+        let ServerEvent::SkillAdvice { advice, .. } = &event else {
+            return;
+        };
+        if self.last_pushed_skill_advice.as_ref() != Some(advice) {
+            self.last_pushed_skill_advice = Some(advice.clone());
+            send_client_event_best_effort(
+                &self.client_event_tx,
+                event,
+                "client_lifecycle: SkillAdvice",
+            );
+        }
     }
 }

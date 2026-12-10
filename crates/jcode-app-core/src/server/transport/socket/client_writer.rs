@@ -90,6 +90,14 @@ pub(super) async fn write_direct_event(
     Ok(())
 }
 
+/// Current skill advice for a session, as pushed to its clients.
+pub(in crate::server) fn skill_advice_event(session_id: &str) -> ServerEvent {
+    ServerEvent::SkillAdvice {
+        session_id: session_id.to_owned(),
+        advice: crate::skill::advice::snapshot(session_id),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

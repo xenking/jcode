@@ -92,7 +92,8 @@ impl Agent {
             "name": skill.name, "description": skill.description, "category": skill.category,
             "source": skill.source, "install": skill.install, "installed": registry.contains(skill.name),
         })).collect();
-        serde_json::json!({"skills": skills, "endorsed": endorsed, "active_skill": self.active_skill, "pinned_skills": self.session.pinned_skill_names()})
+        serde_json::json!({"skills": skills, "endorsed": endorsed, "active_skill": self.active_skill, "pinned_skills": self.session.pinned_skill_names(),
+            "skill_advice": crate::skill::advice::snapshot(self.session.id())})
     }
 
     pub(crate) fn runtime_agent_model_overrides(&self) -> serde_json::Value {
@@ -420,6 +421,7 @@ impl Agent {
         }
         self.log_setting_changes("a skill invocation pinned it");
         self.session.save()?;
+        self.sync_skill_advice_pins();
         Ok(())
     }
 
@@ -451,6 +453,7 @@ impl Agent {
         }
         self.log_setting_changes(SettingCause::User);
         self.session.save()?;
+        self.sync_skill_advice_pins();
         Ok(())
     }
 
@@ -489,6 +492,7 @@ impl Agent {
 
     pub(super) fn restore_pinned_skill(&mut self) {
         self.active_skill = self.session.pinned_skill().map(str::to_owned);
+        self.sync_skill_advice_pins();
         let Some(announcement) = self.active_skill_announcement() else {
             return;
         };

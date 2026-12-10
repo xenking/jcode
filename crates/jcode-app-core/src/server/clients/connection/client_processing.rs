@@ -741,6 +741,13 @@ pub(super) async fn start_processing_message(
                 .map(crate::util::format_error_chain)
                 .as_deref(),
         );
+        // The skill judge runs on its own task once the turn is over.
+        if result.is_ok() && !owned_worker {
+            crate::agent::skill_advice::after_user_turn(
+                Arc::clone(&report_agent),
+                push_session_id.clone(),
+            );
+        }
         // Mobile push: fire-and-forget, skipped for user cancellation and for
         // swarm worker sessions (their coordinator reports instead).
         if !owned_worker && !crate::mobile_push::take_cancelled(&push_session_id) {

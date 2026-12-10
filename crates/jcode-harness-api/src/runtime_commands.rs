@@ -39,6 +39,9 @@ pub enum RuntimeCommand {
     Logout,
     /// Credential-free OAuth account usage for every routed account.
     Usage,
+    /// Skill advice: `status`, `dismiss <id> [--mute]`, `mute`, `unmute`.
+    /// Runs without the session lock, so it answers during a turn.
+    SkillSuggestion,
 }
 
 /// Structured runtime data plus a human-readable rendering. Data is command

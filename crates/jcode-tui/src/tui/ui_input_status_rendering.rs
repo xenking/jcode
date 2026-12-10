@@ -360,11 +360,15 @@ pub(in super::super) fn draw_status(
     if let Some(mode) = app.active_skill() {
         let separator = if line.width() == 0 { "" } else { " · " };
         let label = format!("{separator}mode: {}", mode.replace(['\r', '\n', '\t'], " "));
-        if line
-            .width()
-            .saturating_add(unicode_width::UnicodeWidthStr::width(label.as_str()))
-            <= usize::from(area.width)
-        {
+        let fits = |label: &str| {
+            line.width()
+                .saturating_add(unicode_width::UnicodeWidthStr::width(label))
+                <= usize::from(area.width)
+        };
+        // The mode's current state rides along when there is room for it.
+        let with_state = label.clone() + &super::skill_suggestion_row::mode_state_suffix(app);
+        let label = if fits(&with_state) { with_state } else { label };
+        if fits(&label) {
             line.spans
                 .push(Span::styled(label, Style::default().fg(accent_color())));
         }

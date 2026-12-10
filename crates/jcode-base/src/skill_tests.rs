@@ -76,6 +76,8 @@ fn test_skill(name: &str, description: &str, content: &str) -> Skill {
         disable_model_invocation: false,
         command: None,
         arguments: Vec::new(),
+        suggests: Vec::new(),
+        states: Vec::new(),
         content: content.to_string(),
         path: PathBuf::from(format!("/tmp/{name}/SKILL.md")),
         source: SkillSource::User,

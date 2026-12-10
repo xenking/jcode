@@ -421,6 +421,16 @@ impl crate::tui::TuiState for App {
         self.active_skill.clone()
     }
 
+    fn skill_suggestion(&self) -> Option<(crate::protocol::SkillSuggestion, bool)> {
+        self.visible_skill_suggestion()
+            .cloned()
+            .map(|suggestion| (suggestion, self.skill_suggestion_has_focus()))
+    }
+
+    fn active_mode_state(&self) -> Option<crate::protocol::ModeState> {
+        App::active_mode_state(self).cloned()
+    }
+
     fn subagent_status(&self) -> Option<String> {
         self.subagent_status.clone()
     }

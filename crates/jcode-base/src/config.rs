@@ -14,7 +14,8 @@ pub use jcode_config_types::{
     ModelPromptConfig, ModelPromptMode, NamedProviderAuth, NamedProviderConfig,
     NamedProviderModelConfig, NamedProviderType, NativeScrollbarConfig, NotificationsConfig,
     PowerConfig, ProviderConfig, ReasoningDisplayMode, ResumeOpenElsewhere, ResumeTimeMode,
-    SafetyConfig, SessionConfig, SessionPickerResumeAction, SwarmSpawnMode, TerminalConfig,
+    SafetyConfig, SessionConfig, SessionPickerResumeAction, SkillSuggestionsConfig, SwarmSpawnMode,
+    TerminalConfig,
     TodoHeaderMode, UpdateChannel, WebSearchConfig, WebSearchEngine, WorkerModelSlot,
 };
 use serde::{Deserialize, Serialize};
@@ -755,6 +756,9 @@ pub struct Config {
 
     /// Auto-judge configuration
     pub autojudge: AutoJudgeConfig,
+
+    /// Background skill suggestion judge (`[skill_suggestions]`).
+    pub skill_suggestions: SkillSuggestionsConfig,
 
     /// Global "launch a new jcode" hotkeys (macOS). Baked once by auto-import.
     pub launch_hotkeys: LaunchHotkeysConfig,

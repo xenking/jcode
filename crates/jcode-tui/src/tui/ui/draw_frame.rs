@@ -382,8 +382,10 @@ pub(super) fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
     // Session status line (dir, branch, context, provider, model), always
     // pinned directly below the input line.
     let overscroll_height: u16 = 1;
+    let suggestion_height = input_ui::skill_suggestion_height(app);
     let fixed_height = 1
         + queued_height
+        + suggestion_height
         + notification_height
         + inline_block_height
         + inline_ui_gap_height
@@ -546,7 +548,7 @@ pub(super) fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
                     content_height.max(1)
                 }), // 0 Messages (exact height; 0 when terminal-cleared)
                 Constraint::Length(queued_height), // 1 Queued messages (above status)
-                Constraint::Length(0),             // 2 Retired swarm strip slot
+                Constraint::Length(suggestion_height), // 2 Skill suggestion
                 Constraint::Length(1),             // 3 Status line
                 Constraint::Length(notification_height), // 4 Notification line
                 Constraint::Length(inline_block_height), // 5 Inline UI
@@ -559,7 +561,7 @@ pub(super) fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
             vec![
                 Constraint::Min(3),                       // 0 Messages (scrollable)
                 Constraint::Length(queued_height),        // 1 Queued messages (above status)
-                Constraint::Length(0),                    // 2 Retired swarm strip slot
+                Constraint::Length(suggestion_height),    // 2 Skill suggestion
                 Constraint::Length(1),                    // 3 Status line
                 Constraint::Length(notification_height),  // 4 Notification line
                 Constraint::Length(inline_block_height),  // 5 Inline UI
@@ -744,6 +746,9 @@ pub(super) fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
             capture.step("draw_queued");
         }
         input_ui::draw_queued(frame, app, chunks[1], user_count + 1);
+    }
+    if suggestion_height > 0 {
+        input_ui::draw_skill_suggestion(frame, app, chunks[2]);
     }
     if let Some(ref mut capture) = debug_capture {
         capture.step("draw_status");

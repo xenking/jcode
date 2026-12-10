@@ -129,6 +129,7 @@ pub(crate) mod run_shell;
 mod runtime_memory;
 mod shortcut_hints;
 use jcode_slash_command as slash_command_parser;
+mod skill_advice;
 mod skill_suggestions;
 mod spinner_ticker;
 mod split_view;
@@ -1303,6 +1304,10 @@ pub struct App {
     // Remote MCP servers and skills (set from server in remote mode)
     remote_mcp_servers: Vec<String>,
     remote_skills: Vec<String>,
+    /// Skill suggestion and pinned-mode states pushed by the daemon.
+    skill_advice: crate::protocol::SkillAdvice,
+    /// The suggestion row has key focus (Alt+S).
+    skill_suggestion_focused: bool,
     // Total session token usage (from server in remote mode)
     remote_total_tokens: Option<(u64, u64)>,
     // Detailed persisted token/cache usage totals (from server in remote mode)

@@ -121,8 +121,19 @@ impl Tool for SkillTool {
 
         match params.action.as_str() {
             "load" => {
-                self.load_skill(params.name, ctx.working_dir.as_deref())
-                    .await
+                let loaded = self
+                    .load_skill(params.name.clone(), ctx.working_dir.as_deref())
+                    .await;
+                // A skill the agent loaded is not worth suggesting again.
+                if loaded.is_ok()
+                    && let Ok(name) = normalize_skill_name(params.name, "load")
+                    && let Err(error) = crate::skill::advice::update(&ctx.session_id, |state| {
+                        state.mark_used(&name)
+                    })
+                {
+                    crate::logging::warn(&format!("Skill advice: {error}"));
+                }
+                loaded
             }
             "list" => self.list_skills(ctx.working_dir.as_deref()).await,
             "reload" => {

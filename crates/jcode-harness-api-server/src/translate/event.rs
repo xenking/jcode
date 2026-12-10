@@ -1491,6 +1491,19 @@ impl BridgeState {
                     activity,
                 })]
             }
+            "skill_advice" => {
+                // Display-only like memory activity: a malformed snapshot is
+                // dropped rather than reported.
+                let Ok(advice) = serde_json::from_value(event.clone()) else {
+                    return vec![];
+                };
+                vec![ServerFrame::event(ApiEvent::SkillAdvice {
+                    session_id: event["session_id"]
+                        .as_str()
+                        .map_or_else(|| session(self), str::to_owned),
+                    advice,
+                })]
+            }
             "compaction" => {
                 let content = event["divider"]
                     .as_str()

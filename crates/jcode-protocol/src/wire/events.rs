@@ -1449,6 +1449,15 @@ pub enum ServerEvent {
         entries: Vec<DesktopStateEntry>,
     },
 
+    /// Skill suggestion and pinned-mode states for a session. Pushed on every
+    /// change and once on attach. Display-only, never model input.
+    #[serde(rename = "skill_advice")]
+    SkillAdvice {
+        session_id: String,
+        #[serde(flatten)]
+        advice: crate::SkillAdvice,
+    },
+
     /// A running command is waiting for stdin input from the user
     #[serde(rename = "stdin_request")]
     StdinRequest {

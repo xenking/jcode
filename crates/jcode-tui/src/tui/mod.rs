@@ -380,6 +380,14 @@ pub trait TuiState {
         None
     }
     fn active_skill(&self) -> Option<String>;
+    /// Pending skill suggestion and whether its row has key focus.
+    fn skill_suggestion(&self) -> Option<(crate::protocol::SkillSuggestion, bool)> {
+        None
+    }
+    /// Current state of the active mode, when that mode declares states.
+    fn active_mode_state(&self) -> Option<crate::protocol::ModeState> {
+        None
+    }
     fn subagent_status(&self) -> Option<String>;
     /// Progress of a currently-running batch tool call.
     fn batch_progress(&self) -> Option<crate::bus::BatchProgress>;

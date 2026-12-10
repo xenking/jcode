@@ -50,6 +50,7 @@ pub use jcode_applet_types;
 pub use jcode_message_types::ConversationPart;
 pub use jcode_message_types::{SpeedAvailability, SpeedMode, SpeedOption};
 pub use jcode_protocol::AskBody;
+pub use jcode_protocol::{ModeState, ModeStateSource, SkillAdvice, SkillSuggestion};
 pub use jcode_selfdev_types::ServingIdentity;
 pub use jcode_session_types::SessionImageRef;
 pub use jcode_session_types::desktop_state::{

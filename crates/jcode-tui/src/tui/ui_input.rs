@@ -7,6 +7,9 @@ mod command_suggestions;
 use command_suggestions::*;
 #[path = "ui_input/serverless_badge.rs"]
 mod serverless_badge;
+#[path = "ui_input/skill_suggestion_row.rs"]
+mod skill_suggestion_row;
+pub(super) use skill_suggestion_row::{draw_skill_suggestion, skill_suggestion_height};
 #[path = "ui_input_status_rendering.rs"]
 mod status_rendering;
 pub(super) use status_rendering::last_response_age_for_footer;

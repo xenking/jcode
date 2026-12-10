@@ -639,6 +639,15 @@ pub enum ApiEvent {
         activity: crate::MemoryActivitySnapshot,
     },
 
+    /// Skill suggestion and pinned-mode states for the attached session.
+    /// Display-only, never model input. Sent whole on attach and on every
+    /// change; replace the previous copy. See `docs/SKILL_SUGGESTIONS.md`.
+    SkillAdvice {
+        session_id: String,
+        #[serde(flatten)]
+        advice: jcode_protocol::SkillAdvice,
+    },
+
     /// A context compaction started or finished.
     ///
     /// `content` is the finished divider body (label, blank line, detail) the

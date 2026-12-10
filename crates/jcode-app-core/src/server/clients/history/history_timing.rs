@@ -87,7 +87,8 @@ impl Drop for Timing {
     }
 }
 
-/// Send authoritative todo chrome before the potentially large history frame.
+/// Send authoritative todo and skill advice chrome before the potentially
+/// large history frame.
 pub(in crate::server) async fn send_resume_todos(
     session_id: &str,
     writer: &Arc<Mutex<WriteHalf>>,
@@ -106,7 +107,7 @@ pub(in crate::server) async fn send_resume_todos(
         session_id: session_id.to_owned(),
         payload: payload.to_string(),
         pushes: true,
-    });
+    }) + &encode_event(&crate::server::client_writer::skill_advice_event(session_id));
     timing.stage("writer_lock");
     let mut writer = writer.lock().await;
     timing.stage("write");

@@ -1066,6 +1066,17 @@ browser_updates = false
 # JCODE_NO_MENUBAR=1 also disables it.
 enabled = true
 
+[skill_suggestions]
+# A cheap background judge proposes a skill after every few completed turns
+# in sessions you drive, and infers pinned-mode states. It never delays a turn.
+enabled = true
+# Judge after every N completed turns (an active todo phase change adds a run).
+every_turns = 3
+# Minimum judge confidence (0.0-1.0) for a suggestion to be shown.
+min_confidence = 0.6
+# Sidecar model override; defaults to the memory sidecar model.
+# model = ""
+
 [safety]
 # Notification settings for ambient mode events
 

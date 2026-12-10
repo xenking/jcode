@@ -45,6 +45,8 @@ mod provider;
 mod serde_lenient;
 #[path = "runtime/session.rs"]
 mod session;
+#[path = "sections/skill_suggestions.rs"]
+mod skill_suggestions;
 #[path = "runtime/terminal.rs"]
 mod terminal;
 #[path = "runtime/update_policy.rs"]
@@ -72,6 +74,7 @@ pub use keybindings::{
 };
 pub use launch_hotkeys::{LaunchHotkeyEntry, LaunchHotkeysConfig};
 pub use menubar::MenubarConfig;
+pub use skill_suggestions::SkillSuggestionsConfig;
 pub use model_offers::ModelsConfig;
 pub use modes::{
     DiagramDisplayMode, DiagramPanePosition, DiffDisplayMode, LatexRenderingMode,

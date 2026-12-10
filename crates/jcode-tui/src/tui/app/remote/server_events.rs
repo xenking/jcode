@@ -80,6 +80,7 @@ fn handle_server_event_inner(
             | ServerEvent::ModelUsageUpdated { .. }
             | ServerEvent::AvailableModelsUpdated { .. }
             | ServerEvent::MemoryActivity { .. }
+            | ServerEvent::SkillAdvice { .. }
             | ServerEvent::McpReady { .. }
             | ServerEvent::McpStatus { .. }
     ) {
@@ -1507,6 +1508,10 @@ fn handle_server_event_inner(
             app.push_display_message(DisplayMessage::memory(summary, display_prompt));
             app.set_status_notice(format!("🧠 {} relevant {} injected", count, plural));
             false
+        }
+        ServerEvent::SkillAdvice { session_id, advice } => {
+            app.apply_skill_advice(&session_id, advice);
+            true
         }
         ServerEvent::MemoryActivity { activity } => {
             if app.memory_enabled {

@@ -204,6 +204,24 @@ pub(super) async fn handle_remote_key_internal(
         return Ok(());
     }
 
+    // The skill suggestion row takes Alt+S and, while focused, plain keys.
+    let suggestion_alt = if modifiers == KeyModifiers::ALT {
+        Some(code)
+    } else {
+        crate::tui::keybind::shortcut_char_for_macos_option_key(code, modifiers).map(KeyCode::Char)
+    };
+    if crate::tui::app::skill_advice::handle_skill_suggestion_key(
+        app,
+        remote,
+        code,
+        modifiers,
+        suggestion_alt,
+    )
+    .await?
+    {
+        return Ok(());
+    }
+
     // Queue focus takes precedence over global Alt-arrow shortcuts, but not modals.
     if modifiers == KeyModifiers::ALT
         && matches!(code, KeyCode::Up | KeyCode::Down)

@@ -44,6 +44,9 @@ impl ClientConnection {
                         let message = super::super::runtime_commands::usage_report(&anthropic, &openai);
                         return Ok((serde_json::json!({"anthropic": anthropic, "openai": openai}), message));
                     }
+                    if parsed == jcode_harness_api::RuntimeCommand::SkillSuggestion {
+                        return super::super::runtime_commands::skill_suggestion(&self.client_session_id, &args);
+                    }
                     if parsed == jcode_harness_api::RuntimeCommand::ServerReload {
                         if !args.is_empty() { anyhow::bail!("Server reload accepts no arguments. Forced reload is intentionally not exposed."); }
                         send_client_event_best_effort(&self.client_event_tx, ServerEvent::RuntimeCommandResult { id, command: command.clone(),

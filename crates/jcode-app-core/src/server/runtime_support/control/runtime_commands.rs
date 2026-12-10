@@ -94,6 +94,40 @@ fn status_only(args: &[String]) -> Result<()> {
     }
 }
 
+/// `skill_suggestion` runtime command. Never needs the agent: advice lives in
+/// its own per-session store.
+pub(super) fn skill_suggestion(session_id: &str, args: &[String]) -> Result<(Value, String)> {
+    use crate::skill::advice;
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (changed, message) = match args.as_slice() {
+        [] | ["status"] => (false, String::new()),
+        ["dismiss", id] | ["dismiss", id, "--mute"] => {
+            let mute = args.len() == 3;
+            let task = advice::task_key(session_id);
+            let changed = advice::update(session_id, |state| state.dismiss(id, mute, &task))?;
+            let message = match (changed, mute) {
+                (_, true) => "Skill suggestions muted for this session.",
+                (true, false) => "Suggestion dismissed.",
+                (false, false) => "That suggestion is no longer pending.",
+            };
+            (changed, message.to_owned())
+        }
+        ["mute"] => {
+            let task = advice::task_key(session_id);
+            advice::update(session_id, |state| state.dismiss("", true, &task))?;
+            (true, "Skill suggestions muted for this session.".to_owned())
+        }
+        ["unmute"] => {
+            advice::update(session_id, advice::AdviceState::unmute)?;
+            (true, "Skill suggestions unmuted.".to_owned())
+        }
+        _ => bail!("Usage: skill_suggestion [status | dismiss <id> [--mute] | mute | unmute]"),
+    };
+    let mut data = serde_json::to_value(advice::snapshot(session_id))?;
+    data["changed"] = json!(changed);
+    Ok((data, message))
+}
+
 pub(super) async fn execute(
     agent: &mut Agent,
     command: RuntimeCommand,
@@ -414,6 +448,9 @@ pub(super) async fn execute(
             let (anthropic, openai) = super::account_usage::runtime_snapshot().await;
             let message = usage_report(&anthropic, &openai);
             return Ok((json!({"anthropic": anthropic, "openai": openai}), message));
+        }
+        RuntimeCommand::SkillSuggestion => {
+            return skill_suggestion(&agent.session_id().to_owned(), args);
         }
         RuntimeCommand::Overnight
         | RuntimeCommand::Productivity

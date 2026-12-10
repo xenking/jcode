@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::sync::OnceLock;
 use tokio::sync::RwLock;
 
+pub mod advice;
 mod arguments;
 mod builtin;
 mod invocation;
@@ -50,6 +51,10 @@ pub struct Skill {
     disable_model_invocation: bool,
     command: Option<String>,
     arguments: Vec<String>,
+    /// Skills this mode proposes while pinned (`suggests` frontmatter).
+    suggests: Vec<String>,
+    /// Declared mode states, in order (`states` frontmatter).
+    states: Vec<SkillState>,
     pub content: String,
     pub path: PathBuf,
     source: SkillSource,
@@ -71,6 +76,53 @@ struct SkillFrontmatter {
     disable_model_invocation: Option<serde_yaml::Value>,
     command: Option<String>,
     arguments: Option<AllowedTools>,
+    suggests: Option<AllowedTools>,
+    states: Option<AllowedTools>,
+}
+
+/// One state a mode can be in, declared as `- <id> | <label> | <icon>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillState {
+    pub id: String,
+    /// Display label. Falls back to the id when the declaration omits it.
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+}
+
+impl SkillState {
+    /// Parse `<id> | <label> | <icon>`. Label and icon are optional; an empty
+    /// id yields `None`.
+    fn parse(item: &str) -> Option<Self> {
+        let mut parts = item.split('|').map(str::trim);
+        let id = parts.next().filter(|id| !id.is_empty())?.to_owned();
+        let label = parts
+            .next()
+            .filter(|label| !label.is_empty())
+            .map_or_else(|| id.clone(), str::to_owned);
+        let icon = parts
+            .next()
+            .filter(|icon| !icon.is_empty())
+            .map(str::to_owned);
+        Some(Self { id, label, icon })
+    }
+}
+
+impl AllowedTools {
+    /// Trimmed, non-empty items of an inline comma list or a sequence.
+    fn into_items(self) -> Vec<String> {
+        let items = match self {
+            AllowedTools::CommaDelimited(items) => {
+                items.split(',').map(str::to_owned).collect::<Vec<_>>()
+            }
+            AllowedTools::Sequence(items) => items,
+        };
+        items
+            .into_iter()
+            .map(|item| item.trim().to_owned())
+            .filter(|item| !item.is_empty())
+            .collect()
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -638,6 +690,8 @@ impl SkillRegistry {
             disable_model_invocation,
             command,
             arguments,
+            suggests,
+            states,
         } = frontmatter;
 
         let allowed_tools = allowed_tools.map(|tools| match tools {
@@ -659,6 +713,13 @@ impl SkillRegistry {
                 .map(|value| value.trim().to_owned())
                 .filter(|value| !value.is_empty()),
             arguments: arguments::names(arguments),
+            suggests: suggests.map(AllowedTools::into_items).unwrap_or_default(),
+            states: states
+                .map(AllowedTools::into_items)
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|item| SkillState::parse(item))
+                .collect(),
             content: body,
             path,
             source,
@@ -772,25 +833,29 @@ impl SkillRegistry {
                 }
             });
         let mode = scalar("mode").and_then(|value| value.parse().ok());
-        let allowed_tools = entries
-            .iter()
-            .find(|(entry, _)| *entry == "allowed-tools")
-            .and_then(|(_, lines)| {
-                let inline = lines[0]
-                    .trim()
-                    .trim_start_matches('[')
-                    .trim_end_matches(']');
-                if !inline.is_empty() {
-                    return Some(AllowedTools::CommaDelimited(inline.to_string()));
-                }
-                let items: Vec<String> = lines[1..]
-                    .iter()
-                    .filter_map(|line| line.trim().strip_prefix('-'))
-                    .map(unquote)
-                    .filter(|item| !item.is_empty())
-                    .collect();
-                (!items.is_empty()).then_some(AllowedTools::Sequence(items))
-            });
+        // An inline `[a, b]`/`a, b` list or one `- item` per following line.
+        let list = |key: &str| {
+            entries
+                .iter()
+                .find(|(entry, _)| *entry == key)
+                .and_then(|(_, lines)| {
+                    let inline = lines[0]
+                        .trim()
+                        .trim_start_matches('[')
+                        .trim_end_matches(']');
+                    if !inline.is_empty() {
+                        return Some(AllowedTools::CommaDelimited(inline.to_string()));
+                    }
+                    let items: Vec<String> = lines[1..]
+                        .iter()
+                        .filter_map(|line| line.trim().strip_prefix('-'))
+                        .map(unquote)
+                        .filter(|item| !item.is_empty())
+                        .collect();
+                    (!items.is_empty()).then_some(AllowedTools::Sequence(items))
+                })
+        };
+        let allowed_tools = list("allowed-tools");
         Some(SkillFrontmatter {
             name,
             description,
@@ -799,6 +864,8 @@ impl SkillRegistry {
             allowed_tools,
             command: scalar("command"),
             arguments: scalar("arguments").map(AllowedTools::CommaDelimited),
+            suggests: list("suggests"),
+            states: list("states"),
             disable_model_invocation,
         })
     }
@@ -1176,7 +1243,18 @@ impl Skill {
             "name": self.name, "description": self.description, "icon": self.icon,
             "mode": self.is_mode(), "path": self.path, "source": self.source(),
             "allowed_tools": self.allowed_tools,
+            "suggests": self.suggests, "states": self.states,
         })
+    }
+
+    /// Skills this mode proposes while it is pinned.
+    pub fn suggests(&self) -> &[String] {
+        &self.suggests
+    }
+
+    /// States this mode declares, in declaration order.
+    pub fn states(&self) -> &[SkillState] {
+        &self.states
     }
 
     /// Whether this skill acts as a session mode: an explicit `mode:`

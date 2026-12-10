@@ -84,6 +84,8 @@ pub(super) struct ClientConnection {
     pub(super) stdin_attachment: Option<crate::tool::interactive::Attachment>,
     pub(super) idle_precompact_tick: tokio::time::Interval,
     pub(super) last_pushed_todos: Option<(String, String)>,
+    /// Last skill advice snapshot sent on this connection.
+    pub(super) last_pushed_skill_advice: Option<crate::protocol::SkillAdvice>,
     pub(super) provisional_session: bool,
     pub(super) sdk_connection_guard: crate::tool::sdk::ConnectionGuard,
     /// Held for its `Drop`: it clears the connection's focus entry.
@@ -466,6 +468,7 @@ impl ClientConnection {
             stdin_attachment,
             idle_precompact_tick,
             last_pushed_todos,
+            last_pushed_skill_advice: None,
             provisional_session,
             sdk_connection_guard,
             _focus_guard: focus_guard,

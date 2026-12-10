@@ -73,6 +73,8 @@ pub struct AskBody {
 
 mod rollout;
 pub use rollout::{RolloutAdmissionHold, RolloutBlocker, RolloutHoldPhase};
+mod skill_advice;
+pub use skill_advice::{ModeState, ModeStateSource, SkillAdvice, SkillSuggestion};
 
 const EGRESS_WAIT_PREFIX: &str = "waiting for egress proxy ";
 

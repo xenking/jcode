@@ -84,6 +84,8 @@ mod tests {
                     disable_model_invocation: false,
                     command: None,
                     arguments: Vec::new(),
+                    suggests: Vec::new(),
+                    states: Vec::new(),
                     content: "content".to_string(),
                     path: PathBuf::from(format!("/tmp/{name}/SKILL.md")),
                     source: crate::skill::SkillSource::User,
