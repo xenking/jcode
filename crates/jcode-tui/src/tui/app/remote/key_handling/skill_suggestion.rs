@@ -1,11 +1,11 @@
 //! The daemon-pushed skill suggestion and pinned-mode states, as the TUI
 //! shows them, and what the suggestion row does with a key.
 //!
-//! Alt+S focuses the suggestion row. While focused, Enter runs the skill
-//! through the same path a typed `/<skill>` takes, `d` dismisses it, `m`
-//! mutes suggestions for the session and Esc (or any other key) leaves the
-//! row. The view knows nothing about the app: the key handler performs the
-//! returned [`SuggestionKey`].
+//! Alt+S focuses the suggestion row. While focused, Enter accepts the
+//! suggestion through the daemon's `skill_suggestion accept`, `d` dismisses
+//! it, `m` mutes suggestions for the session and Esc (or any other key)
+//! leaves the row. The view knows nothing about the app: the key handler
+//! performs the returned [`SuggestionKey`].
 
 use crate::protocol::{ModeState, SkillAdvice, SkillSuggestion};
 use crossterm::event::{KeyCode, KeyModifiers};
@@ -23,10 +23,12 @@ pub(in crate::tui::app) enum SuggestionKey {
     Consumed,
     /// The row took focus: show [`FOCUS_HELP`].
     Focused,
-    /// Run `/<skill>` exactly as if the user typed it.
-    Accept(String),
-    /// Send the `skill_suggestion` runtime command with these arguments.
-    Dismiss { args: Vec<String>, mute: bool },
+    /// Send the `skill_suggestion` runtime command with `args`, after
+    /// showing `notice` if any.
+    Command {
+        args: Vec<String>,
+        notice: Option<&'static str>,
+    },
 }
 
 /// Skill advice for the attached session.
@@ -114,24 +116,27 @@ impl SkillAdviceView {
             return SuggestionKey::Pass;
         }
         self.focused = false;
-        match code {
-            KeyCode::Enter => {
-                self.advice.suggestion = None;
-                SuggestionKey::Accept(suggestion.skill)
-            }
-            KeyCode::Char(key @ ('d' | 'm')) => {
-                // Hide the row now; the daemon's snapshot confirms it.
-                self.advice.suggestion = None;
-                let mute = key == 'm';
-                let mut args = vec!["dismiss".to_owned(), suggestion.id];
-                if mute {
-                    args.push("--mute".to_owned());
-                }
-                SuggestionKey::Dismiss { args, mute }
-            }
-            KeyCode::Esc => SuggestionKey::Consumed,
+        let action = match code {
+            KeyCode::Enter => "accept",
+            KeyCode::Char('d' | 'm') => "dismiss",
+            KeyCode::Esc => return SuggestionKey::Consumed,
             // Any other key goes back to the composer.
-            _ => SuggestionKey::Pass,
+            _ => return SuggestionKey::Pass,
+        };
+        // Hide a dismissed row now; the daemon's snapshot confirms it. An
+        // accepted one stays until the daemon clears it, so a busy session
+        // leaves it in place for a retry.
+        if action == "dismiss" {
+            self.advice.suggestion = None;
+        }
+        let mut args = vec![action.to_owned(), suggestion.id];
+        let mute = code == KeyCode::Char('m');
+        if mute {
+            args.push("--mute".to_owned());
+        }
+        SuggestionKey::Command {
+            args,
+            notice: mute.then_some("Skill suggestions muted for this session"),
         }
     }
 }

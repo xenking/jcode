@@ -44,8 +44,21 @@ impl ClientConnection {
                         let message = super::super::runtime_commands::usage_report(&anthropic, &openai);
                         return Ok((serde_json::json!({"anthropic": anthropic, "openai": openai}), message));
                     }
-                    if parsed == jcode_harness_api::RuntimeCommand::SkillSuggestion {
+                    if parsed == jcode_harness_api::RuntimeCommand::SkillSuggestion
+                        && args.first().is_none_or(|action| action != "accept")
+                    {
                         return super::super::runtime_commands::skill_suggestion(&self.client_session_id, &args);
+                    }
+                    if parsed == jcode_harness_api::RuntimeCommand::SkillSuggestion {
+                        // Accepting starts a turn, so not while one runs.
+                        if self.client_is_processing || crate::turn_cancel_registry::has_active_turn(&self.client_session_id) {
+                            anyhow::bail!("Session is busy. Accept the suggestion after the current turn.");
+                        }
+                        // Wait out the judge's brief bookkeeping after a turn.
+                        let mut guard = tokio::time::timeout(std::time::Duration::from_secs(1), self.agent.lock())
+                            .await
+                            .map_err(|_| anyhow::anyhow!("Session is busy. Accept the suggestion after the current turn."))?;
+                        return super::super::runtime_commands::execute(&mut guard, parsed, &args, self.swarm_enabled, serde_json::Value::Null).await;
                     }
                     if parsed == jcode_harness_api::RuntimeCommand::ServerReload {
                         if !args.is_empty() { anyhow::bail!("Server reload accepts no arguments. Forced reload is intentionally not exposed."); }
@@ -106,16 +119,20 @@ impl ClientConnection {
                 }.await;
                 match result {
                     Ok((mut data, message)) if !data.is_null() => {
-                        // Only the server loop implementation can supply a
-                        // launch item. Never dispatch arbitrary response data
-                        // from an unrelated runtime command as a model prompt.
-                        let next_prompt = if super::super::runtime_ssh_loops::handles(&command) {
-                            data.as_object_mut()
-                                .and_then(|object| object.remove("next_prompt"))
+                        // Only the server loop implementation and an accepted
+                        // skill suggestion can supply a launch item. Never
+                        // dispatch arbitrary response data from an unrelated
+                        // runtime command as a model prompt.
+                        let launches = super::super::runtime_ssh_loops::handles(&command)
+                            || command == "skill_suggestion";
+                        let mut take = |key: &str| {
+                            launches
+                                .then(|| data.as_object_mut()?.remove(key))
+                                .flatten()
                                 .and_then(|value| value.as_str().map(str::to_owned))
-                        } else {
-                            None
                         };
+                        let next_prompt = take(crate::agent::skill_advice::NEXT_PROMPT);
+                        let next_reminder = take(crate::agent::skill_advice::NEXT_SYSTEM_REMINDER);
                         if next_prompt.is_some() {
                             data["started"] = serde_json::json!(true);
                         }
@@ -160,7 +177,7 @@ impl ClientConnection {
                                     queued_client_id: None,
                                     content,
                                     images: Vec::new(),
-                                    system_reminder: None,
+                                    system_reminder: next_reminder,
                                     active_skill: None,
                                     server_failover: true,
                                 },

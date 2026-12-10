@@ -121,9 +121,16 @@ fn row_keys_focus_accept_dismiss_and_mute() {
     view.key(None, KeyCode::Char('s'), KeyModifiers::ALT, alt_s);
     assert_eq!(
         view.key(None, KeyCode::Enter, none, None),
-        SuggestionKey::Accept("review-helper".into())
+        SuggestionKey::Command {
+            args: vec!["accept".into(), "sug-7".into()],
+            notice: None
+        }
     );
-    assert!(view.suggestion(None).is_none());
+    assert!(
+        view.suggestion(None).is_some(),
+        "an accepted row waits for the daemon"
+    );
+    assert!(!view.has_focus(None));
 
     for (key, mute) in [('d', false), ('m', true)] {
         view.apply(None, "s", pending("review-helper"));
@@ -134,7 +141,10 @@ fn row_keys_focus_accept_dismiss_and_mute() {
         }
         assert_eq!(
             view.key(None, KeyCode::Char(key), none, None),
-            SuggestionKey::Dismiss { args, mute }
+            SuggestionKey::Command {
+                args,
+                notice: mute.then_some("Skill suggestions muted for this session")
+            }
         );
         assert!(view.suggestion(None).is_none(), "hidden right away");
     }
@@ -148,22 +158,10 @@ fn row_keys_focus_accept_dismiss_and_mute() {
 }
 
 #[test]
-fn accept_sends_the_typed_slash_path_and_keeps_the_draft() {
+fn enter_sends_the_accept_command_and_keeps_the_draft() {
     let mut app: App = create_test_app();
     app.is_remote = true;
     app.runtime_mode = crate::tui::app::AppRuntimeMode::RemoteClient;
-    let temp = tempfile::tempdir().expect("skill dir");
-    let skill_dir = temp.path().join(".jcode/skills/review-helper");
-    std::fs::create_dir_all(&skill_dir).expect("skill dir");
-    std::fs::write(
-        skill_dir.join("SKILL.md"),
-        "---\nname: review-helper\ndescription: Reviews changes\n---\nReview it.\n",
-    )
-    .expect("write skill");
-    app.session.apply_workspace(crate::session::Workspace {
-        working_dir: Some(temp.path().to_string_lossy().to_string()),
-        ..app.session.workspace()
-    });
     let session = app.remote_session_id.clone();
     app.skill_advice
         .apply(session.as_deref(), "any", pending("review-helper"));
@@ -192,12 +190,8 @@ fn accept_sends_the_typed_slash_path_and_keeps_the_draft() {
     assert_eq!(
         sent_runtime_commands(&rt, &mut peer),
         [(
-            "mode".to_owned(),
-            vec![
-                "--invoke-skill".into(),
-                "review-helper".into(),
-                String::new()
-            ]
+            "skill_suggestion".to_owned(),
+            vec!["accept".into(), "sug-7".into()]
         )]
     );
     assert_eq!(

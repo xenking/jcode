@@ -119,6 +119,20 @@ impl AdviceState {
         self.drop_used_suggestion();
     }
 
+    /// Accept the pending suggestion `id`: it is used from now on and no
+    /// longer pending. Returns its skill, or `None` when `id` is not the
+    /// pending suggestion.
+    pub(super) fn accept(&mut self, id: &str) -> Option<String> {
+        let skill = self
+            .suggestion
+            .as_ref()
+            .filter(|suggestion| suggestion.id == id)?
+            .skill
+            .clone();
+        self.mark_used(&skill);
+        Some(skill)
+    }
+
     fn drop_used_suggestion(&mut self) {
         if self
             .suggestion

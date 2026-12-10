@@ -29,7 +29,10 @@ pub(super) fn handle_runtime_command_response(
     } = event
     {
         remote.finish_runtime_command(*id);
-        if command == "mode" {
+        // An accepted mode suggestion grows the pinned set like `/mode` does.
+        if command == "mode"
+            || (command == "skill_suggestion" && data.get("pinned_skills").is_some())
+        {
             let names = serde_json::from_value::<Vec<String>>(data["pinned_skills"].clone())
                 .unwrap_or_else(|_| {
                     data["pinned_skill"]

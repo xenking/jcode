@@ -503,3 +503,36 @@ fn pinned_modes_are_recorded_and_resolve_an_accepted_suggestion() {
         assert_eq!(accepted.mode_states[0].source, ModeStateSource::Judge);
     });
 }
+
+#[test]
+fn accepting_marks_the_skill_used_and_ignores_stale_ids() {
+    with_home(|| {
+        let session = "advice_accept";
+        let registry = registry(&["name: review-helper\ndescription: Reviews\n"]);
+        let todos = TodoView::default();
+        let request = plan_judge(session, 1, &todos, &registry, None, Vec::new)
+            .unwrap()
+            .expect("a candidate");
+        let reply =
+            r#"{"skill": "review-helper", "reason": "r", "confidence": 0.9, "state": null}"#;
+        request.apply(session, reply, 0.6).unwrap();
+        let pending = snapshot(session, &todos).suggestion.unwrap();
+
+        let before = load(session);
+        assert_eq!(accept(session, "sug-404").unwrap(), None);
+        assert_eq!(load(session), before, "a stale id changes nothing");
+
+        assert_eq!(
+            accept(session, &pending.id).unwrap().as_deref(),
+            Some("review-helper")
+        );
+        assert!(snapshot(session, &todos).suggestion.is_none());
+        assert_eq!(accept(session, &pending.id).unwrap(), None, "only once");
+        assert!(
+            plan_judge(session, 1, &todos, &registry, None, Vec::new)
+                .unwrap()
+                .is_none(),
+            "an accepted skill is never offered again"
+        );
+    });
+}

@@ -117,6 +117,13 @@ pub fn record_used(session_id: &str, skill: &str) -> Result<()> {
     update(session_id, |state| state.mark_used(skill))
 }
 
+/// Accept the pending suggestion `id`. Returns the suggested skill name, or
+/// `None` for an unknown or stale id, which changes nothing. The skill counts
+/// as used and the suggestion is cleared.
+pub fn accept(session_id: &str, id: &str) -> Result<Option<String>> {
+    update(session_id, |state| state.accept(id))
+}
+
 /// Dismiss suggestion `id` for the current task, optionally muting the
 /// session. Returns whether anything changed: a stale id with no mute does
 /// not.

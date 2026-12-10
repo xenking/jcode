@@ -94,8 +94,8 @@ fn status_only(args: &[String]) -> Result<()> {
     }
 }
 
-/// `skill_suggestion` runtime command. Never needs the agent: advice lives in
-/// its own per-session store.
+/// `skill_suggestion` runtime command, except `accept`, which needs the
+/// session. Never needs the agent: advice lives in its own per-session store.
 pub(super) fn skill_suggestion(session_id: &str, args: &[String]) -> Result<(Value, String)> {
     use crate::skill::advice;
     let todos = crate::agent::skill_advice::todo_view(session_id);
@@ -120,7 +120,9 @@ pub(super) fn skill_suggestion(session_id: &str, args: &[String]) -> Result<(Val
             advice::set_muted(session_id, false)?;
             (true, "Skill suggestions unmuted.".to_owned())
         }
-        _ => bail!("Usage: skill_suggestion [status | dismiss <id> [--mute] | mute | unmute]"),
+        _ => bail!(
+            "Usage: skill_suggestion [status | accept <id> | dismiss <id> [--mute] | mute | unmute]"
+        ),
     };
     let mut data = serde_json::to_value(advice::snapshot(session_id, &todos))?;
     data["changed"] = json!(changed);
@@ -449,6 +451,11 @@ pub(super) async fn execute(
             return Ok((json!({"anthropic": anthropic, "openai": openai}), message));
         }
         RuntimeCommand::SkillSuggestion => {
+            if let [action, id] = args
+                && action == "accept"
+            {
+                return agent.accept_skill_suggestion(id);
+            }
             return skill_suggestion(agent.session_id(), args);
         }
         RuntimeCommand::Overnight

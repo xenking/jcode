@@ -223,12 +223,14 @@ The `skills` runtime command includes the same payload under
 | Args | Effect |
 | --- | --- |
 | `[]` or `["status"]` | Read only. |
+| `["accept", "<id>"]` | Accept suggestion `<id>` and start a turn. See [Accept](#accept). |
 | `["dismiss", "<id>"]` | Dismiss suggestion `<id>`. The skill is not proposed again for the current task. |
 | `["dismiss", "<id>", "--mute"]` | Dismiss it and mute suggestions for the rest of the session. |
 | `["mute"]` | Mute without naming a suggestion. |
 | `["unmute"]` | Lift the mute. |
 
-It runs without the session lock, so it answers during a running turn.
+Everything except `accept` runs without the session lock, so it answers
+during a running turn.
 Dismissals and the mute persist with the session across client reconnects and
 daemon reloads. A dismissal for an id that is no longer pending changes nothing
 and reports `changed: false`.
@@ -260,28 +262,93 @@ Daemon socket form:
 
 ### Accept
 
-Start the skill exactly as the client starts a typed `/<skill>`. There is no
-separate accept request. The TUI sends the `mode` runtime command:
+`skill_suggestion accept <id>` is the one accept path for every client. Do
+not send `/<skill>`, `mode --invoke-skill` or a message with `active_skill`
+for a suggestion: those replace the pinned set with the one skill.
+
+What the daemon does:
+
+- **The skill is a mode** (`suggestion.is_mode`): it is appended to the
+  pinned set. Every mode already pinned stays pinned, in order. The pinned
+  modes are announced to the model the usual way.
+- **Any other skill**: the pinned set is not touched. The skill's
+  instructions go to the model once, as a user-role system reminder on the
+  turn below, saying the skill applies to the current task and that the
+  active modes stay in force. They are not re-sent on later turns and never
+  appear in `pinned_skills`.
+- In both cases the skill counts as used (it is never proposed again), the
+  suggestion is cleared, a new `skill_advice` snapshot is pushed, the pinned
+  modes' `mode_states` are unchanged, and **the daemon starts a turn itself**
+  with the user message `Use /<skill> for the current task.` (for a mode:
+  `Use the /<skill> mode for the current task.`). The client sends no
+  message. The turn streams like any other, ending with `done` whose `id` is
+  the request id of the accept command.
+
+Harness API request:
 
 ```json
 {"v": 1, "id": 43, "req": "runtime_command", "session_id": "session_abc",
- "command": "mode", "args": ["--invoke-skill", "review-helper", ""]}
+ "command": "skill_suggestion", "args": ["accept", "sug-3"]}
 ```
 
-A client whose `/<skill>` path sends the skill as the next user message with
-`active_skill` (`message` or `queue_prompt`) may use that path instead. Either
-way the daemon pins and announces the skill through its normal path, marks it
-used, clears the suggestion and pushes the new `skill_advice` snapshot. The
-suggestion's `reason` is never sent to the model.
+Reply for a skill that is not a mode, with `flow-mode` pinned:
+
+```json
+{"v": 1, "reply_to": 43, "ev": "runtime_command_result", "session_id": "session_abc",
+ "command": "skill_suggestion",
+ "data": {"suggestion": null,
+          "mode_states": [{"mode": "flow-mode", "state": "build", "label": "Building", "source": "judge"}],
+          "muted": false, "changed": true,
+          "accepted": {"skill": "review-helper", "is_mode": false},
+          "pinned_skills": ["flow-mode"], "started": true},
+ "message": "Running /review-helper for the current task."}
+```
+
+Reply for a mode (`lint-mode` joins `flow-mode`):
+
+```json
+{"v": 1, "reply_to": 44, "ev": "runtime_command_result", "session_id": "session_abc",
+ "command": "skill_suggestion",
+ "data": {"suggestion": null,
+          "mode_states": [{"mode": "flow-mode", "state": "build", "label": "Building", "source": "judge"}],
+          "muted": false, "changed": true,
+          "accepted": {"skill": "lint-mode", "is_mode": true},
+          "pinned_skills": ["flow-mode", "lint-mode"], "started": true},
+ "message": "Pinned /lint-mode alongside the active modes."}
+```
+
+`pinned_skills` is the session's pinned set after the accept. Adopt it as the
+client's pinned set and keep reporting its first entry (or nothing) as
+`active_skill` on later messages, never the accepted plain skill.
+
+An unknown or stale id (already accepted, dismissed or replaced) changes
+nothing and starts no turn:
+
+```json
+{"v": 1, "reply_to": 45, "ev": "runtime_command_result", "session_id": "session_abc",
+ "command": "skill_suggestion",
+ "data": {"suggestion": null, "mode_states": [], "muted": false, "changed": false},
+ "message": "That suggestion is no longer pending."}
+```
+
+Accept needs the session: while a turn is running it fails with an `error`
+reply whose message starts with `Session is busy.` Keep the row and let the
+user retry after the turn. Daemon socket form:
+
+```json
+{"type": "runtime_command", "id": 43, "command": "skill_suggestion", "args": ["accept", "sug-3"]}
+```
+
+The suggestion's `reason` is never sent to the model.
 
 ## TUI
 
 - The suggestion is one row above the status line:
   `✦ try /review-helper skill · <reason>  alt+s`. The row never wraps. The
   reason is cut with an ellipsis first, and the key hint stays whole.
-- `Alt+S` focuses the row. While focused: `Enter` runs the skill through the
-  `/<skill>` path (the draft in the composer is kept), `d` dismisses, `m`
-  dismisses and mutes, and `Esc` (or any other key) returns to the composer.
+- `Alt+S` focuses the row. While focused: `Enter` sends `skill_suggestion
+  accept` (the draft in the composer is kept), `d` dismisses, `m` dismisses
+  and mutes, and `Esc` (or any other key) returns to the composer.
 - The status line shows the active mode's state after its name, for example
   `mode: flow-mode › 🔨 Building`, when there is room. Otherwise only the mode
   name is shown.
