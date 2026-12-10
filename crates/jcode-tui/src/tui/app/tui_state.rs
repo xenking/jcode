@@ -422,13 +422,20 @@ impl crate::tui::TuiState for App {
     }
 
     fn skill_suggestion(&self) -> Option<(crate::protocol::SkillSuggestion, bool)> {
-        self.visible_skill_suggestion()
+        let session = self.remote_session_id.as_deref();
+        self.skill_advice
+            .suggestion(session)
             .cloned()
-            .map(|suggestion| (suggestion, self.skill_suggestion_has_focus()))
+            .map(|suggestion| (suggestion, self.skill_advice.has_focus(session)))
     }
 
     fn active_mode_state(&self) -> Option<crate::protocol::ModeState> {
-        App::active_mode_state(self).cloned()
+        self.skill_advice
+            .mode_state(
+                self.remote_session_id.as_deref(),
+                self.active_skill.as_deref(),
+            )
+            .cloned()
     }
 
     fn subagent_status(&self) -> Option<String> {

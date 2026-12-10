@@ -44,6 +44,7 @@ mod key_events;
 mod skill_suggestion;
 pub(in crate::tui::app) use key_events::handle_remote_key_event;
 use key_events::handle_remote_key_internal;
+pub(in crate::tui::app) use skill_suggestion::SkillAdviceView;
 
 #[cfg(test)]
 #[path = "key_handling/recovery_queue_guard_tests.rs"]

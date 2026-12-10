@@ -1,12 +1,93 @@
-//! The judge's prompt and its strict JSON verdict.
+//! The judge's vocabulary: what it is offered, what it sees, its prompt and
+//! its strict JSON verdict.
 
-use super::state::{Candidate, JudgeVerdict, PinnedMode};
+use crate::skill::{Skill, SkillRegistry, SkillState};
 use anyhow::{Context, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 const USER_BYTES: usize = 500;
 const ASSISTANT_BYTES: usize = 700;
+
+/// The judge's parsed answer.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct JudgeVerdict {
+    pub(super) skill: Option<String>,
+    pub(super) reason: String,
+    pub(super) confidence: f64,
+    pub(super) state: Option<String>,
+}
+
+/// A skill the judge may propose.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Candidate {
+    pub(super) name: String,
+    pub(super) description: String,
+    pub(super) is_mode: bool,
+}
+
+impl Candidate {
+    fn from_skill(skill: &Skill) -> Self {
+        Self {
+            name: skill.name.clone(),
+            description: skill.description.clone(),
+            is_mode: skill.is_mode(),
+        }
+    }
+
+    /// Skills the judge may propose. With pinned modes, only what those
+    /// modes declare in `suggests`. With none, the whole catalog, including
+    /// skills hidden from the model and modes. Excluded names never appear.
+    pub(super) fn offered(
+        registry: &SkillRegistry,
+        modes: &[PinnedMode],
+        excluded: &BTreeSet<String>,
+    ) -> Vec<Self> {
+        let all: Vec<Self> = if modes.is_empty() {
+            registry.list().into_iter().map(Self::from_skill).collect()
+        } else {
+            let mut seen = BTreeSet::new();
+            modes
+                .iter()
+                .flat_map(|mode| mode.suggests.iter())
+                .filter(|name| seen.insert(name.as_str()))
+                .filter_map(|name| registry.get(name).map(Self::from_skill))
+                .collect()
+        };
+        all.into_iter()
+            .filter(|candidate| !excluded.contains(&candidate.name))
+            .collect()
+    }
+}
+
+/// A pinned mode and the frontmatter advice needs, mirrored from the session
+/// so a snapshot never needs the agent.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct PinnedMode {
+    pub(super) name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) states: Vec<SkillState>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) suggests: Vec<String>,
+}
+
+impl PinnedMode {
+    /// Pinned modes in pin order, with their declared states and suggests.
+    pub(super) fn from_registry(registry: &SkillRegistry, pinned: &[String]) -> Vec<Self> {
+        pinned
+            .iter()
+            .map(|name| {
+                let skill = registry.get(name);
+                Self {
+                    name: name.clone(),
+                    states: skill.map(|s| s.states().to_vec()).unwrap_or_default(),
+                    suggests: skill.map(|s| s.suggests().to_vec()).unwrap_or_default(),
+                }
+            })
+            .collect()
+    }
+}
 
 /// One completed turn, reduced to what the judge needs: the user's text, the
 /// final assistant text and tool names only, each truncated.
@@ -43,18 +124,37 @@ impl TurnDigest {
 /// Everything the judge sees.
 #[derive(Debug, Clone, Default)]
 pub(super) struct JudgeInput {
-    pub(super) turns: Vec<TurnDigest>,
-    pub(super) candidates: Vec<Candidate>,
-    pub(super) modes: Vec<PinnedMode>,
-    pub(super) used: Vec<String>,
-    pub(super) dismissed: Vec<String>,
+    turns: Vec<TurnDigest>,
+    candidates: Vec<Candidate>,
+    modes: Vec<PinnedMode>,
+    used: Vec<String>,
+    dismissed: Vec<String>,
 }
 
 impl JudgeInput {
-    /// Whether a judge call could change anything visible.
-    pub(super) fn has_work(&self, muted: bool) -> bool {
-        (!muted && !self.candidates.is_empty())
-            || self.modes.iter().any(|mode| !mode.states.is_empty())
+    pub(super) fn new(
+        candidates: Vec<Candidate>,
+        modes: Vec<PinnedMode>,
+        used: Vec<String>,
+        dismissed: Vec<String>,
+    ) -> Self {
+        Self {
+            turns: Vec::new(),
+            candidates,
+            modes,
+            used,
+            dismissed,
+        }
+    }
+
+    /// Add the digest of recent turns.
+    pub(super) fn with_turns(self, turns: Vec<TurnDigest>) -> Self {
+        Self { turns, ..self }
+    }
+
+    /// The candidates offered, to check the verdict against.
+    pub(super) fn into_candidates(self) -> Vec<Candidate> {
+        self.candidates
     }
 
     /// The user prompt for one judge call.

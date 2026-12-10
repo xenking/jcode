@@ -82,6 +82,7 @@ pub(super) use input_dispatch::{
     route_prepared_input_to_new_remote_session, stage_turn_for_remote_tick_loop,
     submit_prepared_remote_input,
 };
+pub(super) use key_handling::SkillAdviceView;
 #[cfg(test)]
 pub(super) use key_handling::submit_remote_slash_input;
 pub(super) use key_handling::{

@@ -1,56 +1,12 @@
 //! Persistent per-session advice state and the rules that change it.
 
+use super::judge::{Candidate, JudgeInput, JudgeVerdict, PinnedMode};
 use super::mode_state;
-use crate::skill::{Skill, SkillRegistry, SkillState};
+use crate::skill::SkillRegistry;
 use jcode_protocol::{ModeState, ModeStateSource, SkillAdvice, SkillSuggestion};
 use jcode_task_types::TodoItem;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-
-/// The judge's parsed answer.
-#[derive(Debug, Clone, PartialEq)]
-pub(super) struct JudgeVerdict {
-    pub(super) skill: Option<String>,
-    pub(super) reason: String,
-    pub(super) confidence: f64,
-    pub(super) state: Option<String>,
-}
-
-/// A skill the judge may propose.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Candidate {
-    pub(super) name: String,
-    pub(super) description: String,
-    pub(super) is_mode: bool,
-}
-
-/// A pinned mode and the frontmatter advice needs, mirrored from the session
-/// so a snapshot never needs the agent.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct PinnedMode {
-    pub(super) name: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(super) states: Vec<SkillState>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(super) suggests: Vec<String>,
-}
-
-impl PinnedMode {
-    /// Pinned modes in pin order, with their declared states and suggests.
-    pub(super) fn from_registry(registry: &SkillRegistry, pinned: &[String]) -> Vec<Self> {
-        pinned
-            .iter()
-            .map(|name| {
-                let skill = registry.get(name);
-                Self {
-                    name: name.clone(),
-                    states: skill.map(|s| s.states().to_vec()).unwrap_or_default(),
-                    suggests: skill.map(|s| s.suggests().to_vec()).unwrap_or_default(),
-                }
-            })
-            .collect()
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Dismissal {
@@ -102,12 +58,31 @@ impl AdviceState {
         )
     }
 
-    pub(super) fn is_muted(&self) -> bool {
-        self.muted
-    }
-
-    pub(super) fn modes(&self) -> &[PinnedMode] {
-        &self.modes
+    /// What the judge sees for `task`, or `None` when a call could not change
+    /// anything visible: nothing to propose (or muted) and no mode states.
+    /// `active` is never proposed.
+    pub(super) fn judge_input(
+        &self,
+        registry: &SkillRegistry,
+        task: &str,
+        active: Option<&str>,
+    ) -> Option<JudgeInput> {
+        let mut excluded = self.excluded(task);
+        excluded.extend(active.map(str::to_owned));
+        let candidates = if self.muted {
+            Vec::new()
+        } else {
+            Candidate::offered(registry, &self.modes, &excluded)
+        };
+        let stated = self.modes.iter().any(|mode| !mode.states.is_empty());
+        (stated || !candidates.is_empty()).then(|| {
+            JudgeInput::new(
+                candidates,
+                self.modes.clone(),
+                self.used.iter().cloned().collect(),
+                self.dismissed_for(task),
+            )
+        })
     }
 
     /// Skills the judge must not propose now: used, pinned, and those
@@ -119,18 +94,13 @@ impl AdviceState {
         excluded
     }
 
-    /// Skills dismissed for `task`, for the judge prompt.
+    /// Skills dismissed for `task`.
     pub(super) fn dismissed_for(&self, task: &str) -> Vec<String> {
         self.dismissed
             .iter()
             .filter(|dismissal| dismissal.task == task)
             .map(|dismissal| dismissal.skill.clone())
             .collect()
-    }
-
-    /// Skills used this session, for the judge prompt.
-    pub(super) fn used(&self) -> Vec<String> {
-        self.used.iter().cloned().collect()
     }
 
     /// Mirror the session's pinned modes. Pinned skills count as used, and a
@@ -286,33 +256,4 @@ impl AdviceState {
             muted: self.muted,
         }
     }
-}
-
-/// Skills the judge may propose. With pinned modes, only what those modes
-/// declare in `suggests`. With none, the whole catalog, including skills
-/// hidden from the model and modes. Excluded names never appear.
-pub(super) fn candidates(
-    registry: &SkillRegistry,
-    modes: &[PinnedMode],
-    excluded: &BTreeSet<String>,
-) -> Vec<Candidate> {
-    let candidate = |skill: &Skill| Candidate {
-        name: skill.name.clone(),
-        description: skill.description.clone(),
-        is_mode: skill.is_mode(),
-    };
-    let all: Vec<Candidate> = if modes.is_empty() {
-        registry.list().into_iter().map(candidate).collect()
-    } else {
-        let mut seen = BTreeSet::new();
-        modes
-            .iter()
-            .flat_map(|mode| mode.suggests.iter())
-            .filter(|name| seen.insert(name.as_str()))
-            .filter_map(|name| registry.get(name).map(candidate))
-            .collect()
-    };
-    all.into_iter()
-        .filter(|candidate| !excluded.contains(&candidate.name))
-        .collect()
 }

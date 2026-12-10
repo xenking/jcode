@@ -1510,7 +1510,8 @@ fn handle_server_event_inner(
             false
         }
         ServerEvent::SkillAdvice { session_id, advice } => {
-            app.apply_skill_advice(&session_id, advice);
+            app.skill_advice
+                .apply(app.remote_session_id.as_deref(), &session_id, advice);
             true
         }
         ServerEvent::MemoryActivity { activity } => {

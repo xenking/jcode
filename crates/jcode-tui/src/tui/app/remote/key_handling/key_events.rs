@@ -1,3 +1,4 @@
+use super::skill_suggestion::SuggestionKey;
 use super::*;
 
 pub(in crate::tui::app) async fn handle_remote_key_event(
@@ -210,16 +211,45 @@ pub(super) async fn handle_remote_key_internal(
     } else {
         crate::tui::keybind::shortcut_char_for_macos_option_key(code, modifiers).map(KeyCode::Char)
     };
-    if super::skill_suggestion::handle_skill_suggestion_key(
-        app,
-        remote,
-        code,
-        modifiers,
-        suggestion_alt,
-    )
-    .await?
+    let session = app.remote_session_id.clone();
+    match app
+        .skill_advice
+        .key(session.as_deref(), code, modifiers, suggestion_alt)
     {
-        return Ok(());
+        SuggestionKey::Pass => {}
+        SuggestionKey::Consumed => return Ok(()),
+        SuggestionKey::Focused => {
+            app.set_status_notice(super::skill_suggestion::FOCUS_HELP);
+            return Ok(());
+        }
+        SuggestionKey::Dismiss { args, mute } => {
+            if mute {
+                app.set_status_notice("Skill suggestions muted for this session");
+            }
+            remote.runtime_command("skill_suggestion", args).await?;
+            return Ok(());
+        }
+        SuggestionKey::Accept(skill) => {
+            // Exactly what a typed `/<skill>` does. The draft is kept.
+            let draft = (std::mem::take(&mut app.input), app.cursor_pos);
+            app.cursor_pos = 0;
+            let command = format!("/{skill}");
+            let result = super::submit_remote_slash_input(
+                app,
+                remote,
+                input::PreparedInput {
+                    pasted_contents: Vec::new(),
+                    raw_input: command.clone(),
+                    expanded: command,
+                    images: Vec::new(),
+                },
+            )
+            .await;
+            if app.input.is_empty() {
+                (app.input, app.cursor_pos) = draft;
+            }
+            return result;
+        }
     }
 
     // Queue focus takes precedence over global Alt-arrow shortcuts, but not modals.

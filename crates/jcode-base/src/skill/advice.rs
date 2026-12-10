@@ -17,8 +17,8 @@ mod mode_state;
 mod state;
 
 pub use judge::TurnDigest;
-use judge::{JudgeInput, parse_verdict};
-use state::{AdviceState, Candidate, PinnedMode};
+use judge::{Candidate, PinnedMode, parse_verdict};
+use state::AdviceState;
 
 #[cfg(test)]
 #[path = "advice_tests.rs"]
@@ -43,6 +43,11 @@ impl TodoView {
     /// only: the plan title plus the active phase.
     fn task(&self) -> String {
         mode_state::task_key(&self.plan_title, &self.todos)
+    }
+
+    /// What clients show for `state` with these todos.
+    fn advise(&self, state: &AdviceState) -> SkillAdvice {
+        state.snapshot(&self.todos)
     }
 }
 
@@ -89,26 +94,13 @@ pub fn plan_judge(
     if !update(session_id, |state| state.note_turn(every_turns, &task))? {
         return Ok(None);
     }
-    let state = load(session_id);
-    let mut excluded = state.excluded(&task);
-    excluded.extend(active.map(str::to_owned));
-    let input = JudgeInput {
-        turns: Vec::new(),
-        candidates: state::candidates(registry, state.modes(), &excluded),
-        modes: state.modes().to_vec(),
-        used: state.used(),
-        dismissed: state.dismissed_for(&task),
-    };
-    if !input.has_work(state.is_muted()) {
+    let Some(input) = load(session_id).judge_input(registry, &task, active) else {
         return Ok(None);
-    }
-    let input = JudgeInput {
-        turns: turns(),
-        ..input
     };
+    let input = input.with_turns(turns());
     Ok(Some(JudgeRequest {
         user: input.render(),
-        candidates: input.candidates,
+        candidates: input.into_candidates(),
         task,
     }))
 }
@@ -144,7 +136,7 @@ pub fn snapshot(session_id: &str, todos: &TodoView) -> SkillAdvice {
     if state == AdviceState::default() {
         return SkillAdvice::default();
     }
-    state.snapshot(&todos.todos)
+    todos.advise(&state)
 }
 
 fn store_path(session_id: &str) -> Result<PathBuf> {

@@ -1,6 +1,24 @@
 use super::*;
 use crate::protocol::ModeStateSource;
+use crate::tui::app::App;
 use crate::tui::app::tests::create_test_app;
+use crate::tui::backend::RemoteConnection;
+
+fn suggestion(skill: &str) -> SkillSuggestion {
+    SkillSuggestion {
+        id: "sug-7".into(),
+        skill: skill.into(),
+        reason: "fits the next step".into(),
+        is_mode: false,
+    }
+}
+
+fn pending(skill: &str) -> SkillAdvice {
+    SkillAdvice {
+        suggestion: Some(suggestion(skill)),
+        ..SkillAdvice::default()
+    }
+}
 
 /// Runtime commands the client wrote, as `(command, args)`.
 fn sent_runtime_commands(
@@ -26,21 +44,10 @@ fn sent_runtime_commands(
     }
 }
 
-fn suggestion(skill: &str) -> SkillSuggestion {
-    SkillSuggestion {
-        id: "sug-7".into(),
-        skill: skill.into(),
-        reason: "fits the next step".into(),
-        is_mode: false,
-    }
-}
-
 #[test]
 fn advice_follows_the_attached_session_and_mute() {
-    let mut app = create_test_app();
-    app.remote_session_id = Some("session_a".into());
+    let mut view = SkillAdviceView::default();
     let advice = SkillAdvice {
-        suggestion: Some(suggestion("review-helper")),
         mode_states: vec![ModeState {
             mode: "flow-mode".into(),
             state: "plan".into(),
@@ -48,48 +55,101 @@ fn advice_follows_the_attached_session_and_mute() {
             icon: None,
             source: ModeStateSource::Todo,
         }],
-        muted: false,
+        ..pending("review-helper")
     };
+    let current = Some("session_a");
 
-    app.apply_skill_advice("session_b", advice.clone());
+    view.apply(current, "session_b", advice.clone());
     assert!(
-        app.visible_skill_suggestion().is_none(),
+        view.suggestion(current).is_none(),
         "other sessions are ignored"
     );
 
-    app.apply_skill_advice("session_a", advice.clone());
+    view.apply(current, "session_a", advice.clone());
+    assert_eq!(view.suggestion(current).unwrap().skill, "review-helper");
+    assert!(view.mode_state(current, None).is_none(), "no pinned mode");
     assert_eq!(
-        app.visible_skill_suggestion().unwrap().skill,
-        "review-helper"
+        view.mode_state(current, Some("flow-mode")).unwrap().label,
+        "Planning"
     );
-    assert!(app.active_mode_state().is_none(), "no pinned mode yet");
-    app.active_skill = Some("flow-mode".into());
-    assert_eq!(app.active_mode_state().unwrap().label, "Planning");
 
-    app.remote_session_id = Some("session_c".into());
-    assert!(
-        app.visible_skill_suggestion().is_none(),
-        "left session's advice"
-    );
-    assert!(app.active_mode_state().is_none());
-    app.remote_session_id = Some("session_a".into());
+    let left = Some("session_c");
+    assert!(view.suggestion(left).is_none(), "left session's advice");
+    assert!(view.mode_state(left, Some("flow-mode")).is_none());
 
-    app.apply_skill_advice(
+    view.apply(
+        current,
         "session_a",
         SkillAdvice {
             muted: true,
             ..advice
         },
     );
-    assert!(
-        app.visible_skill_suggestion().is_none(),
-        "muted hides the row"
+    assert!(view.suggestion(current).is_none(), "muted hides the row");
+}
+
+#[test]
+fn row_keys_focus_accept_dismiss_and_mute() {
+    let none = KeyModifiers::NONE;
+    let alt_s = Some(KeyCode::Char('s'));
+    let mut view = SkillAdviceView::default();
+    view.apply(None, "s", pending("review-helper"));
+
+    assert_eq!(
+        view.key(None, KeyCode::Enter, none, None),
+        SuggestionKey::Pass
+    );
+    assert_eq!(
+        view.key(None, KeyCode::Char('s'), KeyModifiers::ALT, alt_s),
+        SuggestionKey::Focused
+    );
+    assert!(view.has_focus(None));
+    assert_eq!(
+        view.key(None, KeyCode::Esc, none, None),
+        SuggestionKey::Consumed
+    );
+    assert!(!view.has_focus(None));
+    assert!(view.suggestion(None).is_some(), "Esc keeps the suggestion");
+
+    view.key(None, KeyCode::Char('s'), KeyModifiers::ALT, alt_s);
+    assert_eq!(
+        view.key(None, KeyCode::Char('x'), none, None),
+        SuggestionKey::Pass,
+        "other keys return to the composer"
+    );
+
+    view.key(None, KeyCode::Char('s'), KeyModifiers::ALT, alt_s);
+    assert_eq!(
+        view.key(None, KeyCode::Enter, none, None),
+        SuggestionKey::Accept("review-helper".into())
+    );
+    assert!(view.suggestion(None).is_none());
+
+    for (key, mute) in [('d', false), ('m', true)] {
+        view.apply(None, "s", pending("review-helper"));
+        view.key(None, KeyCode::Char('s'), KeyModifiers::ALT, alt_s);
+        let mut args = vec!["dismiss".to_owned(), "sug-7".to_owned()];
+        if mute {
+            args.push("--mute".into());
+        }
+        assert_eq!(
+            view.key(None, KeyCode::Char(key), none, None),
+            SuggestionKey::Dismiss { args, mute }
+        );
+        assert!(view.suggestion(None).is_none(), "hidden right away");
+    }
+
+    let mut empty = SkillAdviceView::default();
+    assert_eq!(
+        empty.key(None, KeyCode::Char('s'), KeyModifiers::ALT, alt_s),
+        SuggestionKey::Pass,
+        "Alt+S is free without a suggestion"
     );
 }
 
 #[test]
-fn alt_s_focuses_and_enter_runs_the_skill_through_the_slash_path() {
-    let mut app = create_test_app();
+fn accept_sends_the_typed_slash_path_and_keeps_the_draft() {
+    let mut app: App = create_test_app();
     app.is_remote = true;
     app.runtime_mode = crate::tui::app::AppRuntimeMode::RemoteClient;
     let temp = tempfile::tempdir().expect("skill dir");
@@ -104,13 +164,9 @@ fn alt_s_focuses_and_enter_runs_the_skill_through_the_slash_path() {
         working_dir: Some(temp.path().to_string_lossy().to_string()),
         ..app.session.workspace()
     });
-    app.apply_skill_advice(
-        "any",
-        SkillAdvice {
-            suggestion: Some(suggestion("review-helper")),
-            ..SkillAdvice::default()
-        },
-    );
+    let session = app.remote_session_id.clone();
+    app.skill_advice
+        .apply(session.as_deref(), "any", pending("review-helper"));
     app.input = "draft".into();
     app.cursor_pos = 5;
 
@@ -120,38 +176,19 @@ fn alt_s_focuses_and_enter_runs_the_skill_through_the_slash_path() {
     remote.mark_history_loaded();
     let (peer, _peer_write) = remote.take_dummy_peer().unwrap().into_split();
     let mut peer = tokio::io::BufReader::new(peer);
-    let key = |app: &mut App, remote: &mut RemoteConnection, code, modifiers, alt| {
-        rt.block_on(handle_skill_suggestion_key(
-            app, remote, code, modifiers, alt,
+    let mut key = |app: &mut App, code, modifiers| {
+        rt.block_on(super::super::handle_remote_key_internal(
+            app,
+            code,
+            modifiers,
+            &mut remote,
+            None,
         ))
         .expect("key")
     };
 
-    // Plain keys pass through until the row has focus.
-    assert!(!key(
-        &mut app,
-        &mut remote,
-        KeyCode::Enter,
-        KeyModifiers::NONE,
-        None
-    ));
-    assert!(key(
-        &mut app,
-        &mut remote,
-        KeyCode::Char('s'),
-        KeyModifiers::ALT,
-        Some(KeyCode::Char('s'))
-    ));
-    assert!(app.skill_suggestion_has_focus());
-
-    assert!(key(
-        &mut app,
-        &mut remote,
-        KeyCode::Enter,
-        KeyModifiers::NONE,
-        None
-    ));
-    // Exactly what a typed `/review-helper` sends; the daemon's reply pins it.
+    key(&mut app, KeyCode::Char('s'), KeyModifiers::ALT);
+    key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
     assert_eq!(
         sent_runtime_commands(&rt, &mut peer),
         [(
@@ -163,52 +200,22 @@ fn alt_s_focuses_and_enter_runs_the_skill_through_the_slash_path() {
             ]
         )]
     );
-    assert!(app.visible_skill_suggestion().is_none());
     assert_eq!(
         (app.input.as_str(), app.cursor_pos),
         ("draft", 5),
         "draft kept"
     );
-}
 
-#[test]
-fn dismiss_and_mute_clear_the_row_locally() {
-    let mut app = create_test_app();
-    let rt = tokio::runtime::Runtime::new().expect("runtime");
-    let _guard = rt.enter();
-    let mut remote = RemoteConnection::dummy();
-    let (peer, _peer_write) = remote.take_dummy_peer().unwrap().into_split();
-    let mut peer = tokio::io::BufReader::new(peer);
-    for (code, args) in [
-        (KeyCode::Char('d'), vec!["dismiss", "sug-7"]),
-        (KeyCode::Char('m'), vec!["dismiss", "sug-7", "--mute"]),
-    ] {
-        app.apply_skill_advice(
-            "any",
-            SkillAdvice {
-                suggestion: Some(suggestion("review-helper")),
-                ..SkillAdvice::default()
-            },
-        );
-        app.skill_suggestion_focused = true;
-        assert!(
-            rt.block_on(handle_skill_suggestion_key(
-                &mut app,
-                &mut remote,
-                code,
-                KeyModifiers::NONE,
-                None
-            ))
-            .unwrap()
-        );
-        assert!(app.visible_skill_suggestion().is_none());
-        assert!(!app.skill_suggestion_focused);
-        assert_eq!(
-            sent_runtime_commands(&rt, &mut peer),
-            [(
-                "skill_suggestion".to_owned(),
-                args.into_iter().map(str::to_owned).collect::<Vec<_>>()
-            )]
-        );
-    }
+    app.skill_advice
+        .apply(session.as_deref(), "any", pending("review-helper"));
+    key(&mut app, KeyCode::Char('s'), KeyModifiers::ALT);
+    key(&mut app, KeyCode::Char('m'), KeyModifiers::NONE);
+    assert_eq!(
+        sent_runtime_commands(&rt, &mut peer),
+        [(
+            "skill_suggestion".to_owned(),
+            vec!["dismiss".into(), "sug-7".into(), "--mute".into()]
+        )]
+    );
+    assert_eq!(app.input, "draft", "row keys never reach the composer");
 }

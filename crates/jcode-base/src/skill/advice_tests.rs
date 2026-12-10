@@ -1,5 +1,4 @@
-use super::judge::{JudgeInput, SYSTEM};
-use super::state::JudgeVerdict;
+use super::judge::{JudgeInput, JudgeVerdict, SYSTEM};
 use super::*;
 use crate::skill::{SkillRegistry, SkillSource, SkillState};
 use jcode_protocol::{ModeState, ModeStateSource};
@@ -145,7 +144,7 @@ fn candidates_follow_pinned_mode_suggests_or_the_whole_catalog() {
     ]);
     let none = BTreeSet::new();
 
-    let unpinned: Vec<_> = state::candidates(&registry, &[], &none)
+    let unpinned: Vec<_> = Candidate::offered(&registry, &[], &none)
         .into_iter()
         .map(|c| (c.name, c.is_mode))
         .collect();
@@ -162,7 +161,7 @@ fn candidates_follow_pinned_mode_suggests_or_the_whole_catalog() {
 
     let pinned = PinnedMode::from_registry(&registry, &["flow-mode".into()]);
     let names = |excluded: &BTreeSet<String>| -> Vec<String> {
-        state::candidates(&registry, &pinned, excluded)
+        Candidate::offered(&registry, &pinned, excluded)
             .into_iter()
             .map(|c| c.name)
             .collect()
@@ -178,8 +177,7 @@ fn candidates_follow_pinned_mode_suggests_or_the_whole_catalog() {
 
 #[test]
 fn mode_state_comes_from_todos_before_the_judge() {
-    let mut advice = AdviceState::default();
-    advice.sync_pins(vec![PinnedMode {
+    let flow_mode = || PinnedMode {
         name: "flow-mode".into(),
         states: vec![
             state("plan", "Planning", None),
@@ -187,7 +185,9 @@ fn mode_state_comes_from_todos_before_the_judge() {
             state("phase-2", "Second", None),
         ],
         suggests: Vec::new(),
-    }]);
+    };
+    let mut advice = AdviceState::default();
+    advice.sync_pins(vec![flow_mode()]);
 
     // No todos and no judge: no state.
     assert!(advice.snapshot(&[]).mode_states.is_empty());
@@ -228,7 +228,7 @@ fn mode_state_comes_from_todos_before_the_judge() {
 
     // An undeclared judge state is ignored.
     let mut fresh = AdviceState::default();
-    fresh.sync_pins(advice.modes().to_vec());
+    fresh.sync_pins(vec![flow_mode()]);
     fresh.apply_verdict(&verdict(None, 0.0, Some("unknown")), &[], 0.6, "");
     assert!(fresh.snapshot(&[]).mode_states.is_empty());
 }
@@ -325,17 +325,17 @@ fn prompt_lists_digest_candidates_states_and_exclusions() {
     turn.push_tool("edit");
     turn.set_reply("Added it.");
     turn.set_reply("   ");
-    let input = JudgeInput {
-        turns: vec![turn],
-        candidates: vec![candidate("review-helper", false)],
-        modes: vec![PinnedMode {
+    let input = JudgeInput::new(
+        vec![candidate("review-helper", false)],
+        vec![PinnedMode {
             name: "flow-mode".into(),
             states: vec![state("plan", "Planning", None)],
             suggests: Vec::new(),
         }],
-        used: vec!["flow-mode".into()],
-        dismissed: vec!["test-helper".into()],
-    };
+        vec!["flow-mode".into()],
+        vec!["test-helper".into()],
+    )
+    .with_turns(vec![turn]);
     let user = input.render();
     assert!(SYSTEM.contains("\"confidence\""));
     for needle in [
@@ -349,14 +349,37 @@ fn prompt_lists_digest_candidates_states_and_exclusions() {
     ] {
         assert!(user.contains(needle), "missing {needle:?} in {user}");
     }
-    assert!(input.has_work(true), "states alone justify a call");
-    assert!(!JudgeInput::default().has_work(false));
-    let long = JudgeInput {
-        turns: vec![TurnDigest::new(&"x".repeat(2_000))],
-        ..JudgeInput::default()
-    }
-    .render();
+    let long = JudgeInput::default()
+        .with_turns(vec![TurnDigest::new(&"x".repeat(2_000))])
+        .render();
     assert!(long.contains(&"x".repeat(500)) && !long.contains(&"x".repeat(501)));
+}
+
+#[test]
+fn judge_input_exists_only_when_a_call_could_change_something() {
+    let registry = registry(&["name: review-helper\ndescription: Reviews\n"]);
+    let mut advice = AdviceState::default();
+    assert!(
+        advice.judge_input(&registry, "", None).is_some(),
+        "a candidate"
+    );
+    assert!(
+        advice
+            .judge_input(&registry, "", Some("review-helper"))
+            .is_none(),
+        "the active skill is never offered"
+    );
+    advice.set_muted(true);
+    assert!(advice.judge_input(&registry, "", None).is_none(), "muted");
+    advice.sync_pins(vec![PinnedMode {
+        name: "flow-mode".into(),
+        states: vec![state("plan", "Planning", None)],
+        suggests: Vec::new(),
+    }]);
+    assert!(
+        advice.judge_input(&registry, "", None).is_some(),
+        "states alone justify a call"
+    );
 }
 
 #[test]
@@ -420,7 +443,10 @@ fn judge_runs_every_third_turn_and_dismissals_and_mute_persist() {
         assert!(dismiss(session, &again.id, true, &task_b).unwrap());
         let muted = snapshot(session, &task_b);
         assert!(muted.muted && muted.suggestion.is_none());
-        assert!(load(session).is_muted());
+        assert!(
+            snapshot(session, &TodoView::default()).muted,
+            "mute persists"
+        );
         set_muted(session, false).unwrap();
         assert!(!snapshot(session, &task_b).muted);
 
