@@ -299,6 +299,8 @@ mod ask_reload_socket_tests;
 mod open_ask_socket_tests;
 #[path = "prompt_previews_socket_tests.rs"]
 mod prompt_previews_socket_tests;
+#[path = "skill_advice_socket_tests.rs"]
+mod skill_advice_socket_tests;
 
 #[path = "owner_approval_socket_tests.rs"]
 mod owner_approval_socket_tests;

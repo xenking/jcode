@@ -1304,8 +1304,9 @@ pub struct App {
     // Remote MCP servers and skills (set from server in remote mode)
     remote_mcp_servers: Vec<String>,
     remote_skills: Vec<String>,
-    /// Skill suggestion and pinned-mode states pushed by the daemon.
-    skill_advice: crate::protocol::SkillAdvice,
+    /// Skill suggestion and pinned-mode states pushed by the daemon, with
+    /// the session they belong to.
+    skill_advice: (String, crate::protocol::SkillAdvice),
     /// The suggestion row has key focus (Alt+S).
     skill_suggestion_focused: bool,
     // Total session token usage (from server in remote mode)

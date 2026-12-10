@@ -27,15 +27,25 @@ impl App {
         if advice.suggestion.is_none() {
             self.skill_suggestion_focused = false;
         }
-        self.skill_advice = advice;
+        self.skill_advice = (session_id.to_owned(), advice);
+    }
+
+    /// Advice for the attached session. A snapshot from a session this
+    /// client has since left is never shown.
+    fn current_skill_advice(&self) -> Option<&SkillAdvice> {
+        let (session, advice) = &self.skill_advice;
+        self.remote_session_id
+            .as_deref()
+            .is_none_or(|current| current == session)
+            .then_some(advice)
     }
 
     /// The suggestion to show, if any.
     pub(super) fn visible_skill_suggestion(&self) -> Option<&SkillSuggestion> {
-        self.skill_advice
+        self.current_skill_advice()
+            .filter(|advice| !advice.muted)?
             .suggestion
             .as_ref()
-            .filter(|_| !self.skill_advice.muted)
     }
 
     pub(super) fn skill_suggestion_has_focus(&self) -> bool {
@@ -45,7 +55,7 @@ impl App {
     /// State of the primary pinned mode, the one the status line names.
     pub(super) fn active_mode_state(&self) -> Option<&ModeState> {
         let mode = self.active_skill.as_deref()?;
-        self.skill_advice
+        self.current_skill_advice()?
             .mode_states
             .iter()
             .find(|state| state.mode == mode)
@@ -53,7 +63,7 @@ impl App {
 
     /// Hide the suggestion locally until the daemon confirms the change.
     fn clear_skill_suggestion(&mut self) {
-        self.skill_advice.suggestion = None;
+        self.skill_advice.1.suggestion = None;
         self.skill_suggestion_focused = false;
     }
 }

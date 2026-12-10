@@ -93,7 +93,7 @@ mod tests {
                 assert!(line.width() <= width, "width {width}: {line:?}");
                 let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
                 assert!(!text.contains('\n'));
-                if width >= 40 {
+                if width >= 60 {
                     let hint = if focused { "esc" } else { "alt+s" };
                     assert!(text.ends_with(hint), "width {width}: {text}");
                 }

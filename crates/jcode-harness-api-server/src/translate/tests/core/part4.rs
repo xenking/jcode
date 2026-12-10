@@ -139,3 +139,32 @@ fn an_empty_memory_payload_names_the_placeholder_the_session_stores() {
         "{frames:?}"
     );
 }
+
+#[test]
+fn skill_advice_is_forwarded_whole_and_malformed_snapshots_are_ignored() {
+    let mut state = state_with_session();
+    let advice = json!({
+        "suggestion": {"id": "sug-3", "skill": "review-helper",
+            "reason": "The parser is done and untested.", "is_mode": false},
+        "mode_states": [{"mode": "flow-mode", "state": "build", "label": "Building",
+            "icon": "B", "source": "todo"}],
+        "muted": false,
+    });
+    let mut legacy = advice.clone();
+    legacy["type"] = json!("skill_advice");
+    legacy["session_id"] = json!("s1");
+    let frames = state.legacy_event_to_api(&legacy);
+    let [frame] = &frames[..] else {
+        panic!("{frames:?}")
+    };
+    let mut expected = advice;
+    expected["v"] = json!(1);
+    expected["ev"] = json!("skill_advice");
+    expected["session_id"] = json!("s1");
+    assert_eq!(serde_json::to_value(frame).unwrap(), expected);
+
+    let frames = state.legacy_event_to_api(&json!({
+        "type": "skill_advice", "session_id": "s1", "mode_states": "nope"
+    }));
+    assert!(frames.is_empty(), "display-only garbage must not reach a client");
+}

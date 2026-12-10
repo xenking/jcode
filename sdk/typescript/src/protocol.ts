@@ -259,7 +259,7 @@ export interface RoutingView {
   api_keys?: RoutingApiKeyView[];
 }
 
-export type RuntimeCommand = "mode" | "skills" | "context" | "info" | "cache" | "memory" | "swarm" | "agents" | "subagent_model" | "autoreview" | "autojudge" | "transport" | "fast" | "telemetry" | "subscription" | "overnight" | "productivity" | "usage" | "usage_stats" | "initiatives" | "premium" | "provider_test_coverage" | "refresh_model_list" | "continue" | "resume_all" | "remote" | "server_reload" | "review" | "judge" | "subagent" | "auth" | "logout" | "background_output";
+export type RuntimeCommand = "mode" | "skills" | "context" | "info" | "cache" | "memory" | "swarm" | "agents" | "subagent_model" | "autoreview" | "autojudge" | "transport" | "fast" | "telemetry" | "subscription" | "overnight" | "productivity" | "usage" | "usage_stats" | "initiatives" | "premium" | "provider_test_coverage" | "refresh_model_list" | "continue" | "resume_all" | "remote" | "server_reload" | "review" | "judge" | "subagent" | "auth" | "logout" | "background_output" | "skill_suggestion";
 
 export type PermissionDecision = "allow" | "allow_always" | "deny";
 
@@ -625,6 +625,28 @@ export type MemoryState =
 
 type MemoryStepStatus = "pending" | "running" | "done" | "error" | "skipped";
 type MemoryStepResult = { summary: string; latency_ms: number };
+
+/** Pending skill suggestion and pinned-mode states. See docs/SKILL_SUGGESTIONS.md. */
+export interface SkillAdvice {
+  suggestion: SkillSuggestion | null;
+  mode_states: ModeState[];
+  muted: boolean;
+}
+
+export interface SkillSuggestion {
+  id: string;
+  skill: string;
+  reason: string;
+  is_mode: boolean;
+}
+
+export interface ModeState {
+  mode: string;
+  state: string;
+  label: string;
+  icon?: string;
+  source: "todo" | "judge";
+}
 
 export interface MemoryActivitySnapshot {
   state: MemoryState;
@@ -1050,6 +1072,7 @@ export type ApiEvent =
   | { ev: "history"; session_id: string; messages: HistoryMessage[]; images?: RenderedImage[] }
   | { ev: "memory_injected"; session_id: string; count: number; content: string; memory?: MemoryDisplay }
   | { ev: "memory_activity"; session_id: string; activity: MemoryActivitySnapshot }
+  | ({ ev: "skill_advice"; session_id: string } & SkillAdvice)
   | { ev: "compacted_history"; session_id: string; messages: HistoryMessage[]; images?: RenderedImage[]; compacted_total: number; compacted_visible: number; compacted_remaining: number; compacted_hidden_prompts?: number }
   | { ev: "history_page"; session_id: string; fragments: HistoryFragment[]; before: string | null }
   | { ev: "history_image_chunk"; session_id: string; key: string; offset: number; total: number; data: string }
@@ -1466,6 +1489,7 @@ export const KNOWN_EVENT_KINDS = [
   "kv_cache_miss",
   "memory_injected",
   "memory_activity",
+  "skill_advice",
   "peer_user_message",
   "agent_message",
   "swarm_worker_notice",

@@ -133,6 +133,29 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn resume_sends_skill_advice_after_todos() {
+        use tokio::io::AsyncBufReadExt;
+        let (stream, peer) = crate::transport::stream_pair().unwrap();
+        let (_, write) = stream.into_split();
+        let (read, _peer_write) = peer.into_split();
+        let writer = Arc::new(Mutex::new(write));
+        send_resume_todos("timing_resume_advice", &writer)
+            .await
+            .unwrap();
+        let mut lines = tokio::io::BufReader::new(read).lines();
+        let todos: serde_json::Value =
+            serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        let advice: serde_json::Value =
+            serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(todos["type"], "todos");
+        assert_eq!(
+            advice,
+            serde_json::json!({"type": "skill_advice", "session_id": "timing_resume_advice",
+                "suggestion": null, "mode_states": [], "muted": false})
+        );
+    }
+
     #[test]
     fn stages_keep_correlation_and_do_not_mark_cancellation_successful() {
         let mut timing = Timing::new("history", Some(9), "private-session");

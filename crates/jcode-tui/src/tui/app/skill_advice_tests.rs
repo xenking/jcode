@@ -2,6 +2,30 @@ use super::*;
 use crate::protocol::ModeStateSource;
 use crate::tui::app::tests::create_test_app;
 
+/// Runtime commands the client wrote, as `(command, args)`.
+fn sent_runtime_commands(
+    rt: &tokio::runtime::Runtime,
+    peer: &mut tokio::io::BufReader<crate::transport::ReadHalf>,
+) -> Vec<(String, Vec<String>)> {
+    use tokio::io::AsyncBufReadExt;
+    let mut sent = Vec::new();
+    loop {
+        let mut line = String::new();
+        let read = rt.block_on(tokio::time::timeout(
+            std::time::Duration::from_millis(50),
+            peer.read_line(&mut line),
+        ));
+        if !matches!(read, Ok(Ok(n)) if n > 0) {
+            return sent;
+        }
+        if let Ok(crate::protocol::Request::RuntimeCommand { command, args, .. }) =
+            serde_json::from_str(&line)
+        {
+            sent.push((command, args));
+        }
+    }
+}
+
 fn suggestion(skill: &str) -> SkillSuggestion {
     SkillSuggestion {
         id: "sug-7".into(),
@@ -35,6 +59,11 @@ fn advice_follows_the_attached_session_and_mute() {
     assert!(app.active_mode_state().is_none(), "no pinned mode yet");
     app.active_skill = Some("flow-mode".into());
     assert_eq!(app.active_mode_state().unwrap().label, "Planning");
+
+    app.remote_session_id = Some("session_c".into());
+    assert!(app.visible_skill_suggestion().is_none(), "left session's advice");
+    assert!(app.active_mode_state().is_none());
+    app.remote_session_id = Some("session_a".into());
 
     app.apply_skill_advice(
         "session_a",
@@ -77,6 +106,8 @@ fn alt_s_focuses_and_enter_runs_the_skill_through_the_slash_path() {
     let _guard = rt.enter();
     let mut remote = RemoteConnection::dummy();
     remote.mark_history_loaded();
+    let (peer, _peer_write) = remote.take_dummy_peer().unwrap().into_split();
+    let mut peer = tokio::io::BufReader::new(peer);
     let key = |app: &mut App, remote: &mut RemoteConnection, code, modifiers, alt| {
         rt.block_on(handle_skill_suggestion_key(app, remote, code, modifiers, alt))
             .expect("key")
@@ -94,7 +125,14 @@ fn alt_s_focuses_and_enter_runs_the_skill_through_the_slash_path() {
     assert!(app.skill_suggestion_has_focus());
 
     assert!(key(&mut app, &mut remote, KeyCode::Enter, KeyModifiers::NONE, None));
-    assert_eq!(app.active_skill.as_deref(), Some("review-helper"));
+    // Exactly what a typed `/review-helper` sends; the daemon's reply pins it.
+    assert_eq!(
+        sent_runtime_commands(&rt, &mut peer),
+        [(
+            "mode".to_owned(),
+            vec!["--invoke-skill".into(), "review-helper".into(), String::new()]
+        )]
+    );
     assert!(app.visible_skill_suggestion().is_none());
     assert_eq!((app.input.as_str(), app.cursor_pos), ("draft", 5), "draft kept");
 }
@@ -105,7 +143,12 @@ fn dismiss_and_mute_clear_the_row_locally() {
     let rt = tokio::runtime::Runtime::new().expect("runtime");
     let _guard = rt.enter();
     let mut remote = RemoteConnection::dummy();
-    for code in [KeyCode::Char('d'), KeyCode::Char('m')] {
+    let (peer, _peer_write) = remote.take_dummy_peer().unwrap().into_split();
+    let mut peer = tokio::io::BufReader::new(peer);
+    for (code, args) in [
+        (KeyCode::Char('d'), vec!["dismiss", "sug-7"]),
+        (KeyCode::Char('m'), vec!["dismiss", "sug-7", "--mute"]),
+    ] {
         app.apply_skill_advice(
             "any",
             SkillAdvice {
@@ -126,5 +169,12 @@ fn dismiss_and_mute_clear_the_row_locally() {
         );
         assert!(app.visible_skill_suggestion().is_none());
         assert!(!app.skill_suggestion_focused);
+        assert_eq!(
+            sent_runtime_commands(&rt, &mut peer),
+            [(
+                "skill_suggestion".to_owned(),
+                args.into_iter().map(str::to_owned).collect::<Vec<_>>()
+            )]
+        );
     }
 }
