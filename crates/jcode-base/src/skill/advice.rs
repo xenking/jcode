@@ -17,8 +17,8 @@ mod mode_state;
 mod state;
 
 pub use judge::TurnDigest;
-use judge::{Candidate, PinnedMode, parse_verdict};
-use state::AdviceState;
+use judge::{Candidate, JudgeVerdict, PinnedMode, parse_verdict};
+use state::{AdviceState, Outcome, Trigger};
 
 #[cfg(test)]
 #[path = "advice_tests.rs"]
@@ -57,6 +57,7 @@ pub struct JudgeRequest {
     user: String,
     candidates: Vec<Candidate>,
     task: String,
+    trigger: Trigger,
 }
 
 impl JudgeRequest {
@@ -71,10 +72,80 @@ impl JudgeRequest {
     /// Apply the judge's reply. A malformed reply is an error and changes
     /// nothing.
     pub fn apply(&self, session_id: &str, reply: &str, min_confidence: f64) -> Result<()> {
-        let verdict = parse_verdict(reply)?;
+        self.apply_verdict(session_id, &parse_verdict(reply)?, min_confidence)
+            .map(|_| ())
+    }
+
+    fn apply_verdict(
+        &self,
+        session_id: &str,
+        verdict: &JudgeVerdict,
+        min_confidence: f64,
+    ) -> Result<Outcome> {
         update(session_id, |state| {
-            state.apply_verdict(&verdict, &self.candidates, min_confidence, &self.task)
+            state.apply_verdict(verdict, &self.candidates, min_confidence, &self.task)
         })
+    }
+
+    /// Apply the sidecar's `reply` (or its failure) and return the one log
+    /// line for this run: trigger, model, latency, estimated tokens,
+    /// candidate count, verdict and whether it was shown. Never the digest.
+    pub fn finish(
+        &self,
+        session_id: &str,
+        model: &str,
+        latency: std::time::Duration,
+        reply: Result<String>,
+        min_confidence: f64,
+    ) -> String {
+        let family = jcode_message_types::TokenFamily::from_model(model);
+        let input_tokens = jcode_message_types::estimate_text(family, judge::SYSTEM)
+            + jcode_message_types::estimate_text(family, &self.user);
+        let output_tokens = reply
+            .as_ref()
+            .map_or(0, |reply| jcode_message_types::estimate_text(family, reply));
+        let verdict = reply.map(|reply| parse_verdict(&reply));
+        let result = match &verdict {
+            Err(error) => {
+                let error = format!("{error:#}");
+                let first = error.lines().next().unwrap_or_default();
+                format!(
+                    "dropped reason=sidecar_error error={:?}",
+                    jcode_core::util::truncate_str(first, 160)
+                )
+            }
+            Ok(Err(_)) => "dropped reason=malformed_reply".to_owned(),
+            Ok(Ok(verdict)) => match self.apply_verdict(session_id, verdict, min_confidence) {
+                Ok(Outcome::Shown) => "shown".to_owned(),
+                Ok(Outcome::Dropped(reason)) => format!("dropped reason={reason}"),
+                Err(_) => "dropped reason=store_error".to_owned(),
+            },
+        };
+        let verdict = verdict.ok().and_then(Result::ok);
+        let word = |value: Option<&str>| {
+            value.map_or_else(
+                || "null".to_owned(),
+                |value| {
+                    let value = value.split_whitespace().collect::<Vec<_>>().join("_");
+                    jcode_core::util::truncate_str(&value, 64).to_owned()
+                },
+            )
+        };
+        format!(
+            "Skill judge: session={session_id} trigger={} model={} latency_ms={} input_tokens~{input_tokens} output_tokens~{output_tokens} candidates={} skill={} confidence={} state={} result={result}",
+            match self.trigger {
+                Trigger::Cadence => "cadence",
+                Trigger::TaskChange => "task_change",
+            },
+            word(Some(model)),
+            latency.as_millis(),
+            self.candidates.len(),
+            word(verdict.as_ref().and_then(|v| v.skill.as_deref())),
+            verdict
+                .as_ref()
+                .map_or_else(|| "null".to_owned(), |v| format!("{:.2}", v.confidence)),
+            word(verdict.as_ref().and_then(|v| v.state.as_deref())),
+        )
     }
 }
 
@@ -91,9 +162,9 @@ pub fn plan_judge(
     turns: impl FnOnce() -> Vec<TurnDigest>,
 ) -> Result<Option<JudgeRequest>> {
     let task = todos.task();
-    if !update(session_id, |state| state.note_turn(every_turns, &task))? {
+    let Some(trigger) = update(session_id, |state| state.note_turn(every_turns, &task))? else {
         return Ok(None);
-    }
+    };
     let Some(input) = load(session_id).judge_input(registry, &task, active) else {
         return Ok(None);
     };
@@ -102,6 +173,7 @@ pub fn plan_judge(
         user: input.render(),
         candidates: input.into_candidates(),
         task,
+        trigger,
     }))
 }
 
@@ -115,6 +187,22 @@ pub fn record_pins(session_id: &str, registry: &SkillRegistry, pinned: &[String]
 /// Record a skill loaded or invoked this session. It is never proposed.
 pub fn record_used(session_id: &str, skill: &str) -> Result<()> {
     update(session_id, |state| state.mark_used(skill))
+}
+
+/// Record a file the agent read. When it is the `SKILL.md` of a skill in
+/// `registry`, that skill counts as used, exactly like a `skill_manage`
+/// load. Returns the skill's name.
+pub fn record_skill_read(
+    session_id: &str,
+    path: &std::path::Path,
+    registry: &SkillRegistry,
+) -> Result<Option<String>> {
+    let Some(skill) = registry.skill_at_path(path) else {
+        return Ok(None);
+    };
+    let name = skill.name.clone();
+    record_used(session_id, &name)?;
+    Ok(Some(name))
 }
 
 /// Accept the pending suggestion `id`. Returns the suggested skill name, or

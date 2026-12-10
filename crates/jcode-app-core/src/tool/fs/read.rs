@@ -499,6 +499,18 @@ Image #{ordinal}"
             );
             output.push_str(&tags);
         }
+        // Reading an installed skill's instructions by path is using it.
+        if path.file_name().is_some_and(|name| name == "SKILL.md") {
+            let registry = crate::skill::SkillRegistry::effective_for_working_dir(
+                &crate::skill::SkillRegistry::shared_snapshot(),
+                ctx.working_dir.as_deref(),
+            );
+            if let Err(error) =
+                crate::skill::advice::record_skill_read(&ctx.session_id, &path, &registry)
+            {
+                crate::logging::warn(&format!("Skill advice: {error}"));
+            }
+        }
         Ok(ToolOutput::new(output))
     }
 }

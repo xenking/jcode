@@ -8,6 +8,23 @@ use jcode_task_types::TodoItem;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Why the judge ran.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Trigger {
+    /// Every `every_turns` completed turns.
+    Cadence,
+    /// The task (plan title or active phase) changed since the last turn.
+    TaskChange,
+}
+
+/// What a verdict did to the suggestion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Outcome {
+    Shown,
+    /// Not shown; the reason is a fixed word for the log.
+    Dropped(&'static str),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Dismissal {
     skill: String,
@@ -145,15 +162,19 @@ impl AdviceState {
 
     /// Count one completed turn and decide whether the judge runs now: every
     /// `every_turns` turns, or when the task changed since the last turn.
-    pub(super) fn note_turn(&mut self, every_turns: u32, task: &str) -> bool {
+    pub(super) fn note_turn(&mut self, every_turns: u32, task: &str) -> Option<Trigger> {
         self.turns = self.turns.saturating_add(1);
         let task_changed = self.task.as_deref().is_some_and(|last| last != task);
         self.task = Some(task.to_owned());
-        let due = task_changed || (every_turns > 0 && self.turns >= every_turns);
-        if due {
-            self.turns = 0;
-        }
-        due
+        let trigger = if task_changed {
+            Trigger::TaskChange
+        } else if every_turns > 0 && self.turns >= every_turns {
+            Trigger::Cadence
+        } else {
+            return None;
+        };
+        self.turns = 0;
+        Some(trigger)
     }
 
     /// Dismiss the pending suggestion `id`, optionally muting the session.
@@ -193,7 +214,7 @@ impl AdviceState {
         candidates: &[Candidate],
         min_confidence: f64,
         task: &str,
-    ) {
+    ) -> Outcome {
         if let Some(state) = verdict.state.as_deref() {
             for mode in &self.modes {
                 if let Some(declared) = mode_state::declared(&mode.states, state) {
@@ -203,12 +224,21 @@ impl AdviceState {
             }
         }
         let excluded = self.excluded(task);
-        let accepted = verdict.skill.as_deref().and_then(|skill| {
-            let candidate = candidates.iter().find(|c| c.name == skill)?;
-            (!self.muted && verdict.confidence >= min_confidence && !excluded.contains(skill))
-                .then_some(candidate)
-        });
-        self.suggestion = match accepted {
+        let accepted = match verdict.skill.as_deref() {
+            None => Err("no_skill"),
+            Some(skill) => match candidates.iter().find(|c| c.name == skill) {
+                None => Err("not_a_candidate"),
+                Some(_) if self.muted => Err("muted"),
+                Some(_) if verdict.confidence < min_confidence => Err("below_threshold"),
+                Some(_) if excluded.contains(skill) => Err("already_used_or_dismissed"),
+                Some(candidate) => Ok(candidate),
+            },
+        };
+        let outcome = match accepted {
+            Ok(_) => Outcome::Shown,
+            Err(reason) => Outcome::Dropped(reason),
+        };
+        self.suggestion = match accepted.ok() {
             Some(current)
                 if self
                     .suggestion
@@ -231,6 +261,7 @@ impl AdviceState {
             }
             None => None,
         };
+        outcome
     }
 
     /// Client snapshot. `todos` resolves mode states before the judge does.

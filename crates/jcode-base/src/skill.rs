@@ -876,6 +876,28 @@ impl SkillRegistry {
         self.skills.get(name).map(Arc::as_ref)
     }
 
+    /// The skill whose `SKILL.md` is `path`, compared as real paths so a
+    /// relative or symlinked spelling matches.
+    pub fn skill_at_path(&self, path: &Path) -> Option<&Skill> {
+        let real = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let path = real(path);
+        self.skills
+            .values()
+            .map(Arc::as_ref)
+            .find(|skill| real(&skill.path) == path)
+    }
+
+    /// `<skill>/<file>` when `path` is inside a skill's directory.
+    pub fn skill_file_label(&self, path: &Path) -> Option<String> {
+        let real = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let path = real(path);
+        self.skills.values().find_map(|skill| {
+            let dir = real(skill.path.parent()?);
+            let file = path.strip_prefix(&dir).ok()?;
+            Some(format!("{}/{}", skill.name, file.display()))
+        })
+    }
+
     /// List all available skills.
     ///
     /// Sorted by skill name so the ordering is deterministic. The backing store

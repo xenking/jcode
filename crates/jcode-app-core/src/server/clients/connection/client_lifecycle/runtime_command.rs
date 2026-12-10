@@ -133,6 +133,9 @@ impl ClientConnection {
                         };
                         let next_prompt = take(crate::agent::skill_advice::NEXT_PROMPT);
                         let next_reminder = take(crate::agent::skill_advice::NEXT_SYSTEM_REMINDER);
+                        let shown_prompt = (command == "skill_suggestion")
+                            .then(|| next_prompt.clone())
+                            .flatten();
                         if next_prompt.is_some() {
                             data["started"] = serde_json::json!(true);
                         }
@@ -167,6 +170,25 @@ impl ClientConnection {
                                     info.is_processing = true;
                                     info.current_tool_name = None;
                                 }
+                            }
+                            // A daemon-started turn has no client that
+                            // already shows its prompt: show it on every
+                            // attached client, the way peers see a typed one.
+                            // Sent first so it precedes the turn's stream.
+                            if let Some(prompt) = shown_prompt {
+                                let event = ServerEvent::PeerUserMessage { content: prompt };
+                                send_client_event_best_effort(
+                                    &self.client_event_tx,
+                                    event.clone(),
+                                    "client_lifecycle: accepted skill prompt",
+                                );
+                                super::super::state::fanout_peer_client_event(
+                                    &self.env.swarm_members,
+                                    &self.client_session_id,
+                                    &self.client_connection_id,
+                                    event,
+                                )
+                                .await;
                             }
                             start_processing_message(
                                 ProcessingMessage {

@@ -289,13 +289,22 @@ fn suggestion_requires_threshold_candidate_and_not_excluded() {
 #[test]
 fn turn_cadence_counts_turns_and_runs_on_task_change() {
     let mut advice = AdviceState::default();
-    assert!(!advice.note_turn(3, ""));
-    assert!(!advice.note_turn(3, ""));
-    assert!(advice.note_turn(3, ""));
-    assert!(!advice.note_turn(3, ""));
-    assert!(advice.note_turn(3, "plan#2"), "task change runs early");
-    assert!(!advice.note_turn(3, "plan#2"));
-    assert!(!advice.note_turn(0, "plan#2"), "zero disables the cadence");
+    use super::state::Trigger;
+    assert_eq!(advice.note_turn(3, ""), None);
+    assert_eq!(advice.note_turn(3, ""), None);
+    assert_eq!(advice.note_turn(3, ""), Some(Trigger::Cadence));
+    assert_eq!(advice.note_turn(3, ""), None);
+    assert_eq!(
+        advice.note_turn(3, "plan#2"),
+        Some(Trigger::TaskChange),
+        "task change runs early"
+    );
+    assert_eq!(advice.note_turn(3, "plan#2"), None);
+    assert_eq!(
+        advice.note_turn(0, "plan#2"),
+        None,
+        "zero disables the cadence"
+    );
 }
 
 #[test]
@@ -535,4 +544,146 @@ fn accepting_marks_the_skill_used_and_ignores_stale_ids() {
             "an accepted skill is never offered again"
         );
     });
+}
+
+#[test]
+fn reading_a_skill_file_by_path_marks_it_used() {
+    with_home(|| {
+        let session = "advice_read_path";
+        let dir = tempfile::tempdir().unwrap();
+        let skill_dir = dir.path().join("skills").join("review-helper");
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        let skill_md = skill_dir.join("SKILL.md");
+        std::fs::write(
+            &skill_md,
+            "---\nname: review-helper\ndescription: Reviews\n---\nBody\n",
+        )
+        .unwrap();
+        let mut registry = SkillRegistry::default();
+        registry.insert_loaded_skill(
+            SkillRegistry::parse_skill_content(
+                &std::fs::read_to_string(&skill_md).unwrap(),
+                skill_md.clone(),
+                SkillSource::User,
+            )
+            .unwrap(),
+        );
+        let todos = TodoView::default();
+
+        // Another file, even in the skill's directory, is not a load.
+        let notes = skill_dir.join("notes.md");
+        std::fs::write(&notes, "notes").unwrap();
+        assert_eq!(record_skill_read(session, &notes, &registry).unwrap(), None);
+        assert_eq!(
+            registry.skill_file_label(&notes).as_deref(),
+            Some("review-helper/notes.md")
+        );
+
+        // A different spelling of the same path still resolves.
+        let spelled = skill_dir.join("..").join("review-helper").join("SKILL.md");
+        assert_eq!(
+            record_skill_read(session, &spelled, &registry)
+                .unwrap()
+                .as_deref(),
+            Some("review-helper")
+        );
+        assert!(
+            plan_judge(session, 1, &todos, &registry, None, Vec::new)
+                .unwrap()
+                .is_none(),
+            "a skill read by path is no longer a candidate"
+        );
+    });
+}
+
+#[test]
+fn judge_log_line_reports_the_run_without_the_digest() {
+    with_home(|| {
+        let session = "advice_log_line";
+        let registry = registry(&["name: review-helper\ndescription: Reviews\n"]);
+        let todos = TodoView::default();
+        let secret = "SECRET-DIGEST-TEXT";
+        let plan = || {
+            plan_judge(session, 1, &todos, &registry, None, || {
+                vec![TurnDigest::new(secret)]
+            })
+            .unwrap()
+            .expect("due")
+        };
+        let request = plan();
+        assert!(request.user_prompt().contains(secret));
+        let reply = format!(
+            r#"{{"skill": "review-helper", "reason": "{secret}", "confidence": 0.82, "state": null}}"#
+        );
+        let line = request.finish(
+            session,
+            "openai:test-model",
+            std::time::Duration::from_millis(1712),
+            Ok(reply),
+            0.6,
+        );
+        assert!(!line.contains(secret), "{line}");
+        for part in [
+            "session=advice_log_line",
+            "trigger=cadence",
+            "model=openai:test-model",
+            "latency_ms=1712",
+            "input_tokens~",
+            "output_tokens~",
+            "candidates=1",
+            "skill=review-helper",
+            "confidence=0.82",
+            "state=null",
+            "result=shown",
+        ] {
+            assert!(line.contains(part), "missing {part} in {line}");
+        }
+
+        let line = plan().finish(
+            session,
+            "m",
+            std::time::Duration::ZERO,
+            Ok("not json".into()),
+            0.6,
+        );
+        assert!(
+            line.ends_with("result=dropped reason=malformed_reply"),
+            "{line}"
+        );
+        let line = plan().finish(
+            session,
+            "m",
+            std::time::Duration::ZERO,
+            Err(anyhow::anyhow!("connection reset")),
+            0.6,
+        );
+        assert!(
+            line.contains("reason=sidecar_error error=\"connection reset\""),
+            "{line}"
+        );
+        let low = r#"{"skill": "review-helper", "reason": "r", "confidence": 0.3, "state": null}"#;
+        let line = plan().finish(session, "m", std::time::Duration::ZERO, Ok(low.into()), 0.6);
+        assert!(
+            line.ends_with("result=dropped reason=below_threshold"),
+            "{line}"
+        );
+    });
+}
+
+#[test]
+fn digest_renders_the_answered_question_and_skill_files() {
+    let mut turn = TurnDigest::new("plan the release");
+    turn.push_choice("Q: Which workflow?\n→ Flow guide");
+    turn.push_skill_file("flow-guide/SKILL.md");
+    turn.push_skill_file("flow-guide/SKILL.md");
+    let prompt = JudgeInput::default().with_turns(vec![turn]).render();
+    assert!(
+        prompt.contains("Asked: Q: Which workflow? → Flow guide"),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("Skill files read: flow-guide/SKILL.md\n"),
+        "{prompt}"
+    );
+    assert!(SYSTEM.contains("already following"));
 }

@@ -313,6 +313,13 @@ async fn judge_suggests_after_three_turns_then_dismiss_and_accept_follow_the_nor
     assert!(accepted["data"]["suggestion"].is_null());
     assert!(accepted["data"].get("next_prompt").is_none(), "internal");
     h.client.done(40).await;
+    // The attached client sees the user message of the turn the daemon
+    // started, without a reload.
+    let shown = h
+        .client
+        .until(|event| event["type"] == "peer_user_message")
+        .await;
+    assert_eq!(shown["content"], "Use /test-helper for the current task.");
     let ran = h.requests_since(before);
     assert_eq!(ran.len(), 1);
     assert_eq!(ran[0].matches("Write the missing tests.").count(), 1);
@@ -365,6 +372,11 @@ async fn accepting_inside_a_pinned_mode_keeps_the_mode_and_its_state() {
     assert_eq!(accepted["data"]["pinned_skills"], json!(["flow-mode"]));
     assert_eq!(accepted["data"]["mode_states"], flow_state);
     h.client.done(20).await;
+    let shown = h
+        .client
+        .until(|event| event["type"] == "peer_user_message")
+        .await;
+    assert_eq!(shown["content"], "Use /review-helper for the current task.");
     h.client.turn(21, "And now?").await;
     let next_two = h.requests_since(before);
     assert_eq!(next_two.len(), 2);

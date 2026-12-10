@@ -90,15 +90,19 @@ reaches the user as an error.
   model by `disable-model-invocation` and including modes themselves.
 
 Never proposed: a skill that is active or pinned, one already used this session
-(pinned, invoked or loaded with `skill_manage`), or one the user dismissed for
-the current task.
+(pinned, invoked, loaded with `skill_manage`, or its `SKILL.md` read with the
+`read` tool, matched against the installed skills' paths), or one the user
+dismissed for the current task.
 
 ### Judge input and output
 
 The judge sees a compact digest of the last four turns (user text, the final
-assistant text truncated, tool names only), the candidate names and
-descriptions, the pinned modes' declared states, and the skills already used or
-dismissed. It must answer with one JSON object:
+assistant text truncated, tool names, questions the agent asked with the
+options the user picked, and the skill files the agent read as
+`<skill>/<file>`), the candidate names and descriptions, the pinned modes'
+declared states, and the skills already used or dismissed. It is told to answer
+`"skill": null` when the session already follows a candidate or the user just
+chose it. It must answer with one JSON object:
 
 ```json
 {"skill": "review-helper", "reason": "The parser is done and untested.", "confidence": 0.82, "state": "verify"}
@@ -107,6 +111,18 @@ dismissed. It must answer with one JSON object:
 `skill` and `state` may be `null`. A suggestion is shown only when `skill` is a
 candidate and `confidence >= min_confidence`. A verdict without a usable skill
 clears any older pending suggestion. The same skill proposed again keeps its id.
+
+Each judge run writes one line to the daemon log at info level, without the
+digest:
+
+```text
+Skill judge: session=session_abc trigger=cadence model=openai:<model> latency_ms=1712 input_tokens~830 output_tokens~38 candidates=5 skill=review-helper confidence=0.82 state=build result=shown
+```
+
+`trigger` is `cadence` or `task_change`. Token counts are estimates. `result`
+is `shown`, or `dropped reason=<no_skill | not_a_candidate | muted |
+below_threshold | already_used_or_dismissed | malformed_reply | sidecar_error |
+store_error>`.
 
 ## Mode state resolution
 
@@ -283,6 +299,12 @@ What the daemon does:
   `Use the /<skill> mode for the current task.`). The client sends no
   message. The turn streams like any other, ending with `done` whose `id` is
   the request id of the accept command.
+- Before the turn streams, every attached client (the one that accepted and
+  any other window on the session) receives the turn's user message as the
+  same event a message typed in another window produces: harness
+  `{"ev": "peer_user_message", "session_id": "session_abc", "content": "Use /review-helper for the current task."}`
+  (daemon socket: `{"type": "peer_user_message", "content": "..."}`). Show it
+  as the user's message; the client that accepted has not shown it yet.
 
 Harness API request:
 

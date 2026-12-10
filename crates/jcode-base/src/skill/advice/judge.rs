@@ -9,6 +9,9 @@ use std::fmt::Write as _;
 
 const USER_BYTES: usize = 500;
 const ASSISTANT_BYTES: usize = 700;
+const CHOICE_BYTES: usize = 300;
+const MAX_CHOICES: usize = 3;
+const MAX_SKILL_FILES: usize = 6;
 
 /// The judge's parsed answer.
 #[derive(Debug, Clone, PartialEq)]
@@ -96,6 +99,10 @@ pub struct TurnDigest {
     user: String,
     assistant: String,
     tools: Vec<String>,
+    /// Questions the agent asked and what the user picked.
+    choices: Vec<String>,
+    /// Skill files the agent read, as `<skill>/<file>`.
+    skill_files: Vec<String>,
 }
 
 impl TurnDigest {
@@ -117,6 +124,25 @@ impl TurnDigest {
         if !text.trim().is_empty() {
             self.assistant =
                 jcode_core::util::truncate_str(text.trim(), ASSISTANT_BYTES).to_owned();
+        }
+    }
+
+    /// Record an answered question, as `Q: <question> → <picked>` lines.
+    /// That is where a user picks a workflow.
+    pub fn push_choice(&mut self, answered: &str) {
+        let answered = answered.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !answered.is_empty() && self.choices.len() < MAX_CHOICES {
+            self.choices
+                .push(jcode_core::util::truncate_str(&answered, CHOICE_BYTES).to_owned());
+        }
+    }
+
+    /// Record a skill file the agent read, as `<skill>/<file>`.
+    pub fn push_skill_file(&mut self, file: &str) {
+        if !self.skill_files.iter().any(|known| known == file)
+            && self.skill_files.len() < MAX_SKILL_FILES
+        {
+            self.skill_files.push(file.to_owned());
         }
     }
 }
@@ -166,6 +192,12 @@ impl JudgeInput {
             if !turn.tools.is_empty() {
                 let _ = writeln!(prompt, "Tools: {}", turn.tools.join(", "));
             }
+            for choice in &turn.choices {
+                let _ = writeln!(prompt, "Asked: {choice}");
+            }
+            if !turn.skill_files.is_empty() {
+                let _ = writeln!(prompt, "Skill files read: {}", turn.skill_files.join(", "));
+            }
             let _ = writeln!(prompt, "Assistant: {}", turn.assistant);
         }
         prompt.push_str("\nCandidate skills:\n");
@@ -208,7 +240,7 @@ impl JudgeInput {
 }
 
 /// System prompt for every judge call.
-pub(super) const SYSTEM: &str = "You watch a coding session and decide whether one skill from a fixed list would clearly help the user's next step. You also name the current state of the pinned modes when states are listed. Answer with one JSON object and nothing else: {\"skill\": <name from the candidate list or null>, \"reason\": <one short sentence>, \"confidence\": <0.0 to 1.0>, \"state\": <state id from the listed states or null>}. Propose a skill only when it fits the work now; prefer null over a weak guess. Never propose a skill listed as used or dismissed.";
+pub(super) const SYSTEM: &str = "You watch a coding session and decide whether one skill from a fixed list would clearly help the user's next step. You also name the current state of the pinned modes when states are listed. Answer with one JSON object and nothing else: {\"skill\": <name from the candidate list or null>, \"reason\": <one short sentence>, \"confidence\": <0.0 to 1.0>, \"state\": <state id from the listed states or null>}. Propose a skill only when it fits the work now; prefer null over a weak guess. Never propose a skill listed as used or dismissed. Answer \"skill\": null when the session is already following the candidate or the user just chose it, for example in an answered question or by having its skill files read.";
 
 #[derive(Deserialize)]
 struct RawVerdict {

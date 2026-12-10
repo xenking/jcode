@@ -15,6 +15,11 @@ const DIGEST_TURNS: usize = 4;
 #[async_trait::async_trait]
 pub(crate) trait SkillJudge: Send + Sync {
     async fn complete(&self, system: &str, user: &str) -> Result<String>;
+
+    /// Model name for the judge log line.
+    fn model(&self) -> String {
+        "unknown".to_owned()
+    }
 }
 
 struct SidecarJudge(crate::sidecar::Sidecar);
@@ -23,6 +28,10 @@ struct SidecarJudge(crate::sidecar::Sidecar);
 impl SkillJudge for SidecarJudge {
     async fn complete(&self, system: &str, user: &str) -> Result<String> {
         self.0.complete(system, user).await
+    }
+
+    fn model(&self) -> String {
+        format!("{}:{}", self.0.backend_name(), self.0.model_name())
     }
 }
 
@@ -109,6 +118,8 @@ impl Agent {
             .compaction()
             .as_ref()
             .map_or(0, |state| state.compacted_count);
+        let skills = self.current_skills_snapshot();
+        let working_dir = self.session.working_dir().map(std::path::Path::new);
         let mut turns: Vec<TurnDigest> = Vec::new();
         for stored in self.session.iter_messages_from(start) {
             if let Some(text) = user_text(stored) {
@@ -118,12 +129,28 @@ impl Agent {
             let Some(turn) = turns.last_mut() else {
                 continue;
             };
+            // An answered question is where the user picks a workflow.
+            if let Some(answered) = stored.ask.as_deref().and_then(|ask| ask.human_turn()) {
+                turn.push_choice(&answered);
+            }
             if stored.role != Role::Assistant {
                 continue;
             }
             for block in stored.content.iter() {
                 match block {
-                    ContentBlock::ToolUse { name, .. } => turn.push_tool(name),
+                    ContentBlock::ToolUse { name, input, .. } => {
+                        turn.push_tool(name);
+                        let read = (name == "read")
+                            .then(|| input["file_path"].as_str())
+                            .flatten()
+                            .map(|path| match working_dir {
+                                Some(dir) => dir.join(path),
+                                None => std::path::PathBuf::from(path),
+                            });
+                        if let Some(file) = read.and_then(|path| skills.skill_file_label(&path)) {
+                            turn.push_skill_file(&file);
+                        }
+                    }
                     ContentBlock::Text { text, .. } => turn.set_reply(text),
                     _ => {}
                 }
@@ -136,7 +163,7 @@ impl Agent {
     /// Count this completed turn and, when the judge is due, return its
     /// request and backend. Only reads in-memory state and the small advice
     /// store, so the lock is held briefly.
-    fn plan_skill_judge(
+    pub(super) fn plan_skill_judge(
         &self,
         config: &crate::config::SkillSuggestionsConfig,
     ) -> Result<Option<(JudgeRequest, Arc<dyn SkillJudge>)>> {
@@ -190,23 +217,25 @@ pub(crate) fn after_user_turn(agent: Arc<tokio::sync::Mutex<Agent>>, session_id:
     }
     tokio::spawn(async move {
         let planned = agent.lock().await.plan_skill_judge(&config);
-        let result = match planned {
+        match planned {
             Ok(Some((request, judge))) => {
-                match judge
+                let started = std::time::Instant::now();
+                let reply = judge
                     .complete(request.system_prompt(), request.user_prompt())
-                    .await
-                {
-                    Ok(reply) => request.apply(&session_id, &reply, config.min_confidence),
-                    Err(error) => Err(error),
-                }
+                    .await;
+                // One line per run; never the digest.
+                logging::info(&request.finish(
+                    &session_id,
+                    &judge.model(),
+                    started.elapsed(),
+                    reply,
+                    config.min_confidence,
+                ));
             }
-            Ok(None) => Ok(()),
-            Err(error) => Err(error),
-        };
-        if let Err(error) = result {
-            logging::info(&format!(
-                "Skill advice: judge skipped for {session_id}: {error:#}"
-            ));
+            Ok(None) => {}
+            Err(error) => logging::info(&format!(
+                "Skill judge: session={session_id} skipped: {error:#}"
+            )),
         }
     });
 }

@@ -387,3 +387,53 @@ async fn compact_await_preserves_member_states_and_first_report_delivery() {
     assert!(wire.contains("✓ ready: alpha"));
     assert!(wire.contains("✓ ready: beta"));
 }
+
+/// The judge sees the question the user answered and the skill files the
+/// agent read, so it can tell the session already follows a skill.
+#[test]
+fn skill_judge_digest_carries_answered_questions_and_skill_files_read() {
+    struct Judge;
+    #[async_trait]
+    impl crate::agent::skill_advice::SkillJudge for Judge {
+        async fn complete(&self, _: &str, _: &str) -> Result<String> {
+            anyhow::bail!("not called")
+        }
+    }
+    let (project, mut agent) = mode_agent_with("flow-guide");
+    let skill_md = project.path().join(".jcode/skills/flow-guide/SKILL.md");
+    crate::agent::skill_advice::install_test_judge(agent.session.id(), Arc::new(Judge));
+    agent.session.replace_messages(
+        serde_json::from_value(serde_json::json!([
+            {"id": "u1", "role": "user", "content": [{"type": "text", "text": "Plan the release"}]},
+            {"id": "a1", "role": "assistant", "content": [
+                {"type": "tool_use", "id": "t1", "name": "ask", "input": {}}]},
+            {"id": "r1", "role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "t1", "content": "User answers"}],
+             "ask": {"questions": [{"question": "Which workflow?",
+                                    "options": [{"label": "Flow guide"}, {"label": "Freeform"}]}],
+                     "response": {"answers": [{"selected": ["Flow guide"]}]}}},
+            {"id": "a2", "role": "assistant", "content": [
+                {"type": "tool_use", "id": "t2", "name": "read", "input": {"file_path": skill_md}},
+                {"type": "text", "text": "Following the flow guide."}]}
+        ]))
+        .unwrap(),
+    );
+    let config = crate::config::SkillSuggestionsConfig {
+        every_turns: 1,
+        ..Default::default()
+    };
+    let (request, _) = agent
+        .plan_skill_judge(&config)
+        .unwrap()
+        .expect("the judge is due");
+    let prompt = request.user_prompt();
+    assert!(
+        prompt.contains("Asked: Q: Which workflow? → Flow guide"),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("Skill files read: flow-guide/SKILL.md"),
+        "{prompt}"
+    );
+    assert!(prompt.contains("Tools: ask, read"), "{prompt}");
+}
