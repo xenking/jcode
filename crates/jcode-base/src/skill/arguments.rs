@@ -1,4 +1,4 @@
-use super::{AllowedTools, Skill};
+use super::{NameList, Skill};
 use anyhow::Result;
 use std::path::Path;
 
@@ -48,18 +48,18 @@ impl Skill {
     }
 }
 
-pub(super) fn names(arguments: Option<AllowedTools>) -> Vec<String> {
+pub(super) fn names(arguments: Option<NameList>) -> Vec<String> {
     match arguments {
-        Some(AllowedTools::CommaDelimited(names)) if names.contains(',') => names
+        Some(NameList::CommaDelimited(names)) if names.contains(',') => names
             .split(',')
             .map(str::trim)
             .filter(|name| !name.is_empty())
             .map(str::to_owned)
             .collect(),
-        Some(AllowedTools::CommaDelimited(names)) => {
+        Some(NameList::CommaDelimited(names)) => {
             names.split_whitespace().map(str::to_owned).collect()
         }
-        Some(AllowedTools::Sequence(names)) => names,
+        Some(NameList::Sequence(names)) => names,
         None => Vec::new(),
     }
 }

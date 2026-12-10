@@ -71,13 +71,13 @@ struct SkillFrontmatter {
     icon: Option<String>,
     mode: Option<bool>,
     #[serde(rename = "allowed-tools")]
-    allowed_tools: Option<AllowedTools>,
+    allowed_tools: Option<NameList>,
     #[serde(rename = "disable-model-invocation")]
     disable_model_invocation: Option<serde_yaml::Value>,
     command: Option<String>,
-    arguments: Option<AllowedTools>,
-    suggests: Option<AllowedTools>,
-    states: Option<AllowedTools>,
+    arguments: Option<NameList>,
+    suggests: Option<NameList>,
+    states: Option<NameList>,
 }
 
 /// One state a mode can be in, declared as `- <id> | <label> | <icon>`.
@@ -108,14 +108,14 @@ impl SkillState {
     }
 }
 
-impl AllowedTools {
+impl NameList {
     /// Trimmed, non-empty items of an inline comma list or a sequence.
     fn into_items(self) -> Vec<String> {
         let items = match self {
-            AllowedTools::CommaDelimited(items) => {
+            NameList::CommaDelimited(items) => {
                 items.split(',').map(str::to_owned).collect::<Vec<_>>()
             }
-            AllowedTools::Sequence(items) => items,
+            NameList::Sequence(items) => items,
         };
         items
             .into_iter()
@@ -125,9 +125,10 @@ impl AllowedTools {
     }
 }
 
+/// A frontmatter list: an inline comma string or a YAML sequence.
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
-enum AllowedTools {
+enum NameList {
     CommaDelimited(String),
     Sequence(Vec<String>),
 }
@@ -695,11 +696,11 @@ impl SkillRegistry {
         } = frontmatter;
 
         let allowed_tools = allowed_tools.map(|tools| match tools {
-            AllowedTools::CommaDelimited(tools) => tools
+            NameList::CommaDelimited(tools) => tools
                 .split(',')
                 .map(|tool| tool.trim().to_string())
                 .collect(),
-            AllowedTools::Sequence(tools) => tools,
+            NameList::Sequence(tools) => tools,
         });
         Ok(Skill {
             name,
@@ -713,9 +714,9 @@ impl SkillRegistry {
                 .map(|value| value.trim().to_owned())
                 .filter(|value| !value.is_empty()),
             arguments: arguments::names(arguments),
-            suggests: suggests.map(AllowedTools::into_items).unwrap_or_default(),
+            suggests: suggests.map(NameList::into_items).unwrap_or_default(),
             states: states
-                .map(AllowedTools::into_items)
+                .map(NameList::into_items)
                 .unwrap_or_default()
                 .iter()
                 .filter_map(|item| SkillState::parse(item))
@@ -844,7 +845,7 @@ impl SkillRegistry {
                         .trim_start_matches('[')
                         .trim_end_matches(']');
                     if !inline.is_empty() {
-                        return Some(AllowedTools::CommaDelimited(inline.to_string()));
+                        return Some(NameList::CommaDelimited(inline.to_string()));
                     }
                     let items: Vec<String> = lines[1..]
                         .iter()
@@ -852,7 +853,7 @@ impl SkillRegistry {
                         .map(unquote)
                         .filter(|item| !item.is_empty())
                         .collect();
-                    (!items.is_empty()).then_some(AllowedTools::Sequence(items))
+                    (!items.is_empty()).then_some(NameList::Sequence(items))
                 })
         };
         let allowed_tools = list("allowed-tools");
@@ -863,7 +864,7 @@ impl SkillRegistry {
             mode,
             allowed_tools,
             command: scalar("command"),
-            arguments: scalar("arguments").map(AllowedTools::CommaDelimited),
+            arguments: scalar("arguments").map(NameList::CommaDelimited),
             suggests: list("suggests"),
             states: list("states"),
             disable_model_invocation,

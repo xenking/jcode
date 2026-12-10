@@ -860,7 +860,7 @@ fn lenient_frontmatter_handles_quotes_and_inline_tools() {
     assert_eq!(frontmatter.description, "first: part continued line");
     assert!(matches!(
         frontmatter.allowed_tools,
-        Some(AllowedTools::CommaDelimited(ref tools)) if tools == "bash, read"
+        Some(NameList::CommaDelimited(ref tools)) if tools == "bash, read"
     ));
 }
 
