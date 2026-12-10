@@ -449,7 +449,7 @@ pub(super) async fn execute(
             return Ok((json!({"anthropic": anthropic, "openai": openai}), message));
         }
         RuntimeCommand::SkillSuggestion => {
-            return skill_suggestion(&agent.session_id().to_owned(), args);
+            return skill_suggestion(agent.session_id(), args);
         }
         RuntimeCommand::Overnight
         | RuntimeCommand::Productivity
