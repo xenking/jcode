@@ -16,8 +16,15 @@ fn settled_open_wait_has_one_paged_ordinal() {
         content: content.into(),
         is_error: None,
     };
-    let answer = "User answers:\n{\"pick\":\"yes\"}";
-    let record = jcode_session_types::AskRecord::from_legacy(answer).unwrap();
+    let answer = "User answers:\n1. Which? -> yes\n";
+    let mut record = jcode_session_types::AskRecord::from_legacy(answer).unwrap();
+    let choice = &mut record.response.answers.as_mut().unwrap()[0];
+    choice
+        .comments
+        .insert("yes".into(), "first line\nsecond line".into());
+    choice
+        .other_images
+        .push(("image/png".into(), "SECRET_IMAGE_DATA".into()));
     session.add_message(
         Role::Assistant,
         vec![call("open", serde_json::json!({"action":"open"}))],
@@ -67,6 +74,86 @@ fn settled_open_wait_has_one_paged_ordinal() {
     let (total, previews) = super::bounded::prompt_previews(&session, 0, 10);
     assert_eq!(total, 2);
     assert_eq!(previews.len(), 2);
+    assert!(previews[0].text.contains("Which?"), "{}", previews[0].text);
+    assert!(previews[0].text.contains("yes"), "{}", previews[0].text);
+    assert!(
+        previews[0].text.contains("first line\nsecond line"),
+        "{}",
+        previews[0].text
+    );
+    assert_eq!(
+        previews[0].text,
+        "Which?\nyes\nNote: first line\nsecond line"
+    );
+    assert!(!previews[0].text.contains("SECRET_IMAGE_DATA"));
+    assert_eq!(previews[1].ordinal, 1);
+    assert_eq!(previews[1].text, "next");
+}
+
+#[test]
+fn form_only_ask_preview_is_readable_and_excludes_structured_payloads() {
+    let record = jcode_session_types::AskRecord::from_legacy(
+        "User answers:\n{\"project\":\"first\\nsecond\",\"approved\":true,\"image\":{\"data\":\"secret\"}}",
+    ).unwrap();
+    let text = super::bounded::ask_preview_text(&record);
+    assert!(text.contains("project: first\nsecond"));
+    assert!(text.contains("approved: true"));
+    assert!(!text.contains("secret"));
+    assert!(!text.contains("User answers:"));
+}
+
+#[test]
+fn prompt_preview_keeps_lines_and_removes_encoded_payloads() {
+    let encoded = "A".repeat(160);
+    let raw = format!(
+        "first line\nsecond line <system-reminder>hidden</system-reminder>\n![image]({encoded})"
+    );
+    let (preview, truncated) = super::bounded::preview_text(&raw);
+    assert_eq!(preview, "first line\nsecond line \n[attachment]");
+    assert!(!truncated);
+    let (preview, truncated) = super::bounded::preview_text(&format!(
+        "first\n{}",
+        "я".repeat(crate::protocol::PROMPT_PREVIEW_CHARS)
+    ));
+    assert!(truncated);
+    assert!(preview.starts_with("first\n"));
+    assert_eq!(
+        preview.chars().count(),
+        crate::protocol::PROMPT_PREVIEW_CHARS + 1
+    );
+}
+
+#[test]
+fn legacy_ask_result_produces_a_readable_preview() {
+    use crate::message::{ContentBlock, Role};
+    let mut session =
+        crate::session::Session::create_with_id("legacy-paged-ask-preview-test".into(), None, None);
+    session.add_message(
+        Role::Assistant,
+        vec![ContentBlock::ToolUse {
+            id: "legacy".into(),
+            name: "ask".into(),
+            input: serde_json::json!({}),
+            thought_signature: None,
+        }],
+    );
+    let raw = "User answers:\n1. Choose? -> Yes (comment: important)\n";
+    session.add_message(
+        Role::User,
+        vec![ContentBlock::ToolResult {
+            tool_use_id: "legacy".into(),
+            content: raw.into(),
+            is_error: None,
+        }],
+    );
+    let (total, previews) = super::bounded::prompt_previews(&session, 0, 10);
+    assert_eq!(total, 1);
+    assert!(previews[0].ask);
+    assert!(previews[0].text.contains("Choose?"));
+    assert!(previews[0].text.contains("Yes"));
+    assert!(previews[0].text.contains("important"));
+    let rows = super::bounded::records(&session).unwrap();
+    assert!(rows.iter().any(|row| row.contains("User answers:")));
 }
 
 #[test]

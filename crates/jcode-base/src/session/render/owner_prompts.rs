@@ -52,6 +52,7 @@ pub struct OwnerPrompt<'a> {
     /// A completed `ask` decision rather than a typed prompt.
     pub ask: bool,
     pub text: &'a str,
+    pub ask_record: Option<&'a AskRecord>,
 }
 
 const SERVICE_PREFIXES: [&str; 4] = [
@@ -130,18 +131,19 @@ struct Walk<'s, 'v, F: FnMut(OwnerPrompt<'_>)> {
 }
 
 impl<'s, F: FnMut(OwnerPrompt<'_>)> Walk<'s, '_, F> {
-    fn emit(&mut self, ask: bool, text: &str) {
+    fn emit(&mut self, ask: bool, text: &str, ask_record: Option<&AskRecord>) {
         (self.visit)(OwnerPrompt {
             ordinal: self.total,
             ask,
             text,
+            ask_record,
         });
         self.total += 1;
     }
 
     fn user_row(&mut self, content: &str) {
         if is_owner_prompt_row("user", None, false, content) {
-            self.emit(false, content);
+            self.emit(false, content, None);
         }
     }
 
@@ -230,7 +232,24 @@ impl<'s, F: FnMut(OwnerPrompt<'_>)> Walk<'s, '_, F> {
         let has_record = msg.ask.is_some() || settled_open;
         // `ask` results are displayed verbatim (only todo receipts expand).
         if !receipt && is_owner_prompt_row("tool", Some(name), has_record, content) {
-            self.emit(true, content);
+            let stored = self
+                .open_asks
+                .as_ref()
+                .and_then(|asks| asks.get(id))
+                .map(Box::as_ref)
+                .or(msg.ask.as_deref());
+            let legacy = if stored.is_none() {
+                AskRecord::from_legacy(content)
+            } else {
+                None
+            };
+            (self.visit)(OwnerPrompt {
+                ordinal: self.total,
+                ask: true,
+                text: content,
+                ask_record: stored.or(legacy.as_ref()),
+            });
+            self.total += 1;
         }
     }
 

@@ -137,7 +137,8 @@ pub(super) fn prompt_previews(
     let mut previews = Vec::new();
     let total = session.visit_owner_prompts(|p| {
         if p.ordinal >= from && previews.len() < limit {
-            let (text, truncated) = preview_text(p.text);
+            let ask_text = p.ask_record.map(ask_preview_text);
+            let (text, truncated) = preview_text(ask_text.as_deref().unwrap_or(p.text));
             previews.push(crate::protocol::PromptPreview {
                 ordinal: p.ordinal,
                 text,
@@ -147,6 +148,64 @@ pub(super) fn prompt_previews(
         }
     });
     (total, previews)
+}
+
+pub(super) fn ask_preview_text(record: &jcode_session_types::AskRecord) -> String {
+    if record.withdrawal_reason.is_some() || record.declined() {
+        return record.model_text();
+    }
+    if let Some(answers) = &record.response.answers {
+        return record
+            .questions
+            .iter()
+            .enumerate()
+            .map(|(index, question)| {
+                let mut lines = vec![question.question.clone()];
+                if let Some(answer) = answers.get(index) {
+                    for selected in &answer.selected {
+                        lines.push(selected.clone());
+                        if let Some(note) = answer
+                            .comments
+                            .get(selected)
+                            .filter(|note| !note.trim().is_empty())
+                        {
+                            lines.push(format!("Note: {note}"));
+                        }
+                    }
+                    if let Some(other) = answer
+                        .other
+                        .as_ref()
+                        .filter(|other| !other.trim().is_empty())
+                    {
+                        lines.push(other.clone());
+                    }
+                }
+                lines.join("\n")
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n");
+    }
+    record
+        .response
+        .fields
+        .as_ref()
+        .map(|fields| {
+            fields
+                .iter()
+                .filter_map(|(key, value)| {
+                    let value = match value {
+                        serde_json::Value::String(value) => value.clone(),
+                        serde_json::Value::Bool(_) | serde_json::Value::Number(_) => {
+                            value.to_string()
+                        }
+                        _ => return None,
+                    };
+                    Some(format!("{key}: {value}"))
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default()
 }
 
 /// Visible prompt text with service blocks and encoded payloads removed,
@@ -162,16 +221,20 @@ pub(super) fn preview_text(raw: &str) -> (String, bool) {
         };
     }
     text.push_str(rest);
-    let mut words: Vec<&str> = Vec::new();
-    for word in text.split_whitespace() {
-        let encoded = word.contains(";base64,")
-            || (word.len() > 120
-                && word.bytes().all(|b| {
-                    b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'-' | b'_')
-                }));
-        words.push(if encoded { "[attachment]" } else { word });
+    let mut joined = String::new();
+    for word in text.split_inclusive(char::is_whitespace) {
+        let token = word.trim_end_matches(char::is_whitespace);
+        let whitespace = &word[token.len()..];
+        let encoded = token.contains(";base64,")
+            || token
+                .split(|c: char| {
+                    !c.is_ascii_alphanumeric() && !matches!(c, '+' | '/' | '=' | '-' | '_')
+                })
+                .any(|part| part.len() > 120);
+        joined.push_str(if encoded { "[attachment]" } else { token });
+        joined.push_str(whitespace);
     }
-    let joined = words.join(" ");
+    let joined = joined.trim().to_owned();
     let limit = crate::protocol::PROMPT_PREVIEW_CHARS;
     match joined.char_indices().nth(limit) {
         Some((cut, _)) => (format!("{}…", joined[..cut].trim_end()), true),
