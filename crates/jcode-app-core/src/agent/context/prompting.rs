@@ -425,6 +425,74 @@ impl Agent {
         Ok(())
     }
 
+    /// The `skill_suggestion accept <id>` runtime command. A mode joins the
+    /// pinned set after the modes already pinned. Any other skill leaves the
+    /// pinned set alone and applies to the current task only, through a
+    /// one-off reminder on the turn the connection starts from
+    /// `NEXT_PROMPT` and `NEXT_SYSTEM_REMINDER`. An unknown or stale id
+    /// changes nothing and starts no turn.
+    pub(crate) fn accept_skill_suggestion(
+        &mut self,
+        id: &str,
+    ) -> Result<(serde_json::Value, String)> {
+        let session_id = self.session.id().to_owned();
+        let Some(name) = crate::skill::advice::accept(&session_id, id)? else {
+            let mut data = serde_json::to_value(super::skill_advice::snapshot(&session_id))?;
+            data["changed"] = serde_json::json!(false);
+            return Ok((data, "That suggestion is no longer pending.".to_owned()));
+        };
+        let registry = self.current_skills_snapshot();
+        let skill = registry
+            .get(&name)
+            .ok_or_else(|| anyhow::anyhow!(crate::skill::unknown_skill_message(&name)))?;
+        let pinned = self.session.pinned_skill_names().to_vec();
+        let is_mode = skill.is_mode();
+        let (prompt, reminder, message) = if is_mode {
+            if !pinned.contains(&name) {
+                let mut next = pinned;
+                next.push(name.clone());
+                self.set_pinned_skills(next)?;
+            }
+            (
+                format!("Use the /{name} mode for the current task."),
+                None,
+                format!("Pinned /{name} alongside the active modes."),
+            )
+        } else {
+            let modes = if pinned.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " The active session modes ({}) stay in force.",
+                    pinned.join(", ")
+                )
+            };
+            let base_dir = skill
+                .path
+                .parent()
+                .map_or_else(|| ".".to_owned(), |dir| dir.display().to_string());
+            let instructions =
+                skill.render_prompt("", self.session.working_dir().map(std::path::Path::new));
+            (
+                format!("Use /{name} for the current task."),
+                Some(format!(
+                    "# Skill for the current task\n\nThe user accepted the suggested skill /{name}. Apply it to the current task only; it is not a session mode.{modes}\n\n## Skill: {name}\n\n**Base directory**: {base_dir}\n\n{}",
+                    instructions.trim()
+                )),
+                format!("Running /{name} for the current task."),
+            )
+        };
+        let mut data = serde_json::to_value(super::skill_advice::snapshot(&session_id))?;
+        data["changed"] = serde_json::json!(true);
+        data["accepted"] = serde_json::json!({"skill": name, "is_mode": is_mode});
+        data["pinned_skills"] = serde_json::json!(self.session.pinned_skill_names());
+        data[super::skill_advice::NEXT_PROMPT] = serde_json::json!(prompt);
+        if let Some(reminder) = reminder {
+            data[super::skill_advice::NEXT_SYSTEM_REMINDER] = serde_json::json!(reminder);
+        }
+        Ok((data, message))
+    }
+
     pub(super) fn set_pinned_skills(&mut self, next: Vec<String>) -> Result<()> {
         let skills = self.current_skills_snapshot();
         if let Some(missing) = next.iter().find(|name| skills.get(name).is_none()) {
