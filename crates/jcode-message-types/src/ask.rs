@@ -386,6 +386,85 @@ pub struct OpenClientAsk {
 }
 
 impl AskRecord {
+    /// Text shown in a historical decision preview, independent of the tool receipt.
+    pub fn preview_text(&self) -> String {
+        fn field_text(value: &serde_json::Value) -> String {
+            match value {
+                serde_json::Value::String(text) => text.clone(),
+                serde_json::Value::Array(values) => {
+                    values.iter().map(field_text).collect::<Vec<_>>().join(", ")
+                }
+                serde_json::Value::Bool(_) | serde_json::Value::Number(_) => value.to_string(),
+                _ => String::new(),
+            }
+        }
+        if let Some(reason) = &self.withdrawal_reason {
+            return format!("Withdrawn: {reason}");
+        }
+        if self.declined() {
+            return ASK_DECLINED_MESSAGE.into();
+        }
+        if self.questions.is_empty() {
+            return self
+                .response
+                .fields
+                .as_ref()
+                .map(|fields| {
+                    fields
+                        .iter()
+                        .filter_map(|(name, value)| {
+                            let value = field_text(value);
+                            (!value.is_empty()).then(|| format!("{name}: {value}"))
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n\n")
+                })
+                .unwrap_or_else(|| "Decision".into());
+        }
+        self.questions
+            .iter()
+            .enumerate()
+            .map(|(index, question)| {
+                let mut lines = vec![question.question.clone()];
+                if let Some(answer) = self
+                    .response
+                    .answers
+                    .as_ref()
+                    .and_then(|answers| answers.get(index))
+                {
+                    for selected in &answer.selected {
+                        lines.push(selected.clone());
+                        if let Some(comment) = answer
+                            .comments
+                            .get(selected)
+                            .filter(|s| !s.trim().is_empty())
+                        {
+                            lines.push(format!("Note: {comment}"));
+                        }
+                    }
+                    if let Some(other) = answer.other.as_ref().filter(|s| !s.trim().is_empty()) {
+                        lines.push(other.clone());
+                    }
+                    if !answer.other_images.is_empty() || !answer.comment_images.is_empty() {
+                        lines.push("Image attached".into());
+                    }
+                } else if let Some(value) = self
+                    .response
+                    .fields
+                    .as_ref()
+                    .and_then(|fields| fields.get(&format!("question_{}", index + 1)))
+                {
+                    lines.push(field_text(value));
+                }
+                if lines.len() == 1 {
+                    lines.push("Unanswered".into());
+                }
+                lines.join("\n")
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }
+
     pub fn new(questions: Vec<AskQuestion>, mut response: AskResponse) -> Self {
         for answer in response.answers.iter_mut().flatten() {
             for (_, data) in answer

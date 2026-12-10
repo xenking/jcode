@@ -95,7 +95,7 @@ fn form_only_ask_preview_is_readable_and_excludes_structured_payloads() {
     let record = jcode_session_types::AskRecord::from_legacy(
         "User answers:\n{\"project\":\"first\\nsecond\",\"approved\":true,\"image\":{\"data\":\"secret\"}}",
     ).unwrap();
-    let text = super::bounded::ask_preview_text(&record);
+    let text = record.preview_text();
     assert!(text.contains("project: first\nsecond"));
     assert!(text.contains("approved: true"));
     assert!(!text.contains("secret"));
