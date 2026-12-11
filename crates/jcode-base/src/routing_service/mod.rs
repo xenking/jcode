@@ -308,7 +308,9 @@ impl RoutingService {
             anyhow::anyhow!("Invalid routing policy: {reason}")
         })?;
         policy.accounts.retain(|candidate| candidate.id == *account);
-        if policy.accounts.is_empty() {
+        if !policy.accounts.is_empty() {
+            self.warm().await;
+        } else {
             use jcode_routing_policy::config::OnLimit;
             policy.accounts.push(jcode_routing_policy::Account {
                 id: account.clone(),
@@ -322,7 +324,7 @@ impl RoutingService {
         }
         let now = self.env.now();
         let intents = self.env.state().intents(None, None, Some(account), now);
-        let snapshot = self.snapshot(&policy, now).await;
+        let snapshot = self.gate_snapshot(&policy, now).await;
         let class = jcode_routing_meters::model_class(model);
         jcode_routing_policy::admit_exact_pin(
             &policy,
