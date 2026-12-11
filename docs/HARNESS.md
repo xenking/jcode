@@ -276,6 +276,19 @@ TypeScript SDK: `await client.answerRoutingGate(...)`, `await client.routingInte
 and `await client.routingView()`. All three fail before sending a frame when the
 runtime does not advertise `routing_v1`.
 
+### Pin a model and its billing account
+
+Check for `route_pin_v1` before using these `routing_intent` actions. A peer with only `routing_v1` supports account preferences, not exact pins. Do not translate a session timer into the older machine-wide `hold`.
+
+| Intent | Applies to | Duration |
+| --- | --- | --- |
+| `pin_route` | The named session | Until cleared, or `duration_secs` |
+| `pin_route_for_server` | Sessions without their own pin on this server | Positive `duration_secs` required |
+
+Both actions take the same target: `model`, `provider`, `api_method`, and `account`. Use identities from the connected server's catalog, not display strings synthesized on the client. Setting a pin does not send a message. An explicit pin does not authorize falling back to another credential.
+
+Use `route_pin_status` to read the effective pin, or `route_pin_status_for_server` to read the server default. The reply is `route_pin_status {pin}`; `null` means no pin. A pin reports its target, its `scope` (`session` or `server`), and an optional `expires_at` in Unix seconds. `unpin_route` clears the session override, revealing the server default if one exists. `unpin_route_for_server` clears only that default. Rust exposes these actions via `client.route_pin(...)`, TypeScript via `client.routePin(...)`.
+
 ## Voice transcription
 
 A daemon that advertises `transcribe_v1` (harness API minor 26) runs its own
