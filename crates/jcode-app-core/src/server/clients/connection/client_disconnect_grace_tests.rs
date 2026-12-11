@@ -468,32 +468,52 @@ async fn busy_successor_retains_owner_task_and_completion_receiver() {
     assert!(fixture.sessions.contains(&fixture.id).await);
 }
 
+/// A client closing mid-turn (Desktop panel closed or reopened, app quit,
+/// socket lost) must not cancel the turn. Cleanup hands the live task back to
+/// the lifecycle, keeps the Agent attachable, and only closes the session
+/// normally once the turn has finished (mizaru, 2026-12-10 15:54).
 #[tokio::test]
-async fn busy_without_successor_aborts_owner_and_marks_crashed() {
+async fn busy_without_successor_keeps_turn_running() {
     let _lock = crate::storage::lock_test_env();
     let _home = Home::new();
     crate::server::clear_reload_marker();
     let fixture = Fixture::new(true).await;
-    let (dropped, observed_drop) = tokio::sync::oneshot::channel::<()>();
+    let (finish, wait) = tokio::sync::oneshot::channel::<()>();
+    let (done, mut completions) = mpsc::unbounded_channel();
     let mut task = Some(tokio::spawn(async move {
-        let _guard = dropped;
-        std::future::pending::<()>().await;
+        wait.await.unwrap();
+        done.send("completed").unwrap();
     }));
+    let writer = fixture
+        .cleanup_task(true, Duration::ZERO, &mut task)
+        .await
+        .expect("a disconnect returns the running turn to its lifecycle");
+    assert!(
+        !task.as_ref().unwrap().is_finished(),
+        "turn was not aborted"
+    );
     assert!(
         fixture
-            .cleanup_task(true, Duration::ZERO, &mut task)
+            .sessions
+            .snapshot()
             .await
-            .is_none()
+            .get(&fixture.id)
+            .is_some_and(|agent| Arc::ptr_eq(agent, &fixture.agent)),
+        "the running turn's Agent stays attachable"
     );
-    assert!(task.is_none());
-    assert!(
-        timeout(Duration::from_secs(1), observed_drop)
-            .await
-            .unwrap()
-            .is_err()
-    );
+    assert!(!matches!(
+        fixture.agent.lock().await.session_for_split().status(),
+        SessionStatus::Crashed { .. }
+    ));
+    assert!(fixture.connections.read().await.is_empty());
+
+    writer.abort();
+    finish.send(()).unwrap();
+    task.take().unwrap().await.expect("turn ran to completion");
+    assert_eq!(completions.recv().await, Some("completed"));
+    fixture.cleanup(false, Duration::ZERO).await;
     assert!(fixture.sessions.ids().await.is_empty());
-    assert!(matches!(
+    assert!(!matches!(
         fixture.agent.lock().await.session_for_split().status(),
         SessionStatus::Crashed { .. }
     ));
