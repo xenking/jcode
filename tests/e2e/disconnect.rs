@@ -141,15 +141,44 @@ async fn abrupt_disconnect(turn: Turn, continue_on_disconnect: bool) -> Result<(
             }
             return Ok(());
         }
+        if matches!(turn, Turn::Streaming) {
+            // A client is a view, not the owner of the work: losing it must
+            // not cancel the turn or mark the session crashed. A new client
+            // reattaches to the same live, still-running turn.
+            for _ in 0..25 {
+                assert_eq!(Session::load(&session_id)?.status(), SessionStatus::Active);
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let connection = server::connect_socket(&socket).await?;
+            let (reader, mut writer) = connection.into_split();
+            let mut reader = BufReader::new(reader);
+            send_native(
+                &mut writer,
+                serde_json::json!({
+                    "type":"subscribe", "id":71, "working_dir":std::env::current_dir()?,
+                    "target_session_id":session_id, "crash_on_disconnect":true,
+                    "client_has_local_history":false,
+                }),
+            )
+            .await?;
+            let events =
+                native_until(&mut reader, |e| matches!(e, ServerEvent::Done { id: 71 })).await?;
+            anyhow::ensure!(
+                events.iter().any(|e| matches!(e,
+                    ServerEvent::History {session_id: id, activity, ..}
+                        if id == &session_id
+                            && activity.as_ref().is_some_and(|a| a.is_processing)
+                )),
+                "reconnect must attach to the turn that kept running"
+            );
+            assert_eq!(Session::load(&session_id)?.status(), SessionStatus::Active);
+            return Ok(());
+        }
         timeout(Duration::from_secs(10), async {
             loop {
                 let session = Session::load(&session_id)?;
                 if session.status() != SessionStatus::Active {
-                    if matches!(turn, Turn::Streaming) {
-                        assert!(matches!(session.status(), SessionStatus::Crashed { .. }));
-                    } else {
-                        assert_eq!(session.status(), SessionStatus::Closed);
-                    }
+                    assert_eq!(session.status(), SessionStatus::Closed);
                     if matches!(turn, Turn::Completed) {
                         assert!(serde_json::to_string(&session)?.contains("finished successfully"));
                     }
@@ -177,7 +206,7 @@ async fn desktop_force_quit_after_done_preserves_completed_session() -> Result<(
 }
 
 #[tokio::test]
-async fn desktop_force_quit_while_streaming_marks_session_crashed() -> Result<()> {
+async fn desktop_force_quit_while_streaming_keeps_turn_running() -> Result<()> {
     abrupt_disconnect(Turn::Streaming, false).await
 }
 

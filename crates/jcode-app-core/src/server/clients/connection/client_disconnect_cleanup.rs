@@ -243,6 +243,26 @@ pub(super) async fn cleanup_client_connection(
         return Ok(None);
     }
 
+    // A client is a view onto a session, not the owner of its work. Closing or
+    // reopening a Desktop panel, quitting the app or losing the socket in the
+    // middle of a turn must not cancel that turn. Hand the live task back to
+    // the lifecycle: it awaits the turn, records its completion, delivers
+    // queued prompts and only then runs ordinary (non-crash) cleanup. The Agent
+    // stays published meanwhile, so a reconnecting client attaches to the
+    // running turn. Only a daemon reload, which ends the process anyway,
+    // still interrupts it (mizaru, 2026-12-10 15:54).
+    if disposition == DisconnectDisposition::Crashed
+        && processing_task
+            .as_ref()
+            .is_some_and(|task| !task.is_finished())
+    {
+        crate::logging::info(&format!(
+            "Client disconnected mid-turn; keeping the turn running for session {}",
+            client_session_id
+        ));
+        return Ok(Some(event_handle));
+    }
+
     if allow_reconnect {
         // Empty roots intentionally have no snapshot. A replacement UI/SDK
         // connection needs a bounded opportunity to reclaim the live Agent,
