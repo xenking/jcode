@@ -578,19 +578,26 @@ fn next_followup(
         {
             return Default::default();
         }
+        // A standing reason is announced once, not after every turn.
+        let notice = format!("Auto-poke skipped: {reason}");
         todo::followup::Decision {
-            notice: Some(format!("Auto-poke skipped: {reason}")),
+            notice: (state.last_notice.as_deref() != Some(notice.as_str())).then_some(notice),
             ..Default::default()
         }
     } else {
         state.policy.decide_after_turn(snapshot, true)
     };
     state.turns += u64::from(decision.follow_up.is_some());
-    state.last_notice = decision
+    // A quiet turn keeps the last announcement so a standing reason is not
+    // announced again when it recurs.
+    if let Some(notice) = decision
         .follow_up
         .as_ref()
         .map(|f| f.notice.clone())
-        .or_else(|| decision.notice.clone());
+        .or_else(|| decision.notice.clone())
+    {
+        state.last_notice = Some(notice);
+    }
     decision
 }
 

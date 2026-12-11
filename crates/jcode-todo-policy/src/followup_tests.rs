@@ -31,12 +31,79 @@ fn kind(decision: &Decision) -> Option<FollowUpKind> {
     decision.follow_up.as_ref().map(|f| f.kind)
 }
 
+#[track_caller]
 fn assert_skipped(decision: Decision, reason: &str) {
     assert!(decision.follow_up.is_none());
     assert!(
         decision.notice.as_deref().unwrap().contains(reason),
         "{decision:?}"
     );
+}
+
+/// Neither a poke nor a notice: either a healthy wait on a running task (the
+/// todo list already shows it) or a repeat of a notice already reported.
+fn assert_quietly_waiting(decision: Decision) {
+    assert_eq!(decision, Decision::default());
+}
+
+#[test]
+fn waiting_on_running_tasks_and_awaits_is_silent_and_never_names_ids() {
+    let mut policy = FollowUpPolicy::new(true);
+    let waiting = |id: &str, on: &str| TodoItem {
+        requires_user_auth: None,
+        waiting_reason: None,
+        waiting_on: vec![on.into()],
+        ..todo(id, "in_progress")
+    };
+    let mut state = snapshot(vec![
+        waiting("fix", "await-session_abc-1797003555769"),
+        waiting("merge", "await-session_abc-1797003555769"),
+        waiting("roll", "task-9"),
+    ]);
+    state.running_background_tasks =
+        vec!["await-session_abc-1797003555769".into(), "task-9".into()];
+    // Every turn spent only waiting is silent, from the very first.
+    for _ in 0..4 {
+        assert_quietly_waiting(policy.decide(&state));
+    }
+}
+
+#[test]
+fn waiting_alongside_a_real_blocker_reports_only_the_real_blocker() {
+    let mut policy = FollowUpPolicy::new(true);
+    let mut blocked = todo("needs-login", "pending");
+    blocked.requires_user_auth = Some(crate::TodoUserAuth {
+        reason: "Sign in first".into(),
+    });
+    let waiting = TodoItem {
+        requires_user_auth: None,
+        waiting_reason: None,
+        waiting_on: vec!["await-session_abc-1".into()],
+        ..todo("later", "in_progress")
+    };
+    let mut state = snapshot(vec![blocked, waiting]);
+    state.running_background_tasks = vec!["await-session_abc-1".into()];
+    let decision = policy.decide(&state);
+    let notice = decision.notice.as_deref().unwrap();
+    assert!(notice.contains("Sign in first"), "{notice}");
+    assert!(!notice.contains("await-session"), "{notice}");
+    assert!(!notice.contains("waiting for running task"), "{notice}");
+}
+
+#[test]
+fn an_identical_skip_notice_is_not_repeated_on_consecutive_turns() {
+    let mut policy = FollowUpPolicy::new(false);
+    let open = snapshot(vec![todo("a", "pending")]);
+    assert_skipped(policy.decide(&open), "auto-poke is off");
+    for _ in 0..3 {
+        assert_eq!(policy.decide(&open), Decision::default());
+    }
+    // Finishing the work and opening more is a new situation worth a notice.
+    assert_eq!(
+        policy.decide(&snapshot(vec![todo("a", "completed")])),
+        Decision::default()
+    );
+    assert_skipped(policy.decide(&open), "auto-poke is off");
 }
 
 #[test]
@@ -49,8 +116,9 @@ fn completely_blocked_pauses_retries_but_not_independent_work() {
     let mut state = snapshot(vec![blocked]);
     state.long_session_review_due = true;
     let mut policy = FollowUpPolicy::new(true);
+    assert_skipped(policy.decide(&state), "permanently unavailable");
     for _ in 0..10 {
-        assert_skipped(policy.decide(&state), "permanently unavailable");
+        assert_quietly_waiting(policy.decide(&state));
     }
     state.long_session_review_due = false;
     state.todos.push(todo("independent", "pending"));
@@ -146,8 +214,9 @@ fn goal_that_cannot_complete_stops_only_its_own_todos_without_spending_budget() 
     }];
     state.long_session_review_due = true;
     let mut policy = FollowUpPolicy::new(true);
+    assert_skipped(policy.decide(&state), "deleted upstream");
     for _ in 0..10 {
-        assert_skipped(policy.decide(&state), "deleted upstream");
+        assert_quietly_waiting(policy.decide(&state));
     }
     assert!(is_incomplete_todo(&abandoned));
     assert!(todo_goal_cannot_complete(&abandoned, &state.goals));
@@ -210,11 +279,12 @@ fn running_dependencies_pause_without_consuming_budget_or_reviews() {
     state.running_background_tasks = vec!["build".into()];
     state.long_session_review_due = true;
     for _ in 0..10 {
-        assert_skipped(policy.decide(&state), "running task build");
+        assert_quietly_waiting(policy.decide(&state));
     }
     state.running_background_tasks.clear();
     state.long_session_review_due = false;
-    assert_skipped(policy.decide(&state), "open todos are unchanged");
+    // The unchanged-todos notice was already reported before the wait.
+    assert_quietly_waiting(policy.decide(&state));
 }
 
 #[test]
@@ -266,7 +336,7 @@ fn dependency_finishing_reminds_once_about_newly_actionable_todos() {
     // Later turns over the same actionable work stay quiet, in any order.
     assert_skipped(policy.decide(&state), "open todos are unchanged");
     state.todos.reverse();
-    assert_skipped(policy.decide(&state), "open todos are unchanged");
+    assert_quietly_waiting(policy.decide(&state));
     state.todos[0].content.push_str(" updated");
     assert!(policy.decide(&state).follow_up.is_some());
 }
@@ -315,7 +385,7 @@ fn pokes_open_work_once_per_distinct_state() {
     assert!(follow_up.notice.contains("1/1: 0 left"));
     // One attempt exhausts the budget without disabling it.
     assert_skipped(policy.decide(&open), "open todos are unchanged");
-    assert_skipped(policy.decide(&open), "open todos are unchanged");
+    assert_quietly_waiting(policy.decide(&open));
     assert!(policy.is_enabled());
     // Progress re-arms the poke.
     let progressed = snapshot(vec![todo("a", "completed"), todo("b", "in_progress")]);
@@ -362,7 +432,7 @@ fn incomplete_budget_resets_after_clear_and_explicit_cycle_reset() {
     policy.reset_cycle();
     assert_skipped(policy.decide(&open), "auto-poke is off");
     let changed = snapshot(vec![todo("changed", "pending")]);
-    assert_skipped(policy.decide(&changed), "auto-poke is off");
+    assert_quietly_waiting(policy.decide(&changed));
 }
 
 #[test]
@@ -1037,8 +1107,9 @@ fn poke_turn_without_tool_calls_blocks_repeat_until_todos_change() {
         Some(FollowUpKind::IncompleteTodos)
     );
     policy.record_turn(false);
-    for _ in 0..5 {
-        assert_skipped(policy.decide(&state), "open todos are unchanged");
+    assert_skipped(policy.decide(&state), "open todos are unchanged");
+    for _ in 0..4 {
+        assert_quietly_waiting(policy.decide(&state));
     }
     // A changed todo set is a new situation.
     let changed = snapshot(vec![todo("stuck", "in_progress")]);

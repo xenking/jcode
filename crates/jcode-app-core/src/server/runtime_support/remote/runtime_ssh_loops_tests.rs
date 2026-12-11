@@ -113,6 +113,41 @@ fn paused_plan_and_unregistered_sessions_never_continue() {
 }
 
 #[test]
+fn waiting_on_running_tasks_never_notifies_and_suppression_notices_do_not_repeat() {
+    let mut snapshot = open_snapshot();
+    let mut state = enabled_state();
+    snapshot.todos[0].waiting_on = vec!["await-session_abc-1797003555769".into()];
+    snapshot.running_background_tasks = vec!["await-session_abc-1797003555769".into()];
+    for _ in 0..3 {
+        assert_eq!(
+            next_followup(&mut state, &snapshot),
+            todo::followup::Decision::default()
+        );
+    }
+    // A suppression reason is announced once, not after every turn.
+    let mut paused = LoopState::default();
+    let open = open_snapshot();
+    let first = next_followup(&mut paused, &open);
+    assert!(first.notice.unwrap().contains("auto-poke is off"));
+    for _ in 0..3 {
+        assert!(next_followup(&mut paused, &open).notice.is_none());
+    }
+    // A different reason is new information.
+    paused.workflow = Some(Workflow {
+        kind: "improve".into(),
+        active: false,
+        plan_only: false,
+        focus: None,
+    });
+    assert!(
+        next_followup(&mut paused, &open)
+            .notice
+            .unwrap()
+            .contains("stopped")
+    );
+}
+
+#[test]
 fn delegated_work_waits_without_nagging_the_root_or_hiding_independent_work() {
     let mut snapshot = open_snapshot();
     let mut state = enabled_state();
