@@ -423,7 +423,12 @@ async fn existing_spawn_worker(
     if let Some(requested) = requested_isolation {
         let actual = match member {
             Some((_, isolation)) => isolation,
-            None => Session::load_startup_stub(&worker)?.worker_isolation(),
+            None => anyhow::Context::with_context(Session::load_startup_stub(&worker), || {
+                format!(
+                    "Todo lane is assigned to worker {worker}, but its session could not be loaded"
+                )
+            })?
+            .worker_isolation(),
         };
         anyhow::ensure!(
             actual == requested,

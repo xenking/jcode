@@ -332,10 +332,9 @@ pub enum Request {
         history_base: Option<crate::HistoryBase>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         allow_session_takeover: bool,
-        /// Legacy ownership hint, retained for wire compatibility. Disconnects
-        /// only mark a session crashed when they interrupt unfinished processing,
-        /// regardless of this flag. Unless continuation is requested,
-        /// idle/completed sessions close normally.
+        /// Legacy ownership hint, retained for wire compatibility. Losing this
+        /// transport does not cancel its in-flight turn. Without continuation,
+        /// an idle session with no other attachment closes normally.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         crash_on_disconnect: bool,
         /// Keep the live session and any running turn when this transport
