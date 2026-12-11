@@ -812,8 +812,7 @@ mod tests {
     fn self_claimed_lane_has_no_spawn_owner() {
         let _guard = crate::storage::lock_test_env();
         let home = tempfile::TempDir::new().unwrap();
-        let previous_home = jcode_env::var_os("JCODE_HOME");
-        crate::env::set_var("JCODE_HOME", home.path());
+        let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
         let mut mine = laned("mine", 2, "flow-map");
         mine.status = "in_progress".into();
         mine.assigned_to = Some("@self".into());
@@ -839,11 +838,6 @@ mod tests {
                 .as_deref(),
             Some("session_worker_1")
         );
-        if let Some(previous_home) = previous_home {
-            crate::env::set_var("JCODE_HOME", previous_home);
-        } else {
-            crate::env::remove_var("JCODE_HOME");
-        }
     }
 
     #[test]
