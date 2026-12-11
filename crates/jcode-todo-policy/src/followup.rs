@@ -301,6 +301,10 @@ pub struct FollowUpPolicy {
     incomplete_budget: IncompleteTodoBudget,
     gate_digest_enabled: bool,
     gate_digest_delivered: bool,
+    /// The skip notice last reported. An identical one on the next turn adds
+    /// nothing, so it is withheld until something else is decided.
+    #[serde(default)]
+    last_skip_notice: Option<String>,
 }
 
 pub fn is_incomplete_todo(todo: &TodoItem) -> bool {
@@ -392,6 +396,22 @@ impl FollowUpPolicy {
         snapshot: &TodoSnapshot,
         final_response_delivered: bool,
     ) -> Decision {
+        let mut decision = self.evaluate(snapshot, final_response_delivered);
+        if decision.follow_up.is_some() || !snapshot.todos.iter().any(is_incomplete_todo) {
+            self.last_skip_notice = None;
+        } else if decision.notice == self.last_skip_notice {
+            decision.notice = None;
+        } else if decision.notice.is_some() {
+            self.last_skip_notice.clone_from(&decision.notice);
+        }
+        decision
+    }
+
+    fn evaluate(
+        &mut self,
+        snapshot: &TodoSnapshot,
+        final_response_delivered: bool,
+    ) -> Decision {
         let todos = &snapshot.todos;
         let goals = &snapshot.goals;
         // A circuit breaker clears `armed` while every todo is complete. Re-arm
@@ -444,16 +464,10 @@ impl FollowUpPolicy {
                 format!("worker {worker} is running")
             } else if let Some(reason) = todo_cannot_complete_reason(todo, goals) {
                 format!("goal cannot be completed: {reason}")
-            } else if let Some(task) = todo
-                .waiting_on
-                .iter()
-                .find(|id| {
-                    snapshot.running_background_tasks.contains(id)
-                        || snapshot.running_swarm_members.contains(id)
-                })
-            {
-                format!("waiting for running task {task}")
             } else {
+                // A todo waiting on a still-running task or await is healthy
+                // and already shown in the todo list. Task ids are opaque to
+                // the user, so it adds no blocker and never reaches a notice.
                 continue;
             };
             blockers.push(format!("{}: {reason}", todo.content));
@@ -471,6 +485,8 @@ impl FollowUpPolicy {
                             && !snapshot.running_swarm_members.is_empty()))))
         {
             // Waiting must not reset the fingerprint of an earlier poke.
+            // Waiting on a running task is silent: only real blockers are
+            // worth a notice.
             return if actionable.is_empty() && !blockers.is_empty() {
                 Decision::skipped(blockers.join(". "))
             } else {
