@@ -373,9 +373,11 @@ pub(super) async fn process_reserved_resume_with_server_failover(
     // The interrupted assistant text already ends the transcript; only output
     // produced by this attempt rules out a retry on another route.
     let attempt_start = guard.message_count();
-    let attempt = guard
-        .resume_interrupted_turn_mpsc(lease, event_tx.clone(), true, boundary)
-        .await;
+    let attempt_events = event_tx.clone();
+    let attempt = super::route_pins::run_effective(&mut guard, async move |agent| {
+        Box::pin(agent.resume_interrupted_turn_mpsc(lease, attempt_events, true, boundary)).await
+    })
+    .await;
     let outcome = attempt
         .as_ref()
         .copied()
@@ -635,6 +637,12 @@ async fn retry_turn_with_model_fallbacks(
     event_tx: mpsc::UnboundedSender<ServerEvent>,
     policy: WorkerFallbackPolicy<'_>,
 ) -> anyhow::Result<()> {
+    if result
+        .as_ref()
+        .is_err_and(|error| error.is::<super::route_pins::PinFailure>())
+    {
+        return result;
+    }
     let scope = TurnFailoverScope {
         agent,
         events: &event_tx,
@@ -783,18 +791,21 @@ pub(super) async fn process_reserved_locked_context_with_server_failover(
     agent.validate_server_turn(lease)?;
     let reminder = system_reminder.clone();
     let attempt_start = agent.message_count();
-    let result = agent
-        .run_reserved_streaming_mpsc(
+    let attempt_events = event_tx.clone();
+    let result = super::route_pins::run_effective(agent, async move |agent| {
+        Box::pin(agent.run_reserved_streaming_mpsc(
             lease,
             content,
             Vec::new(),
             system_reminder,
-            event_tx.clone(),
+            attempt_events,
             Some(display_role),
             delivery_ids,
             None,
-        )
-        .await;
+        ))
+        .await
+    })
+    .await;
     if result.is_ok() {
         crate::runtime_memory_log::emit_event(
             crate::runtime_memory_log::RuntimeMemoryLogEvent::new(
@@ -1060,6 +1071,7 @@ pub(super) async fn retry_turn_with_server_failover(
     let mut attempts = 0;
     while let Err(error) = &result {
         if attempts >= MAX_SERVER_FAILOVERS
+            || error.is::<super::route_pins::PinFailure>()
             || error.is::<jcode_base::routing_service::RouteError>()
             || error.is::<crate::agent::UncheckpointedNativeTool>()
             || jcode_base::egress::RequiredProxyUnavailable::from_error(error).is_some()

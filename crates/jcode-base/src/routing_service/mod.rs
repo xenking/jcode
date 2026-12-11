@@ -292,6 +292,55 @@ impl RoutingService {
             .is_some_and(|active| active.mode == RoutingMode::Auto)
     }
 
+    /// Check the named route without consulting automatic routing mode or ranking other accounts.
+    pub async fn admit_exact_pin(
+        &self,
+        account: &AccountId,
+        model: &str,
+        role: Role,
+        default_kind: jcode_routing_policy::config::AccountKind,
+    ) -> anyhow::Result<()> {
+        let (routing, egress) = self.env.routing();
+        let mut policy = Policy::from_config(&routing, &egress).map_err(|problems| {
+            let reason = problems
+                .first()
+                .map_or("unknown problem", |error| error.0.as_str());
+            anyhow::anyhow!("Invalid routing policy: {reason}")
+        })?;
+        policy.accounts.retain(|candidate| candidate.id == *account);
+        if policy.accounts.is_empty() {
+            use jcode_routing_policy::config::OnLimit;
+            policy.accounts.push(jcode_routing_policy::Account {
+                id: account.clone(),
+                kind: default_kind,
+                priority: jcode_routing_policy::Priority::Flat(1),
+                models: Vec::new(),
+                egress: None,
+                on_limit: OnLimit::Block,
+                weight: 1.0,
+            });
+        }
+        let now = self.env.now();
+        let intents = self.env.state().intents(None, None, Some(account), now);
+        let snapshot = self.snapshot(&policy, now).await;
+        let class = jcode_routing_meters::model_class(model);
+        jcode_routing_policy::admit_exact_pin(
+            &policy,
+            &snapshot,
+            &intents,
+            Request {
+                model,
+                model_class: class.as_deref(),
+                role,
+                current: Some(account),
+                ..Request::default()
+            },
+            account,
+            now,
+        )
+        .map_err(anyhow::Error::msg)
+    }
+
     async fn snapshot(&self, policy: &Policy, now: i64) -> Snapshot {
         self.merge_availability(policy, now, self.env.snapshot(policy, now))
             .await

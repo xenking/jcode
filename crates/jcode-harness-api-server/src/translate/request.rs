@@ -367,7 +367,9 @@ impl BridgeState {
             "create_session" | "attach_session" => {
                 let ceiling = match self.creation_ceiling(req, request) {
                     Ok(ceiling) => ceiling,
-                    Err(message) => return Self::error_reply(api_id, ErrorCode::InvalidRequest, message),
+                    Err(message) => {
+                        return Self::error_reply(api_id, ErrorCode::InvalidRequest, message);
+                    }
                 };
                 self.owns_attachment = req == "create_session"
                     && self.session_id.is_none()
@@ -1292,11 +1294,23 @@ impl BridgeState {
                 }))]
             }
             "routing_intent" => {
-                if !request["action"]["action"].is_string() {
+                let Ok(action) = serde_json::from_value::<jcode_harness_api::RoutingIntentAction>(
+                    request["action"].clone(),
+                ) else {
                     return Self::error_reply(
                         api_id,
                         ErrorCode::InvalidRequest,
-                        "Missing routing action",
+                        "Missing or invalid routing action",
+                    );
+                };
+                if action.is_route_pin()
+                    && !matches!((self.session_id.as_deref(), request["session_id"].as_str()),
+                        (Some(attached), Some(requested)) if !attached.is_empty() && attached == requested)
+                {
+                    return Self::error_reply(
+                        api_id,
+                        ErrorCode::UnknownSession,
+                        "Exact route pin requests require the matching attached session",
                     );
                 }
                 let id = self.legacy_id();
@@ -1304,7 +1318,7 @@ impl BridgeState {
                 vec![Outbound::Legacy(json!({
                     "type": "routing_intent",
                     "id": id,
-                    "action": request["action"],
+                    "action": action,
                 }))]
             }
             "ask_response" => {

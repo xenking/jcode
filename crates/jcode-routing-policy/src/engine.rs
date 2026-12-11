@@ -313,12 +313,7 @@ pub fn decide(
         };
     }
 
-    let paid_allowed = match intents.paid {
-        PaidIntent::Auto => true,
-        PaidIntent::Off => false,
-        PaidIntent::AllowUntil(until) => until > now,
-        PaidIntent::Default => policy.paid == PaidMode::Auto,
-    };
+    let paid_allowed = paid_allowed(policy, intents, now);
     let allowed = |s: &Standing<'_>| s.usable() && (paid_allowed || !s.paid());
     // A warm session keeps an account that can still serve, past its soft ceiling.
     let serves_warm = |s: &Standing<'_>| s.hard.is_empty() && (paid_allowed || !s.paid());
@@ -569,6 +564,48 @@ fn can_offer(standing: &Standing<'_>, intents: &Intents) -> bool {
             .pin
             .as_ref()
             .is_none_or(|id| id == &standing.account.id)
+}
+
+fn paid_allowed(policy: &Policy, intents: &Intents, now: i64) -> bool {
+    match intents.paid {
+        PaidIntent::Auto => true,
+        PaidIntent::Off => false,
+        PaidIntent::AllowUntil(until) => until > now,
+        PaidIntent::Default => policy.paid == PaidMode::Auto,
+    }
+}
+
+/// A strict route pin cannot switch, redeem a grant or spend past a limit.
+pub fn admit_exact_pin(
+    policy: &Policy,
+    snapshot: &Snapshot,
+    intents: &Intents,
+    request: Request<'_>,
+    account_id: &AccountId,
+    now: i64,
+) -> Result<(), String> {
+    let (index, account) = policy
+        .accounts
+        .iter()
+        .enumerate()
+        .find(|(_, account)| &account.id == account_id && account.serves(request.model))
+        .ok_or_else(|| format!("{account_id} does not serve {}", request.model))?;
+    let target = stand(policy, snapshot, account, index, request, false, now);
+    if target.pays_past_wall && !account.kind.is_paid() {
+        return Err(format!(
+            "{account_id} reached its included limit and would spend credits"
+        ));
+    }
+    if target.paid() && !paid_allowed(policy, intents, now) {
+        return Err(format!("Paid spending is disabled for {account_id}"));
+    }
+    if !target.hard.is_empty() {
+        return Err(target.hard.join("; "));
+    }
+    if let Some((_, reasons)) = target.spent {
+        return Err(reasons.join("; "));
+    }
+    Ok(())
 }
 
 /// Evaluate an explicitly selectable route's account with the target model's

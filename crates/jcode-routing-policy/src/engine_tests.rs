@@ -114,6 +114,71 @@ fn routing_gate_does_not_offer_a_model_at_its_own_hard_wall() {
     assert!(offered("claude-sonnet-5", "sonnet").is_some());
 }
 
+#[test]
+fn exact_pin_admission_refuses_quota_overage_budgets_and_disabled_paid_spending() {
+    let target = id("claude:team");
+    let paid = id("claude");
+    let mut fixture = policy(
+        vec![
+            account(target.as_str(), AccountKind::Subscription, 1),
+            account(paid.as_str(), AccountKind::Metered, 2),
+        ],
+        vec![],
+    );
+    let mut readings = snapshot(vec![(target.as_str(), vec![pct(Window::days(7), 100.0)])]);
+    readings.balances.insert(
+        target.clone(),
+        vec![crate::Balance {
+            unit: Unit::Usd,
+            remaining: 25.0,
+            resets_at: None,
+            pays_past_limits: true,
+        }],
+    );
+    let check = |policy: &Policy, meters: &Snapshot, which: &AccountId| {
+        crate::admit_exact_pin(
+            policy,
+            meters,
+            &Intents::default(),
+            interactive("claude-test"),
+            which,
+            NOW,
+        )
+    };
+    assert!(
+        check(&fixture, &readings, &target)
+            .unwrap_err()
+            .contains("would spend credits")
+    );
+    readings.balances.clear();
+    assert!(check(&fixture, &readings, &target).is_err());
+
+    let mut healthy = Snapshot::default();
+    assert!(check(&fixture, &healthy, &target).is_ok());
+    fixture.budgets.push(crate::Budget {
+        name: "test-cap".into(),
+        scope: crate::Scope::Account(target.clone()),
+        meter: MeterSource::Ledger,
+        window: Window::days(1),
+        unit: Unit::Usd,
+        warn: None,
+        limit: 1.0,
+        action: BudgetAction::Block,
+    });
+    healthy.ledger.insert("test-cap".into(), 2.0);
+    assert!(
+        check(&fixture, &healthy, &target)
+            .unwrap_err()
+            .contains("test-cap")
+    );
+    fixture.paid = PaidMode::Off;
+    assert!(
+        check(&fixture, &healthy, &paid)
+            .unwrap_err()
+            .contains("Paid spending is disabled")
+    );
+}
+
 fn used(decision: &Decision) -> &str {
     match decision {
         Decision::Use { account, .. } => account.as_str(),

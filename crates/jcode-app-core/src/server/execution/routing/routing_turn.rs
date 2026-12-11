@@ -131,7 +131,7 @@ fn oauth_account(
     }
 }
 
-fn role_of(agent: &Agent) -> Role {
+pub(super) fn role_of(agent: &Agent) -> Role {
     if agent.is_swarm_worker() {
         Role::Subagent
     } else if crate::tool::interactive::sender(agent.session_id()).is_some() {

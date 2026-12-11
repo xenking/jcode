@@ -172,6 +172,20 @@ impl ClientConnection {
         request: Request,
         ctx: RequestContext<'_>,
     ) -> Result<Outcome> {
+        let request = match request {
+            Request::RoutingIntent { id, action } if action.is_route_pin() => {
+                let event = super::super::route_pins::reply(
+                    id,
+                    &self.client_session_id,
+                    self.provider.as_ref(),
+                    self.peer.can_change_server_route_pin(),
+                    action,
+                );
+                let _ = self.client_event_tx.send(event);
+                return Ok(Outcome::Next);
+            }
+            request => request,
+        };
         match route_of(&request) {
             Route::Early => unreachable!("{request:?} is answered before dispatch"),
             Route::Turn => self.turn_requests(request, ctx).await,

@@ -8,6 +8,8 @@ use crate::transport::Stream;
 pub(super) enum Peer {
     /// Another user, or a platform that cannot tell.
     Unverified,
+    /// A raw WebSocket connection authenticated only for phone access.
+    PhoneGateway,
     /// A process of the daemon's own user.
     SameUser,
     /// A same-user process running the daemon's binary or an installed Jcode build.
@@ -39,6 +41,10 @@ impl Peer {
         self == Self::JcodeBuild
     }
 
+    pub(super) fn can_change_server_route_pin(self) -> bool {
+        matches!(self, Self::SameUser | Self::JcodeBuild)
+    }
+
     /// Whether this client is the owner's own UI, the only one that sees and
     /// answers owner approvals: the local TUI, or a local Desktop panel. A Desktop
     /// reaches the daemon through its bundle's API bridge, which is not an
@@ -53,7 +59,7 @@ impl Peer {
         }
         let role = name.split_once('/').map_or(name, |(role, _version)| role);
         matches!(role, "jcode-desktop-panel" | "jcode-desktop-private-seat")
-            && self != Self::Unverified
+            && matches!(self, Self::SameUser | Self::JcodeBuild)
     }
 }
 

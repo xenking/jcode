@@ -392,6 +392,9 @@ pub enum ApiEvent {
     RoutingStatus {
         text: String,
     },
+    RoutePinStatus {
+        pin: Option<crate::RoutingRoutePin>,
+    },
 
     /// Reply to `GetRoutingView`.
     RoutingView {

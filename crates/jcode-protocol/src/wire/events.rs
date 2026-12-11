@@ -1398,6 +1398,10 @@ pub enum ServerEvent {
     /// Text answer to `Request::RoutingIntent`, ready to print.
     #[serde(rename = "routing_status")]
     RoutingStatus { id: u64, text: String },
+    RoutePinStatus {
+        id: u64,
+        pin: Option<crate::routing::RoutingRoutePin>,
+    },
 
     /// Answer to `Request::RoutingView`.
     #[serde(rename = "routing_view")]

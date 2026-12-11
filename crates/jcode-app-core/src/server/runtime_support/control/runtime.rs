@@ -1,5 +1,5 @@
 use super::ServerHandles;
-use super::client_lifecycle::{ClientEnv, handle_client};
+use super::client_lifecycle::{ClientEnv, handle_client_with_peer};
 use super::debug::handle_debug_client;
 use super::util::get_shared_mcp_pool;
 use crate::gateway::GatewayClient;
@@ -10,6 +10,11 @@ use std::time::Instant;
 use tokio::sync::{Mutex, mpsc};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
+
+enum ClientOrigin {
+    Socket { nudge_ambient: bool },
+    PhoneGateway,
+}
 
 /// Owns every connection task spawned by a server runtime.
 ///
@@ -228,7 +233,12 @@ impl ServerRuntime {
         self.tasks
             .spawn(move |cancellation| async move {
                 runtime
-                    .run_client_stream(stream, error_prefix, nudge_ambient, cancellation)
+                    .run_client_stream(
+                        stream,
+                        error_prefix,
+                        ClientOrigin::Socket { nudge_ambient },
+                        cancellation,
+                    )
                     .await;
             })
             .await
@@ -242,7 +252,7 @@ impl ServerRuntime {
                     .run_client_stream(
                         gw_client.stream,
                         "Gateway client error",
-                        false,
+                        ClientOrigin::PhoneGateway,
                         cancellation,
                     )
                     .await;
@@ -305,17 +315,24 @@ impl ServerRuntime {
         self,
         stream: Stream,
         error_prefix: &'static str,
-        nudge_ambient: bool,
+        origin: ClientOrigin,
         cancellation: CancellationToken,
     ) {
         let mut session_bound = false;
         let result = {
             let client = async {
                 let mcp_pool = get_shared_mcp_pool(&self.handles.mcp_pool).await;
-                handle_client(
+                let nudge_ambient = matches!(
+                    origin,
+                    ClientOrigin::Socket {
+                        nudge_ambient: true
+                    }
+                );
+                handle_client_with_peer(
                     stream,
                     ClientEnv::from_handles(&self.handles, mcp_pool),
                     nudge_ambient.then_some(&mut session_bound),
+                    matches!(origin, ClientOrigin::PhoneGateway),
                 )
                 .await
             };
@@ -486,7 +503,9 @@ mod tests {
             let handler = tokio::spawn(runtime.clone().run_client_stream(
                 stream,
                 "test client error",
-                true,
+                super::ClientOrigin::Socket {
+                    nudge_ambient: true,
+                },
                 super::CancellationToken::new(),
             ));
             let mut peer = BufReader::new(peer);
@@ -650,7 +669,9 @@ mod tests {
         let handler = tokio::spawn(runtime.clone().run_client_stream(
             stream,
             "test client error",
-            false,
+            super::ClientOrigin::Socket {
+                nudge_ambient: false,
+            },
             super::CancellationToken::new(),
         ));
         (peer, handler)

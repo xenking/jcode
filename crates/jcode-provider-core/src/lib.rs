@@ -394,6 +394,12 @@ pub trait Provider: Send + Sync {
         fork.set_route_selection(selection)?;
         Ok(fork)
     }
+
+    /// Select a foreground serving override without changing the saved route or
+    /// process-wide auth state.
+    fn fork_for_route_pin(&self, selection: &RouteSelection) -> Result<Arc<dyn Provider>> {
+        self.fork_for_background_route(selection)
+    }
     /// Allow consented account rotation for an automatically selected source route.
     fn set_automatic_account_failover(&self, _enabled: bool) {}
 
@@ -621,6 +627,16 @@ pub trait Provider: Send + Sync {
 
     /// Pin the OAuth-vs-API-key credential route for dual-auth providers.
     fn set_credential_mode(&self, _mode: CredentialMode) -> Result<()> {
+        Ok(())
+    }
+
+    /// Change the credential mode of an isolated runtime without publishing a
+    /// process-wide preferred provider. Dual-auth runtimes implement this.
+    fn set_session_credential_mode(&self, mode: CredentialMode) -> Result<()> {
+        anyhow::ensure!(
+            self.credential_mode() == mode,
+            "Cannot isolate the credential mode"
+        );
         Ok(())
     }
 

@@ -49,6 +49,7 @@ impl Agent {
 
     /// Clear provider session so the next turn sends full context.
     pub fn reset_provider_session(&mut self) {
+        self.clear_pinned_provider();
         self.provider_session_id = None;
         self.session.forget_provider_session();
         self.persist_session_best_effort("provider session reset");

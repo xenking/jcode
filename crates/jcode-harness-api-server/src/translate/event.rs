@@ -394,6 +394,19 @@ impl BridgeState {
                     None => vec![],
                 }
             }
+            "route_pin_status" => {
+                let id = event["id"].as_u64().unwrap_or(0);
+                let Some(api_id) = self.take_simple(id, SimpleKind::Routing) else {
+                    return vec![];
+                };
+                match serde_json::from_value(event["pin"].clone()) {
+                    Ok(pin) => vec![ServerFrame::reply(api_id, ApiEvent::RoutePinStatus { pin })],
+                    Err(error) => Self::invalid_daemon_event(
+                        Some(api_id),
+                        format!("invalid daemon route pin: {error}"),
+                    ),
+                }
+            }
             "ask_user_request" => {
                 match serde_json::from_value(event["questions"].clone()).and_then(|questions| {
                     // Absent means a plain question; an unknown kind is an error, never a downgrade.
@@ -1797,7 +1810,10 @@ impl BridgeState {
                     None => ServerFrame::event(frame_event),
                 }];
                 if reply_to.is_none() && (self.turn_stop_reason.is_some() || failed_message) {
-                    let stop_reason = self.turn_stop_reason.take().or(Some(jcode_harness_api::TurnStopReason::Failure));
+                    let stop_reason = self
+                        .turn_stop_reason
+                        .take()
+                        .or(Some(jcode_harness_api::TurnStopReason::Failure));
                     self.pending_message_id = None;
                     self.pending_soft_interrupt_ids.clear();
                     frames.extend(self.finish_text());

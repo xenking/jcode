@@ -57,10 +57,10 @@ pub use jcode_session_types::desktop_state::{
     DESKTOP_STATE_CAPABILITY, DesktopStateChange, DesktopStateEntry, DesktopStateRejection,
 };
 pub use jcode_session_types::routing::{
-    ROUTING_CAPABILITY, RoutingAccountView, RoutingApiKeyView, RoutingBudgetView,
-    RoutingGateChoice, RoutingGateLimit, RoutingGateModelChoice, RoutingGateOption,
-    RoutingGateTarget, RoutingGateWait, RoutingIntentAction, RoutingKeyView, RoutingView,
-    RoutingWindowView,
+    ROUTE_PIN_CAPABILITY, ROUTING_CAPABILITY, RoutingAccountView, RoutingApiKeyView,
+    RoutingBudgetView, RoutingGateChoice, RoutingGateLimit, RoutingGateModelChoice,
+    RoutingGateOption, RoutingGateTarget, RoutingGateWait, RoutingIntentAction, RoutingKeyView,
+    RoutingRoutePin, RoutingRoutePinScope, RoutingView, RoutingWindowView,
 };
 pub use jcode_session_types::{
     ApprovalChoice, AskAnswer, AskOption, AskQuestion, AskResponse, CONTEXT_BREAKDOWN_CAPABILITY,

@@ -385,12 +385,24 @@ struct TurnFailover {
     selected_provider: Arc<dyn Provider>,
     provider_key: Option<String>,
     route_api_method: Option<String>,
+    provider_session: TurnProviderSession,
+}
+
+enum TurnProviderSession {
+    Reset,
+    Restore(Option<String>),
+}
+
+struct PinnedProvider {
+    pin: jcode_session_types::routing::RoutingRoutePin,
+    provider: Arc<dyn Provider>,
 }
 
 pub struct Agent {
     turn_ownership: turn_ownership::TurnOwnership,
     provider: Arc<dyn Provider>,
     turn_failover: Option<TurnFailover>,
+    pinned_provider: Option<PinnedProvider>,
     registry: Registry,
     skills: Arc<SkillRegistry>,
     session: Session,
@@ -577,6 +589,7 @@ impl Agent {
             turn_ownership: Default::default(),
             provider,
             turn_failover: None,
+            pinned_provider: None,
             registry,
             skills,
             session,

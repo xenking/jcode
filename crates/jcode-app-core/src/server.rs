@@ -124,10 +124,13 @@ mod provider_control;
 mod reload;
 #[path = "server/execution/turns/reminders.rs"]
 mod reminders;
+#[path = "server/execution/routing/route_pins.rs"]
+mod route_pins;
 #[path = "server/execution/routing/routing_requests.rs"]
 mod routing_requests;
 #[path = "server/execution/routing/routing_turn.rs"]
 mod routing_turn;
+pub use route_pins::run_unattached_routed;
 pub use routing_turn::route_unattached_turn;
 #[path = "server/runtime_support/recovery/recovery_owner.rs"]
 mod recovery_owner;

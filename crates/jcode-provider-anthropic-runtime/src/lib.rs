@@ -1256,6 +1256,14 @@ impl AnthropicProvider {
     }
 
     pub(crate) fn set_credential_mode(&self, mode: AnthropicCredentialMode) -> Result<()> {
+        self.set_credential_mode_inner(mode, true)
+    }
+
+    fn set_credential_mode_inner(
+        &self,
+        mode: AnthropicCredentialMode,
+        publish_identity: bool,
+    ) -> Result<()> {
         anyhow::ensure!(self.tenant.is_none(), "tenant credential mode is immutable");
         match mode {
             AnthropicCredentialMode::Auto => {}
@@ -1285,14 +1293,12 @@ impl AnthropicProvider {
         // choice so UI surfaces (model picker, header widget) report the auth
         // method that requests will actually use, instead of inferring it from
         // credential presence. `Auto` leaves the existing identity untouched.
-        if let Some(route) = mode.auth_route(jcode_provider_core::DualAuthProvider::Anthropic) {
-            jcode_base::env::set_var("JCODE_RUNTIME_PROVIDER", route.runtime_provider_key());
+        if publish_identity {
+            if let Some(route) = mode.auth_route(jcode_provider_core::DualAuthProvider::Anthropic) {
+                jcode_base::env::set_var("JCODE_RUNTIME_PROVIDER", route.runtime_provider_key());
+            }
+            jcode_base::auth::AuthStatus::invalidate_cached_status();
         }
-        // Drop any cached auth snapshot so surfaces that still consult the cheap
-        // cached probe (auto-mode resolution, usage availability, account labels)
-        // re-derive from the new credential choice on their next read instead of
-        // lingering on a snapshot taken before the switch.
-        jcode_base::auth::AuthStatus::invalidate_cached_status();
         Ok(())
     }
 
@@ -1811,6 +1817,10 @@ impl Provider for AnthropicProvider {
 
     fn set_credential_mode(&self, mode: jcode_provider_core::CredentialMode) -> Result<()> {
         AnthropicProvider::set_credential_mode(self, mode)
+    }
+
+    fn set_session_credential_mode(&self, mode: jcode_provider_core::CredentialMode) -> Result<()> {
+        self.set_credential_mode_inner(mode.into(), false)
     }
 
     fn set_model(&self, model: &str) -> Result<()> {

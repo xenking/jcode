@@ -719,7 +719,6 @@ impl Agent {
             !Arc::ptr_eq(&selected, &candidate),
             "Cannot isolate fallback provider"
         );
-        let previous_effort = selected.reasoning_effort();
         match selection {
             Some(selection) => candidate.set_route_selection(selection)?,
             None => crate::provider::set_model_with_auth_refresh(candidate.as_ref(), model)?,
@@ -736,12 +735,80 @@ impl Agent {
                 (route.provider_key, route.route_api_method)
             }
         };
+        self.install_turn_provider(
+            candidate,
+            selected,
+            provider_key,
+            route_api_method,
+            super::TurnProviderSession::Reset,
+        )
+    }
+
+    pub(crate) fn pinned_provider(
+        &mut self,
+        pin: &jcode_session_types::routing::RoutingRoutePin,
+        build: impl FnOnce(&dyn crate::provider::Provider) -> Result<Arc<dyn crate::provider::Provider>>,
+    ) -> Result<Arc<dyn crate::provider::Provider>> {
+        if let Some(cached) = self
+            .pinned_provider
+            .as_ref()
+            .filter(|cached| &cached.pin == pin)
+        {
+            return Ok(Arc::clone(&cached.provider));
+        }
+        self.pinned_provider = None;
+        let provider = build(self.provider.as_ref())?;
+        self.pinned_provider = Some(super::PinnedProvider {
+            pin: pin.clone(),
+            provider: Arc::clone(&provider),
+        });
+        Ok(provider)
+    }
+
+    pub(crate) fn clear_pinned_provider(&mut self) {
+        self.pinned_provider = None;
+    }
+
+    pub(crate) fn set_pinned_turn_route(
+        &mut self,
+        candidate: Arc<dyn crate::provider::Provider>,
+        selection: &crate::provider::RouteSelection,
+    ) -> Result<()> {
+        anyhow::ensure!(
+            self.turn_failover.is_none(),
+            "A turn already has a serving override"
+        );
+        anyhow::ensure!(
+            !Arc::ptr_eq(&self.provider, &candidate),
+            "Cannot isolate pinned provider"
+        );
+        self.install_turn_provider(
+            candidate,
+            Arc::clone(&self.provider),
+            Some(selection.runtime_key.stable_id()),
+            Some(selection.api_method.clone()),
+            super::TurnProviderSession::Restore(self.provider_session_id.clone()),
+        )?;
+        self.fail_fast_on_limits();
+        Ok(())
+    }
+
+    fn install_turn_provider(
+        &mut self,
+        candidate: Arc<dyn crate::provider::Provider>,
+        selected: Arc<dyn crate::provider::Provider>,
+        provider_key: Option<String>,
+        route_api_method: Option<String>,
+        provider_session: super::TurnProviderSession,
+    ) -> Result<()> {
+        let previous_effort = selected.reasoning_effort();
         self.begin_setting_change();
         let previous_provider = std::mem::replace(&mut self.provider, candidate);
         let previous_state = self.turn_failover.replace(super::TurnFailover {
             selected_provider: selected,
             provider_key,
             route_api_method,
+            provider_session,
         });
         if let Err(error) = self.clamp_worker_effort_after_model_switch(previous_effort) {
             self.provider = previous_provider;
@@ -749,7 +816,16 @@ impl Agent {
             return Err(error);
         }
         self.publish_serving_provider(&previous_provider);
-        self.reset_provider_session();
+        if self.turn_failover.as_ref().is_some_and(|state| {
+            matches!(
+                state.provider_session,
+                super::TurnProviderSession::Restore(_)
+            )
+        }) {
+            self.provider_session_id = None;
+        } else {
+            self.reset_provider_session();
+        }
         crate::cache_keepalive::invalidate(self.session.id());
         self.refresh_compaction_budget();
         Ok(())
@@ -763,7 +839,10 @@ impl Agent {
         let fallback = std::mem::replace(&mut self.provider, state.selected_provider);
         self.publish_serving_provider(&fallback);
         self.retry_limits_in_place();
-        self.reset_provider_session();
+        match state.provider_session {
+            super::TurnProviderSession::Reset => self.reset_provider_session(),
+            super::TurnProviderSession::Restore(id) => self.provider_session_id = id,
+        }
         self.refresh_compaction_budget();
         self.log_setting_changes("returning to the selected model for the next turn");
         true
