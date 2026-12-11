@@ -1,5 +1,5 @@
 use super::*;
-use jcode_harness_api::{RoutingGateChoice, RoutingIntentAction, RoutingView};
+use jcode_harness_api::{RoutingGateChoice, RoutingIntentAction, RoutingRoutePin, RoutingView};
 
 impl JcodeClient {
     fn require_routing(&self) -> Result<()> {
@@ -48,6 +48,36 @@ impl JcodeClient {
         {
             ApiEvent::RoutingStatus { text } => Ok(text),
             other => Err(unexpected("routing_status", &other)),
+        }
+    }
+
+    /// Set, clear, or inspect the server-owned exact route on an attached session.
+    pub fn route_pin(
+        &self,
+        session_id: &str,
+        action: RoutingIntentAction,
+    ) -> Result<Option<RoutingRoutePin>> {
+        if !self.supports(crate::ROUTE_PIN_CAPABILITY) {
+            return Err(Error::new(
+                ErrorKind::UnsupportedCapability,
+                "This runtime does not support exact route pins.",
+            ));
+        }
+        if !action.is_route_pin() {
+            return Err(Error::new(
+                ErrorKind::InvalidOption,
+                "Expected a route pin action",
+            ));
+        }
+        match self
+            .request_ok(ApiRequest::RoutingIntent {
+                session_id: session_id.to_string(),
+                action,
+            })?
+            .event
+        {
+            ApiEvent::RoutePinStatus { pin } => Ok(pin),
+            other => Err(unexpected("route_pin_status", &other)),
         }
     }
 

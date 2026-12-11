@@ -85,6 +85,18 @@ impl<'a> MessageTurn<'a> {
         if let Err(error) = agent.validate_server_turn(lease) {
             return (Err(error), None);
         }
+        use super::route_pins::{self, PinFailure};
+        match route_pins::effective(agent.session_id()) {
+            Ok(Some(pin)) => {
+                let result = Box::pin(route_pins::run_pinned(agent, &pin, async move |agent| {
+                    Box::pin(self.run_admitted(agent, lease, event_tx)).await
+                }))
+                .await;
+                return (result, None);
+            }
+            Ok(None) => agent.clear_pinned_provider(),
+            Err(error) => return (Err(PinFailure(error).into()), None),
+        }
         let tokens = self.pending_tokens(agent);
         match super::routing_turn::before_turn(agent, &event_tx, tokens).await {
             Ok(super::routing_turn::RoutingAdmission::Ready) => {

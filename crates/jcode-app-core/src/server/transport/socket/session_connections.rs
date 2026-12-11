@@ -280,6 +280,7 @@ pub(super) fn connection_presence_pong(
             "openrig_host_identity_v1".into(),
             crate::protocol::CLIENT_FOCUS_CAPABILITY.into(),
             jcode_session_types::routing::ROUTING_CAPABILITY.into(),
+            jcode_session_types::routing::ROUTE_PIN_CAPABILITY.into(),
             crate::protocol::DESKTOP_STATE_CAPABILITY.into(),
             jcode_usage_types::USAGE_STATS_CAPABILITY.into(),
         ],

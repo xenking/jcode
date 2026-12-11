@@ -8,7 +8,7 @@
 
 use jcode_harness_api::{
     BACKGROUND_TASKS_CAPABILITY, CONTEXT_BREAKDOWN_CAPABILITY, DESKTOP_STATE_CAPABILITY,
-    FILE_ATTACHMENTS_CAPABILITY, ROUTING_CAPABILITY, SHAKE_TOOLS_CAPABILITY,
+    FILE_ATTACHMENTS_CAPABILITY, ROUTE_PIN_CAPABILITY, ROUTING_CAPABILITY, SHAKE_TOOLS_CAPABILITY,
     SIDE_QUESTIONS_CAPABILITY, TRANSCRIBE_CAPABILITY, USAGE_STATS_CAPABILITY,
 };
 
@@ -40,6 +40,7 @@ pub struct DaemonCapabilities {
     client_asks: bool,
     background_tasks: bool,
     routing: bool,
+    route_pin: bool,
     side_questions: bool,
     desktop_state: bool,
     usage_stats: bool,
@@ -73,6 +74,7 @@ impl DaemonCapabilities {
             client_asks: has("client_asks"),
             background_tasks: has(BACKGROUND_TASKS_CAPABILITY),
             routing: has(ROUTING_CAPABILITY),
+            route_pin: has(ROUTE_PIN_CAPABILITY),
             side_questions: has(SIDE_QUESTIONS_CAPABILITY),
             desktop_state: has(DESKTOP_STATE_CAPABILITY),
             usage_stats: has(USAGE_STATS_CAPABILITY),
@@ -210,6 +212,7 @@ impl DaemonCapabilities {
             (self.background_tasks, BACKGROUND_TASKS_CAPABILITY),
             (self.side_questions, SIDE_QUESTIONS_CAPABILITY),
             (self.routing, ROUTING_CAPABILITY),
+            (self.route_pin, ROUTE_PIN_CAPABILITY),
             (self.desktop_state, DESKTOP_STATE_CAPABILITY),
             (self.usage_stats, USAGE_STATS_CAPABILITY),
             (self.transcription, TRANSCRIBE_CAPABILITY),

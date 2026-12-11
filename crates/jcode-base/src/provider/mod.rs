@@ -2409,7 +2409,11 @@ impl Provider for MultiProvider {
     }
 
     fn fork_for_background_route(&self, selection: &RouteSelection) -> Result<Arc<dyn Provider>> {
-        self.fork_background_runtime(selection)
+        self.fork_background_runtime(selection, false)
+    }
+
+    fn fork_for_route_pin(&self, selection: &RouteSelection) -> Result<Arc<dyn Provider>> {
+        self.fork_background_runtime(selection, true)
     }
 
     fn set_route_selection(&self, selection: &RouteSelection) -> Result<()> {

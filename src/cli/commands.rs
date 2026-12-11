@@ -2366,35 +2366,42 @@ async fn run_single_message_with_agent(
     // run_once's nested read reservations are deliberately safe.
     let result: Result<()> = async {
         let _runtime_activity = crate::runtime_activity::global().try_enter()?;
-        crate::server::route_unattached_turn(agent).await?;
-        let start_index = agent.message_count();
-        match output.format {
-            RunFormat::Json => {
-                let text =
-                    run_single_message_command_capture_with_auto_poke(agent, message).await?;
-                let report = RunCommandReport {
-                    session_id: agent.session_id().to_string(),
-                    provider: run_report_provider_name(
-                        provider.as_ref(),
-                        agent.session_provider_key().as_deref(),
-                    ),
-                    model: provider.model(),
-                    text,
-                    usage: agent.last_usage_report(),
-                };
-                println!("{}", serde_json::to_string_pretty(&report)?);
+        crate::server::run_unattached_routed(agent, async move |agent, pinned| {
+            let provider = if pinned {
+                agent.provider_handle()
+            } else {
+                provider
+            };
+            let start_index = agent.message_count();
+            match output.format {
+                RunFormat::Json => {
+                    let text =
+                        run_single_message_command_capture_with_auto_poke(agent, message).await?;
+                    let report = RunCommandReport {
+                        session_id: agent.session_id().to_string(),
+                        provider: run_report_provider_name(
+                            provider.as_ref(),
+                            agent.session_provider_key().as_deref(),
+                        ),
+                        model: provider.model(),
+                        text,
+                        usage: agent.last_usage_report(),
+                    };
+                    println!("{}", serde_json::to_string_pretty(&report)?);
+                }
+                RunFormat::Ndjson => {
+                    run_single_message_command_ndjson(agent, provider, message).await?;
+                }
+                RunFormat::Plain => {
+                    run_single_message_command_plain_with_auto_poke(agent, message).await?;
+                }
             }
-            RunFormat::Ndjson => {
-                run_single_message_command_ndjson(agent, provider, message).await?;
+            if let Some(path) = output.last_message {
+                run_options::write_last_message(path, agent.iter_messages_from(start_index))?;
             }
-            RunFormat::Plain => {
-                run_single_message_command_plain_with_auto_poke(agent, message).await?;
-            }
-        }
-        if let Some(path) = output.last_message {
-            run_options::write_last_message(path, agent.iter_messages_from(start_index))?;
-        }
-        Ok(())
+            Ok(())
+        })
+        .await
     }
     .await
     .map_err(run_options::explain_run_error);

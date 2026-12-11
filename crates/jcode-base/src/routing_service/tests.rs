@@ -26,6 +26,7 @@ struct FakeEnv {
     routing: Mutex<RoutingConfig>,
     readings: Mutex<BTreeMap<AccountId, Vec<Reading>>>,
     cached_snapshot: Mutex<Option<Snapshot>>,
+    exhaust_on_warm: Mutex<Option<AccountId>>,
     grants: Mutex<BTreeMap<AccountId, Vec<jcode_routing_policy::Grant>>>,
     /// Every redemption asked for, and whether it restores the quota.
     redeemed: Mutex<Vec<(AccountId, ResetMode)>>,
@@ -55,6 +56,7 @@ impl FakeEnv {
             routing: Mutex::new(routing),
             readings: Mutex::default(),
             cached_snapshot: Mutex::default(),
+            exhaust_on_warm: Mutex::default(),
             grants: Mutex::default(),
             redeemed: Mutex::default(),
             redeem_restores: std::sync::atomic::AtomicBool::new(true),
@@ -184,6 +186,12 @@ impl RoutingEnv for FakeEnv {
         Some(self.home.path().to_path_buf())
     }
 
+    async fn warm(&self) {
+        if let Some(account) = lock(&self.exhaust_on_warm).take() {
+            self.set_used(account.as_str(), 100.0);
+        }
+    }
+
     async fn redeem(&self, account: &AccountId, mode: ResetMode) -> anyhow::Result<bool> {
         self.redeemed.lock().unwrap().push((account.clone(), mode));
         let restores = self.redeem_restores.load(Ordering::SeqCst);
@@ -192,6 +200,26 @@ impl RoutingEnv for FakeEnv {
             self.grants.lock().unwrap().remove(account);
         }
         Ok(restores)
+    }
+}
+
+#[tokio::test]
+async fn exact_pin_warms_meters_before_the_first_request_in_shadow_and_off() {
+    let account = AccountId::parse("claude:primary").unwrap();
+    for mode in [RoutingMode::Shadow, RoutingMode::Off] {
+        let env = FakeEnv::new(mode, &[(account.as_str(), 1)]);
+        *lock(&env.exhaust_on_warm) = Some(account.clone());
+        *lock(&env.cached_snapshot) = Some(Snapshot::default());
+        let error = RoutingService::new(env)
+            .admit_exact_pin(
+                &account,
+                "claude-test",
+                Role::Interactive,
+                AccountKind::Subscription,
+            )
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("100%"), "{error:#}");
     }
 }
 

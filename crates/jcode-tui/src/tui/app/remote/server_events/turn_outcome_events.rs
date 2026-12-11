@@ -14,6 +14,7 @@ pub(super) fn handle_error_event(
     else {
         unreachable!("dispatched by variant")
     };
+    let pin_stopped = message.starts_with(jcode_session_types::routing::ROUTE_PIN_STOPPED_PREFIX);
     if app.pending_agent_model_request_id == Some(id) {
         app.pending_agent_model_request_id = None;
         app.push_display_message(DisplayMessage::error(format!(
@@ -25,11 +26,12 @@ pub(super) fn handle_error_event(
     // Exhaustion can be reported again while the route switch is staged
     // or awaiting acknowledgement. It belongs to the failed route, not
     // a new turn: do not print it again or replace the held payload.
-    if (app.pending_provider_failover.is_some()
-        || app.automatic_failover_stopped
-        || app.pending_automatic_failover_route.is_some()
-        || app.pending_automatic_failover_request_id.is_some()
-        || (app.pending_route_selection.is_some() && app.pending_fallback_resend.is_some()))
+    if !pin_stopped
+        && (app.pending_provider_failover.is_some()
+            || app.automatic_failover_stopped
+            || app.pending_automatic_failover_route.is_some()
+            || app.pending_automatic_failover_request_id.is_some()
+            || (app.pending_route_selection.is_some() && app.pending_fallback_resend.is_some()))
         && (crate::provider::parse_failover_prompt_message(&message).is_some()
             || jcode_provider_core::classify_failover_error_message(&message).should_failover())
     {
@@ -88,14 +90,17 @@ pub(super) fn handle_error_event(
     let is_permanent_refresh_rejection =
         crate::auth::refresh_state::error_is_permanent_rejection(&message);
     let is_definitive_exhaustion = jcode_provider_core::is_definitive_usage_exhaustion(&message);
-    let reset_duration =
-        if is_failover_prompt || is_permanent_refresh_rejection || is_definitive_exhaustion {
-            None
-        } else {
-            retry_after_secs
-                .map(|secs| Duration::from_secs(secs.min(MAX_TURN_HOLD_SECS)))
-                .or_else(|| parse_rate_limit_error(&message))
-        };
+    let reset_duration = if pin_stopped
+        || is_failover_prompt
+        || is_permanent_refresh_rejection
+        || is_definitive_exhaustion
+    {
+        None
+    } else {
+        retry_after_secs
+            .map(|secs| Duration::from_secs(secs.min(MAX_TURN_HOLD_SECS)))
+            .or_else(|| parse_rate_limit_error(&message))
+    };
     // A stale reset or a limit that never clears must not resend the
     // same turn forever. Rate-limit holds share the per-turn retry
     // budget, which begin_remote_send carries across resends.
@@ -148,7 +153,7 @@ pub(super) fn handle_error_event(
                 system_reminder: pending.system_reminder.clone(),
                 raw_input: app.last_submitted_input.clone(),
             });
-    if !is_failover_prompt {
+    if !pin_stopped && !is_failover_prompt {
         app.push_display_message(DisplayMessage {
             role: "error".to_string(),
             content: match app.quota_cause(&message) {
@@ -181,6 +186,10 @@ pub(super) fn handle_error_event(
     }
     remote.tool_events().clear();
     remote.reset_call_output_tokens_seen();
+    if pin_stopped {
+        app.pause_exhausted_auto_resume(message, "Paused: pinned route unavailable");
+        return false;
+    }
     // Account quota exhaustion (e.g. OpenAI `usage_limit_reached`):
     // the error line above is the whole explanation. Offer the next
     // pool account as one line and skip retry/poke chatter, since

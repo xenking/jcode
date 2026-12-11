@@ -110,6 +110,25 @@ pub enum RoutingIntentAction {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         account: Option<String>,
     },
+    PinRoute {
+        model: String,
+        provider: String,
+        api_method: String,
+        account: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration_secs: Option<u64>,
+    },
+    UnpinRoute,
+    RoutePinStatus,
+    PinRouteForServer {
+        model: String,
+        provider: String,
+        api_method: String,
+        account: String,
+        duration_secs: u64,
+    },
+    UnpinRouteForServer,
+    RoutePinStatusForServer,
     Switch {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         account: Option<String>,
@@ -133,9 +152,53 @@ pub enum RoutingIntentAction {
     Unstick,
 }
 
+impl RoutingIntentAction {
+    pub fn is_route_pin(&self) -> bool {
+        matches!(
+            self,
+            Self::PinRoute { .. }
+                | Self::UnpinRoute
+                | Self::RoutePinStatus
+                | Self::PinRouteForServer { .. }
+                | Self::UnpinRouteForServer
+                | Self::RoutePinStatusForServer
+        )
+    }
+
+    pub fn changes_server_route_pin(&self) -> bool {
+        matches!(
+            self,
+            Self::PinRouteForServer { .. } | Self::UnpinRouteForServer
+        )
+    }
+}
+
 /// Capability string both the daemon and the harness bridge advertise when they
 /// carry the routing events, gate answers, intents and the routing view.
 pub const ROUTING_CAPABILITY: &str = "routing_v1";
+
+pub const ROUTE_PIN_CAPABILITY: &str = "route_pin_v1";
+pub const ROUTE_PIN_STOPPED_PREFIX: &str = "Pinned route stopped the turn: ";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoutingRoutePinScope {
+    Session,
+    Server,
+}
+
+/// Exact credential and model for a session or server. Contains no secrets.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoutingRoutePin {
+    pub model: String,
+    pub provider: String,
+    pub api_method: String,
+    pub account: String,
+    pub scope: RoutingRoutePinScope,
+    /// Unix seconds. `None` lasts until the session explicitly unpins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<u64>,
+}
 
 /// The routing configuration and what it measures right now, for a settings
 /// page. Everything here is metadata: no key or token ever appears.

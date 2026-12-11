@@ -1098,6 +1098,14 @@ impl OpenAIProvider {
     }
 
     pub(crate) fn set_credential_mode(&self, mode: OpenAICredentialMode) -> Result<()> {
+        self.set_credential_mode_inner(mode, true)
+    }
+
+    fn set_credential_mode_inner(
+        &self,
+        mode: OpenAICredentialMode,
+        publish_identity: bool,
+    ) -> Result<()> {
         let credentials = self.load_selected_credentials(mode)?;
         match self.credentials.try_write() {
             Ok(mut guard) => {
@@ -1125,14 +1133,12 @@ impl OpenAIProvider {
         // Keep the runtime provider identity in sync with the explicit credential
         // choice so UI surfaces report the auth method requests will actually use.
         // `Auto` leaves the existing identity untouched.
-        if let Some(route) = mode.auth_route(jcode_provider_core::DualAuthProvider::OpenAI) {
-            jcode_base::env::set_var("JCODE_RUNTIME_PROVIDER", route.runtime_provider_key());
+        if publish_identity {
+            if let Some(route) = mode.auth_route(jcode_provider_core::DualAuthProvider::OpenAI) {
+                jcode_base::env::set_var("JCODE_RUNTIME_PROVIDER", route.runtime_provider_key());
+            }
+            jcode_base::auth::AuthStatus::invalidate_cached_status();
         }
-        // Drop any cached auth snapshot so surfaces that still consult the cheap
-        // cached probe (auto-mode resolution, usage availability, account labels)
-        // re-derive from the new credential choice on their next read instead of
-        // lingering on a snapshot taken before the switch.
-        jcode_base::auth::AuthStatus::invalidate_cached_status();
         Ok(())
     }
 

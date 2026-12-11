@@ -786,7 +786,10 @@ pub(super) async fn start_processing_message(
                 ),
             }
         }
-        if server_failover && let Err(error) = &result {
+        if server_failover
+            && let Err(error) = &result
+            && !error.is::<super::super::route_pins::PinFailure>()
+        {
             let agent = report_agent.lock().await;
             if let Some(event) = super::super::turn_failover::usage_limit_event(
                 &agent,

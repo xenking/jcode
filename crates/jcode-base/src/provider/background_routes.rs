@@ -19,6 +19,7 @@ impl MultiProvider {
     pub(super) fn fork_background_runtime(
         &self,
         selection: &RouteSelection,
+        for_route_pin: bool,
     ) -> Result<Arc<dyn Provider>> {
         if selection.runtime_key == RuntimeKey::Current
             && let Some(route) = self.fresh_routes_memo_entry().routes.iter().find(|route| {
@@ -27,7 +28,8 @@ impl MultiProvider {
                     && route.routed_model_spec() == selection.model
             })
         {
-            return self.fork_background_runtime(&RouteSelection::from_model_route(route));
+            return self
+                .fork_background_runtime(&RouteSelection::from_model_route(route), for_route_pin);
         }
         let (runtime, model, credential) = match &selection.runtime_key {
             RuntimeKey::ClaudeOAuth => (
@@ -132,13 +134,20 @@ impl MultiProvider {
             !Arc::ptr_eq(&runtime, &fork),
             "Background runtime fork is not independent"
         );
-        if let Some(mode) = credential {
+        if for_route_pin {
+            if let Some(account) = selection.account_label() {
+                fork.set_oauth_account(Some(account))?;
+            }
+            if let Some(mode) = credential {
+                fork.set_session_credential_mode(mode)?;
+            }
+        } else if let Some(mode) = credential {
             anyhow::ensure!(
                 fork.credential_mode() == mode,
                 "Background route cannot change foreground credential activation"
             );
         }
-        if let Some(account) = selection.account_label() {
+        if !for_route_pin && let Some(account) = selection.account_label() {
             fork.set_oauth_account(Some(account))?;
         }
         fork.set_model(&model)?;

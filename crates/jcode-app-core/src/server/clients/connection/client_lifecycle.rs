@@ -277,14 +277,28 @@ impl ClientEnv {
     }
 }
 
-pub(super) async fn handle_client(
+#[cfg(test)]
+fn handle_client<'a>(
+    stream: Stream,
+    env: ClientEnv,
+    session_bound: Option<&'a mut bool>,
+) -> impl Future<Output = Result<()>> + use<'a> {
+    handle_client_with_peer(stream, env, session_bound, false)
+}
+
+pub(super) async fn handle_client_with_peer(
     stream: Stream,
     env: ClientEnv,
     session_bound: Option<&mut bool>,
+    phone_gateway: bool,
 ) -> Result<()> {
     let sessions = Arc::clone(&env.sessions);
     let handler_start = Instant::now();
-    let peer = Peer::of(&stream);
+    let peer = if phone_gateway {
+        Peer::PhoneGateway
+    } else {
+        Peer::of(&stream)
+    };
     let (reader, writer) = stream.into_split();
     let mut reader = BufReader::new(reader);
     let writer = Arc::new(Mutex::new(writer));

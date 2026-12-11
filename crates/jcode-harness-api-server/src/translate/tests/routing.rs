@@ -278,6 +278,44 @@ fn intent_replies_with_the_status_text_and_surfaces_daemon_errors() {
 }
 
 #[test]
+fn exact_pin_reply_is_correlated_and_mismatched_sessions_cannot_mutate() {
+    let mut state = session();
+    let action = json!({"action": "pin_route_for_server", "model": "gpt-test", "provider": "OpenAI",
+        "api_method": "openai-oauth@team", "account": "openai:team", "duration_secs": 300});
+    for session_id in ["", "other-session"] {
+        let reply = state.api_request_to_legacy(&json!({
+            "req": "routing_intent", "id": 20, "session_id": session_id, "action": action,
+        }));
+        assert!(matches!(
+            only_reply_event(reply),
+            ApiEvent::Error {
+                code: ErrorCode::UnknownSession,
+                ..
+            }
+        ));
+    }
+    let outbound = state.api_request_to_legacy(&json!({
+        "req": "routing_intent", "id": 21, "session_id": "s1", "action": action,
+    }));
+    let [Outbound::Legacy(frame)] = outbound.as_slice() else {
+        panic!("{outbound:?}")
+    };
+    assert_eq!(frame["action"], action);
+    let pin = json!({"model": "gpt-test", "provider": "OpenAI", "api_method": "openai-oauth@team", "account": "openai:team", "scope": "server", "expires_at": 1800000300});
+    assert_eq!(
+        state.legacy_event_to_api(
+            &json!({"type": "route_pin_status", "id": frame["id"], "pin": pin})
+        ),
+        vec![ServerFrame::reply(
+            21,
+            ApiEvent::RoutePinStatus {
+                pin: Some(serde_json::from_value(pin).unwrap())
+            }
+        )]
+    );
+}
+
+#[test]
 fn an_intent_without_an_action_is_rejected_locally() {
     let mut state = session();
     assert!(matches!(

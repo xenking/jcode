@@ -63,6 +63,43 @@ fn next(reader: &mut BufReader<UnixStream>) -> ClientFrame {
 }
 
 #[test]
+fn exact_pin_methods_use_the_attached_session_and_typed_reply() {
+    use jcode_sdk::{ROUTE_PIN_CAPABILITY, RoutingRoutePin, RoutingRoutePinScope};
+    let expected = RoutingRoutePin {
+        model: "future-codex".into(),
+        provider: "OpenAI".into(),
+        api_method: "openai-oauth@team".into(),
+        account: "openai:team".into(),
+        scope: RoutingRoutePinScope::Server,
+        expires_at: Some(1_800_000_300),
+    };
+    let reply = expected.clone();
+    let (client, server) = connect(vec![ROUTE_PIN_CAPABILITY.into()], move |socket| {
+        let mut reader = BufReader::new(socket.try_clone().unwrap());
+        let frame = next(&mut reader);
+        assert_eq!(
+            frame.request,
+            ApiRequest::RoutingIntent {
+                session_id: "session-a".into(),
+                action: RoutingIntentAction::RoutePinStatusForServer,
+            }
+        );
+        write_frame(
+            &mut &socket,
+            &ServerFrame::reply(frame.id, ApiEvent::RoutePinStatus { pin: Some(reply) }),
+        )
+        .unwrap();
+    });
+    assert_eq!(
+        client
+            .route_pin("session-a", RoutingIntentAction::RoutePinStatusForServer)
+            .unwrap(),
+        Some(expected)
+    );
+    server.join().unwrap();
+}
+
+#[test]
 fn gate_answer_intent_and_view_use_their_requests_and_replies() {
     let (client, server) = connect(vec![ROUTING_CAPABILITY.into()], |socket| {
         let mut reader = BufReader::new(socket.try_clone().unwrap());

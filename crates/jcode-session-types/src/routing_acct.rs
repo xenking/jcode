@@ -8,6 +8,10 @@ use crate::routing::RoutingIntentAction;
 pub const ACCT_USAGE: &str = "\
 Usage: /acct [status]
        /acct pin <id>|off
+       /acct pin-route <id> <api-method> <model> [duration]
+       /acct pin-route-server <id> <api-method> <model> <duration>
+       /acct unpin-route | unpin-route-server
+       /acct route-status [server]
        /acct switch <id>|off
        /acct hold <id> [duration]|off
        /acct ack <id> [duration]
@@ -23,13 +27,13 @@ pub fn parse_acct(input: &str) -> Result<Option<RoutingIntentAction>, String> {
     let rest: Vec<&str> = words.collect();
     let usage = |detail: &str| Err(format!("{detail}\n{ACCT_USAGE}"));
     let account_or_off = |raw: &str| (raw != "off").then(|| raw.to_string());
-    let minutes = |raw: &str| {
-        jcode_routing_policy::state::parse_duration_secs(raw)
-            .map(|secs| u32::try_from(secs.div_ceil(60)).unwrap_or(u32::MAX))
-            .ok_or_else(|| {
-                format!("`{raw}` is not a duration like 30m, 2h, 1h30m or 1d\n{ACCT_USAGE}")
-            })
+    let seconds = |raw: &str| {
+        jcode_routing_policy::state::parse_duration_secs(raw).ok_or_else(|| {
+            format!("`{raw}` is not a duration like 30m, 2h, 1h30m or 1d\n{ACCT_USAGE}")
+        })
     };
+    let minutes =
+        |raw: &str| seconds(raw).map(|secs| u32::try_from(secs.div_ceil(60)).unwrap_or(u32::MAX));
     let duration_ok = |raw: &str| minutes(raw).map(|_| ());
     let action = match rest.as_slice() {
         [] | ["status"] => RoutingIntentAction::Status,
@@ -37,6 +41,28 @@ pub fn parse_acct(input: &str) -> Result<Option<RoutingIntentAction>, String> {
         ["pin", id] => RoutingIntentAction::Pin {
             account: account_or_off(id),
         },
+        ["pin-route", account, method, model, duration @ ..] if duration.len() <= 1 => {
+            RoutingIntentAction::PinRoute {
+                account: (*account).to_owned(),
+                api_method: (*method).to_owned(),
+                model: (*model).to_owned(),
+                provider: String::new(),
+                duration_secs: duration.first().map(|raw| seconds(raw)).transpose()?,
+            }
+        }
+        ["pin-route-server", account, method, model, duration] => {
+            RoutingIntentAction::PinRouteForServer {
+                account: (*account).to_owned(),
+                api_method: (*method).to_owned(),
+                model: (*model).to_owned(),
+                provider: String::new(),
+                duration_secs: seconds(duration)?,
+            }
+        }
+        ["unpin-route"] => RoutingIntentAction::UnpinRoute,
+        ["unpin-route-server"] => RoutingIntentAction::UnpinRouteForServer,
+        ["route-status"] => RoutingIntentAction::RoutePinStatus,
+        ["route-status", "server"] => RoutingIntentAction::RoutePinStatusForServer,
         ["switch", id] => RoutingIntentAction::Switch {
             account: account_or_off(id),
         },
@@ -69,7 +95,11 @@ pub fn parse_acct(input: &str) -> Result<Option<RoutingIntentAction>, String> {
                 mode: (*duration).to_string(),
             }
         }
-        ["pin" | "switch" | "hold" | "ack" | "paid", ..] => {
+        [
+            "pin" | "pin-route" | "pin-route-server" | "unpin-route" | "unpin-route-server"
+            | "route-status" | "switch" | "hold" | "ack" | "paid",
+            ..,
+        ] => {
             return usage("Missing or extra argument.");
         }
         [other, ..] => return usage(&format!("Unknown subcommand `{other}`.")),
@@ -80,6 +110,17 @@ pub fn parse_acct(input: &str) -> Result<Option<RoutingIntentAction>, String> {
 const SUBCOMMANDS: &[(&str, &str)] = &[
     ("status", "Show the routing mode, accounts and intents"),
     ("pin", "Pin this session and its children to an account"),
+    (
+        "pin-route",
+        "Pin this session to an exact account and model",
+    ),
+    (
+        "pin-route-server",
+        "Temporarily pin all sessions without a session pin",
+    ),
+    ("unpin-route", "Clear this session's exact route pin"),
+    ("unpin-route-server", "Clear the server's timed route pin"),
+    ("route-status", "Show the effective exact route pin"),
     ("switch", "Move this session to an account"),
     ("hold", "Hold every interactive session on an account"),
     ("ack", "Keep spending on an account past its ask limit"),
@@ -115,7 +156,7 @@ pub fn complete_acct(input: &str, accounts: &[String]) -> Vec<(String, &'static 
             .filter(|id| starts(id))
             .map(|id| (format!("{prefix}{id}"), "Account"))
             .collect(),
-        ["ack"] => accounts
+        ["ack" | "pin-route" | "pin-route-server"] => accounts
             .iter()
             .filter(|id| starts(id))
             .map(|id| (format!("{prefix}{id}"), "Account"))
@@ -125,6 +166,9 @@ pub fn complete_acct(input: &str, accounts: &[String]) -> Vec<(String, &'static 
             .filter(|mode| starts(mode))
             .map(|mode| (format!("{prefix}{mode}"), "Paid accounts"))
             .collect(),
+        ["route-status"] if starts("server") => {
+            vec![(format!("{prefix}server"), "Show the server pin")]
+        }
         _ => Vec::new(),
     }
 }
@@ -167,6 +211,40 @@ mod tests {
             }
         );
         assert_eq!(parse("/acct switch off"), A::Switch { account: None });
+    }
+
+    #[test]
+    fn exact_routes_distinguish_session_timers_from_server_timers() {
+        let suffix = "opencode-go:second openai-compatible:opencode-go test-model";
+        assert!(matches!(
+            parse(&format!("/acct pin-route {suffix}")),
+            A::PinRoute {
+                duration_secs: None,
+                ..
+            }
+        ));
+        assert!(matches!(
+            parse(&format!("/acct pin-route {suffix} 30m")),
+            A::PinRoute {
+                duration_secs: Some(1800),
+                ..
+            }
+        ));
+        assert!(matches!(
+            parse(&format!("/acct pin-route-server {suffix} 30m")),
+            A::PinRouteForServer {
+                duration_secs: 1800,
+                ..
+            }
+        ));
+        assert!(parse_acct(&format!("/acct pin-route-server {suffix}")).is_err());
+        assert_eq!(parse("/acct route-status"), A::RoutePinStatus);
+        assert_eq!(
+            parse("/acct route-status server"),
+            A::RoutePinStatusForServer
+        );
+        assert_eq!(parse("/acct unpin-route"), A::UnpinRoute);
+        assert_eq!(parse("/acct unpin-route-server"), A::UnpinRouteForServer);
     }
 
     #[test]
@@ -246,12 +324,12 @@ mod tests {
     fn completion_offers_subcommands_then_configured_accounts() {
         assert_eq!(
             values(complete_acct("/acct ", &accounts())).len(),
-            7,
+            SUBCOMMANDS.len(),
             "every subcommand"
         );
         assert_eq!(
             values(complete_acct("/acct pi", &accounts())),
-            ["/acct pin"]
+            ["/acct pin", "/acct pin-route", "/acct pin-route-server"]
         );
         assert_eq!(
             values(complete_acct("/acct pin claude:", &accounts())),

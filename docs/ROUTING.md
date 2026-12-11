@@ -638,6 +638,29 @@ durations against the routed accounts and answers with text
 (`RoutingStatus`). Parsing and completion are shared in
 `jcode-session-types/src/routing_acct.rs`.
 
+### Exact model and account pins
+
+Use `/acct pin-route <account> <api-method> <model> [duration]` to pin the
+next turn in this session to one credential and model. With no duration the
+pin stays until `/acct unpin-route`; it survives reattachment and daemon
+restart. A timed pin stops applying at its expiry without changing the
+session's underlying model selection. `/acct route-status` shows the effective
+pin, including scope and expiry.
+
+`/acct pin-route-server <account> <api-method> <model> <duration>` sets a separate
+default for sessions on the connected server. A session pin takes precedence.
+`/acct route-status server` inspects just that default, and
+`/acct unpin-route-server` clears it. Changing the server default requires a
+host-authorized connection, not a phone-scoped pairing token.
+
+Exact pins use available server catalog routes with saved Claude or OpenAI
+OAuth accounts, direct Claude or OpenAI API keys, or an OpenAI-compatible
+profile with a bindable API key. Pass the catalog's API method, including any
+OAuth label. A missing credential, unavailable route, known limit or denied
+paid spend stops the turn rather than trying another account or model. This
+also applies in `shadow` and `off`. Legacy `/acct pin` and `/acct hold` are
+account-only routing policy controls, not exact pins.
+
 ### Header chip and gate
 
 The daemon sends a `RoutingDecision` per decided turn. Desktop shows the footer

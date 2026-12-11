@@ -25,6 +25,14 @@ impl RoutingService {
         let now = self.env.now();
         match action {
             RoutingIntentAction::Status => Ok(self.status_text(session, current, now)),
+            RoutingIntentAction::PinRoute { .. }
+            | RoutingIntentAction::UnpinRoute
+            | RoutingIntentAction::RoutePinStatus
+            | RoutingIntentAction::PinRouteForServer { .. }
+            | RoutingIntentAction::UnpinRouteForServer
+            | RoutingIntentAction::RoutePinStatusForServer => {
+                Err("Exact route pins need a session".into())
+            }
             RoutingIntentAction::Pin { account } => {
                 let account = self.known_account_opt(account.as_deref())?;
                 self.update(now, |state| state.set_pin(session, account.as_ref(), now))?;

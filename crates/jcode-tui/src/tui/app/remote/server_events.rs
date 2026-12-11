@@ -1650,6 +1650,36 @@ fn handle_server_event_inner(
             app.show_routing_reply(text);
             true
         }
+        ServerEvent::RoutePinStatus { id, pin } => {
+            remote.finish_runtime_command(id);
+            let text = pin.map_or_else(
+                || "No route pin".into(),
+                |pin| {
+                    let scope = match pin.scope {
+                        jcode_session_types::routing::RoutingRoutePinScope::Session => "Session",
+                        jcode_session_types::routing::RoutingRoutePinScope::Server => "Server",
+                    };
+                    let until = pin
+                        .expires_at
+                        .and_then(|secs| {
+                            chrono::DateTime::from_timestamp(i64::try_from(secs).ok()?, 0)
+                        })
+                        .map_or_else(
+                            || "until unpinned".into(),
+                            |time| {
+                                format!(
+                                    "until {}",
+                                    time.with_timezone(&chrono::Local)
+                                        .format("%Y-%m-%d %H:%M:%S %Z")
+                                )
+                            },
+                        );
+                    format!("{scope} pin: {} / {} ({until})", pin.account, pin.model)
+                },
+            );
+            app.show_routing_reply(text);
+            true
+        }
         ServerEvent::StdinRequest { .. } => {
             app.set_status_notice("⌨ Interactive terminal detected (command will timeout)");
             false
