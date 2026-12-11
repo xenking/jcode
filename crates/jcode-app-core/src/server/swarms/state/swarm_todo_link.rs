@@ -428,10 +428,21 @@ pub(crate) fn open_spawn_lane_owner(
         .find(|todo| {
             crate::todo::stages::lane_id(todo) == lane_id
                 && todo.assigned_to.as_deref().is_some_and(|worker| {
-                    is_open(todo) || crate::turn_activity::session_is_stopped(worker)
+                    // `@self` (or the coordinator's own id) marks work the
+                    // coordinator claimed itself. It is not a worker session:
+                    // treating it as one made every spawn into such a lane fail
+                    // with ENOENT while loading a session named `@self`. The
+                    // spawn hands the lane to the new worker instead.
+                    !is_coordinator_owner(worker, coordinator_session)
+                        && (is_open(todo) || crate::turn_activity::session_is_stopped(worker))
                 })
         })
         .and_then(|todo| todo.assigned_to))
+}
+
+fn is_coordinator_owner(owner: &str, coordinator_session: &str) -> bool {
+    let owner = owner.trim();
+    owner.is_empty() || owner == "@self" || owner == coordinator_session
 }
 
 pub(super) async fn validated_startup_message(
@@ -792,6 +803,41 @@ mod tests {
         } else {
             crate::env::remove_var("JCODE_HOME");
         }
+    }
+
+    /// A lane the coordinator claimed for itself (`@self`, set when it marks
+    /// an item in_progress) has no worker to reuse. Reporting `@self` as the
+    /// owner made spawns into that lane fail with ENOENT (mizaru, 2026-12-10).
+    #[test]
+    fn self_claimed_lane_has_no_spawn_owner() {
+        let _guard = crate::storage::lock_test_env();
+        let home = tempfile::TempDir::new().unwrap();
+        let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
+        let mut mine = laned("mine", 2, "flow-map");
+        mine.status = "in_progress".into();
+        mine.assigned_to = Some("@self".into());
+        let mut own_id = laned("own-id", 2, "escapes");
+        own_id.status = "in_progress".into();
+        own_id.assigned_to = Some("self-coordinator".into());
+        let mut worker = laned("worker", 2, "industry");
+        worker.status = "in_progress".into();
+        worker.assigned_to = Some("session_worker_1".into());
+        crate::todo::save_todos("self-coordinator", &[mine, own_id, worker]).unwrap();
+
+        assert_eq!(
+            open_spawn_lane_owner("self-coordinator", "lane:2:flow-map").unwrap(),
+            None
+        );
+        assert_eq!(
+            open_spawn_lane_owner("self-coordinator", "lane:2:escapes").unwrap(),
+            None
+        );
+        assert_eq!(
+            open_spawn_lane_owner("self-coordinator", "lane:2:industry")
+                .unwrap()
+                .as_deref(),
+            Some("session_worker_1")
+        );
     }
 
     #[test]
