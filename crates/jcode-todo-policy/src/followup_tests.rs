@@ -60,7 +60,8 @@ fn waiting_on_running_tasks_and_awaits_is_silent_and_never_names_ids() {
         waiting("merge", "await-session_abc-1797003555769"),
         waiting("roll", "task-9"),
     ]);
-    state.running_background_tasks = vec!["await-session_abc-1797003555769".into(), "task-9".into()];
+    state.running_background_tasks =
+        vec!["await-session_abc-1797003555769".into(), "task-9".into()];
     // Every turn spent only waiting is silent, from the very first.
     for _ in 0..4 {
         assert_quietly_waiting(policy.decide(&state));

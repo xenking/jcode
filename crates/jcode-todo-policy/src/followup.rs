@@ -407,11 +407,7 @@ impl FollowUpPolicy {
         decision
     }
 
-    fn evaluate(
-        &mut self,
-        snapshot: &TodoSnapshot,
-        final_response_delivered: bool,
-    ) -> Decision {
+    fn evaluate(&mut self, snapshot: &TodoSnapshot, final_response_delivered: bool) -> Decision {
         let todos = &snapshot.todos;
         let goals = &snapshot.goals;
         // A circuit breaker clears `armed` while every todo is complete. Re-arm
@@ -667,7 +663,11 @@ impl FollowUpPolicy {
             // configured enablement so changed work can start a fresh budget.
             return Decision::skipped(format!(
                 "open todos are unchanged after {INCOMPLETE_TODO_MAX_ATTEMPTS} automatic {}.",
-                if INCOMPLETE_TODO_MAX_ATTEMPTS == 1 { "retry" } else { "retries" }
+                if INCOMPLETE_TODO_MAX_ATTEMPTS == 1 {
+                    "retry"
+                } else {
+                    "retries"
+                }
             ));
         }
         // Open todos mean the model is iterating; gate exhaustion only trips
