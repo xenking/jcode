@@ -16,6 +16,7 @@ export const MAX_TRANSCRIBE_WAV_BYTES = 10 * 1024 * 1024;
 export const SIDE_QUESTIONS_CAPABILITY = "side_questions_v1";
 /** Routing events, gate answers, intents and the routing view. */
 export const ROUTING_CAPABILITY = "routing_v1";
+export const ROUTE_PIN_CAPABILITY = "route_pin_v1";
 export const USAGE_STATS_CAPABILITY = "usage_stats";
 
 export interface PromptPreview {
@@ -99,6 +100,27 @@ export type RoutingIntentAction =
   /** `auto`, `off`, or a duration such as `2h`. */
   | { action: "paid"; mode: string }
   | { action: "unstick" };
+
+export interface ModelAccountRoute {
+  model: string;
+  provider: string;
+  api_method: string;
+  account: string;
+}
+
+export type RoutePinAction =
+  | ({ action: "pin_route"; duration_secs?: number } & ModelAccountRoute)
+  | { action: "unpin_route" }
+  | { action: "route_pin_status" }
+  | ({ action: "pin_route_for_server"; duration_secs: number } & ModelAccountRoute)
+  | { action: "unpin_route_for_server" }
+  | { action: "route_pin_status_for_server" };
+
+export interface RoutingRoutePin extends ModelAccountRoute {
+  scope: "session" | "server";
+  /** Unix time in seconds, omitted for a pin without a deadline. */
+  expires_at?: number;
+}
 
 /** A usage window of an account. Unreadable meters are absent, never zero. */
 export interface RoutingWindowView {
@@ -862,7 +884,7 @@ export type ApiRequest =
   | { req: "set_context_cap"; session_id: string; max_context_tokens: number | null }
   | { req: "set_compaction_threshold"; session_id: string; threshold_tokens: number | null }
   | { req: "routing_gate_answer"; session_id: string; gate_id: string; choice: RoutingGateChoice }
-  | { req: "routing_intent"; session_id: string; action: RoutingIntentAction }
+  | { req: "routing_intent"; session_id: string; action: RoutingIntentAction | RoutePinAction }
   | { req: "get_routing_view" }
   | { req: "get_account_usage" }
   | { req: "get_usage_stats"; query: UsageStatsQuery }
@@ -1184,6 +1206,7 @@ export type ApiEvent =
   | { ev: "routing_gate_closed"; session_id: string; gate_id: string }
   /** Text answer to `routing_intent`. */
   | { ev: "routing_status"; text: string }
+  | { ev: "route_pin_status"; pin: RoutingRoutePin | null }
   | { ev: "routing_view"; view: RoutingView }
   | { ev: "account_usage"; anthropic: AccountUsageSnapshot[]; openai: AccountUsageSnapshot[]; providers?: RemoteProviderUsage[] }
   | { ev: "usage_stats"; stats: UsageStats }

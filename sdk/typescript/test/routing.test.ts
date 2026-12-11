@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { JcodeClient, HarnessError, ROUTING_CAPABILITY } from "../dist/index.js";
+import { JcodeClient, HarnessError, ROUTE_PIN_CAPABILITY, ROUTING_CAPABILITY } from "../dist/index.js";
 import { startMockHarness } from "./mock-harness.ts";
 
 test("routing requests carry their documented fields and replies are typed", async (t) => {
@@ -69,7 +69,34 @@ test("a runtime without the routing capability is refused before a frame is sent
   await assert.rejects(client.routingView(), (error: unknown) => error instanceof HarnessError && error.code === "unsupported");
   await assert.rejects(client.routingIntent("s1", { action: "status" }), HarnessError);
   await assert.rejects(client.answerRoutingGate("s1", "g1", { kind: "wait" }), HarnessError);
+  await assert.rejects(client.routePin("s1", { action: "route_pin_status" }), (error: unknown) => error instanceof HarnessError && error.code === "unsupported");
   assert.deepEqual(requests, []);
+});
+
+test("route pins preserve explicit scope and never send a server hold for a session pin", async (t) => {
+  const target = { model: "fixture", provider: "Fixture", api_method: "fixture", account: "fixture:team" };
+  const actions: unknown[] = [];
+  const server = await startMockHarness({
+    capabilities: [ROUTE_PIN_CAPABILITY],
+    onRequest(req, send) {
+      assert.equal(req.req, "routing_intent");
+      if (req.req !== "routing_intent") return;
+      assert.equal(req.session_id, "s1");
+      actions.push(req.action);
+      const scope = req.action.action.endsWith("_for_server") ? "server" : "session";
+      const pin = req.action.action.startsWith("unpin") ? null : { ...target, scope, expires_at: 1234 };
+      send({ v: 1, reply_to: req.id, ev: "route_pin_status", pin });
+    },
+  });
+  t.after(() => server.close());
+  const client = await JcodeClient.connect({ socketPath: server.socketPath });
+  t.after(() => client.close());
+  const session = { action: "pin_route", ...target } as const;
+  const host = { action: "pin_route_for_server", ...target, duration_secs: 60 } as const;
+  assert.equal((await client.routePin("s1", session))?.scope, "session");
+  assert.deepEqual(await client.routePin("s1", host), { ...target, scope: "server", expires_at: 1234 });
+  assert.equal(await client.routePin("s1", { action: "unpin_route_for_server" }), null);
+  assert.deepEqual(actions, [session, host, { action: "unpin_route_for_server" }]);
 });
 
 test("routing events arrive on the event stream", async (t) => {

@@ -48,6 +48,9 @@ import {
   type SessionInfo,
   type RoutingGateChoice,
   type RoutingIntentAction,
+  type RoutePinAction,
+  type RoutingRoutePin,
+  ROUTE_PIN_CAPABILITY,
   type RoutingView,
   type SideQuestionTopic,
   type SessionSearchHit,
@@ -1361,6 +1364,15 @@ export class JcodeClient extends EventEmitter {
     this.requireRouting();
     const frame = await this.expectReply({ req: "routing_intent", session_id: sessionId, action }, "routing_status");
     return frame.text;
+  }
+
+  /** Set, clear, or read an exact model and account pin on the connected runtime. */
+  async routePin(sessionId: string, action: RoutePinAction): Promise<RoutingRoutePin | null> {
+    if (!this.supports(ROUTE_PIN_CAPABILITY)) {
+      throw new HarnessError("unsupported", "This runtime does not support exact route pins.");
+    }
+    const frame = await this.expectReply({ req: "routing_intent", session_id: sessionId, action }, "route_pin_status");
+    return frame.pin;
   }
 
   /** The routing configuration with live usage. Needs no attached session. */
