@@ -294,9 +294,36 @@ def image_paste(app):
     app.drive("set_composer", {"text": prompt})
     key(app, "super-v")
     key(app, "enter")
+    check_provider_png(app, app.run / "fake-requests.jsonl", prompt)
 
+
+def btw_image(app):
+    parent = app.target["session_id"]
+    prompt = "What is in this image?"
+    app.drive("set_composer", {"text": "/btw "})
+    key(app, "super-v")
+    key(app, "paste-text: " + prompt)
+    key(app, "enter")
+    log = app.run / "provider.jsonl"
+    check_provider_png(app, log, prompt)
+    requests = log.read_text().splitlines()
+    check(len(requests) == 1, "side question sent more than one request")
+    for msg in json.loads(requests[0])["messages"]:
+        if msg["role"] == "user" and isinstance(msg["content"], list):
+            check(all("/btw" not in part.get("text", "") for part in msg["content"]),
+                  "literal /btw sent as a chat message")
+
+    def received(session):
+        path = app.profile / "jcode/sessions" / f"{session}.json"
+        return path.exists() and prompt in str(json.loads(path.read_text())["messages"])
+
+    child, = app.runtime_wait(lambda: app.forks(parent), "one image side question")
+    app.runtime_wait(lambda: received(child), "question persisted on the child")
+    check(not received(parent), "image question leaked into parent history")
+
+
+def check_provider_png(app, path, prompt):
     def request_image():
-        path = app.run / "fake-requests.jsonl"
         if not path.exists():
             return None
         for request in map(json.loads, path.read_text().splitlines()):
@@ -415,6 +442,9 @@ def exercise(verify, btw, ask, run, cli, desktop, results):
                     if cls is Live and fixture == "swarm-dm":
                         app.runtime_wait(lambda: panel(app)["model"] == "fake-model", "attached runtime model")
                     step(app)
+                if flow == "btw":
+                    with instance(verify, btw.Fixture, run / "btw-image", fixture, cli, desktop) as app:
+                        btw_image(app)
         except Exception as error:
             evidence.mkdir(mode=0o700, exist_ok=True)
             (evidence / "error.log").write_text(traceback.format_exc())
