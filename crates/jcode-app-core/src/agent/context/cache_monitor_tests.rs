@@ -331,12 +331,15 @@ async fn native_compaction_cache_refresh_is_classified_before_compaction_is_anno
             }],
         );
         agent.run_turn_streaming_mpsc(tx).await.unwrap();
-        let mut usage_events = 0;
+        let mut usage_events = Vec::new();
+        let mut post_size = None;
         let mut refresh_seen = false;
         let mut compaction_seen = false;
         while let Ok(event) = rx.try_recv() {
             match event {
-                ServerEvent::TokenUsage { .. } => usage_events += 1,
+                ServerEvent::TokenUsage { input, output, .. } => {
+                    usage_events.push((input, output));
+                }
                 ServerEvent::KvCacheMiss {
                     reason,
                     harness_caused,
@@ -384,6 +387,8 @@ async fn native_compaction_cache_refresh_is_classified_before_compaction_is_anno
                     let pre = pre_tokens.expect("measured pre-compaction size");
                     assert_eq!(pre, 216_517 + 5);
                     let post = post_tokens.expect("local post-compaction estimate");
+                    assert_eq!(usage_events, [(216_000, 5)]);
+                    post_size = Some(post);
                     assert_ne!(pre, 216_000, "response input is not a pre-compaction count");
                     assert_eq!(tokens_saved, Some(pre.saturating_sub(post)));
                     assert_eq!(summary_chars, None);
@@ -400,7 +405,12 @@ async fn native_compaction_cache_refresh_is_classified_before_compaction_is_anno
             refresh_seen,
             "completed request must classify its zero read"
         );
-        assert_eq!(usage_events, if discard_compaction { 2 } else { 1 });
+        let second = if discard_compaction {
+            (216_000, 5)
+        } else {
+            (post_size.expect("context update after compaction"), 0)
+        };
+        assert_eq!(usage_events, [(216_000, 5), second]);
         assert_eq!(compaction_seen, !discard_compaction);
     }
 }
@@ -661,7 +671,7 @@ async fn same_account_zero_read_explains_what_was_ruled_out() {
     eprintln!("same-account zero read notice: {message}");
     assert_eq!(reason, "zero_read");
     assert!(
-        message.contains("read 0 against a 33.1K-token prior cache baseline"),
+        message.contains("read 0 against a 33.1K-token comparison boundary"),
         "{message}"
     );
     assert!(message.contains("after the previous call"), "{message}");
