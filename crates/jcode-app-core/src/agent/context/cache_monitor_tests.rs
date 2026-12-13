@@ -132,6 +132,109 @@ async fn request_usage_counts_completed_calls_not_stream_snapshots() {
     );
 }
 
+#[derive(Clone)]
+struct ReconnectCacheProvider {
+    calls: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl Provider for ReconnectCacheProvider {
+    async fn complete(
+        &self,
+        _: &[Message],
+        _: &[ToolDefinition],
+        _: &str,
+        _: Option<&str>,
+    ) -> Result<crate::provider::EventStream> {
+        let call = self.calls.fetch_add(1, Ordering::SeqCst);
+        let mut events = vec![
+            Ok(StreamEvent::TokenUsage {
+                input_tokens: Some(if call == 0 { 138_204 } else { 140_000 }),
+                output_tokens: Some(5),
+                cache_read_input_tokens: Some(if call == 0 { 130_000 } else { 89_088 }),
+                cache_creation_input_tokens: None,
+            }),
+            Ok(StreamEvent::TextDelta("answer".into())),
+            Ok(StreamEvent::MessageEnd {
+                stop_reason: Some("end_turn".into()),
+            }),
+        ];
+        if call == 1 {
+            events.push(Ok(StreamEvent::WebSocketReconnected));
+        }
+        Ok(Box::pin(futures::stream::iter(events)))
+    }
+
+    fn name(&self) -> &str {
+        "openai"
+    }
+    fn model(&self) -> String {
+        "cache-reconnect-test".into()
+    }
+    fn fork(&self) -> Arc<dyn Provider> {
+        Arc::new(self.clone())
+    }
+}
+
+#[tokio::test]
+async fn reconnect_context_is_only_on_the_associated_cache_miss() {
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let provider: Arc<dyn Provider> = Arc::new(ReconnectCacheProvider {
+        calls: Arc::new(AtomicUsize::new(0)),
+    });
+    let registry = Registry::new(provider.clone()).await;
+    let mut agent = Agent::new(provider, registry);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    for index in 0..3 {
+        agent.add_message(
+            Role::User,
+            vec![ContentBlock::Text {
+                text: format!("synthetic turn {index}"),
+                cache_control: None,
+            }],
+        );
+        agent.run_turn_streaming_mpsc(tx.clone()).await.unwrap();
+        let misses: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+            .filter_map(|event| {
+                if let ServerEvent::KvCacheMiss {
+                    reason,
+                    expected_tokens,
+                    read_tokens,
+                    missed_tokens,
+                    documented_cause,
+                    message,
+                    ..
+                } = event
+                {
+                    Some((
+                        reason,
+                        expected_tokens,
+                        read_tokens,
+                        missed_tokens,
+                        documented_cause,
+                        message,
+                    ))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if index == 0 {
+            assert!(misses.is_empty());
+        } else {
+            let (reason, expected, read, missed, cause, message) = &misses[0];
+            assert_eq!(reason, "low_read");
+            assert_eq!(*read, 89_088);
+            assert_eq!(*missed, expected - read);
+            assert_eq!(*cause, None);
+            assert_eq!(message.contains("[after WebSocket reconnect]"), index == 1);
+            if index == 1 {
+                assert_eq!((*expected, *missed), (138_204, 49_116));
+            }
+        }
+    }
+}
+
 #[async_trait]
 impl Provider for CompactionCacheProvider {
     async fn complete(

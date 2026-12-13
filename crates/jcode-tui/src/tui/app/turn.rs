@@ -750,6 +750,7 @@ impl App {
                                         self.connection_type = Some(connection);
                                         self.update_terminal_title();
                                     }
+                                    StreamEvent::WebSocketReconnected => {}
                                     StreamEvent::ConnectionPhase { phase } => {
                                         self.stream_message_ended = false;
                                         let was_connecting = matches!(

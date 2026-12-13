@@ -257,6 +257,7 @@ async fn persistent_ws_background_keepalive_round_trips_and_answers_server_ping(
 
     let keepalive = spawn_persistent_ws_keepalive_with_interval(
         Arc::downgrade(&persistent_ws),
+        Arc::new(WsReconnectTracker::default()),
         connection_started_at,
         "gpt-test".to_string(),
         Duration::from_millis(5),
