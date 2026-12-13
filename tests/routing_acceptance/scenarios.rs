@@ -171,10 +171,17 @@ fn gate_confirms_wait_with_the_same_id_and_the_next_check() {
         .iter()
         .find(|o| o["kind"] == "switch")
         .unwrap();
-    assert_eq!(
-        switch["target"],
-        json!({"model": "kimi-k2.5", "provider": "OpenCode Go", "paid": false})
-    );
+    let target = &switch["target"];
+    assert_eq!(target["model"], "kimi-k2.5");
+    assert_eq!(target["provider"], "OpenCode Go");
+    assert_eq!(target["paid"], false);
+    let choices = target["model_choices"].as_array().unwrap();
+    assert!(choices.iter().any(|choice| {
+        choice["model"] == target["model"]
+            && choice["provider"] == target["provider"]
+            && choice["paid"] == false
+            && choice["route_id"].is_u64()
+    }));
     assert!(gate.get("wait").is_none());
     let waiting = client
         .until(|event| event["type"] == "routing_gate" && event["gate_id"] == gate["gate_id"]);
