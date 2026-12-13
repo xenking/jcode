@@ -300,6 +300,57 @@ fn gate_runs_the_same_turn_on_a_different_catalog_model_only_after_consent() {
 }
 
 #[test]
+fn gate_rechecks_selected_model_quota_before_switching() {
+    let model = "deepseek-v4-flash";
+    let rig = boot(Setup::mode("auto").second_only(model), |fx| {
+        fx.used("key-main", 99);
+        fx.used("key-second", 10);
+    });
+    let mut client = rig.daemon.session();
+    client.send(json!({"type":"message", "id":2, "content":"held prompt"}));
+    let gate = client.until(|event| event["type"] == "routing_gate");
+    let target = gate["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|option| option["account"] == "opencode-go:second" && option["kind"] == "switch")
+        .unwrap();
+    let choice = target["target"]["model_choices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|choice| choice["model"] == model)
+        .unwrap();
+    rig.fx.used("key-second", 100);
+    client.send(
+        json!({"type":"routing_gate_answer", "id":3, "gate_id":gate["gate_id"],
+        "choice":{"kind":"switch_model", "route_id":choice["route_id"]}}),
+    );
+    let next = client.until(|event| {
+        event["type"] == "routing_gate"
+            || (event["id"] == 2 && matches!(event["type"].as_str(), Some("done" | "error")))
+    });
+    assert!(
+        rig.fx.seen().is_empty(),
+        "unexpected model POST: {:?}",
+        rig.fx.seen()
+    );
+    assert_eq!(next["type"], "routing_gate", "{next}");
+    assert!(
+        !next["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|option| option["account"] == "opencode-go:second")
+    );
+    client.send(json!({"type":"routing_gate_answer", "id":4, "gate_id":next["gate_id"], "choice":{"kind":"cancel"}}));
+    client.until(|event| {
+        event["id"] == 2 && matches!(event["type"].as_str(), Some("done" | "error"))
+    });
+    assert!(rig.fx.seen().is_empty());
+}
+
+#[test]
 fn a_headless_run_is_blocked_with_the_reason_not_gated() {
     let rig = boot(Setup::mode("auto").ask(), |fx| fx.used("key-main", 99));
 
