@@ -35,6 +35,7 @@ members = [
     "crates/jcode-fuzzy",
     "crates/jcode-harness-api",
     "crates/jcode-harness-api-server",
+    "crates/jcode-mcp-bridge",
     "crates/jcode-sdk",
     "crates/jcode-memory-types",
     "crates/jcode-message-types",
