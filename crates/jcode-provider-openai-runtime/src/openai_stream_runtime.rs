@@ -1589,6 +1589,7 @@ pub(super) async fn stream_response_websocket_persistent(
     turn_state: Arc<StdMutex<Option<String>>>,
     input_item_hashes: &[u64],
     premium_route: Option<&str>,
+    completed: &mut bool,
 ) -> Result<(), OpenAIStreamFailure> {
     let request_credentials = Arc::clone(&credentials);
     let result = after_authentication(
@@ -1606,6 +1607,7 @@ pub(super) async fn stream_response_websocket_persistent(
                 access_token,
                 account_label,
                 premium_route,
+                completed,
             )
         },
     )
@@ -1625,6 +1627,7 @@ async fn stream_response_websocket_authenticated(
     access_token: String,
     account_label: Option<String>,
     premium_route: Option<&str>,
+    completed: &mut bool,
 ) -> Result<(), OpenAIStreamFailure> {
     use jcode_message_types::ConnectionPhase;
     let input_item_count = input_item_hashes.len();
@@ -2043,6 +2046,7 @@ async fn stream_response_websocket_authenticated(
                         last_api_activity_at = Instant::now();
                     }
                     if saw_response_completed {
+                        *completed = true;
                         break;
                     }
                 }

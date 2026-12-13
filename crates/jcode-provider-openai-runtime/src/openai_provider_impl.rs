@@ -700,6 +700,7 @@ impl Provider for OpenAIProvider {
                     // fallback) replays the response from the top.
                     let (attempt_tx, attempt_guard) =
                         jcode_provider_core::attempt_tracker::track_attempt_output(tx.clone());
+                    let mut completed_websocket = false;
                     let result = if use_websocket {
                         stream_response_websocket_persistent(
                             Arc::clone(&credentials),
@@ -711,6 +712,7 @@ impl Provider for OpenAIProvider {
                             Arc::clone(&turn_state),
                             &input_item_hashes,
                             premium_route.as_deref(),
+                            &mut completed_websocket,
                         )
                         .await
                     } else {
@@ -781,6 +783,7 @@ impl Provider for OpenAIProvider {
                                 && attempt == 0
                                 && ws_reconnect.generation.load(AtomicOrdering::Acquire)
                                     == reconnect_generation
+                                && completed_websocket
                             {
                                 let _ = tx.send(Ok(StreamEvent::WebSocketReconnected)).await;
                             }
