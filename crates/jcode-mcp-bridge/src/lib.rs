@@ -2,6 +2,7 @@
 
 pub mod mcp;
 pub mod state;
+pub mod tool_schemas;
 pub mod tools;
 pub mod transport;
 
