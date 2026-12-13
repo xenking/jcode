@@ -271,11 +271,27 @@ impl Agent {
 
     /// Classify the completed request's usage. Returns the event to send when
     /// the request missed the KV cache.
+    #[cfg(test)]
     fn finish_kv_cache_monitor_request(
         &mut self,
         input: u64,
         cache_read: Option<u64>,
         cache_creation: Option<u64>,
+    ) -> Option<ServerEvent> {
+        self.finish_kv_cache_monitor_request_with_reconnect(
+            input,
+            cache_read,
+            cache_creation,
+            false,
+        )
+    }
+
+    fn finish_kv_cache_monitor_request_with_reconnect(
+        &mut self,
+        input: u64,
+        cache_read: Option<u64>,
+        cache_creation: Option<u64>,
+        reconnected: bool,
     ) -> Option<ServerEvent> {
         let reusable = crate::compaction::reusable_cache_tokens_from_usage(
             self.provider.name(),
@@ -306,6 +322,12 @@ impl Agent {
             ));
         }
         let miss = miss?;
+        let reconnected = reconnected
+            && matches!(
+                miss.reason,
+                crate::kv_cache_monitor::MissReason::LowRead
+                    | crate::kv_cache_monitor::MissReason::ZeroRead
+            );
         let expected_refresh = miss.reason.is_expected_rewrite();
         let label = if expected_refresh {
             "KV_CACHE_REFRESH"
@@ -313,7 +335,7 @@ impl Agent {
             "KV_CACHE_MISS"
         };
         let diagnostic = format!(
-            "{label} session={} reason={} harness_caused={} missed={} expected={} read={} documented={:?} detail={:?}",
+            "{label} session={} reason={} harness_caused={} missed={} expected={} read={} documented={:?}{} detail={:?}",
             self.session.id(),
             miss.reason.id(),
             miss.reason.harness_caused(),
@@ -321,6 +343,7 @@ impl Agent {
             miss.expected_tokens,
             miss.read_tokens,
             miss.documented_cause,
+            if reconnected { " reconnect_before_request=true" } else { "" },
             miss.detail,
         );
         if expected_refresh {
@@ -334,7 +357,11 @@ impl Agent {
             missed_tokens: miss.missed_tokens,
             expected_tokens: miss.expected_tokens,
             read_tokens: miss.read_tokens,
-            message: miss.message(),
+            message: if reconnected {
+                format!("{} [after WebSocket reconnect]", miss.message())
+            } else {
+                miss.message()
+            },
             documented_cause: miss.documented_cause,
         })
     }

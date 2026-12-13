@@ -319,6 +319,30 @@ struct PersistentWsState {
 
 type PersistentWsSlot = Mutex<Option<PersistentWsState>>;
 
+#[derive(Default)]
+struct WsReconnectTracker {
+    generation: AtomicU64,
+    pending: StdMutex<Option<WsReconnectEvidence>>,
+}
+
+struct WsReconnectEvidence {
+    generation: u64,
+    identity: (String, Option<String>, String, Option<String>),
+    cache_key: Option<String>,
+}
+
+impl WsReconnectTracker {
+    fn record(&self, generation: u64, state: &PersistentWsState) {
+        if state.message_count > 0 {
+            *self.pending.lock().unwrap_or_else(|p| p.into_inner()) = Some(WsReconnectEvidence {
+                generation,
+                identity: state.identity.clone(),
+                cache_key: state.cache_key.clone(),
+            });
+        }
+    }
+}
+
 static RESPONSE_TRANSPORT_ADMISSION: LazyLock<Arc<RwLock<()>>> =
     LazyLock::new(|| Arc::new(RwLock::new(())));
 
@@ -711,11 +735,13 @@ async fn persistent_ws_healthcheck(
 
 fn spawn_persistent_ws_keepalive(
     persistent_ws: Weak<Mutex<Option<PersistentWsState>>>,
+    reconnect: Arc<WsReconnectTracker>,
     connection_started_at: Instant,
     model: String,
 ) -> tokio::task::JoinHandle<()> {
     spawn_persistent_ws_keepalive_with_interval(
         persistent_ws,
+        reconnect,
         connection_started_at,
         model,
         Duration::from_secs(WEBSOCKET_PERSISTENT_KEEPALIVE_INTERVAL_SECS),
@@ -724,10 +750,12 @@ fn spawn_persistent_ws_keepalive(
 
 fn spawn_persistent_ws_keepalive_with_interval(
     persistent_ws: Weak<Mutex<Option<PersistentWsState>>>,
+    reconnect: Arc<WsReconnectTracker>,
     connection_started_at: Instant,
     model: String,
     interval: Duration,
 ) -> tokio::task::JoinHandle<()> {
+    let generation = reconnect.generation.load(AtomicOrdering::Acquire);
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(interval).await;
@@ -796,6 +824,7 @@ fn spawn_persistent_ws_keepalive_with_interval(
                     reset_reason,
                     detail,
                 }) => {
+                    reconnect.record(generation, &state);
                     jcode_base::logging::info(&format!(
                         "Persistent WS background keepalive requested reconnect: {}",
                         detail
@@ -816,6 +845,7 @@ fn spawn_persistent_ws_keepalive_with_interval(
                     return;
                 }
                 Err(error) => {
+                    reconnect.record(generation, &state);
                     jcode_base::logging::warn(&format!(
                         "Persistent WS background keepalive failed: {}",
                         error
@@ -864,6 +894,7 @@ pub struct OpenAIProvider {
     websocket_failure_streaks: Arc<RwLock<HashMap<String, u32>>>,
     /// Persistent WebSocket connection for incremental continuation
     persistent_ws: Arc<Mutex<Option<PersistentWsState>>>,
+    ws_reconnect: Arc<WsReconnectTracker>,
     canonical_input_cache: jcode_provider_core::fingerprint::ResponsesFingerprintCache,
     /// Cache-preserving reasoning-effort updates for the active Responses
     /// chain. Never written into the stored transcript.
@@ -1042,6 +1073,7 @@ impl OpenAIProvider {
             websocket_cooldowns: Arc::clone(&WEBSOCKET_COOLDOWNS),
             websocket_failure_streaks: Arc::clone(&WEBSOCKET_FAILURE_STREAKS),
             persistent_ws: registered_persistent_ws(),
+            ws_reconnect: Arc::new(WsReconnectTracker::default()),
             canonical_input_cache: Default::default(),
             responses_effort_timeline: StdMutex::new(Default::default()),
             prewarm: Arc::new(openai_websocket_prewarm::PrewarmSlot::default()),

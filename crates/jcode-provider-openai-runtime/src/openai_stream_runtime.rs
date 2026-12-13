@@ -1585,6 +1585,7 @@ pub(super) async fn stream_response_websocket_persistent(
     request: &Value,
     tx: mpsc::Sender<Result<StreamEvent>>,
     persistent_ws: Arc<Mutex<Option<PersistentWsState>>>,
+    ws_reconnect: Arc<WsReconnectTracker>,
     turn_state: Arc<StdMutex<Option<String>>>,
     input_item_hashes: &[u64],
     premium_route: Option<&str>,
@@ -1599,6 +1600,7 @@ pub(super) async fn stream_response_websocket_persistent(
                 request,
                 tx.clone(),
                 persistent_ws,
+                ws_reconnect,
                 turn_state,
                 input_item_hashes,
                 access_token,
@@ -1617,6 +1619,7 @@ async fn stream_response_websocket_authenticated(
     request: &Value,
     tx: mpsc::Sender<Result<StreamEvent>>,
     persistent_ws: Arc<Mutex<Option<PersistentWsState>>>,
+    ws_reconnect: Arc<WsReconnectTracker>,
     turn_state: Arc<StdMutex<Option<String>>>,
     input_item_hashes: &[u64],
     access_token: String,
@@ -2119,6 +2122,7 @@ async fn stream_response_websocket_authenticated(
         drop(guard);
         spawn_persistent_ws_keepalive(
             Arc::downgrade(&persistent_ws),
+            ws_reconnect,
             connected_at,
             request_model_label.clone(),
         );

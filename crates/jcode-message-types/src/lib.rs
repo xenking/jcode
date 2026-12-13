@@ -910,6 +910,8 @@ pub enum StreamEvent {
     CacheWriteLongTtlTokens(u64),
     /// Active transport/connection type for this stream
     ConnectionType { connection: String },
+    /// This completed request opened a new WebSocket after a prior socket reset.
+    WebSocketReconnected,
     /// Connection phase update (for status bar transparency)
     ConnectionPhase { phase: ConnectionPhase },
     /// Provider-supplied human-readable transport detail for the status line
