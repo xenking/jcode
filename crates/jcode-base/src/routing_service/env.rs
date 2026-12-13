@@ -31,6 +31,9 @@ pub trait RoutingEnv: Send + Sync {
     fn fresh_snapshot(&self, policy: &Policy, now: i64) -> Snapshot {
         self.snapshot(policy, now)
     }
+    async fn refresh_gate_account(&self, _account: &AccountId) -> bool {
+        true
+    }
     /// Whether the account's egress proxy lets requests out.
     async fn availability(&self, account: &AccountId) -> Availability;
     /// The human intents file.
@@ -85,6 +88,10 @@ impl RoutingEnv for DaemonEnv {
 
     fn fresh_snapshot(&self, policy: &Policy, now: i64) -> Snapshot {
         crate::routing_meters::fresh_snapshot(policy, now)
+    }
+
+    async fn refresh_gate_account(&self, account: &AccountId) -> bool {
+        crate::usage::refresh_routing_account(account).await
     }
 
     async fn availability(&self, account: &AccountId) -> Availability {

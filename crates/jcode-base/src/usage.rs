@@ -17,6 +17,7 @@ pub(crate) use anthropic_response::invalidate_auth_failure as invalidate_anthrop
 pub use anthropic_response::record_anthropic_response_limits;
 mod antigravity;
 mod api_keys;
+pub(crate) use api_keys::refresh_routing_account;
 mod banked;
 pub use banked::{
     AccountBankedResets, anthropic_resets_line, cached_account_banked_resets, provider_resets_line,

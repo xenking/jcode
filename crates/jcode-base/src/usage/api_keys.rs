@@ -340,6 +340,23 @@ async fn fetch_compatible_profile_report(
     fetch_compatible_profile_report_for(profile, None).await
 }
 
+pub(crate) async fn refresh_routing_account(account: &jcode_routing_policy::AccountId) -> bool {
+    if !matches!(account.provider(), "opencode" | "opencode-go") {
+        return true;
+    }
+    let Some(profile) =
+        crate::provider_catalog::openai_compatible_profile_by_id(account.provider())
+    else {
+        return false;
+    };
+    let report = if account.label().is_some() {
+        fetch_labelled_profile_report(profile, account.clone()).await
+    } else {
+        fetch_compatible_profile_report(profile).await
+    };
+    !report.limits.is_empty()
+}
+
 /// One report for a labelled key: the same balance or quota fetch as the
 /// unlabelled key, run with that key and listed under its own name.
 async fn fetch_labelled_profile_report(

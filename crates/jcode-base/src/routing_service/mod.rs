@@ -721,6 +721,9 @@ impl RoutingService {
             .policy
             .accounts
             .retain(|account| account.id == route.account);
+        if !self.env.refresh_gate_account(&route.account).await {
+            return None;
+        }
         let now = self.env.now();
         let snapshot = self.gate_snapshot(&active.policy, now).await;
         let intents = self.gate_intents(input, now);
