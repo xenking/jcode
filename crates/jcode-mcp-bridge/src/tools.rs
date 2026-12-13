@@ -6,7 +6,7 @@ use jcode_harness_api::{
     ApiEvent, ApiRequest, AskAnswer, AskResponse, HistoryMessage, QueuedPrompt, QueuedPromptMode,
     RoutingGateChoice, ToolConfiguration, TurnStopReason,
 };
-use jcode_sdk::{CreateSessionOptions, EventStream};
+use jcode_sdk::{CreateSessionOptions, EventStream, JcodeClient, RuntimeInfo};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -274,8 +274,8 @@ impl ToolEngine {
 
         if !accepted {
             drop(lock);
-            let history = client.get_history(&session_id).ok();
-            let runtime = client.get_runtime_info(&session_id).ok();
+            let history = fetch_optional_history(&client, &session_id);
+            let runtime = fetch_optional_runtime_info(&client, &session_id);
             return Ok(build_task_response(
                 Some(&task_id),
                 &session_id,
@@ -299,8 +299,8 @@ impl ToolEngine {
             wait_for_events(&stream, &mut tracker, wait_dur);
         }
 
-        let history = client.get_history(&session_id).ok();
-        let runtime = client.get_runtime_info(&session_id).ok();
+        let history = fetch_optional_history(&client, &session_id);
+        let runtime = fetch_optional_runtime_info(&client, &session_id);
         Ok(build_task_response(
             Some(&task_id),
             &session_id,
@@ -368,8 +368,8 @@ impl ToolEngine {
             })?;
         let mut tracker = EventTracker::new(record.session_id.clone(), info.status);
         drain_hydration(&stream, &mut tracker, HYDRATION_GRACE);
-        let history = client.get_history(&record.session_id).ok();
-        let runtime = client.get_runtime_info(&record.session_id).ok();
+        let history = fetch_optional_history(&client, &record.session_id);
+        let runtime = fetch_optional_runtime_info(&client, &record.session_id);
         Ok(build_task_response(
             Some(task_id),
             &record.session_id,
@@ -411,8 +411,8 @@ impl ToolEngine {
             wait_for_events(&stream, &mut tracker, wait_dur);
         }
 
-        let history = client.get_history(session_id).ok();
-        let runtime = client.get_runtime_info(session_id).ok();
+        let history = fetch_optional_history(&client, session_id);
+        let runtime = fetch_optional_runtime_info(&client, session_id);
         Ok(build_task_response(
             task_id,
             session_id,
@@ -566,6 +566,26 @@ impl ToolEngine {
                 }))
             }
             other => bail!("invalid kind '{other}'; expected 'ask' or 'routing_gate'"),
+        }
+    }
+}
+
+fn fetch_optional_history(client: &JcodeClient, session_id: &str) -> Option<Vec<HistoryMessage>> {
+    match client.get_history(session_id) {
+        Ok(history) => Some(history),
+        Err(err) => {
+            eprintln!("jcode-mcp-bridge: failed to read history for '{session_id}': {err}");
+            None
+        }
+    }
+}
+
+fn fetch_optional_runtime_info(client: &JcodeClient, session_id: &str) -> Option<RuntimeInfo> {
+    match client.get_runtime_info(session_id) {
+        Ok(info) => Some(info),
+        Err(err) => {
+            eprintln!("jcode-mcp-bridge: failed to read runtime info for '{session_id}': {err}");
+            None
         }
     }
 }

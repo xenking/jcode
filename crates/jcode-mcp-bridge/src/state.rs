@@ -126,8 +126,14 @@ impl TaskStoreLock<'_> {
             Ok(())
         })();
 
-        if write_result.is_err() {
-            let _ = fs::remove_file(&tmp_path);
+        if write_result.is_err()
+            && let Err(err) = fs::remove_file(&tmp_path)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            eprintln!(
+                "jcode-mcp-bridge: failed to remove temporary state file {}: {err}",
+                tmp_path.display()
+            );
         }
         write_result.with_context(|| {
             format!(
@@ -179,10 +185,10 @@ fn open_private_create_new(path: &Path) -> std::io::Result<File> {
     opts.open(path)
 }
 
-fn enforce_mode_0600(path: &Path) -> std::io::Result<()> {
+fn enforce_mode_0600(
+    #[cfg_attr(not(unix), allow(unused_variables))] path: &Path,
+) -> std::io::Result<()> {
     #[cfg(unix)]
     fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
-    #[cfg(not(unix))]
-    let _ = path;
     Ok(())
 }

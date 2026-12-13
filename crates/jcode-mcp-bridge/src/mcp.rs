@@ -136,7 +136,9 @@ pub fn serve_stdio(engine: Arc<ToolEngine>) -> anyhow::Result<()> {
     }
 
     for worker in workers {
-        let _ = worker.join();
+        if worker.join().is_err() {
+            eprintln!("jcode-mcp-bridge: MCP tool worker thread panicked");
+        }
     }
     Ok(())
 }
@@ -144,9 +146,10 @@ pub fn serve_stdio(engine: Arc<ToolEngine>) -> anyhow::Result<()> {
 fn write_json_line(stdout: &Mutex<std::io::Stdout>, value: &Value) {
     if let Ok(mut out) = stdout.lock()
         && let Ok(encoded) = serde_json::to_string(value)
+        && let Err(err) = writeln!(out, "{encoded}").and_then(|()| out.flush())
+        && err.kind() != std::io::ErrorKind::BrokenPipe
     {
-        let _ = writeln!(out, "{encoded}");
-        let _ = out.flush();
+        eprintln!("jcode-mcp-bridge: failed to write MCP stdout response: {err}");
     }
 }
 

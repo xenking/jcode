@@ -74,16 +74,23 @@ impl BridgeProcess {
         if let Ok(mut slot) = self.child.lock()
             && let Some(mut child) = slot.take()
         {
-            let _ = child.kill();
-            let _ = child.wait();
+            if let Err(err) = child.kill()
+                && err.kind() != std::io::ErrorKind::InvalidInput
+            {
+                eprintln!("jcode-mcp-bridge: failed to kill bridge child: {err}");
+            }
+            if let Err(err) = child.wait() {
+                eprintln!("jcode-mcp-bridge: failed to wait on bridge child: {err}");
+            }
         }
     }
 
     fn stderr_tail(&self) -> String {
-        self.stderr
-            .lock()
-            .map(|buf| String::from_utf8_lossy(&buf).trim().to_string())
-            .unwrap_or_default()
+        let guard = match self.stderr.lock() {
+            Ok(buf) => buf,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        String::from_utf8_lossy(&guard).trim().to_string()
     }
 }
 
@@ -95,8 +102,8 @@ impl Drop for BridgeProcess {
 
 struct StdioBridgeTransport {
     process: Arc<BridgeProcess>,
-    stdout: Option<ChildStdout>,
-    stdin: Option<ChildStdin>,
+    stdout: ChildStdout,
+    stdin: ChildStdin,
 }
 
 impl StdioBridgeTransport {
@@ -155,8 +162,8 @@ impl StdioBridgeTransport {
 
         Ok(Self {
             process,
-            stdout: Some(stdout),
-            stdin: Some(stdin),
+            stdout,
+            stdin,
         })
     }
 }
@@ -168,10 +175,9 @@ impl Transport for StdioBridgeTransport {
     }
 
     fn split(
-        mut self: Box<Self>,
+        self: Box<Self>,
     ) -> jcode_sdk::Result<(Box<dyn BufRead + Send>, Box<dyn Write + Send>)> {
-        let stdout = self.stdout.take().expect("bridge stdout");
-        let stdin = self.stdin.take().expect("bridge stdin");
+        let Self { stdout, stdin, .. } = *self;
         Ok((Box::new(BufReader::new(stdout)), Box::new(stdin)))
     }
 }
