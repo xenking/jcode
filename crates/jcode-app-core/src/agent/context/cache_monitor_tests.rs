@@ -223,7 +223,12 @@ async fn reconnect_context_is_only_on_the_associated_cache_miss() {
             assert!(misses.is_empty());
         } else {
             let (reason, expected, read, missed, cause, message) = &misses[0];
-            assert_eq!(reason, "low_read");
+            let expected_reason = if index == 1 {
+                "after_websocket_reconnect"
+            } else {
+                "low_read"
+            };
+            assert_eq!(reason, expected_reason);
             assert_eq!(*read, 89_088);
             assert_eq!(*missed, expected - read);
             assert_eq!(*cause, None);

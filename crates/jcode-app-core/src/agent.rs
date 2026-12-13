@@ -323,6 +323,7 @@ impl Agent {
         }
         let miss = miss?;
         let reconnected = reconnected
+            && miss.documented_cause.is_none()
             && matches!(
                 miss.reason,
                 crate::kv_cache_monitor::MissReason::LowRead
@@ -352,7 +353,11 @@ impl Agent {
             logging::warn(&diagnostic);
         }
         Some(ServerEvent::KvCacheMiss {
-            reason: miss.reason.id().to_string(),
+            reason: if reconnected {
+                "after_websocket_reconnect".into()
+            } else {
+                miss.reason.id().to_string()
+            },
             harness_caused: miss.reason.harness_caused(),
             missed_tokens: miss.missed_tokens,
             expected_tokens: miss.expected_tokens,
