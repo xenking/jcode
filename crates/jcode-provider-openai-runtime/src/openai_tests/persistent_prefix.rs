@@ -4,15 +4,20 @@ type PrefixTestSocket = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream
 
 #[tokio::test]
 async fn keepalive_reset_marks_only_the_next_fresh_websocket() {
-    keepalive_reset_case(false).await;
+    keepalive_reset_case(false, false).await;
 }
 
 #[tokio::test]
 async fn keepalive_reset_does_not_cross_session_rebind() {
-    keepalive_reset_case(true).await;
+    keepalive_reset_case(true, false).await;
 }
 
-async fn keepalive_reset_case(rebind: bool) {
+#[tokio::test]
+async fn keepalive_reset_is_not_reported_after_failed_request() {
+    keepalive_reset_case(false, true).await;
+}
+
+async fn keepalive_reset_case(rebind: bool, fail: bool) {
     let _lock = jcode_base::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
     let _home = EnvVarGuard::set_path("JCODE_HOME", home.path());
@@ -46,9 +51,22 @@ async fn keepalive_reset_case(rebind: bool) {
         let second = prefix_test_request(&mut ws).await;
         assert!(second.get("previous_response_id").is_none());
         assert_eq!(second["input"][0], first["input"][0]);
-        prefix_test_response(&mut ws, "second").await;
+        if fail {
+            ws.send(WsMessage::Text(
+                serde_json::json!({"type":"response.failed","response":{"status":"failed","error":{"type":"invalid_request_error","message":"Invalid tool schema."}}}).to_string(),
+            )).await.unwrap();
+            let (tcp, _) = listener.accept().await.unwrap();
+            ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        } else {
+            prefix_test_response(&mut ws, "second").await;
+        }
         let third = prefix_test_request(&mut ws).await;
-        assert_eq!(third["previous_response_id"], "second");
+        if fail {
+            assert!(third.get("previous_response_id").is_none());
+            assert_eq!(third["input"][0], first["input"][0]);
+        } else {
+            assert_eq!(third["previous_response_id"], "second");
+        }
         prefix_test_response(&mut ws, "third").await;
     });
     let provider = prefix_test_provider().await;
@@ -88,11 +106,18 @@ async fn keepalive_reset_case(rebind: bool) {
             .await
             .unwrap();
         let mut reconnected = false;
+        let mut saw_error = false;
         while let Some(event) = second.next().await {
-            reconnected |= matches!(event.unwrap(), StreamEvent::WebSocketReconnected);
+            match event.unwrap() {
+                StreamEvent::WebSocketReconnected => reconnected = true,
+                StreamEvent::Error { .. } => saw_error = true,
+                _ => {}
+            }
         }
+        assert_eq!(saw_error, fail);
         assert_eq!(
-            reconnected, !rebind,
+            reconnected,
+            !rebind && !fail,
             "reconnect context must stay with the original session"
         );
         let messages = [
