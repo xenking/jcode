@@ -78,6 +78,22 @@ class ForkGuardTests(unittest.TestCase):
         self.assertIn("bare: expected justrust, bash or python3 guard", result.stderr)
         self.assertIn("gone: guard script does not exist", result.stderr)
 
+    def test_unittest_module_and_sibling_cli_scripts_are_runnable_guards(self):
+        parent = tempfile.TemporaryDirectory()
+        self.addCleanup(parent.cleanup)
+        self.root = Path(parent.name) / "jcode-desktop"
+        (self.root / "docs").mkdir(parents=True)
+        sibling = Path(parent.name) / "jcode" / "scripts"
+        sibling.mkdir(parents=True)
+        (sibling / "shared.py").write_text("")
+        self.ledger([
+            self.row("suite", "`python3 -m unittest discover -s tests`"),
+            self.row("shared", "`python3 ../jcode/scripts/shared.py desktop . HEAD`"),
+        ])
+        self.assertEqual(self.invoke("--check").returncode, 0)
+        self.ledger([self.row("escape", "`python3 ../jcode/other/shared.py`")])
+        self.assertIn("guard script does not exist", self.invoke("--check").stderr)
+
     def test_a_zero_test_cargo_success_is_not_a_guard(self):
         self.assertIsNone(checks.PASSED.search("test result: ok. 0 passed; 0 failed"))
         self.assertIsNotNone(checks.PASSED.search("test result: ok. 1 passed; 0 failed"))

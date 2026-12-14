@@ -88,8 +88,13 @@ def validate_guard(root, key, command):
         return
     if command[0] not in ("bash", "python3") or len(command) < 2:
         raise ValueError(f"{key}: expected justrust, bash or python3 guard")
+    if command[:3] == ["python3", "-m", "unittest"]:
+        return
     script = Path(command[1])
-    if script.parts[:1] != ("scripts",) or not (root / script).resolve().is_relative_to(root / "scripts") or not (root / script).is_file():
+    # Desktop guards may run the shared fork checks from the sibling CLI checkout.
+    base = root.parent / "jcode" if script.parts[:2] == ("..", "jcode") else root
+    relative = Path(*script.parts[2:]) if base != root else script
+    if relative.parts[:1] != ("scripts",) or not (base / relative).resolve().is_relative_to(base / "scripts") or not (base / relative).is_file():
         raise ValueError(f"{key}: guard script does not exist: {script}")
 
 
