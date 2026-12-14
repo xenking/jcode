@@ -125,6 +125,7 @@ mod tests {
 
     #[test]
     fn missing_legacy_blob_is_text_not_an_empty_image() {
+        let _lock = storage::lock_test_env();
         let reference = reference(uuid::Uuid::new_v4().as_bytes());
         let mut messages = [serde_json::from_value::<StoredMessage>(serde_json::json!({
             "id": "message",
