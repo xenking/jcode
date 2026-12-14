@@ -59,6 +59,10 @@ async fn swarm_worker_control_keeps_busy_worker_identity_and_respects_owner_poli
     });
     let worktree = home.path().to_str().unwrap();
     let mut session = crate::session::Session::create_with_id(worker.into(), None, None);
+    session.apply_route(crate::session::Route {
+        provider_key: Some("openai".into()),
+        ..session.route()
+    });
     session.mark_swarm_worker();
     session.apply_workspace(crate::session::Workspace {
         working_dir: Some(worktree.into()),
