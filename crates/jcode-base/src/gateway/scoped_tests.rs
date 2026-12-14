@@ -172,7 +172,7 @@ async fn pairing_attempts_are_bounded_for_both_scopes() {
 
 #[tokio::test]
 async fn harness_websocket_without_a_bridge_returns_service_unavailable() {
-    let _guard = crate::storage::lock_test_env();
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     let mut stored = DeviceRegistry::default();
     let token = stored.pair_device_scoped(
         "no-bridge-test".into(),
