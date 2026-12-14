@@ -237,14 +237,20 @@ async fn handle_resume_session_allows_live_attach_when_existing_agent_is_busy() 
             panic!("authoritative todos must precede the potentially huge History, got {other:?}")
         }
     }
-    line.clear();
-    tokio::time::timeout(
-        std::time::Duration::from_secs(1),
-        tokio::io::AsyncBufReadExt::read_line(&mut peer_reader, &mut line),
-    )
+    let event = tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        loop {
+            line.clear();
+            tokio::io::AsyncBufReadExt::read_line(&mut peer_reader, &mut line).await?;
+            match serde_json::from_str(line.trim())? {
+                ServerEvent::SkillAdvice { session_id, .. } => {
+                    assert_eq!(session_id, target_session_id);
+                }
+                event => return Ok::<_, anyhow::Error>(event),
+            }
+        }
+    })
     .await
     .expect("history follows the early todo snapshot")?;
-    let event: ServerEvent = serde_json::from_str(line.trim())?;
     match event {
         ServerEvent::History {
             session_id,
