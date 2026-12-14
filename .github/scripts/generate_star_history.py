@@ -118,7 +118,7 @@ def render_svg(repository: str, dates: list[dt.date], today: dt.date | None = No
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--repo", default="1jehuang/jcode")
+    parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", "xenking/jcode"))
     parser.add_argument("--output", type=Path, default=Path("docs/images/star-history.svg"))
     args = parser.parse_args()
     token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")

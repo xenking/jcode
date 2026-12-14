@@ -74,3 +74,6 @@ to sync and push without any deployment, or `--no-rollout` to skip only the
 paired CLI and Desktop rollout. The jcode and Desktop sync script runs the
 `scripts/check_fork_removals.py` and `scripts/check_fork_ledger.py` guards before any push, even after a clean merge;
 do not `git merge upstream/master` by hand.
+
+See [Upstream endpoints in the CLI fork](FORK_UPSTREAM_ENDPOINTS.md) for the
+Cargo source policy, how to resume after a pin bump, and non-Cargo endpoints.
