@@ -1734,6 +1734,9 @@ impl BridgeState {
             }
             "error" => {
                 let id = event["id"].as_u64().unwrap_or(0);
+                if let Some(reply) = self.refused_send(id, event) {
+                    return vec![reply];
+                }
                 if let Some(reply) = self.control_error_reply(id, event) {
                     return vec![reply];
                 }

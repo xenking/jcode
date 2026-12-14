@@ -2,6 +2,7 @@
 //! internal protocol. Kept side-effect free so it is trivially unit-testable.
 
 mod agent_messages;
+mod send_refusal;
 mod assistant_text;
 mod control_replies;
 mod creation_policy;
@@ -165,6 +166,8 @@ pub struct BridgeState {
     /// Legacy and API ids for a context-only message. Its daemon completion
     /// event is a request reply, not a model turn boundary.
     pending_no_reply_message_id: Option<(u64, u64)>,
+    /// The last `send_message`: its legacy id, API id and the message it replaced as pending.
+    pending_send: Option<(u64, u64, Option<u64>)>,
     /// Legacy id of an in-flight `create/attach` subscribe.
     pending_attach_id: Option<(u64, u64, Option<String>)>,
     /// Live discovery can finish before the attach-state reply, notably for empty configs.
@@ -562,6 +565,11 @@ impl BridgeState {
             "done" | "error" if self.turn_fence.scoped() => {
                 // Control response handlers still need their legacy terminal.
                 let id = event["id"].as_u64().unwrap_or(0);
+                if event["type"] == "error"
+                    && let Some(reply) = self.refused_send(id, event)
+                {
+                    return vec![reply];
+                }
                 if self.pending_message_id == Some(id) {
                     if !self.turn_fence.active() {
                         return self.legacy_event_to_api_inner(event);

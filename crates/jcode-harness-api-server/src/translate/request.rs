@@ -488,6 +488,7 @@ impl BridgeState {
                 if no_reply {
                     self.pending_no_reply_message_id = Some((id, api_id));
                 } else {
+                    self.pending_send = Some((id, api_id, self.pending_message_id));
                     self.pending_message_id = Some(id);
                 }
                 let mut message = json!({
