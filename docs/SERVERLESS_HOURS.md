@@ -20,7 +20,7 @@ active turn. Recovery turns are metered too. UTC month rollover resets usage.
 At exhaustion, the gateway stops the active turn and returns HTTP 402 with a
 structured `serverless_hours_exhausted` response containing used, limit,
 remaining seconds, the UTC reset timestamp, and an upgrade URL. The client
-explains the limit, displays `https://jcode.sh/pricing`, and offers
+explains the limit and offers
 `jcode --no-serverless` as an unrestricted local alternative. It does not
 silently change runtime, purchase a plan, or send the failed turn again.
 

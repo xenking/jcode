@@ -619,8 +619,7 @@ CLI events (sent by jcode itself): `install`, `upgrade`, `auth_success`,
 
 ### Website analytics and quality events (migrations 0016 and 0018)
 
-Sent by the beacon on `https://jcode.sh` (and the
-`https://solosystems.pages.dev` preview). The browser mints an anonymous
+Sent by the upstream website beacon. The browser mints an anonymous
 `visitor_id` UUID in localStorage; the worker uses it as the telemetry id and
 fills in `version`/`os`/`arch` defaults, so the beacon payload can stay tiny.
 Web-only fields are stored in the `web_details` table (keyed by `event_id`,

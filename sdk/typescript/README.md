@@ -8,7 +8,7 @@ Unix socket. Schema drift is guarded from both sides: a Rust test fails if a
 variant is added without mirroring it here, and a Node test fails if the tag
 sets diverge.
 
-Full documentation: **[jcode.sh/sdk](https://jcode.sh/sdk)**
+See the [SDK examples](examples/) and the [Jcode docs](../../docs/).
 
 ## Install
 
@@ -92,7 +92,7 @@ Swap `launch` for `connect` to drive the user's own jcode instead of a private
 instance; everything after that line is identical.
 
 A complete runnable application is available in
-[`examples/demo-app`](https://github.com/1jehuang/jcode/tree/master/sdk/typescript/examples/demo-app).
+[`examples/demo-app`](examples/demo-app).
 
 ```ts
 import { JcodeClient } from "@1jehuang/jcode-sdk";
@@ -134,7 +134,7 @@ it, not just the SDK client process. The environment of a running daemon is
 not changed by starting another client.
 
 This is a host-side workaround, not automatic renderer-capability detection.
-See [issue #1858](https://github.com/1jehuang/jcode/issues/1858).
+See upstream issue #1858 for context.
 
 ### Full system prompt override
 

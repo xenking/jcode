@@ -9,7 +9,7 @@
   ],
   "improvements": [
     "Direct self-dev releases now also publish hosted Linux ARM64 (`aarch64`) binaries.",
-    "Wired live Jcode account verification (`api.jcode.sh/v1/me`) into the agent gateway and pointed default serverless endpoints at `https://runtime.jcode.sh`."
+    "Connected account verification in the agent gateway to the hosted API and set the default serverless runtime."
   ],
   "fixes": [
     "Account router UI now refreshes immediately after banked usage resets.",

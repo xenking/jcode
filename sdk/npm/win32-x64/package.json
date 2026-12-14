@@ -18,7 +18,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/1jehuang/jcode.git",
+    "url": "git+https://github.com/xenking/jcode.git",
     "directory": "sdk/npm/win32-x64"
   },
   "publishConfig": {
