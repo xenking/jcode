@@ -2331,6 +2331,8 @@ mod tests {
     #[tokio::test]
     async fn gateway_turn_routes_agent_tools_over_reverse_connected_worker() {
         let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        let env_name = "reverse-worker-test";
+        let _env = jcode_env::EnvVarGuard::set(remote_exec::ENV_NAME_ENV, env_name);
         let storage_dir = tempfile::tempdir().unwrap();
         let local_workspace = tempfile::tempdir().unwrap();
         let signer = TenantGrantSigner::new(SecretString::new("reverse-worker-e2e-key"));
@@ -2358,29 +2360,30 @@ mod tests {
         let grant_str = grant.expose().to_string();
         let ws_path = local_workspace.path().to_path_buf();
         let client_env = uuid::Uuid::new_v4();
-        let worker_task = tokio::spawn(async move {
-            let _ = remote_exec::connect_worker_to_gateway_ready(
+        let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+        let mut worker_task = tokio::spawn(async move {
+            remote_exec::connect_worker_to_gateway_ready(
                 &gw_addr,
                 "s-reverse",
                 &grant_str,
                 Some(&ws_path),
                 client_env,
-                None,
+                Some(ready_tx),
             )
-            .await;
+            .await
         });
-
-        // Wait briefly for the reverse worker handshake to register.
-        let scoped = scoped_session_id(&tenant, "s-reverse");
-        for _ in 0..50 {
-            if remote_exec::has_remote_worker(&scoped) {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        tokio::select! {
+            ready = ready_rx => ready.expect("worker exited before initialization"),
+            outcome = &mut worker_task => panic!("worker exited during setup: {outcome:?}"),
         }
+
+        let scoped = scoped_session_id(&tenant, "s-reverse");
         assert!(
-            remote_exec::has_remote_worker(&scoped),
-            "reverse worker did not attach"
+            matches!(
+                remote_exec::wait_for_env(&scoped, Some(env_name), std::time::Duration::from_millis(500)).await,
+                remote_exec::EnvWaitOutcome::Online(env) if env.active
+            ),
+            "reverse worker did not attach as the active environment"
         );
 
         // 2. Send a live turn to /v1/sessions/s-reverse/turn.
@@ -2424,6 +2427,7 @@ mod tests {
             .path();
         let record: serde_json::Value =
             serde_json::from_slice(&std::fs::read(record).unwrap()).unwrap();
+        assert_eq!(record["row"]["execution_env"], env_name);
         assert_eq!(record["row"]["execution_env_local"], true);
 
         remote_exec::unregister_session_worker(&scoped).await;
