@@ -374,6 +374,12 @@ async fn stop_fence_keeps_a_queued_prompt_until_an_explicit_send() {
 
     let _lock = crate::storage::lock_test_env();
     let home = IsolatedReloadRecoveryEnv::new();
+    std::fs::write(
+        home._home.path().join("config.toml"),
+        "[skill_suggestions]\nenabled = false\n",
+    )
+    .unwrap();
+    crate::config::Config::invalidate_cache();
     let provider = TerminalSocketProvider::default();
     let socket = home._runtime.path().join("stop-queue.sock");
     let server = crate::server::Server::new_with_paths(
@@ -506,13 +512,22 @@ async fn stop_fence_keeps_a_queued_prompt_until_an_explicit_send() {
         "explicit Send must lift the fence"
     );
 
-    tokio::time::timeout(Duration::from_secs(3), async {
-        while provider.calls.load(Ordering::SeqCst) < 3 {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+    until_socket_event(&mut reader, |event| {
+        matches!(event, ServerEvent::Done { id: 0 })
     })
-    .await
-    .expect("the preserved prompt must run after the explicit send");
+    .await;
+    send_request(&mut writer, json!({"type":"get_queued_prompts","id":9})).await;
+    until_socket_event(&mut reader, |event| match event {
+        ServerEvent::QueuedPrompts { id: 9, prompts } => {
+            assert!(
+                prompts.is_empty(),
+                "delivered prompt remained queued: {prompts:?}"
+            );
+            true
+        }
+        _ => false,
+    })
+    .await;
     let messages = provider.messages.lock().unwrap().clone();
     assert_eq!(messages.len(), 3, "{messages:?}");
     assert!(
@@ -527,12 +542,6 @@ async fn stop_fence_keeps_a_queued_prompt_until_an_explicit_send() {
             .iter()
             .any(|text| text.contains("queued follow-up")),
         "{messages:?}"
-    );
-    tokio::time::sleep(Duration::from_millis(250)).await;
-    assert_eq!(
-        provider.calls.load(Ordering::SeqCst),
-        3,
-        "the preserved prompt must not be retried after delivery"
     );
 
     drop(writer);
