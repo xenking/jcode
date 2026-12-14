@@ -66,6 +66,7 @@ pub(in super::super) fn draw_overscroll_status(frame: &mut Frame, app: &dyn TuiS
         branch: overscroll_git_branch(&data),
         git: overscroll_git_info(&data).cloned(),
         context: overscroll_context_usage(&data),
+        cost: overscroll_cost(&data),
         account_remaining: overscroll_account_remaining(&data),
         account_windows: if remote && !crate::usage::remote_account_usage_received() {
             None
@@ -132,6 +133,7 @@ pub(crate) fn preview_overscroll_line_for_host(
         branch: overscroll_git_branch(data),
         git: overscroll_git_info(data).cloned(),
         context: overscroll_context_usage(data),
+        cost: overscroll_cost(data),
         account_remaining: overscroll_account_remaining(data),
         account_windows: overscroll_usage_windows(data),
         cache: None,
@@ -177,6 +179,7 @@ pub(super) struct OverscrollFacts {
     pub(super) branch: Option<String>,
     pub(super) git: Option<crate::tui::info_widget::GitInfo>,
     pub(super) context: Option<(usize, usize)>,
+    pub(super) cost: Option<f32>,
     /// Prompt-cache countdown, when the provider documents a retention window.
     pub(super) cache: Option<crate::tui::CacheTtlInfo>,
     pub(super) account_remaining: Option<u8>,
@@ -319,6 +322,12 @@ pub(super) fn overscroll_fact_spans(
         && let Some(spans) = overscroll_cache_spans(info)
     {
         out.push(spans);
+    }
+
+    if levels.provider == 0
+        && let Some(cost) = facts.cost
+    {
+        out.push(vec![Span::styled(format!("${cost:.4}"), muted)]);
     }
 
     if levels.provider == 0 && levels.account_windows == 0 {
@@ -666,6 +675,15 @@ pub(super) fn overscroll_context_usage(
         .unwrap_or(crate::provider::DEFAULT_CONTEXT_LIMIT)
         .max(1);
     Some((used_tokens, limit))
+}
+
+fn overscroll_cost(data: &crate::tui::info_widget::InfoWidgetData) -> Option<f32> {
+    let info = data.usage_info.as_ref()?;
+    (info.provider == crate::tui::info_widget::UsageProvider::CostBased
+        && info.available
+        && info.total_cost.is_finite()
+        && info.total_cost >= 0.0)
+        .then_some(info.total_cost)
 }
 
 /// The tightest subscription window determines the remaining account allowance.
