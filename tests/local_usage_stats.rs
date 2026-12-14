@@ -9,7 +9,7 @@ fn report(home: &Path, since: Option<&str>) -> Vec<Value> {
         .env("JCODE_HOME", home)
         .env("JCODE_TEST_SESSION", "1")
         .current_dir(home)
-        .args(["--no-update", "usage-stats", "--json"]);
+        .args(["usage-stats", "--json"]);
     if let Some(since) = since {
         command.args(["--since", since]);
     }
@@ -39,6 +39,7 @@ fn local_usage_stats_reports_unused_commands_and_skills_offline() {
     assert!(empty.contains(&unused("usage-idle-probe", "skill_load")));
     assert!(empty.contains(&unused("usage-idle-probe", "skill_activation")));
     assert!(!home.join("usage").exists());
+    assert!(!home.join("logs").exists());
 
     fs::create_dir(home.join("usage")).unwrap();
     let old = json!({"kind":"slash_command", "name":"help", "timestamp":"2026-12-01T12:01:00Z", "surface":"tui"});
