@@ -69,6 +69,19 @@ fn waiting_on_running_tasks_and_awaits_is_silent_and_never_names_ids() {
 }
 
 #[test]
+fn a_queued_reminder_is_not_a_failed_attempt_until_delivered() {
+    let mut policy = FollowUpPolicy::new(true);
+    let open = snapshot(vec![todo("test", "in_progress")]);
+    assert!(policy.decide_after_turn(&open, true).follow_up.is_some());
+    assert_quietly_waiting(policy.decide_with_reminder_queue(&open, true, || true));
+    assert_skipped(
+        policy.decide_after_turn(&open, true),
+        "open todos are unchanged",
+    );
+    assert_quietly_waiting(policy.decide_after_turn(&open, true));
+}
+
+#[test]
 fn waiting_alongside_a_real_blocker_reports_only_the_real_blocker() {
     let mut policy = FollowUpPolicy::new(true);
     let mut blocked = todo("needs-login", "pending");

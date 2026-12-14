@@ -401,6 +401,15 @@ fn load(session: &str) -> Result<Queue> {
     crate::storage::read_json(&path(session)?)
 }
 
+pub(crate) fn todo_awaits_delivery(session: &str) -> bool {
+    load(session).is_ok_and(|queue| {
+        queue
+            .items
+            .get("todo")
+            .is_some_and(|item| queue.delivered.get("todo") != Some(&item.snapshot))
+    })
+}
+
 #[cfg(test)]
 pub(crate) fn load_for_test(session: &str) -> Result<Queue> {
     load(session)

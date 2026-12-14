@@ -48,7 +48,7 @@ fn next_followup(
     state: &mut LoopState,
     snapshot: &todo::followup::TodoSnapshot,
 ) -> todo::followup::Decision {
-    next_followup_after_turn(state, snapshot, false)
+    next_followup_after_turn(state, snapshot, false, || false)
 }
 
 #[test]
@@ -56,12 +56,12 @@ fn reload_continuation_does_not_trigger_an_immediate_auto_poke() {
     let mut state = enabled_state();
     let snapshot = open_snapshot();
     assert!(
-        next_followup_after_turn(&mut state, &snapshot, true)
+        next_followup_after_turn(&mut state, &snapshot, true, || false)
             .follow_up
             .is_none()
     );
     assert!(
-        next_followup_after_turn(&mut state, &snapshot, false)
+        next_followup_after_turn(&mut state, &snapshot, false, || false)
             .follow_up
             .is_some()
     );
@@ -759,10 +759,11 @@ async fn cancelled_session_does_not_restart_for_unfinished_todos() {
         read_state(&state_path(&session_id).unwrap()).unwrap().turns,
         0
     );
-    assert!(
-        matches!(rx.try_recv(), Ok(ServerEvent::Notification { message, .. }) if message.contains("turn was interrupted"))
-    );
-    assert!(rx.try_recv().is_err());
+    assert_eq!(crate::server::reminders::deadline(&session_id), None);
+    assert!(matches!(
+        rx.try_recv(),
+        Err(mpsc::error::TryRecvError::Disconnected)
+    ));
 }
 
 #[tokio::test]

@@ -663,6 +663,7 @@ fn next_followup_after_turn(
     state: &mut LoopState,
     snapshot: &todo::followup::TodoSnapshot,
     reload_continuation: bool,
+    awaiting_delivery: impl FnOnce() -> bool,
 ) -> todo::followup::Decision {
     if state.user_stopped {
         return Default::default();
@@ -711,7 +712,9 @@ fn next_followup_after_turn(
             ..Default::default()
         }
     } else {
-        state.policy.decide_after_turn(snapshot, true)
+        state
+            .policy
+            .decide_with_reminder_queue(snapshot, true, awaiting_delivery)
     };
     state.turns += u64::from(decision.follow_up.is_some());
     // A quiet turn keeps the last announcement so a standing reason is not
@@ -743,7 +746,9 @@ pub(super) fn decide_followup(
         state
             .policy
             .set_gate_digest_enabled(crate::config::config().features.todo_gate_digest);
-        Ok(next_followup_after_turn(state, snapshot, reload))
+        Ok(next_followup_after_turn(state, snapshot, reload, || {
+            crate::reminder_queue::todo_awaits_delivery(session_id)
+        }))
     })
 }
 

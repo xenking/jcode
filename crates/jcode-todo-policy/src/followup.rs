@@ -414,7 +414,18 @@ impl FollowUpPolicy {
         snapshot: &TodoSnapshot,
         final_response_delivered: bool,
     ) -> Decision {
-        let mut decision = self.evaluate(snapshot, final_response_delivered);
+        self.decide_with_reminder_queue(snapshot, final_response_delivered, || false)
+    }
+
+    /// The daemon schedules reminders before delivering them. Consult its queue
+    /// only when about to report that a reminder has already been tried.
+    pub fn decide_with_reminder_queue(
+        &mut self,
+        snapshot: &TodoSnapshot,
+        final_response_delivered: bool,
+        awaiting_delivery: impl FnOnce() -> bool,
+    ) -> Decision {
+        let mut decision = self.evaluate(snapshot, final_response_delivered, awaiting_delivery);
         if decision.follow_up.is_some() || !snapshot.todos.iter().any(is_incomplete_todo) {
             self.clear_skip_notice();
         } else if decision.notice == self.last_skip_notice {
@@ -425,7 +436,12 @@ impl FollowUpPolicy {
         decision
     }
 
-    fn evaluate(&mut self, snapshot: &TodoSnapshot, final_response_delivered: bool) -> Decision {
+    fn evaluate(
+        &mut self,
+        snapshot: &TodoSnapshot,
+        final_response_delivered: bool,
+        awaiting_delivery: impl FnOnce() -> bool,
+    ) -> Decision {
         let todos = &snapshot.todos;
         let goals = &snapshot.goals;
         // A circuit breaker clears `armed` while every todo is complete. Re-arm
@@ -520,7 +536,7 @@ impl FollowUpPolicy {
             // Balance is judged on the whole plan, not just the actionable subset.
             let balance = crate::throughput::imbalance_nudge(&snapshot.todos);
             let notes: Vec<String> = balance.into_iter().collect();
-            return self.poke_incomplete(&actionable, &notes);
+            return self.poke_incomplete(&actionable, &notes, awaiting_delivery);
         }
 
         // Completing or removing the list ends the prior poke cycle.
@@ -663,7 +679,12 @@ impl FollowUpPolicy {
         Decision::default().with_effects(effects)
     }
 
-    fn poke_incomplete(&mut self, actionable: &[&TodoItem], notes: &[String]) -> Decision {
+    fn poke_incomplete(
+        &mut self,
+        actionable: &[&TodoItem],
+        notes: &[String],
+        awaiting_delivery: impl FnOnce() -> bool,
+    ) -> Decision {
         self.final_response_requested = false;
         // Open work begins a new completion cycle.
         self.gate_digest_delivered = false;
@@ -676,6 +697,9 @@ impl FollowUpPolicy {
         // finishes makes its todo actionable, which is new work to remind
         // about once, though the todo list itself did not change.
         if !self.incomplete_budget.allow_follow_up(&todos) {
+            if awaiting_delivery() {
+                return Decision::default();
+            }
             // Stop after one automatic reminder. Keep the
             // configured enablement so changed work can start a fresh budget.
             return Decision::skipped(format!(
