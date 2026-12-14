@@ -56,6 +56,11 @@ fn unknown_ctrl_chord_sets_hotkey_feedback_with_suggestion() {
 
 #[test]
 fn rare_known_hotkey_sets_feedback_and_repeats_stop_once_familiar() {
+    if runs_in_isolated_process(
+        "tui::app::tests::rare_known_hotkey_sets_feedback_and_repeats_stop_once_familiar",
+    ) {
+        return;
+    }
     let mut app = create_test_app();
 
     // Ctrl+T toggles queue mode; a fresh JCODE_HOME has no usage history, so
