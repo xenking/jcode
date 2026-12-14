@@ -43,6 +43,13 @@ fn enabled_state() -> LoopState {
     }
 }
 
+fn next_followup(
+    state: &mut LoopState,
+    snapshot: &todo::followup::TodoSnapshot,
+) -> todo::followup::Decision {
+    next_followup_after_turn(state, snapshot, false)
+}
+
 #[test]
 fn unchanged_open_todos_are_poked_only_once_even_after_restart() {
     let snapshot = open_snapshot();

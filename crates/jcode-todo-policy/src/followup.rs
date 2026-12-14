@@ -388,6 +388,12 @@ impl FollowUpPolicy {
         self.decide_after_turn(snapshot, false)
     }
 
+    /// Re-arm skip notices when a caller observes completion without asking
+    /// the policy to make a follow-up decision. Leave retry budgets unchanged.
+    pub fn clear_skip_notice(&mut self) {
+        self.last_skip_notice = None;
+    }
+
     /// Decide after a turn, suppressing only the final-response handoff when
     /// that turn already delivered a final response. All work and quality
     /// gates still run, and clean completion is latched for this todo state.
@@ -398,7 +404,7 @@ impl FollowUpPolicy {
     ) -> Decision {
         let mut decision = self.evaluate(snapshot, final_response_delivered);
         if decision.follow_up.is_some() || !snapshot.todos.iter().any(is_incomplete_todo) {
-            self.last_skip_notice = None;
+            self.clear_skip_notice();
         } else if decision.notice == self.last_skip_notice {
             decision.notice = None;
         } else if decision.notice.is_some() {
