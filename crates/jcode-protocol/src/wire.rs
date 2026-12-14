@@ -687,6 +687,11 @@ pub enum Request {
         title: Option<String>,
     },
 
+    /// Name the attached session as a swarm member: other sessions see DMs
+    /// from it signed with this name and can address it by name.
+    #[serde(rename = "set_session_name")]
+    SetSessionName { id: u64, name: String },
+
     /// Update spawn authority for the attached session or a live descendant.
     #[serde(rename = "set_spawn_grant")]
     SetSpawnGrant {

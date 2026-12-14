@@ -919,6 +919,7 @@ impl Request {
             Request::SetFeature { id, .. } => *id,
             Request::SetCompactionMode { id, .. } => *id,
             Request::RenameSession { id, .. } => *id,
+            Request::SetSessionName { id, .. } => *id,
             Request::SetSpawnGrant { id, .. } => *id,
             Request::SetSessionEnv { id, .. } => *id,
             Request::SetSessionMcp { id, .. } => *id,

@@ -57,6 +57,8 @@ const REQUIRES_ATTACH: &[&str] = &[
     "withdraw_client_ask",
     "list_client_asks",
     "set_session_env",
+    "set_agent_name",
+    "send_agent_message",
     "set_spawn_grant",
     "set_session_saved",
     "get_runtime_info",
@@ -1191,6 +1193,9 @@ impl BridgeState {
                     }
                 }
                 vec![Outbound::Legacy(out)]
+            }
+            "set_agent_name" | "send_agent_message" => {
+                self.translate_agent_message_request(req, api_id, request)
             }
             "set_spawn_grant" | "set_session_env" | "set_session_saved" => {
                 self.session_policy_request(req, api_id, request)

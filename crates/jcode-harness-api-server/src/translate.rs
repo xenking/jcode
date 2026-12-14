@@ -1,6 +1,7 @@
 //! Pure JSON-to-JSON translation between the harness API and the legacy
 //! internal protocol. Kept side-effect free so it is trivially unit-testable.
 
+mod agent_messages;
 mod assistant_text;
 mod control_replies;
 mod creation_policy;
@@ -112,6 +113,7 @@ pub struct BridgeState {
     /// Set only after a safe legacy ping capability probe succeeds.
     pub(crate) session_tools_supported: bool,
     pub(crate) force_stop_turn_supported: bool,
+    pub(crate) agent_messages_supported: bool,
     pub(crate) session_tool_policy_supported: bool,
     /// The daemon accepts soft interrupt ids and per-id cancellation, and
     /// replies to `background_tool` with a result.
@@ -258,6 +260,7 @@ impl BridgeState {
             client_asks_supported: daemon.client_asks(),
             desktop_state_supported: daemon.desktop_state(),
             force_stop_turn_supported: daemon.force_stop_turn(),
+            agent_messages_supported: daemon.agent_messages(),
             supports_user_response: hello["supports_user_response"].as_bool().unwrap_or(false),
             supports_applets: hello["supports_applets"].as_bool(),
             supports_tool_output_delta: hello["supports_tool_output_delta"]

@@ -7,9 +7,10 @@
 //! two can never disagree.
 
 use jcode_harness_api::{
-    BACKGROUND_TASKS_CAPABILITY, CONTEXT_BREAKDOWN_CAPABILITY, DESKTOP_STATE_CAPABILITY,
-    FILE_ATTACHMENTS_CAPABILITY, ROUTE_PIN_CAPABILITY, ROUTING_CAPABILITY, SHAKE_TOOLS_CAPABILITY,
-    SIDE_QUESTIONS_CAPABILITY, TRANSCRIBE_CAPABILITY, USAGE_STATS_CAPABILITY,
+    AGENT_MESSAGES_CAPABILITY, BACKGROUND_TASKS_CAPABILITY, CONTEXT_BREAKDOWN_CAPABILITY,
+    DESKTOP_STATE_CAPABILITY, FILE_ATTACHMENTS_CAPABILITY, ROUTE_PIN_CAPABILITY,
+    ROUTING_CAPABILITY, SHAKE_TOOLS_CAPABILITY, SIDE_QUESTIONS_CAPABILITY, TRANSCRIBE_CAPABILITY,
+    USAGE_STATS_CAPABILITY,
 };
 
 /// A daemon snapshot. Missing capabilities are not permanent rejections: a
@@ -23,6 +24,7 @@ pub struct DaemonCapabilities {
     context_breakdown: bool,
     shake_tools: bool,
     force_stop_turn: bool,
+    agent_messages: bool,
     soft_interrupt_ids: bool,
     queued_prompts: bool,
     queued_prompt_fifo: bool,
@@ -57,6 +59,7 @@ impl DaemonCapabilities {
             context_breakdown: has(CONTEXT_BREAKDOWN_CAPABILITY),
             shake_tools: has(SHAKE_TOOLS_CAPABILITY),
             force_stop_turn: has("force_stop_turn_v1"),
+            agent_messages: has(AGENT_MESSAGES_CAPABILITY),
             soft_interrupt_ids: has("soft_interrupt_ids"),
             queued_prompts: has("queued_prompts"),
             queued_prompt_fifo: has("queued_prompt_fifo_v1"),
@@ -119,6 +122,10 @@ impl DaemonCapabilities {
 
     pub fn force_stop_turn(&self) -> bool {
         self.force_stop_turn
+    }
+
+    pub fn agent_messages(&self) -> bool {
+        self.agent_messages
     }
 
     pub fn soft_interrupt_ids(&self) -> bool {
@@ -189,6 +196,7 @@ impl DaemonCapabilities {
             (self.context_breakdown, CONTEXT_BREAKDOWN_CAPABILITY),
             (self.shake_tools, SHAKE_TOOLS_CAPABILITY),
             (self.force_stop_turn, "force_stop_turn_v1"),
+            (self.agent_messages, AGENT_MESSAGES_CAPABILITY),
             (self.queued_prompts, "queued_prompts"),
             (self.queued_prompt_fifo, "queued_prompt_fifo_v1"),
             (self.file_attachments, FILE_ATTACHMENTS_CAPABILITY),

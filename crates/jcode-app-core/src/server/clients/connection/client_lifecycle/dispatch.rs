@@ -90,6 +90,7 @@ fn route_of(request: &Request) -> Route {
         | Request::SetServiceTier { .. }
         | Request::SetSpawnGrant { .. }
         | Request::SetSessionEnv { .. }
+        | Request::SetSessionName { .. }
         | Request::SetSessionMcp { .. }
         | Request::SetSpeedMode { .. }
         | Request::SetTransport { .. }

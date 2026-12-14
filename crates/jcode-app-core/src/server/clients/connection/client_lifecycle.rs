@@ -133,6 +133,8 @@ mod peer;
 use peer::Peer;
 #[path = "client_lifecycle/runtime_command.rs"]
 mod runtime_command;
+#[path = "client_lifecycle/session_name.rs"]
+mod session_name;
 #[path = "client_lifecycle/session_requests.rs"]
 mod session_requests;
 #[path = "client_lifecycle/settings_requests.rs"]

@@ -899,6 +899,8 @@ export type ApiRequest =
   | { req: "compact"; session_id: string }
   | { req: "rename_session"; session_id: string; title?: string }
   | { req: "set_session_env"; session_id: string; env: Record<string, string> }
+  | { req: "set_agent_name"; session_id: string; name: string }
+  | { req: "send_agent_message"; session_id: string; to_session: string; message: string; tldr?: string }
   | { req: "set_session_saved"; session_id: string; saved: boolean; label?: string }
   | { req: "set_spawn_grant"; session_id: string; target_session_id: string; grant: SpawnGrantEdit }
   | {
@@ -1238,6 +1240,7 @@ export type ApiEvent =
   | { ev: "provider_guardrail_retry"; session_id: string; turn_id: string; attempt: number; max_attempts: number }
   | { ev: "peer_user_message"; session_id: string; content: string }
   | { ev: "agent_message"; session_id: string; from_session: string; from_name: string | null; message: string }
+  | { ev: "agent_message_sent"; session_id: string; queued: boolean }
   /** A swarm worker posted a notice for the coordinator's session. */
   | { ev: "swarm_worker_notice"; session_id: string; message: string }
   /** `pending_soft_interrupts`: queued messages this turn never saw (only when nonzero). */
@@ -1515,6 +1518,7 @@ export const KNOWN_EVENT_KINDS = [
   "skill_advice",
   "peer_user_message",
   "agent_message",
+  "agent_message_sent",
   "swarm_worker_notice",
   "turn_done",
   "provider_guardrail_retry",
@@ -1651,6 +1655,8 @@ export const KNOWN_REQUEST_KINDS = [
   "compact",
   "rename_session",
   "set_session_env",
+  "set_agent_name",
+  "send_agent_message",
   "set_session_saved",
   "set_spawn_grant",
   "applet_action",

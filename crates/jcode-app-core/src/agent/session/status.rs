@@ -371,6 +371,16 @@ impl Agent {
     pub fn session_short_name(&self) -> Option<&str> {
         self.session.short_name.as_deref()
     }
+
+    /// Replace the short/friendly name and persist it, so a resumed session
+    /// keeps signing its swarm messages with it.
+    pub fn set_session_short_name(&mut self, name: String) -> anyhow::Result<()> {
+        if self.session.short_name.as_deref() == Some(name.as_str()) {
+            return Ok(());
+        }
+        self.session.short_name = Some(name);
+        self.session.save()
+    }
 }
 
 impl Agent {

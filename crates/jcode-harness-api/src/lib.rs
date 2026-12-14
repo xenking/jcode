@@ -122,6 +122,10 @@ pub use jcode_background_types::{
     BackgroundTasksSnapshot, PERSISTENT_BACKGROUND_TASKS_CAPABILITY, format_progress_summary,
 };
 
+/// The daemon names sessions (`set_agent_name`) and sends swarm DMs from them
+/// (`send_agent_message`).
+pub const AGENT_MESSAGES_CAPABILITY: &str = "agent_messages_v1";
+
 /// Envelope wrapping every client-to-server frame.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ClientFrame {

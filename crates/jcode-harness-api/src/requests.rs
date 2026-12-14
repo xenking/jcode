@@ -803,6 +803,28 @@ pub enum ApiRequest {
         env: std::collections::HashMap<String, String>,
     },
 
+    /// Name the attached session as a swarm member (one token of letters,
+    /// digits, `@._-`, at most 64 characters, unique among live sessions).
+    /// DMs it sends are signed with this name, and other sessions can address
+    /// it by name. Persisted with the session. Requires `agent_messages_v1`.
+    SetAgentName {
+        session_id: String,
+        name: String,
+    },
+
+    /// Send a swarm DM from the attached session to `to_session` (a session id
+    /// or a unique live name), exactly as the session's own swarm tool would.
+    /// The recipient sees `agent_message`, not a user prompt, and is woken.
+    /// Answered by `agent_message_sent`. Requires `agent_messages_v1`.
+    SendAgentMessage {
+        session_id: String,
+        to_session: String,
+        message: String,
+        /// One-line summary shown instead of a long body.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tldr: Option<String>,
+    },
+
     /// Bookmark (`saved: true`) or unbookmark a session. A non-empty `label`
     /// also becomes the session's title, announced with `SessionRenamed`.
     SetSessionSaved {

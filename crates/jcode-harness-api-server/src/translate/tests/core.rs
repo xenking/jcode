@@ -172,6 +172,9 @@ mod part1;
 #[path = "core/swarm_status.rs"]
 mod swarm_status;
 
+#[path = "core/agent_messages.rs"]
+mod agent_messages;
+
 #[path = "core/part2.rs"]
 mod part2;
 

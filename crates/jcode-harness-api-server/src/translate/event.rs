@@ -726,6 +726,9 @@ impl BridgeState {
             }
             "done" => {
                 let id = event["id"].as_u64().unwrap_or(0);
+                if let Some(frame) = self.agent_message_done(id) {
+                    return vec![frame];
+                }
                 if let Some(api_id) = self.take_simple(id, SimpleKind::OkOnDone) {
                     self.pending_control_done_ids.remove(&id);
                     return vec![ServerFrame::reply(api_id, ApiEvent::Ok)];
