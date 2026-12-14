@@ -85,6 +85,7 @@ async fn seeded_session(provider: Arc<dyn Provider>) -> String {
 async fn resume_honors_explicit_route_and_keeps_the_saved_one_otherwise() {
     let _guard = crate::storage::lock_test_env();
     let _saved = SavedEnv::capture(&["JCODE_HOME"]);
+    let _runtime = jcode_env::EnvVarGuard::set("JCODE_RUNTIME_PROVIDER", "claude");
     let temp = tempfile::tempdir().expect("tempdir");
     crate::env::set_var("JCODE_HOME", temp.path());
 
