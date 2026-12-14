@@ -82,12 +82,15 @@ impl ClientConnection {
                         None => std::future::pending::<()>().await,
                     }
                 }, if self.client_subscribed => {
-                    if publish_available_models_for_client(
+                    match publish_available_models_for_client(
                         &self.agent, &self.client_event_tx, &mut self.last_available_models_snapshot, &self.client_connection_id,
                     ).await {
-                        self.model_catalog_retry.complete();
-                    } else {
-                        self.model_catalog_retry.busy();
+                        Ok(true) => self.model_catalog_retry.complete(),
+                        Ok(false) => self.model_catalog_retry.busy(),
+                        Err(error) => {
+                            crate::logging::warn(&format!("Model catalog build task failed: {error}"));
+                            self.model_catalog_retry.failed();
+                        }
                     }
                     continue;
                 }

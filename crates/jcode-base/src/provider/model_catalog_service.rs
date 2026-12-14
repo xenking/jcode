@@ -77,6 +77,8 @@ impl ModelCatalogService {
         Some(models.get(scope)?.contains(model))
     }
 
+    /// Stores a fetched set and marks the scope fresh. Returns whether the set
+    /// differs from the stored one, so callers announce only real changes.
     pub(crate) fn replace_scope_models(
         &self,
         scope: &str,
@@ -115,21 +117,26 @@ impl ModelCatalogService {
             return false;
         }
 
-        if let Ok(mut available) = self.available_models.write() {
-            available.insert(scope.to_string(), models);
+        let changed = if let Ok(mut available) = self.available_models.write() {
+            if available.get(scope) == Some(&models) {
+                false
+            } else {
+                available.insert(scope.to_string(), models);
+                true
+            }
         } else {
             return false;
-        }
+        };
         if let Ok(mut fetched_at_map) = self.fetched_at.write() {
             fetched_at_map.insert(scope.to_string(), fetched_at);
         }
         if let Ok(mut observed_at_map) = self.observed_at.write() {
             observed_at_map.insert(scope.to_string(), observed_at);
         }
-        if let Ok(mut revision) = self.revision.write() {
+        if changed && let Ok(mut revision) = self.revision.write() {
             *revision = revision.wrapping_add(1);
         }
-        true
+        changed
     }
 
     pub(crate) fn record_runtime_model_unavailable(&self, scope: &str, model: &str, reason: &str) {
@@ -347,6 +354,21 @@ mod tests {
         );
         assert!(service.is_fresh("default"));
         assert_eq!(service.revision(), 1);
+    }
+
+    #[test]
+    fn replacing_with_the_same_set_refreshes_freshness_without_a_change() {
+        let service = service();
+        let models = HashSet::from(["gpt-5.5".to_string()]);
+        assert!(service.replace_scope_models("default", models.clone(), SystemTime::now()));
+        assert!(!service.replace_scope_models("default", models, SystemTime::now()));
+        assert!(service.is_fresh("default"));
+        assert_eq!(service.revision(), 1);
+        assert!(service.replace_scope_models(
+            "default",
+            HashSet::from(["gpt-5.6".to_string()]),
+            SystemTime::now()
+        ));
     }
 
     #[test]

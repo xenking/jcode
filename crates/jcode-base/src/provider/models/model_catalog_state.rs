@@ -457,23 +457,21 @@ pub fn populate_account_models_for_scope(scope: &str, slugs: Vec<String>) {
             return;
         }
 
-        let mut sorted: Vec<String> = normalized.iter().cloned().collect();
-        sorted.sort();
-        crate::logging::info(&format!(
-            "Account available models [{}]: {}",
-            scope,
-            sorted.join(", ")
-        ));
-        OPENAI_MODEL_CATALOG_SERVICE.replace_scope_models(
-            scope,
-            normalized.clone(),
-            SystemTime::now(),
-        );
-        OPENAI_MODEL_CATALOG_SERVICE.note_attempt(scope);
+        let mut cleared = false;
         for model in &normalized {
-            OPENAI_MODEL_CATALOG_SERVICE.clear_runtime_model_unavailable(scope, model);
+            cleared |= OPENAI_MODEL_CATALOG_SERVICE.clear_runtime_model_unavailable(scope, model);
         }
-        crate::bus::Bus::global().publish_models_updated();
+        let changed =
+            OPENAI_MODEL_CATALOG_SERVICE.replace_scope_models(scope, normalized, SystemTime::now());
+        OPENAI_MODEL_CATALOG_SERVICE.note_attempt(scope);
+        // Refreshes usually return the same set. Announcing those would make
+        // every subscribed client rebuild its catalog for nothing.
+        if changed {
+            log_available_models("Account", scope, &OPENAI_MODEL_CATALOG_SERVICE);
+        }
+        if changed || cleared {
+            crate::bus::Bus::global().publish_models_updated();
+        }
     }
 }
 
@@ -493,15 +491,17 @@ pub fn populate_anthropic_models_for_scope(scope: &str, slugs: Vec<String>) {
         return;
     }
 
-    let mut sorted: Vec<String> = normalized.iter().cloned().collect();
-    sorted.sort();
+    if ANTHROPIC_MODEL_CATALOG_SERVICE.replace_scope_models(scope, normalized, SystemTime::now()) {
+        log_available_models("Anthropic", scope, &ANTHROPIC_MODEL_CATALOG_SERVICE);
+        crate::bus::Bus::global().publish_models_updated();
+    }
+}
+
+fn log_available_models(family: &str, scope: &str, service: &ModelCatalogService) {
     crate::logging::info(&format!(
-        "Anthropic available models [{}]: {}",
-        scope,
-        sorted.join(", ")
+        "{family} available models [{scope}]: {}",
+        service.model_ids(scope).unwrap_or_default().join(", ")
     ));
-    ANTHROPIC_MODEL_CATALOG_SERVICE.replace_scope_models(scope, normalized, SystemTime::now());
-    crate::bus::Bus::global().publish_models_updated();
 }
 
 /// Refresh the OpenAI model catalog in the background.

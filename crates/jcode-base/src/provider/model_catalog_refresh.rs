@@ -83,6 +83,31 @@ pub fn finish_anthropic_model_catalog_refresh_for_scope(scope: &str) {
     ANTHROPIC_MODEL_CATALOG_SERVICE.finish_refresh(scope);
 }
 
+/// Every Cursor runtime in the process serves the same credential, so one
+/// scope admits one fetch at a time across all session forks.
+const CURSOR_CATALOG_SCOPE: &str = "cursor";
+
+/// Admit a Cursor catalog fetch. A prefetch waits out freshness and the retry
+/// interval; `force` (explicit refresh) skips both but never overlaps a fetch.
+pub fn begin_cursor_model_catalog_refresh(force: bool) -> bool {
+    if force {
+        CURSOR_MODEL_CATALOG_SERVICE.begin_forced_refresh(CURSOR_CATALOG_SCOPE)
+    } else {
+        CURSOR_MODEL_CATALOG_SERVICE.begin_refresh(CURSOR_CATALOG_SCOPE)
+    }
+}
+
+/// End an admitted fetch. A non-empty `fetched` list marks the catalog fresh;
+/// an empty one (failure) leaves only the retry throttle in place.
+pub fn finish_cursor_model_catalog_refresh(fetched: &[String]) {
+    CURSOR_MODEL_CATALOG_SERVICE.replace_scope_models(
+        CURSOR_CATALOG_SCOPE,
+        fetched.iter().cloned().collect(),
+        SystemTime::now(),
+    );
+    CURSOR_MODEL_CATALOG_SERVICE.finish_refresh(CURSOR_CATALOG_SCOPE);
+}
+
 pub(super) fn anthropic_model_cache_is_fresh(scope: &str) -> bool {
     ANTHROPIC_MODEL_CATALOG_SERVICE.is_fresh(scope)
 }

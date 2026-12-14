@@ -46,7 +46,9 @@ impl ProcessGroup {
             // SAFETY: spawn made the owned, not yet reaped child a group leader.
             if unsafe { libc::kill(-pid, libc::SIGKILL) } != 0 {
                 let error = io::Error::last_os_error();
-                if error.raw_os_error() != Some(libc::ESRCH) {
+                // macOS answers EPERM, not ESRCH, when the only group member left
+                // is our own unreaped leader. Neither case leaves anything to kill.
+                if !matches!(error.raw_os_error(), Some(libc::ESRCH | libc::EPERM)) {
                     crate::logging::warn(&format!(
                         "Could not kill hook process group {pid}: {error}"
                     ));

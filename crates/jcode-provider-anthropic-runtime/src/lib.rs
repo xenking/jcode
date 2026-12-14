@@ -327,28 +327,19 @@ async fn ensure_oauth_preflight(
     }
 
     let official = load_official_claude_client_metadata();
-    let Some(device_id) = official.device_id else {
-        jcode_base::logging::warn(
-            "Skipping Claude OAuth preflight: missing userID in ~/.claude.json",
-        );
-        return Ok(());
-    };
-    let Some(account_uuid) = official.account_uuid else {
-        jcode_base::logging::warn(
-            "Skipping Claude OAuth preflight: missing accountUuid in ~/.claude.json",
-        );
-        return Ok(());
-    };
-    let Some(organization_uuid) = official.organization_uuid else {
-        jcode_base::logging::warn(
-            "Skipping Claude OAuth preflight: missing organizationUuid in ~/.claude.json",
-        );
-        return Ok(());
-    };
-    let Some(email_address) = official.email_address else {
-        jcode_base::logging::warn(
-            "Skipping Claude OAuth preflight: missing emailAddress in ~/.claude.json",
-        );
+    let (Some(device_id), Some(account_uuid), Some(organization_uuid), Some(email_address)) = (
+        official.device_id,
+        official.account_uuid,
+        official.organization_uuid,
+        official.email_address,
+    ) else {
+        // Checked on every request; the missing fields do not change between them.
+        static WARNED: AtomicBool = AtomicBool::new(false);
+        if !WARNED.swap(true, Ordering::Relaxed) {
+            jcode_base::logging::warn(
+                "Skipping Claude OAuth preflight: ~/.claude.json lacks userID, accountUuid, organizationUuid or emailAddress",
+            );
+        }
         return Ok(());
     };
 
