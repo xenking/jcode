@@ -8,6 +8,7 @@ pub(super) struct WsAuth {
 pub(super) enum WsAuthSource {
     Header,
     Query,
+    Ticket,
 }
 
 #[expect(
@@ -98,10 +99,30 @@ pub(crate) fn is_valid_hex_token(token: &str) -> bool {
 }
 
 /// Device identity resolved during the WebSocket handshake.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct AuthorizedDevice {
     pub(super) name: String,
     pub(super) id: String,
+    pub(super) credential: super::registry::DeviceCredential,
+}
+
+impl std::fmt::Debug for AuthorizedDevice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuthorizedDevice")
+            .field("name", &self.name)
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl From<&super::PairedDevice> for AuthorizedDevice {
+    fn from(device: &super::PairedDevice) -> Self {
+        Self {
+            name: device.name.clone(),
+            id: device.id.clone(),
+            credential: device.into(),
+        }
+    }
 }
 
 /// Validate a token against the device registry at handshake time.
@@ -122,10 +143,7 @@ pub(super) fn authorize_ws_device(
     tokio_tungstenite::tungstenite::handshake::server::ErrorResponse,
 > {
     match registry.validate_token(token) {
-        Some(device) => Ok(AuthorizedDevice {
-            name: device.name.clone(),
-            id: device.id.clone(),
-        }),
+        Some(device) => Ok(device.into()),
         None => Err(ws_error_response(
             401,
             "Unauthorized",

@@ -62,6 +62,7 @@ async fn scoped_pairing_loopback_and_revocation() {
                     tx,
                     attempts,
                     HarnessConnectionState {
+                        browser: None,
                         enabled: true,
                         daemon_socket: "/missing/test.sock".into(),
                         bridge: Some(|stream, _daemon_socket| {
@@ -194,6 +195,7 @@ async fn harness_websocket_without_a_bridge_returns_service_unavailable() {
                     tx.clone(),
                     Arc::default(),
                     HarnessConnectionState {
+                        browser: None,
                         enabled: true,
                         daemon_socket: "/missing/test.sock".into(),
                         bridge: None,
