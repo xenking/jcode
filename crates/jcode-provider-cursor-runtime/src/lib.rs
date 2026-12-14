@@ -520,9 +520,22 @@ impl Drop for StreamGuard {
     }
 }
 
-/// Newest list any runtime in this process fetched. Session forks build their
-/// own runtime, and only one of them is admitted to fetch per refresh window.
-static LATEST_FETCHED_MODELS: RwLock<Vec<String>> = RwLock::new(Vec::new());
+/// Fetched catalog every runtime in this process reads. `MultiProvider::fork`
+/// builds a fresh runtime per session, and only one of them is admitted to
+/// fetch per refresh window, so the result must reach all of them.
+fn shared_fetched_models() -> Arc<RwLock<Vec<String>>> {
+    // Unit tests write the catalog of their own provider and run in parallel.
+    #[cfg(test)]
+    {
+        Arc::default()
+    }
+    #[cfg(not(test))]
+    {
+        static SHARED: std::sync::LazyLock<Arc<RwLock<Vec<String>>>> =
+            std::sync::LazyLock::new(Arc::default);
+        SHARED.clone()
+    }
+}
 
 pub struct CursorCliProvider {
     client: reqwest::Client,
@@ -621,8 +634,13 @@ impl CursorCliProvider {
     }
 
     fn seed_cached_catalog(&self) {
-        if let Some(catalog) = Self::load_persisted_catalog()
-            && let Ok(mut models) = self.fetched_models.write()
+        let mut models = self
+            .fetched_models
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // A fetched list already in memory is newer than the file.
+        if models.is_empty()
+            && let Some(catalog) = Self::load_persisted_catalog()
         {
             *models = catalog.models;
         }
@@ -688,13 +706,8 @@ impl CursorCliProvider {
 
     async fn refresh_catalog(&self, force: bool) -> Result<()> {
         if !jcode_base::provider::begin_cursor_model_catalog_refresh(force) {
-            // Another runtime fetched recently or is fetching now; show its list.
-            let latest = LATEST_FETCHED_MODELS
-                .read()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if !latest.is_empty() {
-                self.install_catalog(&latest);
-            }
+            // Another runtime fetched recently or is fetching now, into the
+            // shared list this runtime reads.
             return Ok(());
         }
         let fetched = self.fetch_catalog().await;
@@ -718,9 +731,6 @@ impl CursorCliProvider {
             jcode_base::logging::info(&format!("Cursor model catalog changed: {diff}"));
             Self::persist_catalog(&models);
         }
-        *LATEST_FETCHED_MODELS
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = models;
         Ok(())
     }
 
@@ -747,7 +757,7 @@ impl CursorCliProvider {
         let provider = Self {
             client: jcode_provider_core::shared_http_client(),
             model: Arc::new(RwLock::new(model)),
-            fetched_models: Arc::new(RwLock::new(Vec::new())),
+            fetched_models: shared_fetched_models(),
             fast: Arc::new(RwLock::new(None)),
             effort: Arc::new(RwLock::new(None)),
             multiplexer,
