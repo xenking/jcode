@@ -188,25 +188,23 @@ fn idle_donut_pauses_while_unfocused() {
 
 #[test]
 fn unfocused_redraw_warranted_tracks_live_activity() {
-    let mut app = create_test_app();
-    // `unfocused_redraw_warranted` is only consulted while unfocused, and the
-    // decorative donut is force-disabled when unfocused, so evaluate it in that
-    // state to mirror the run loop.
-    app.set_client_focused(false);
+    crate::tui::app::tests::with_temp_jcode_home(|| {
+        let _render = crate::tui::ui::render_state_test_lock();
+        crate::tui::ui::clear_test_render_state_for_tests();
+        let mut app = create_test_app();
+        app.set_client_focused(false);
 
-    // Idle empty session: no live output to paint while unfocused.
-    assert!(
-        !app.unfocused_redraw_warranted(),
-        "an idle unfocused session has nothing changing worth a full-rate redraw"
-    );
+        assert!(
+            !app.unfocused_redraw_warranted(),
+            "an idle unfocused session has nothing changing worth a full-rate redraw"
+        );
 
-    // A streaming/processing session keeps painting even while unfocused so a
-    // visible-but-unfocused window in a tiling WM still shows live progress.
-    app.is_processing = true;
-    assert!(
-        app.unfocused_redraw_warranted(),
-        "a processing session should keep redrawing while unfocused"
-    );
+        app.is_processing = true;
+        assert!(
+            app.unfocused_redraw_warranted(),
+            "a processing session should keep redrawing while unfocused"
+        );
+    });
 }
 
 #[test]
@@ -216,23 +214,24 @@ fn client_interaction_restores_focus_so_scroll_redraws_at_full_rate() {
     // as "unfocused idle", which the run loop throttles to ~1 Hz. Any terminal
     // input (key/mouse/scroll) is only delivered to the focused window, so it
     // must restore the focused state and full-rate redraws immediately.
-    let mut app = create_test_app();
+    crate::tui::app::tests::with_temp_jcode_home(|| {
+        let _render = crate::tui::ui::render_state_test_lock();
+        crate::tui::ui::clear_test_render_state_for_tests();
+        let mut app = create_test_app();
 
-    // Simulate a stuck-unfocused window (FocusLost seen, FocusGained dropped).
-    app.set_client_focused(false);
-    assert!(!app.client_focused());
-    assert!(
-        !app.unfocused_redraw_warranted(),
-        "an idle unfocused session is throttled to ~1 Hz redraws"
-    );
+        app.set_client_focused(false);
+        assert!(!app.client_focused());
+        assert!(
+            !app.unfocused_redraw_warranted(),
+            "an idle unfocused session is throttled to ~1 Hz redraws"
+        );
 
-    // A mouse-wheel / key event arrives: the terminal only routes input to the
-    // focused window, so interacting proves focus and must restore it.
-    app.note_client_interaction();
-    assert!(
-        app.client_focused(),
-        "interaction must restore focus so scrolling repaints at full rate"
-    );
+        app.note_client_interaction();
+        assert!(
+            app.client_focused(),
+            "interaction must restore focus so scrolling repaints at full rate"
+        );
+    });
 }
 
 include!("remote_tests/auth_mapping.rs");

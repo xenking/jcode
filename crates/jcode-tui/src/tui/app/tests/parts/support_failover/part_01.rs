@@ -558,7 +558,7 @@ impl Drop for TempJcodeHome {
     }
 }
 
-fn with_temp_jcode_home<T>(f: impl FnOnce() -> T) -> T {
+pub(super) fn with_temp_jcode_home<T>(f: impl FnOnce() -> T) -> T {
     let _home = TempJcodeHome::new();
     f()
 }
