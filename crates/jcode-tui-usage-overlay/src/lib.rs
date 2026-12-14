@@ -931,6 +931,7 @@ mod tests {
                 anthropic_limit_reset: None,
                 anthropic_banked_resets: None,
                 error: None,
+                oauth_source_key: None,
                 last_used_unix_secs: None,
                 account: None,
                 credits: None,

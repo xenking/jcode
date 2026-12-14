@@ -7,10 +7,15 @@
 mod billing;
 mod cost;
 mod idle;
+mod onboarding;
+mod onboarding_dash;
+use onboarding::onboarding_lines;
 mod runtime;
 mod session_columns;
+mod transcript;
 #[cfg(test)]
 use session_columns::session_lines;
+mod history;
 mod widgets;
 
 use anyhow::{Context, Result};
@@ -39,41 +44,14 @@ use widgets::*;
 const HELP: &str = "Jcode Serverless Runtime Dashboard (jcode-serverless-tui)
 
   jcode-serverless-tui [--gateway URL]   live dashboard (default http://127.0.0.1:8788)
+  jcode-serverless-tui --logs [-f]      print gateway logs via the admin API (no AWS login)
   jcode-serverless-tui --demo            run with realistic demo telemetry
   jcode-serverless-tui --dump [WxH]      print one frame as plain text and exit (default 120x34)
 
-Keys: tab panel · left/right tab · up/down row · z zoom · u accounts · e environments · r refresh · q quit";
+Keys: tab panel · left/right tab · up/down row · enter view session · z zoom · u accounts · e environments · r refresh · q quit";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Panel {
-    Workers,
-    Runtime,
-}
-
-impl Panel {
-    pub const ALL: [Self; 2] = [Self::Workers, Self::Runtime];
-
-    pub fn tabs(self) -> &'static [&'static str] {
-        match self {
-            Self::Workers => &[
-                "Sessions",
-                "Clients",
-                "Workers",
-                "Tenants",
-                "Accounts",
-                "Environments",
-            ],
-            Self::Runtime => &[
-                "AWS Host",
-                "Vault",
-                "Auth Proxy",
-                "Endpoints",
-                "Cost",
-                "Onboarding",
-            ],
-        }
-    }
-}
+mod panel;
+pub use panel::Panel;
 
 pub struct View {
     pub focus: Panel,
@@ -286,6 +264,8 @@ pub struct DashboardState {
     billing: billing::Report,
     pub aws_host: Option<AwsHostStatus>,
     pub last_error: Option<String>,
+    /// One-shot message (e.g. a failed session view), cleared on the next key.
+    pub notice: Option<String>,
     pub last_fetch_unix_s: u64,
     pub poll_count: u64,
 }
@@ -300,6 +280,7 @@ fn now_unix_s() -> u64 {
 pub fn demo_snapshot() -> GatewayStatusSnapshot {
     let now = now_unix_s();
     GatewayStatusSnapshot {
+        draining: false,
         ok: true,
         version: "012345abc".to_string(),
         runtime_semver: Some("1.2.2".into()),
@@ -338,13 +319,57 @@ pub fn demo_snapshot() -> GatewayStatusSnapshot {
                 idle_since_unix_s: Some(now.saturating_sub(110)),
             },
         ],
-        tenant_hardware: None,
+        tenant_hardware: Some(jcode_serverless::gateway::TenantHardwareSnapshot {
+            turn_cpu_window_secs: Some(10),
+            session_cpu_host_shares: [(
+                "jeremy".to_string(),
+                [("sess_jcode_main".to_string(), 0.072)].into(),
+            )]
+            .into(),
+            session_disk_bytes: [(
+                "jeremy".to_string(),
+                [("sess_jcode_main".to_string(), 1_572_864)].into(),
+            )]
+            .into(),
+            session_ram_bytes: [(
+                "jeremy".to_string(),
+                [("sess_jcode_main".to_string(), 44_040_192)].into(),
+            )]
+            .into(),
+            ..Default::default()
+        }),
         tenant_entitlements: vec![jcode_serverless::gateway::TenantEntitlementSnapshot {
+            email: None,
             tenant_id: "jeremy".into(),
             account_created_at_unix_s: Some(now.saturating_sub(84 * 86400)),
             remaining_seconds: Some(153000),
             limit_seconds: Some(180000),
             plan: Some("Demo plan".into()),
+        }],
+        onboarding: vec![jcode_serverless::gateway::TenantOnboardingSnapshot {
+            tenant_id: "jeremy".into(),
+            state: "stuck".into(),
+            tracked_since_unix_s: Some(now.saturating_sub(600)),
+            first_completed_turn_unix_s: None,
+            onboarding_sessions: vec!["sess_previous".into()],
+            regular_sessions: Vec::new(),
+            completed_sessions: 0,
+            submitted_sessions: 1,
+            reconstructed: false,
+            events: vec![
+                jcode_serverless::gateway::OnboardingEvent {
+                    at_unix_s: now.saturating_sub(600),
+                    kind: "grant".into(),
+                    session_id: None,
+                    detail: "login · anthropic · uploaded 0 · vault has []".into(),
+                },
+                jcode_serverless::gateway::OnboardingEvent {
+                    at_unix_s: now.saturating_sub(125),
+                    kind: "failed".into(),
+                    session_id: Some("sess_previous".into()),
+                    detail: "409 Conflict: selected account is not in the uploaded vault".into(),
+                },
+            ],
         }],
         session_usage: vec![jcode_serverless::gateway::SessionUsageSnapshot {
             tenant_id: "jeremy".into(),
@@ -483,10 +508,26 @@ pub fn load_admin_token() -> Result<Option<String>> {
 }
 
 pub fn fetch_status(gateway_url: &str, admin_token: Option<&str>) -> Result<GatewayStatusSnapshot> {
+    let body = admin_get(gateway_url, admin_token, "/v1/admin/status", 2)?;
+    Ok(serde_json::from_slice(&body)?)
+}
+
+/// GET an admin endpoint over https (via curl) or plain http (local gateway).
+pub fn admin_get(
+    gateway_url: &str,
+    admin_token: Option<&str>,
+    path: &str,
+    timeout_s: u64,
+) -> Result<Vec<u8>> {
     if gateway_url.starts_with("https://") {
-        let url = format!("{}/v1/admin/status", gateway_url.trim_end_matches('/'));
+        let url = format!("{}{path}", gateway_url.trim_end_matches('/'));
         let mut cmd = jcode_env::command("curl");
-        cmd.args(["-skfS", "--max-time", "2"]);
+        cmd.args([
+            "-sksS",
+            "--fail-with-body",
+            "--max-time",
+            &timeout_s.to_string(),
+        ]);
         if let Some(tok) = admin_token {
             cmd.args([
                 "-H",
@@ -496,7 +537,10 @@ pub fn fetch_status(gateway_url: &str, admin_token: Option<&str>) -> Result<Gate
         cmd.arg(&url);
         let out = cmd.output()?;
         if !out.status.success() {
-            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            let mut err = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if err.is_empty() {
+                err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            }
             anyhow::bail!(
                 "{}",
                 if err.is_empty() {
@@ -506,7 +550,7 @@ pub fn fetch_status(gateway_url: &str, admin_token: Option<&str>) -> Result<Gate
                 }
             );
         }
-        return Ok(serde_json::from_slice(&out.stdout)?);
+        return Ok(out.stdout);
     }
 
     let addr = gateway_url
@@ -514,9 +558,9 @@ pub fn fetch_status(gateway_url: &str, admin_token: Option<&str>) -> Result<Gate
         .unwrap_or(gateway_url)
         .trim_end_matches('/');
     let mut stream = TcpStream::connect(addr)?;
-    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(2)))?;
-    let mut req = format!("GET /v1/admin/status HTTP/1.1\r\nHost: {addr}\r\n");
+    stream.set_read_timeout(Some(Duration::from_secs(timeout_s)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(timeout_s)))?;
+    let mut req = format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\n");
     if let Some(tok) = admin_token {
         req.push_str(&format!(
             "{}: {tok}\r\n",
@@ -526,18 +570,20 @@ pub fn fetch_status(gateway_url: &str, admin_token: Option<&str>) -> Result<Gate
     req.push_str("Connection: close\r\n\r\n");
     stream.write_all(req.as_bytes())?;
     stream.flush()?;
-    let mut raw = String::new();
-    stream.read_to_string(&mut raw)?;
-    let (head, body) = raw
-        .split_once("\r\n\r\n")
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw)?;
+    let split = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
         .ok_or_else(|| anyhow::anyhow!("malformed HTTP response"))?;
+    let head = String::from_utf8_lossy(&raw[..split]).to_string();
+    let body = raw[split + 4..].to_vec();
     if !head.starts_with("HTTP/1.1 200") {
-        anyhow::bail!(
-            "gateway returned {}",
-            head.lines().next().unwrap_or("error")
-        );
+        let status = head.lines().next().unwrap_or("error");
+        let detail = String::from_utf8_lossy(&body);
+        anyhow::bail!("gateway returned {status} {}", detail.trim());
     }
-    Ok(serde_json::from_str(body)?)
+    Ok(body)
 }
 
 fn panel_block(panel: Panel, view: &View) -> Block<'static> {
@@ -612,7 +658,9 @@ fn render_header(frame: &mut Frame, area: Rect, state: &DashboardState) {
     }
 
     let mut row2: Spans = Vec::new();
-    if let Some(snap) = &state.snapshot {
+    if let Some(note) = &state.notice {
+        row2.push(s(note.clone(), WARN));
+    } else if let Some(snap) = &state.snapshot {
         let ok_pct = NonZeroU64::new(snap.total_turns).map_or(100, |total| {
             let succeeded = snap.total_turns.saturating_sub(snap.failed_turns);
             (u128::from(succeeded) * 100 / u128::from(total.get())) as u8
@@ -681,6 +729,10 @@ fn render_workers(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
         return;
     };
 
+    if tab == 6 {
+        history::render(frame, inner, snap, cursor, focused);
+        return;
+    }
     if matches!(tab, 0 | 4 | 5) {
         use session_columns::SessionPage;
         let page = match tab {
@@ -718,11 +770,10 @@ fn render_workers(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
                     format!(" {:<12}", clip_str(&client.kind, 12)),
                     INPUT_TINT,
                 ));
-                row.push(s(format!(" {:<24}", clip_str(tenant_label, 24)), HEADER));
-                row.push(s(
-                    format!(" {:<7}", tenant_age(snap, &client.tenant_id)),
-                    INK,
-                ));
+                let age = tenant_age(snap, &client.tenant_id);
+                let age_fg = session_columns::age_color(&age);
+                row.push(s(format!(" {:<24}", clip_str(tenant_label, 24)), age_fg));
+                row.push(s(format!(" {:<7}", age), age_fg));
                 row.push(s(
                     format!(" {:<16} ", clip_str(&client.session_id, 16)),
                     ACCENT,
@@ -754,11 +805,10 @@ fn render_workers(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
                 let mut row: Spans = Vec::new();
                 row.extend(pill("live ", Tone::Ok));
                 let tenant_label = tenant_email(snap, &worker.tenant_id);
-                row.push(s(format!(" {:<24}", clip_str(tenant_label, 24)), HEADER));
-                row.push(s(
-                    format!(" {:<7}", tenant_age(snap, &worker.tenant_id)),
-                    INK,
-                ));
+                let age = tenant_age(snap, &worker.tenant_id);
+                let age_fg = session_columns::age_color(&age);
+                row.push(s(format!(" {:<24}", clip_str(tenant_label, 24)), age_fg));
+                row.push(s(format!(" {:<7}", age), age_fg));
                 row.push(s(
                     format!(" {:<16} ", clip_str(&worker.session_id, 16)),
                     ACCENT,
@@ -981,11 +1031,10 @@ fn render_runtime(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
                 ));
                 for entry in snap.vault.iter().take(8) {
                     let label = tenant_email(snap, &entry.tenant_id);
-                    let mut spans = vec![s(format!("{:<36} ", clip_str(label, 36)), INK)];
-                    spans.push(s(
-                        format!("{:<7} ", tenant_age(snap, &entry.tenant_id)),
-                        INK,
-                    ));
+                    let age = tenant_age(snap, &entry.tenant_id);
+                    let age_fg = session_columns::age_color(&age);
+                    let mut spans = vec![s(format!("{:<36} ", clip_str(label, 36)), age_fg)];
+                    spans.push(s(format!("{:<7} ", age), age_fg));
                     for (i, provider) in entry.providers.iter().enumerate() {
                         if i > 0 {
                             spans.push(s(", ", MUTED));
@@ -1025,11 +1074,11 @@ fn render_runtime(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
             lines.push(fit_line(vec![s("Disconnected from gateway.", MUTED)], w));
         }
     } else if tab == 5 {
-        lines.push(fit_line(vec![bold("First serverless session", INK)], w));
-        lines.push(fit_line(
-            vec![s("First-run metrics are not collected yet.", MUTED)],
-            w,
-        ));
+        if let Some(snap) = &state.snapshot {
+            lines.extend(onboarding_lines(snap, now_unix_s(), w));
+        } else {
+            lines.push(fit_line(vec![s("Disconnected from gateway.", MUTED)], w));
+        }
     } else if tab == 4 {
         lines.extend(state.billing.lines(w));
         lines.extend(cost::lines(state.aws_host.as_ref(), w));
@@ -1107,6 +1156,16 @@ fn tenant_email<'a>(snapshot: &'a GatewayStatusSnapshot, tenant_id: &str) -> &'a
         .and_then(|entry| entry.email.as_deref())
         .map(str::trim)
         .filter(|email| !email.is_empty())
+        // Tenants without vault credentials still have a login email on disk.
+        .or_else(|| {
+            snapshot
+                .tenant_entitlements
+                .iter()
+                .find(|e| e.tenant_id == tenant_id)
+                .and_then(|e| e.email.as_deref())
+                .map(str::trim)
+                .filter(|email| !email.is_empty())
+        })
         .unwrap_or("Email unavailable")
 }
 
@@ -1126,8 +1185,13 @@ pub fn draw(frame: &mut Frame, view: &View, state: &DashboardState) {
             Panel::Runtime => render_runtime(frame, root[1], view, state),
         }
     } else {
-        let body = Layout::vertical([Constraint::Percentage(60), Constraint::Percentage(40)])
-            .split(root[1]);
+        // The AWS Host tab has at most 8 body lines, so give the spare rows to Sessions.
+        let runtime = if view.tabs[Panel::Runtime as usize] == 0 {
+            Constraint::Length(10.min(root[1].height * 2 / 5))
+        } else {
+            Constraint::Percentage(40)
+        };
+        let body = Layout::vertical([Constraint::Min(0), runtime]).split(root[1]);
         render_workers(frame, body[0], view, state);
         render_runtime(frame, body[1], view, state);
     }
@@ -1179,6 +1243,7 @@ mod telemetry_fallback_tests {
             last_error: None,
             last_fetch_unix_s: 0,
             poll_count: 0,
+            notice: None,
         };
         let view = View {
             focus: Panel::Runtime,

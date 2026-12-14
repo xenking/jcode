@@ -4,9 +4,7 @@
 use super::*;
 
 /// Cap on tools listed in one late-MCP transcript announcement.
-const MAX_ANNOUNCED_MCP_TOOLS: usize = 64;
-/// Per-tool description budget in the late MCP announcement.
-const MAX_ANNOUNCED_DESCRIPTION_CHARS: usize = 120;
+const MAX_ANNOUNCED_MCP_TOOLS: usize = 8;
 
 pub(super) use super::tool_lock::LATE_MCP_ANNOUNCEMENT_MARKER;
 
@@ -82,13 +80,13 @@ impl Agent {
     /// Announce MCP tools that became available after the tool list locked,
     /// by appending a note to the transcript before the next user message.
     ///
-    /// Only used on the fixed `mcp` search/call surface (providers
-    /// without native deferred loading, in any mode but `eager`). The cached
-    /// tool list must never change, so this appended note, which carries
-    /// each tool's input schema, is how the model learns about servers that
-    /// finished connecting mid-session. Each tool is announced once.
+    /// Only used on the fixed `mcp` search/call surface. Providers that own
+    /// their agent loop cannot call local tools.
     pub(crate) async fn announce_late_mcp_tools(&mut self) {
-        if self.tool_lock.mcp_eager() || self.native_deferred_mcp() {
+        if self.provider.owns_agent_loop()
+            || self.tool_lock.mcp_eager()
+            || self.native_deferred_mcp()
+        {
             return;
         }
         let current = self.build_filtered_tool_definitions_raw().await;
@@ -103,34 +101,17 @@ impl Agent {
             return;
         }
         let mut text = format!(
-            "<system-reminder>\n{LATE_MCP_ANNOUNCEMENT_MARKER} They are not in your tool list; \
-             first get the tool schema with mcp action=search (query: tool name), then call with mcp action=call (server, tool, arguments).\n",
+            "<system-reminder>\n{LATE_MCP_ANNOUNCEMENT_MARKER} Not in your tool list: \
+             mcp action=search (query: name) for the schema, then mcp action=call.\n",
         );
         for tool in fresh.iter().take(MAX_ANNOUNCED_MCP_TOOLS) {
-            let (server, raw) = self
-                .registry
-                .mcp_identity_for_alias(&tool.name)
-                .unwrap_or_else(|| {
-                    let (server, raw) = split_mcp_dispatch_name(&tool.name);
-                    (server.to_string(), raw.to_string())
-                });
-            // Names and short descriptions only: schemas stay out of the
-            // transcript and are fetched on demand through `mcp search`.
-            let description = tool.description.trim();
-            let description = description.lines().next().unwrap_or_default();
-            let description = if description.chars().count() > MAX_ANNOUNCED_DESCRIPTION_CHARS {
-                let cut: String = description
-                    .chars()
-                    .take(MAX_ANNOUNCED_DESCRIPTION_CHARS)
-                    .collect();
-                format!("{}...", cut.trim_end())
-            } else {
-                description.to_string()
-            };
-            text.push_str(&format!(
-                "- {}: server: {server}  tool: {raw}  ({description})\n",
-                tool.name,
-            ));
+            let (split_server, split_raw) = split_mcp_dispatch_name(&tool.name);
+            match self.registry.mcp_identity_for_alias(&tool.name) {
+                Some((server, raw)) if server != split_server || raw != split_raw => {
+                    text.push_str(&format!("- {}: server: {server}  tool: {raw}\n", tool.name));
+                }
+                _ => text.push_str(&format!("- {}\n", tool.name)),
+            }
         }
         if fresh.len() > MAX_ANNOUNCED_MCP_TOOLS {
             text.push_str(&format!(
@@ -477,7 +458,17 @@ impl Agent {
     }
 
     pub(super) async fn tool_definitions(&mut self) -> Vec<ToolDefinition> {
-        let tools = self.canonical_tool_definitions().await;
+        use crate::tool::Tool;
+
+        let mut tools = self.canonical_tool_definitions().await;
+        if self.provider.reasoning_effort().as_deref() == Some("persistent")
+            && jcode_provider_core::reasoning::supports_openai_persistent(&self.provider.model())
+            && self.provider.credential_mode() != jcode_provider_core::CredentialMode::ApiKey
+            && self.validate_tool_allowed("clock").is_ok()
+            && !tools.iter().any(|tool| tool.name == "clock")
+        {
+            tools.push(crate::tool::clock::Clock.to_definition());
+        }
         self.adapt_codemode_tool(tools)
     }
 

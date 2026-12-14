@@ -248,6 +248,7 @@ impl Agent {
             let mut attempt = AttemptRecorder::new(&mut attempt_timings, &turn_cancel_guard);
             let (mut stream, mut canonical_input) = {
                 provider.set_session_id(self.session.id());
+                provider.set_soft_interrupt_queue(self.soft_interrupt_queue());
                 let request_polled = std::sync::atomic::AtomicBool::new(false);
                 use std::sync::atomic::Ordering::Relaxed;
                 let mut complete_future =
@@ -296,7 +297,10 @@ impl Agent {
                             self.sync_bound_account_route();
                             match result {
                                 Ok(stream) => break (stream, canonical_input),
-                                Err(e) if self.provider.owns_agent_loop() => return Err(e),
+                                Err(e) if self.provider.owns_agent_loop() => {
+                                    self.checkpoint_relay_error(&crate::util::format_error_chain(&e));
+                                    return Err(e);
+                                }
                                 Err(e) => {
                                     attempt.stop();
                                     if let Some(proxy) = RequiredProxyUnavailable::from_error(&e) {
@@ -417,6 +421,10 @@ impl Agent {
             let mut reported_model = None;
             let mut sdk_tool_results: std::collections::HashMap<String, (String, bool)> =
                 std::collections::HashMap::new();
+            // Completed remote tool rounds (assistant text + tool_use, then
+            // tool_result), kept so the local transcript matches the gateway's.
+            let mut relayed_rounds: Vec<(Vec<ContentBlock>, Vec<ContentBlock>)> = Vec::new();
+            let relays_remote = self.provider.relays_remote_agent_activity();
             let provider_name = self.provider.name().to_string();
             let store_reasoning_content =
                 crate::provider::stores_reasoning_content_for_context(&provider_name);
@@ -551,6 +559,7 @@ impl Agent {
                     Ok(event) => event,
                     Err(e) if self.provider.owns_agent_loop() => {
                         usage_recorder.finish();
+                        self.checkpoint_relay_error(&crate::util::format_error_chain(&e));
                         return Err(e);
                     }
                     Err(e) => {
@@ -826,6 +835,15 @@ impl Agent {
                                 duration_secs: None,
                             });
                         }
+                        if relays_remote
+                            && let Some(round) = take_relayed_round(
+                                &mut text_content,
+                                &mut tool_calls,
+                                &mut sdk_tool_results,
+                            )
+                        {
+                            relayed_rounds.push(round);
+                        }
                         text_content.push_str(&text);
                         if inline_output_tap {
                             self.inline_output.set_live(&text_content);
@@ -854,6 +872,15 @@ impl Agent {
                         }
                     }
                     StreamEvent::ToolUseStart { id, name } => {
+                        if relays_remote
+                            && let Some(round) = take_relayed_round(
+                                &mut text_content,
+                                &mut tool_calls,
+                                &mut sdk_tool_results,
+                            )
+                        {
+                            relayed_rounds.push(round);
+                        }
                         if streaming_tools.contains_key(&id)
                             || tool_calls.iter().any(|tool: &ToolCall| tool.id == id)
                         {
@@ -1068,6 +1095,13 @@ impl Agent {
                         let _ = event_tx.send(ServerEvent::ConnectionType { connection });
                     }
                     StreamEvent::WebSocketReconnected => openai_ws_reconnected = true,
+                    StreamEvent::SoftInterruptRelayed {
+                        content,
+                        client_ids,
+                    } => {
+                        let event = self.record_relayed_soft_interrupt(content, client_ids);
+                        let _ = event_tx.send(event);
+                    }
                     StreamEvent::ConnectionPhase { phase } => {
                         let _ = event_tx.send(ServerEvent::ConnectionPhase {
                             phase: phase.to_string(),
@@ -1145,6 +1179,7 @@ impl Agent {
                         tool_start_order.clear();
                         tool_id_to_name.clear();
                         sdk_tool_results.clear();
+                        relayed_rounds.clear();
                         generated_image_contexts.clear();
                         reasoning.clear();
                         reasoning_open = false;
@@ -1303,6 +1338,7 @@ impl Agent {
                             &mut usage_recorder,
                             AttemptEnd::stream_status(&message, true),
                         );
+                        self.checkpoint_relay_error(&message);
                         if self.try_auto_compact_after_context_limit(&message) {
                             Agent::log_agent_provider_stream_lifecycle(
                                 logging::LogLevel::Warn,
@@ -1633,6 +1669,17 @@ impl Agent {
                     .copied()
                     .unwrap_or(usize::MAX)
             });
+            if relays_remote {
+                if let Some(round) =
+                    take_relayed_round(&mut text_content, &mut tool_calls, &mut sdk_tool_results)
+                {
+                    relayed_rounds.push(round);
+                }
+                for (assistant, results) in relayed_rounds.drain(..) {
+                    self.add_message(Role::Assistant, assistant);
+                    self.add_message(Role::User, results);
+                }
+            }
 
             // Add assistant message to history
             let mut content_blocks = Vec::new();
@@ -1644,9 +1691,15 @@ impl Agent {
                     cache_control: None,
                 });
             }
-            reasoning.append_history(&mut content_blocks);
-            if store_reasoning_content {
-                content_blocks.extend(openai_reasoning_items.iter().cloned());
+            // Completed remote rounds were stored above. Any tool_use still
+            // here has no result and would corrupt the next turn's history.
+            if relays_remote {
+                tool_calls.clear();
+            } else {
+                reasoning.append_history(&mut content_blocks);
+                if store_reasoning_content {
+                    content_blocks.extend(openai_reasoning_items.iter().cloned());
+                }
             }
             for tc in &tool_calls {
                 content_blocks.push(tc.to_tool_use_block());
@@ -1936,6 +1989,13 @@ impl Agent {
             ) {
                 return Ok(());
             }
+            // No provider stream or foreground tool is live at point D. The
+            // gateway will send a receipt instead of committing a partial answer.
+            if !self.is_graceful_shutdown()
+                && crate::serverless_runtime::yield_after_tools(self).await
+            {
+                break;
+            }
         }
 
         Ok(())
@@ -1945,3 +2005,43 @@ impl Agent {
 #[cfg(test)]
 #[path = "streaming_mpsc/tests.rs"]
 mod tests;
+
+/// Split off the remote tool round that has finished: the assistant text and
+/// tool_use blocks whose results arrived, plus the matching tool_result
+/// message. Tools still running stay in `tool_calls`.
+pub(super) fn take_relayed_round(
+    text: &mut String,
+    tool_calls: &mut Vec<ToolCall>,
+    results: &mut std::collections::HashMap<String, (String, bool)>,
+) -> Option<(Vec<ContentBlock>, Vec<ContentBlock>)> {
+    if results.is_empty() || !tool_calls.iter().any(|tc| results.contains_key(&tc.id)) {
+        return None;
+    }
+    let (done, pending): (Vec<ToolCall>, Vec<ToolCall>) = std::mem::take(tool_calls)
+        .into_iter()
+        .partition(|tc| results.contains_key(&tc.id));
+    *tool_calls = pending;
+    let mut assistant = Vec::new();
+    if !text.trim().is_empty() {
+        assistant.push(ContentBlock::Text {
+            text: std::mem::take(text),
+            cache_control: None,
+        });
+    }
+    text.clear();
+    let mut user = Vec::new();
+    for tc in &done {
+        assistant.push(tc.to_tool_use_block());
+        let (content, is_error) = results.remove(&tc.id).unwrap_or_default();
+        user.push(ContentBlock::ToolResult {
+            tool_use_id: tc.id.clone(),
+            content,
+            is_error: is_error.then_some(true),
+        });
+    }
+    Some((assistant, user))
+}
+
+#[cfg(test)]
+#[path = "relayed_round_tests.rs"]
+mod relayed_round_tests;

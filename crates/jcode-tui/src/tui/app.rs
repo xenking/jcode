@@ -123,6 +123,8 @@ mod remote;
 mod remote_header_hint;
 mod remote_notifications;
 mod replay;
+mod timed_loop;
+pub use replay::ReplayFacts;
 mod replay_export;
 mod response_output;
 pub(crate) mod run_shell;
@@ -1029,6 +1031,8 @@ pub struct App {
     /// A tool was called since that poke was queued. A poke turn that calls no
     /// tool changed nothing, so the same open todos must not be poked again.
     turn_tool_call_seen: bool,
+    /// Open work for which another attached window owns continuation.
+    peer_poke_fingerprint: Option<String>,
     /// Set when the current turn ended with a provider guardrail/refusal stop
     /// (ServerEvent::ProviderGuardrail). Consumed by the Done handler to
     /// update `consecutive_guardrail_stops`.
@@ -1040,6 +1044,7 @@ pub struct App {
     /// every ~7s until manually interrupted).
     consecutive_guardrail_stops: u8,
     // When armed by /overnight, automatically continue guarded follow-up turns until wake/wrap.
+    timed_loop: Option<timed_loop::TimedLoop>,
     overnight_auto_poke: Option<OvernightAutoPokeState>,
     // Pending cross-provider resend after a failover warning/countdown.
     pending_provider_failover: Option<PendingProviderFailover>,
@@ -1246,6 +1251,8 @@ pub struct App {
     remote_client_instance_id: String,
     remote_provider_name: Option<String>,
     remote_provider_model: Option<String>,
+    /// Saved-session facts supplied alongside an offline replay file.
+    replay_facts: Option<replay::ReplayFacts>,
     /// Monotonic counter bumped each time the server pushes a fresh remote model
     /// catalog snapshot (`AvailableModelsUpdated`). The onboarding readiness
     /// validation uses this to wait for the post-login catalog refresh to land
@@ -1479,6 +1486,8 @@ pub struct App {
     /// they are allowed to be unread until it does.
     #[allow(dead_code)]
     pinned_todos_payload: Option<String>,
+    /// Lane bottleneck summary for the top of the pinned todo band.
+    pinned_plan_balance_row: Option<String>,
     /// Hash of the todo payload behind `pinned_todos_payload`, used to skip
     /// re-serializing when nothing changed between ticks.
     #[allow(dead_code)]

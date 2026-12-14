@@ -253,11 +253,7 @@ pub(super) fn input_hint_line_height(app: &dyn TuiState) -> u16 {
     }
     let mode = composer_mode(app.input(), app.is_remote_mode());
 
-    u16::from(
-        shell_mode_hint(mode).is_some()
-            || app.next_prompt_new_session_armed()
-            || (app.is_processing() && !app.input().is_empty()),
-    )
+    u16::from(shell_mode_hint(mode).is_some() || app.next_prompt_new_session_armed())
 }
 
 pub(super) fn send_mode_reserved_width(app: &dyn TuiState) -> usize {
@@ -737,7 +733,7 @@ pub(super) fn live_processing_status_line(
         "serverless_wait" => vec![
             Span::styled(spinner, Style::default().fg(ai_color())),
             Span::styled(
-                format!(" waiting for serverless reply… {elapsed} · no live token counts"),
+                format!(" waiting for serverless reply… {elapsed}"),
                 Style::default().fg(dim_color()),
             ),
         ],

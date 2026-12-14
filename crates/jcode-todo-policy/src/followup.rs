@@ -12,10 +12,11 @@
 
 use crate::{
     ConfidenceState, GateObservation, TODO_FINAL_RESPONSE_CONTINUATION_MESSAGE,
-    TODO_LONG_SESSION_REVIEW_MESSAGE, TodoGoal, TodoItem, TodoPlan, build_actionable_poke_message,
-    build_todo_confidence_spike_continuation_message, build_todo_ownership_continuation_message,
-    completed_groups_have_sufficient_delivery, completion_confidence_passes, spike_completed_todos,
-    todo_status_is_cancelled, todo_status_is_completed,
+    TODO_LONG_SESSION_REVIEW_MESSAGE, TodoGoal, TodoItem, TodoPlan,
+    build_actionable_poke_message_with_notes, build_todo_confidence_spike_continuation_message,
+    build_todo_ownership_continuation_message, completed_groups_have_sufficient_delivery,
+    completion_confidence_passes, spike_completed_todos, todo_status_is_cancelled,
+    todo_status_is_completed,
 };
 use serde::{Deserialize, Serialize};
 
@@ -298,6 +299,7 @@ pub struct FollowUpPolicy {
     last_ownership_fingerprint: Option<String>,
     #[serde(default)]
     last_ownership_work: Option<CanonicalTodoWork>,
+    #[serde(default)]
     incomplete_budget: IncompleteTodoBudget,
     gate_digest_enabled: bool,
     gate_digest_delivered: bool,
@@ -444,14 +446,10 @@ impl FollowUpPolicy {
                 format!("worker {worker} is running")
             } else if let Some(reason) = todo_cannot_complete_reason(todo, goals) {
                 format!("goal cannot be completed: {reason}")
-            } else if let Some(task) = todo
-                .waiting_on
-                .iter()
-                .find(|id| {
-                    snapshot.running_background_tasks.contains(id)
-                        || snapshot.running_swarm_members.contains(id)
-                })
-            {
+            } else if let Some(task) = todo.waiting_on.iter().find(|id| {
+                snapshot.running_background_tasks.contains(id)
+                    || snapshot.running_swarm_members.contains(id)
+            }) {
                 format!("waiting for running task {task}")
             } else {
                 continue;
@@ -491,7 +489,10 @@ impl FollowUpPolicy {
         }
 
         if !actionable.is_empty() {
-            return self.poke_incomplete(&actionable);
+            // Balance is judged on the whole plan, not just the actionable subset.
+            let balance = crate::throughput::imbalance_nudge(&snapshot.todos);
+            let notes: Vec<String> = balance.into_iter().collect();
+            return self.poke_incomplete(&actionable, &notes);
         }
 
         // Completing or removing the list ends the prior poke cycle.
@@ -634,7 +635,7 @@ impl FollowUpPolicy {
         Decision::default().with_effects(effects)
     }
 
-    fn poke_incomplete(&mut self, actionable: &[&TodoItem]) -> Decision {
+    fn poke_incomplete(&mut self, actionable: &[&TodoItem], notes: &[String]) -> Decision {
         self.final_response_requested = false;
         // Open work begins a new completion cycle.
         self.gate_digest_delivered = false;
@@ -642,7 +643,7 @@ impl FollowUpPolicy {
         self.last_ownership_fingerprint = None;
         self.last_ownership_work = None;
         let todos: Vec<_> = actionable.iter().map(|todo| (*todo).clone()).collect();
-        let message = build_actionable_poke_message(&todos);
+        let message = build_actionable_poke_message_with_notes(&todos, notes);
         // The budget covers the work this reminder names. A dependency that
         // finishes makes its todo actionable, which is new work to remind
         // about once, though the todo list itself did not change.
@@ -651,7 +652,11 @@ impl FollowUpPolicy {
             // configured enablement so changed work can start a fresh budget.
             return Decision::skipped(format!(
                 "open todos are unchanged after {INCOMPLETE_TODO_MAX_ATTEMPTS} automatic {}.",
-                if INCOMPLETE_TODO_MAX_ATTEMPTS == 1 { "retry" } else { "retries" }
+                if INCOMPLETE_TODO_MAX_ATTEMPTS == 1 {
+                    "retry"
+                } else {
+                    "retries"
+                }
             ));
         }
         // Open todos mean the model is iterating; gate exhaustion only trips
@@ -661,7 +666,7 @@ impl FollowUpPolicy {
         Decision::send(
             FollowUpKind::IncompleteTodos,
             message,
-            incomplete_poke_notice(count, self.incomplete_budget.attempts),
+            incomplete_poke_notice(count, self.incomplete_budget.attempts_used()),
         )
     }
 }

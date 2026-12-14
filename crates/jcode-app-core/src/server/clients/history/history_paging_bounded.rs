@@ -137,7 +137,9 @@ pub(super) fn prompt_previews(
     let mut previews = Vec::new();
     let total = session.visit_owner_prompts(|p| {
         if p.ordinal >= from && previews.len() < limit {
-            let ask_text = p.ask_record.map(jcode_session_types::AskRecord::preview_text);
+            let ask_text = p
+                .ask_record
+                .map(jcode_session_types::AskRecord::preview_text);
             let (text, truncated) = preview_text(ask_text.as_deref().unwrap_or(p.text));
             previews.push(crate::protocol::PromptPreview {
                 ordinal: p.ordinal,

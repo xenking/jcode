@@ -178,7 +178,7 @@ async fn submitted_turn_reports_running_client_version() {
         versions
     });
     let _ = send_turn(&url, "version-test", "grant", "anthropic", "hello").await;
-    assert_eq!(server.await.unwrap(), [jcode_build_meta::semver()]);
+    assert_eq!(server.await.unwrap(), [client_version_header()]);
 }
 
 async fn mock_gateway_turn_error(status: &'static str, body: &'static str) -> String {
@@ -233,7 +233,7 @@ async fn only_missing_vault_conflict_invalidates_cached_grant() {
     mock_gateway_turn_error("409 Conflict", "session busy").await;
     assert!(cache.exists());
     let error = mock_gateway_turn_error("409 Conflict", "turn execution or persistence failed: selected serverless account is not in the uploaded vault").await;
-    assert!(error.contains("restart `jcode --serverless`"));
+    assert!(error.starts_with(MISSING_VAULT_ACCOUNT));
     assert!(!cache.exists());
 }
 
@@ -271,7 +271,7 @@ async fn ssh_free_client_exchanges_grant_and_runs_turn() {
                 context: None,
                 response: format!(
                     "tenant={} session={} echo={}",
-                    ctx.tenant_id.as_key(),
+                    ctx.tenant_id().as_key(),
                     sid,
                     req.prompt
                 ),
@@ -285,6 +285,7 @@ async fn ssh_free_client_exchanges_grant_and_runs_turn() {
         "http://127.0.0.1:8787".to_string(),
         signer,
         GatewayHandlers {
+            turn_admission: None,
             turn_executor: Some(exec),
             worker_attach: None,
             account_verifier: Some(verifier),
@@ -309,4 +310,158 @@ async fn ssh_free_client_exchanges_grant_and_runs_turn() {
         reply,
         "tenant=free-user-42 session=s-public echo=hello world"
     );
+}
+
+#[test]
+fn missing_vault_account_errors_trigger_reupload_only_for_that_failure() {
+    let missing = anyhow::anyhow!("{MISSING_VAULT_ACCOUNT} Check that ...");
+    assert!(is_missing_vault_account(&missing));
+    assert!(!is_missing_vault_account(&anyhow::anyhow!(
+        "turn failed (502): boom"
+    )));
+    assert!(!is_missing_vault_account(
+        &anyhow::anyhow!("x").context("The selected serverless account is unavailable.")
+    ));
+}
+
+#[test]
+fn live_relay_mirrors_gateway_card_only_to_bound_session() {
+    use crate::{serverless_todos, todo};
+    use jcode_serverless::gateway::LiveTurnProgress;
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _env = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
+    let remote = "tenant::session-a";
+    let mut last = None;
+    assert!(serverless_todos::snapshot(remote, &mut last).is_none());
+    let item = todo::TodoItem {
+        id: "1".into(),
+        content: "Say hi".into(),
+        status: "in_progress".into(),
+        ..Default::default()
+    };
+    todo::save_todos(remote, std::slice::from_ref(&item)).unwrap();
+    todo::save_plan(
+        remote,
+        &todo::TodoPlan {
+            title: Some("Greetings".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let goal = todo::TodoGoal {
+        feedback_loop: Some("Read worker reply".into()),
+        ..Default::default()
+    };
+    todo::save_goals(remote, std::slice::from_ref(&goal)).unwrap();
+    let event = serverless_todos::snapshot(remote, &mut last).unwrap();
+    assert!(serverless_todos::apply("../bad", last.as_deref().unwrap()).is_err());
+    assert!(serverless_todos::snapshot(remote, &mut last).is_none());
+    let mut p = LiveTurnProgress::default();
+    p.events
+        .push(serde_json::from_value(serde_json::to_value(event).unwrap()).unwrap());
+    let mut relay = LiveRelay::default();
+    assert!(relay.advance(&p, "session-a").is_empty());
+    assert_eq!(todo::load_todos("session-a").unwrap(), [item]);
+    assert_eq!(todo::load_goals("session-a").unwrap(), [goal]);
+    assert_eq!(turn_plan_title("session-a").as_deref(), Some("Greetings"));
+    assert!(todo::load_todos("session-b").unwrap().is_empty());
+    todo::save_todos(remote, &[]).unwrap();
+    p.events
+        .push(serverless_todos::snapshot(remote, &mut last).unwrap());
+    assert!(relay.advance(&p, "session-a").is_empty());
+    assert!(todo::load_todos("session-a").unwrap().is_empty());
+}
+
+#[test]
+fn live_relay_renders_remote_tools_and_reasoning_like_a_local_turn() {
+    use crate::message::StreamEvent as S;
+    use jcode_serverless::gateway::{LiveTurnEvent as L, LiveTurnProgress};
+    let mut relay = LiveRelay::default();
+    // An older-style text snapshot arrives before the first event.
+    let mut p = LiveTurnProgress {
+        text: "Let me ".into(),
+        ..Default::default()
+    };
+    assert!(matches!(&relay.advance(&p, "test")[..], [S::TextDelta(t)] if t == "Let me "));
+    p.text.push_str("look.");
+    p.events = vec![
+        L::Reasoning { text: "hmm".into() },
+        L::ReasoningDone {
+            duration_secs: Some(1.5),
+        },
+        L::Text {
+            text: "Let me look.".into(),
+        },
+        L::ToolStart {
+            id: "t1".into(),
+            name: "read".into(),
+        },
+        L::ToolInput {
+            id: Some("t1".into()),
+            delta: "{\"path\":\"a\"}".into(),
+        },
+        L::ToolExec { id: "t1".into() },
+        L::ToolDone {
+            id: "t1".into(),
+            output: "contents".into(),
+            is_error: false,
+        },
+        L::Text {
+            text: "Done".into(),
+        },
+    ];
+    let out = relay.advance(&p, "test");
+    assert!(matches!(&out[0], S::ThinkingDelta(t) if t == "hmm"));
+    assert!(matches!(&out[1], S::ThinkingDone { duration_secs } if *duration_secs == 1.5));
+    // Only the not-yet-shown part of the text event is emitted.
+    assert!(matches!(&out[2], S::TextDelta(t) if t == "look."));
+    assert!(matches!(&out[3], S::ToolUseStart { id, name } if id == "t1" && name == "read"));
+    assert!(matches!(&out[4], S::ToolInputDeltaFor { id, .. } if id == "t1"));
+    assert!(matches!(&out[5], S::ToolUseEndFor { id } if id == "t1"));
+    assert!(
+        matches!(&out[6], S::ToolResult { tool_use_id, content, is_error: false } if tool_use_id == "t1" && content == "contents")
+    );
+    assert!(matches!(&out[7], S::TextDelta(t) if t == "Done"));
+    assert_eq!(out.len(), 8);
+    // Replayed snapshots are not re-rendered.
+    assert!(relay.advance(&p, "test").is_empty());
+    // The final reply is the last assistant message: no duplicate append.
+    assert_eq!(relay.final_rest("Done, all good".into()), ", all good");
+}
+
+#[test]
+fn live_relay_final_rest_without_live_text_returns_whole_reply() {
+    assert!(!LiveRelay::default().shown_any);
+    assert_eq!(LiveRelay::default().final_rest("hi".into()), "hi");
+}
+
+#[test]
+fn hosted_vault_repair_requires_the_exact_saved_account() {
+    use jcode_provider_core::{VaultAccountRoute, VaultRoutingManifest};
+    let manifest = VaultRoutingManifest {
+        version: jcode_provider_core::VAULT_ROUTING_MANIFEST_VERSION,
+        routes: vec![VaultAccountRoute {
+            provider: "openai".into(),
+            slot: "openai".into(),
+            account_key: "openai:work".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let present = |method: &str| {
+        crate::serverless_runtime::snapshot_contains_route(
+            "openai",
+            &jcode_serverless::gateway::TurnRoute {
+                model: "gpt-future-2099".into(),
+                api_method: Some(method.into()),
+            },
+            &manifest,
+        )
+    };
+    assert!(present("openai-oauth@work"));
+    assert!(present("openai-oauth"));
+    assert!(!present("openai-oauth@personal"));
+    assert!(!present("openai-api-key"));
+    assert!(!present("claude-oauth@work"));
 }

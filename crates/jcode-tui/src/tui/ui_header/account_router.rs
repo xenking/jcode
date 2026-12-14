@@ -59,7 +59,47 @@ impl InventoryCache {
     }
 }
 
+#[cfg(test)]
+static TEST_INVENTORY: Mutex<Option<Arc<Inventory>>> = Mutex::new(None);
+
+/// Test-only fixture: render the router from these `(provider, label, email)`
+/// logins, in priority order, instead of the saved auth files.
+#[cfg(test)]
+pub(crate) fn set_test_logins(logins: &[(&'static str, &str, &str)]) {
+    let inventory = Inventory {
+        logins: logins
+            .iter()
+            .map(|(provider, label, email)| OAuthLogin {
+                provider,
+                label: (*label).into(),
+                email: Some((*email).into()),
+                active: true,
+            })
+            .collect(),
+        pool: AccountPool {
+            members: logins
+                .iter()
+                .map(|(provider, label, _)| account_key(provider, Some(label)))
+                .collect(),
+            priorities: logins
+                .iter()
+                .zip(1..)
+                .map(|((provider, label, _), priority)| {
+                    (account_key(provider, Some(label)), priority)
+                })
+                .collect(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    *TEST_INVENTORY.lock().unwrap() = Some(Arc::new(inventory));
+}
+
 fn cached_inventory() -> Arc<Inventory> {
+    #[cfg(test)]
+    if let Some(inventory) = TEST_INVENTORY.lock().unwrap().clone() {
+        return inventory;
+    }
     static CACHE: OnceLock<Mutex<InventoryCache>> = OnceLock::new();
     static EMPTY: OnceLock<Arc<Inventory>> = OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
@@ -147,23 +187,6 @@ pub(super) fn status_usage_accounts(
             .map(|snapshot| (name, snapshot))
     })
     .collect()
-}
-
-fn masked_identity(email: Option<&str>) -> String {
-    let Some((local, domain)) = email.and_then(|email| email.split_once('@')) else {
-        return "saved account".into();
-    };
-    // Do not echo malformed identities or terminal control characters.
-    if domain.is_empty() || domain.chars().any(char::is_control) {
-        return "saved account".into();
-    }
-    let chars: Vec<_> = local.chars().filter(|c| !c.is_control()).collect();
-    let local = match chars.as_slice() {
-        [] => "?".into(),
-        [first] | [first, _] => format!("{first}*"),
-        [first, .., last] => format!("{first}***{last}"),
-    };
-    format!("{local}@{domain}")
 }
 
 pub(super) fn lines(
@@ -1060,12 +1083,14 @@ mod tests {
 
     #[test]
     fn router_inventory_empty_and_unknown_identities_remain_private() {
-        assert_eq!(masked_identity(None), "saved account");
+        use crate::auth::account_store::masked_account_name as masked_identity;
+
+        assert_eq!(masked_identity(None), "Email unavailable");
         assert_eq!(
             masked_identity(Some("secret-not-an-email")),
-            "saved account"
+            "Email unavailable"
         );
-        assert_eq!(masked_identity(Some("a@bad\ndomain")), "saved account");
+        assert_eq!(masked_identity(Some("a@bad\ndomain")), "Email unavailable");
         assert_eq!(masked_identity(Some("éx@example.com")), "é*@example.com");
         let rendered = text(inventory_lines(
             &AuthStatus::default(),

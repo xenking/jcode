@@ -209,23 +209,44 @@ async fn queued_pastes(busy: bool) {
         .await
         .expect("daemon event timeout")
     }
-    send(&mut writer, json!({"type":"subscribe","id":1,"working_dir":home._home.path()})).await;
-    until(&mut reader, |e| matches!(e, ServerEvent::Done { id: 1 }).then_some(())).await;
-    send(&mut writer, json!({"type":"message","id":2,"content":"initial"})).await;
+    send(
+        &mut writer,
+        json!({"type":"subscribe","id":1,"working_dir":home._home.path()}),
+    )
+    .await;
+    until(&mut reader, |e| {
+        matches!(e, ServerEvent::Done { id: 1 }).then_some(())
+    })
+    .await;
+    send(
+        &mut writer,
+        json!({"type":"message","id":2,"content":"initial"}),
+    )
+    .await;
     tokio::time::timeout(Duration::from_secs(5), provider.first_started.notified())
         .await
         .unwrap();
     if !busy {
         provider.finish_first.notify_one();
-        until(&mut reader, |e| matches!(e, ServerEvent::Done { id: 2 }).then_some(())).await;
+        until(&mut reader, |e| {
+            matches!(e, ServerEvent::Done { id: 2 }).then_some(())
+        })
+        .await;
     }
     let first = "alpha line one\n\n  alpha indented\n";
     let second = "beta only\r\nbeta two";
     for (id, client_id, paste) in [(3, "q-first", first), (4, "q-second", second)] {
-        send(&mut writer, json!({"type":"queue_prompt","id":id,"client_id":client_id,
+        send(
+            &mut writer,
+            json!({"type":"queue_prompt","id":id,"client_id":client_id,
             "content":format!("{client_id} [#paste 1] end"),"mode":"queue",
-            "attachments":[{"type":"pasted_text","text":paste,"anchor":1}]})).await;
-        until(&mut reader, |e| matches!(e, ServerEvent::Ack { id: ack } if ack == id).then_some(())).await;
+            "attachments":[{"type":"pasted_text","text":paste,"anchor":1}]}),
+        )
+        .await;
+        until(&mut reader, |e| {
+            matches!(e, ServerEvent::Ack { id: ack } if ack == id).then_some(())
+        })
+        .await;
     }
     if busy {
         provider.finish_first.notify_one();
@@ -238,12 +259,24 @@ async fn queued_pastes(busy: bool) {
     .await
     .expect("queued turns did not run");
     let messages = provider.messages.lock().unwrap().clone();
-    assert!(messages[1].iter().any(|text| text.contains("alpha indented")), "{:?}", messages[1]);
-    assert!(messages[2].iter().any(|text| text.contains("beta two")), "{:?}", messages[2]);
+    assert!(
+        messages[1]
+            .iter()
+            .any(|text| text.contains("alpha indented")),
+        "{:?}",
+        messages[1]
+    );
+    assert!(
+        messages[2].iter().any(|text| text.contains("beta two")),
+        "{:?}",
+        messages[2]
+    );
     tokio::time::sleep(Duration::from_millis(200)).await;
     send(&mut writer, json!({"type":"get_history","id":9})).await;
     let history = until(&mut reader, |e| match e {
-        ServerEvent::History { id: 9, messages, .. } => Some(messages),
+        ServerEvent::History {
+            id: 9, messages, ..
+        } => Some(messages),
         _ => None,
     })
     .await;

@@ -197,6 +197,8 @@ fn hosted_turn_uncertainty_does_not_replay_pending_input() {
     for message in [
         "hosted turn outcome unknown: lost submission response",
         "turn failed (409 Conflict): session already has an active turn",
+        "turn failed (409 Conflict): session already owned or unavailable",
+        "turn failed (409 Conflict): invalid or unavailable handoff",
     ] {
         let mut app = create_test_app();
         let rt = tokio::runtime::Runtime::new().unwrap();
@@ -208,16 +210,95 @@ fn hosted_turn_uncertainty_does_not_replay_pending_input() {
             crate::protocol::ServerEvent::Error {
                 id: 11,
                 message: message.to_string(),
+                retry_after_secs: Some(5),
+            },
+            &mut remote,
+        );
+        assert!(app.rate_limit_pending_message.is_none());
+        assert!(app.rate_limit_reset.is_none());
+        assert!(app.pending_fallback_offer.is_none());
+        assert!(
+            app.display_messages()
+                .iter()
+                .any(|m| m.content.contains("Check the session"))
+        );
+    }
+}
+
+#[test]
+fn hosted_stop_and_failed_vault_repair_restore_input_without_replay() {
+    for message in [
+        "turn failed (409 Conflict): turn execution or persistence failed: turn explicitly cancelled",
+        "The selected account is missing from the cloud vault. Check /login.",
+        "No AI provider account is signed in on this machine.",
+    ] {
+        let mut app = create_test_app();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let mut remote = crate::tui::backend::RemoteConnection::dummy();
+        app.rate_limit_pending_message =
+            Some(test_pending_remote_message("original", false, true, 0));
+        app.handle_server_event(
+            crate::protocol::ServerEvent::Error {
+                id: 11,
+                message: message.into(),
+                retry_after_secs: None,
+            },
+            &mut remote,
+        );
+        assert_eq!(app.input, "original");
+        assert!(app.rate_limit_pending_message.is_none());
+        assert!(app.rate_limit_reset.is_none());
+        assert!(app.pending_fallback_offer.is_none());
+    }
+}
+
+#[test]
+fn hosted_route_rejection_explains_receipt_and_never_replays_the_same_route() {
+    for (status, detail, hint) in [
+        (
+            "409 Conflict",
+            "selected serverless account is cooling down",
+            "temporarily unavailable",
+        ),
+        (
+            "429 Too Many Requests",
+            "selected serverless account has exhausted its usage quota",
+            "out of quota",
+        ),
+        (
+            "502 Bad Gateway",
+            r#"OpenAI API error 400 Bad Request: {"detail":"The model is not supported when using Codex with a ChatGPT account."}"#,
+            "cannot use",
+        ),
+    ] {
+        let mut app = create_test_app();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let mut remote = crate::tui::backend::RemoteConnection::dummy();
+        app.rate_limit_pending_message =
+            Some(test_pending_remote_message("original", false, true, 0));
+        app.auto_poke_incomplete_todos = true;
+        app.handle_server_event(
+            crate::protocol::ServerEvent::Error {
+                id: 11,
+                message: format!(
+                    "turn failed ({status}): turn execution or persistence failed: {detail}"
+                ),
                 retry_after_secs: None,
             },
             &mut remote,
         );
         assert!(app.rate_limit_pending_message.is_none());
         assert!(app.rate_limit_reset.is_none());
+        assert!(!app.auto_poke_incomplete_todos);
         assert!(
             app.display_messages()
                 .iter()
-                .any(|m| m.content.contains("Check the session"))
+                .any(|m| m.content.contains("received your message")
+                    && m.content.contains(hint)
+                    && m.content.contains("/model")),
+            "{detail}"
         );
     }
 }
@@ -330,9 +411,9 @@ fn test_remote_non_retryable_error_gets_short_auto_poke_retry() {
 
     app.auto_poke_incomplete_todos = true;
     app.queued_messages
-        .push("You have 1 incomplete todo. Continue working, or update the todo tool.".to_string());
+        .push("You have 1 incomplete todo. Keep working on them.".to_string());
     app.rate_limit_pending_message = Some(test_pending_remote_message(
-        "You have 1 incomplete todo. Continue working, or update the todo tool.",
+        "You have 1 incomplete todo. Keep working on them.",
         true,
         true,
         0,
@@ -393,9 +474,9 @@ fn test_remote_non_retryable_error_stops_auto_poke_after_short_retry_budget() {
 
     app.auto_poke_incomplete_todos = true;
     app.queued_messages
-        .push("You have 1 incomplete todo. Continue working, or update the todo tool.".to_string());
+        .push("You have 1 incomplete todo. Keep working on them.".to_string());
     app.rate_limit_pending_message = Some(test_pending_remote_message(
-        "You have 1 incomplete todo. Continue working, or update the todo tool.",
+        "You have 1 incomplete todo. Keep working on them.",
         true,
         true,
         2,
@@ -435,7 +516,7 @@ fn test_remote_fatal_model_endpoint_error_fails_fast_without_retry_budget() {
 
     app.auto_poke_incomplete_todos = true;
     app.queued_messages
-        .push("You have 1 incomplete todo. Continue working, or update the todo tool.".to_string());
+        .push("You have 1 incomplete todo. Keep working on them.".to_string());
     app.rate_limit_pending_message = Some(test_pending_remote_message("continue", true, true, 0));
     app.is_processing = true;
     app.status = ProcessingStatus::Streaming;
@@ -481,9 +562,9 @@ fn test_remote_connectivity_error_waits_for_network_with_bounded_retry_budget() 
 
     app.auto_poke_incomplete_todos = true;
     app.queued_messages
-        .push("You have 1 incomplete todo. Continue working, or update the todo tool.".to_string());
+        .push("You have 1 incomplete todo. Keep working on them.".to_string());
     app.rate_limit_pending_message = Some(test_pending_remote_message(
-        "You have 1 incomplete todo. Continue working, or update the todo tool.",
+        "You have 1 incomplete todo. Keep working on them.",
         true,
         true,
         0,
@@ -540,7 +621,7 @@ fn test_remote_connectivity_error_without_auto_retry_still_waits_for_network() {
 
     app.auto_poke_incomplete_todos = true;
     app.queued_messages
-        .push("You have 1 incomplete todo. Continue working, or update the todo tool.".to_string());
+        .push("You have 1 incomplete todo. Keep working on them.".to_string());
     app.rate_limit_pending_message = Some(test_pending_remote_message(
         "Continue working on the task.",
         true,

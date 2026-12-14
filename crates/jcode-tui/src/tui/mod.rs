@@ -7,6 +7,7 @@ pub(crate) mod app;
 mod cross_swarm_dm;
 pub mod jarvis;
 pub mod justrust_status;
+mod reload_notice;
 pub(crate) mod screen_context;
 pub mod sync_wait_ratio;
 
@@ -114,8 +115,15 @@ pub use crate::generated_image::{
     generated_image_side_panel_markdown, generated_image_side_panel_page_id,
     write_generated_image_side_panel_page,
 };
-pub use app::{App, CloudHandoff, RunResult};
+pub use app::{App, CloudHandoff, ReplayFacts, RunResult};
 pub use copy_badge_state::CopyBadgeUiState;
+
+pub(crate) fn serverless_runtime_label() -> Option<String> {
+    match RemoteMachine::detect()? {
+        RemoteMachine::Serverless(label) => Some(label),
+        RemoteMachine::Host(_) => None,
+    }
+}
 
 use crate::message::ToolCall;
 use ratatui::prelude::Frame;
@@ -224,6 +232,10 @@ pub trait TuiState {
     }
     /// Live build telemetry displayed below the pinned todo band.
     fn justrust_status(&self) -> Option<justrust_status::StatusRow> {
+        None
+    }
+    /// Lane bottleneck summary shown at the top of the pinned todo band.
+    fn plan_balance_row(&self) -> Option<&str> {
         None
     }
     /// Synchronous wait-to-think/edit warning displayed below the pinned todo band when high.
@@ -1357,9 +1369,7 @@ impl InlineInteractiveState {
             "total_estimate_bytes": entries_bytes + filtered_bytes + filter_bytes,
         })
     }
-}
 
-impl InlineInteractiveState {
     pub fn schema(&self) -> InlineInteractiveSchema {
         if self.is_agent_target_picker() {
             InlineInteractiveSchema {

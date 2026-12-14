@@ -1,6 +1,7 @@
 use crate::protocol::{Request, ServerEvent};
 use crate::transport::{ReadHalf, WriteHalf};
 use anyhow::{Context, Result};
+use serde_json::Value;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -55,7 +56,13 @@ impl DaemonSocket {
 pub(super) struct ManagedConnection {
     requests: mpsc::Sender<DaemonRequest>,
     events: Mutex<mpsc::Receiver<Result<ServerEvent>>>,
+    idle_events: Option<mpsc::Receiver<IdleEvent>>,
     task: tokio::task::JoinHandle<()>,
+}
+
+pub(super) enum IdleEvent {
+    Daemon(Box<ServerEvent>),
+    Reattached(Vec<Value>),
 }
 
 struct DaemonRequest {
@@ -84,15 +91,29 @@ impl ManagedConnection {
     ) -> Self
     where
         F: Fn(Option<String>) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<DaemonSocket>> + Send + 'static,
+        Fut: Future<Output = Result<(DaemonSocket, Vec<Value>)>> + Send + 'static,
     {
         let (requests, incoming) = mpsc::channel(16);
         let (events, outgoing) = mpsc::channel(64);
+        let (idle_events, idle_incoming) = mpsc::channel(64);
         Self {
             requests,
             events: Mutex::new(outgoing),
-            task: tokio::spawn(maintain(socket, model, timeout, restore, incoming, events)),
+            idle_events: Some(idle_incoming),
+            task: tokio::spawn(maintain(
+                socket,
+                model,
+                timeout,
+                restore,
+                incoming,
+                events,
+                idle_events,
+            )),
         }
+    }
+
+    pub(super) fn take_idle_events(&mut self) -> Option<mpsc::Receiver<IdleEvent>> {
+        self.idle_events.take()
     }
 
     pub(super) fn close(&self) {
@@ -130,9 +151,10 @@ async fn maintain<F, Fut>(
     restore: F,
     mut requests: mpsc::Receiver<DaemonRequest>,
     events: mpsc::Sender<Result<ServerEvent>>,
+    idle_events: mpsc::Sender<IdleEvent>,
 ) where
     F: Fn(Option<String>) -> Fut + Send + Sync,
-    Fut: Future<Output = Result<DaemonSocket>> + Send,
+    Fut: Future<Output = Result<(DaemonSocket, Vec<Value>)>> + Send,
 {
     let mut state = ConnectionState::Connected(Box::new(socket));
     let mut pending = None;
@@ -186,6 +208,10 @@ async fn maintain<F, Fut>(
                                     }
                                     if events.send(Ok(event)).await.is_err() { return; }
                                     if complete { pending = None; }
+                                } else {
+                                    // No request owns this event. The idle mapper is
+                                    // optional, so keep reading if its client is gone.
+                                    let _ = idle_events.send(IdleEvent::Daemon(Box::new(event))).await;
                                 }
                             }
                             Err(error) => {
@@ -204,10 +230,13 @@ async fn maintain<F, Fut>(
                 crate::logging::info(&format!("ACP reconnecting: {cause}"));
                 let reconnect = reconnect_with_backoff(timeout, || restore(reload_id.clone()));
                 match reconnect.await {
-                    Ok(session) => {
+                    Ok((session, options)) => {
                         reload_id = None;
                         pending = None;
                         state = ConnectionState::Connected(Box::new(session));
+                        if !options.is_empty() {
+                            let _ = idle_events.send(IdleEvent::Reattached(options)).await;
+                        }
                     }
                     Err(error) => {
                         let cause = format!(

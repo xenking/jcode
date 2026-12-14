@@ -147,7 +147,7 @@ impl Agent {
                 // An unanswered ask must be presented again, never answered by
                 // a synthetic interruption result.
                 !jcode_session_types::is_ask_tool(&pending.name)
-                    && !crate::tool::inflight::is_tool_in_flight(&pending.id)
+                    && !crate::tool::inflight::is_tool_in_flight(self.session.id(), &pending.id)
             })
             .collect();
         if !pending.is_empty() {

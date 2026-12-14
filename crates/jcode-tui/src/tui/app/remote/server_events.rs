@@ -991,7 +991,14 @@ fn handle_server_event_inner(
             app.status_notice = Some((format!("Reload: {}", message), std::time::Instant::now()));
             false
         }
-        event @ ServerEvent::History { .. } => handle_history_event(app, event, remote),
+        event @ ServerEvent::History { .. } => {
+            let redraw = handle_history_event(app, event, remote);
+            if redraw && remote.has_loaded_history() && !app.pending_server_reload && !app.is_replay
+            {
+                super::announce_serverless_connected(app);
+            }
+            redraw
+        }
         ServerEvent::CompactedHistory {
             id,
             session_id,
@@ -1480,7 +1487,13 @@ fn handle_server_event_inner(
             point,
             tools_skipped,
             ..
-        } => app.handle_injected_context(content, display_role, point, tools_skipped),
+        } => {
+            let display_role = display_role.filter(|role| {
+                !matches!(role.as_str(), "system" | "user")
+                    || crate::todo::auto_poke_display_summary(&content).is_none()
+            });
+            app.handle_injected_context(content, display_role, point, tools_skipped)
+        }
         ServerEvent::MemoryInjected {
             count,
             prompt,

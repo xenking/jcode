@@ -24,6 +24,11 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{LazyLock, Mutex};
 
+#[path = "../inflight/key.rs"]
+mod key;
+use key::key;
+type Call = (String, String);
+
 /// How many started tool call ids the ledger remembers.
 const STARTED_CAPACITY: usize = 8192;
 
@@ -34,16 +39,16 @@ const STARTED_CAPACITY: usize = 8192;
 /// two apart, so the placeholder result never claims more than is known.
 #[derive(Default)]
 struct StartedLedger {
-    order: VecDeque<String>,
-    seen: HashSet<String>,
+    order: VecDeque<Call>,
+    seen: HashSet<Call>,
 }
 
 impl StartedLedger {
-    fn record(&mut self, id: &str) {
-        if !self.seen.insert(id.to_string()) {
+    fn record(&mut self, call: &Call) {
+        if !self.seen.insert(call.clone()) {
             return;
         }
-        self.order.push_back(id.to_string());
+        self.order.push_back(call.clone());
         while self.order.len() > STARTED_CAPACITY {
             if let Some(oldest) = self.order.pop_front() {
                 self.seen.remove(&oldest);
@@ -54,23 +59,23 @@ impl StartedLedger {
 
 static STARTED: LazyLock<Mutex<StartedLedger>> = LazyLock::new(Mutex::default);
 
-/// True when this process began executing `tool_call_id`.
-pub fn was_tool_started(tool_call_id: &str) -> bool {
+/// True when this process began executing `tool_call_id` in this session.
+pub fn was_tool_started(session: &str, tool_call_id: &str) -> bool {
     STARTED
         .lock()
-        .map(|ledger| ledger.seen.contains(tool_call_id))
+        .map(|ledger| ledger.seen.contains(&key(session, tool_call_id)))
         .unwrap_or(false)
 }
 
-/// Reference counts per tool_call_id. A count (rather than a set) keeps the
+/// Reference counts per session and tool_call_id. A count (rather than a set) keeps the
 /// registry correct if the same id is somehow executed concurrently, e.g. a
 /// retry racing the original.
-static IN_FLIGHT: LazyLock<Mutex<HashMap<String, usize>>> =
+static IN_FLIGHT: LazyLock<Mutex<HashMap<Call, usize>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// RAII registration for one executing tool call.
 pub struct InFlightToolGuard {
-    tool_call_id: String,
+    call: Call,
 }
 
 impl Drop for InFlightToolGuard {
@@ -78,10 +83,10 @@ impl Drop for InFlightToolGuard {
         let Ok(mut map) = IN_FLIGHT.lock() else {
             return;
         };
-        if let Some(count) = map.get_mut(&self.tool_call_id) {
+        if let Some(count) = map.get_mut(&self.call) {
             *count = count.saturating_sub(1);
             if *count == 0 {
-                map.remove(&self.tool_call_id);
+                map.remove(&self.call);
             }
         }
     }
@@ -89,25 +94,24 @@ impl Drop for InFlightToolGuard {
 
 /// Mark `tool_call_id` as executing until the returned guard is dropped.
 /// Empty ids are not tracked (nothing can match them during repair).
-pub fn mark_tool_in_flight(tool_call_id: &str) -> Option<InFlightToolGuard> {
+pub fn mark_tool_in_flight(session: &str, tool_call_id: &str) -> Option<InFlightToolGuard> {
     if tool_call_id.is_empty() {
         return None;
     }
+    let call = key(session, tool_call_id);
     if let Ok(mut ledger) = STARTED.lock() {
-        ledger.record(tool_call_id);
+        ledger.record(&call);
     }
     let mut map = IN_FLIGHT.lock().ok()?;
-    *map.entry(tool_call_id.to_string()).or_insert(0) += 1;
-    Some(InFlightToolGuard {
-        tool_call_id: tool_call_id.to_string(),
-    })
+    *map.entry(call.clone()).or_insert(0) += 1;
+    Some(InFlightToolGuard { call })
 }
 
-/// True while a tool call with this id is executing somewhere in this process.
-pub fn is_tool_in_flight(tool_call_id: &str) -> bool {
+/// True while a tool call with this id is executing in this session.
+pub fn is_tool_in_flight(session: &str, tool_call_id: &str) -> bool {
     IN_FLIGHT
         .lock()
-        .map(|map| map.contains_key(tool_call_id))
+        .map(|map| map.contains_key(&key(session, tool_call_id)))
         .unwrap_or(false)
 }
 
@@ -123,49 +127,69 @@ mod tests {
     #[test]
     fn guard_tracks_and_releases() {
         let id = "toolu_inflight_test_basic";
-        assert!(!is_tool_in_flight(id));
+        assert!(!is_tool_in_flight("test", id));
         {
-            let _guard = mark_tool_in_flight(id).expect("guard");
-            assert!(is_tool_in_flight(id));
+            let _guard = mark_tool_in_flight("test", id).expect("guard");
+            assert!(is_tool_in_flight("test", id));
         }
-        assert!(!is_tool_in_flight(id));
+        assert!(!is_tool_in_flight("test", id));
     }
 
     #[test]
     fn nested_guards_release_only_after_the_last_one() {
         let id = "toolu_inflight_test_nested";
-        let outer = mark_tool_in_flight(id).expect("guard");
-        let inner = mark_tool_in_flight(id).expect("guard");
-        assert!(is_tool_in_flight(id));
+        let outer = mark_tool_in_flight("test", id).expect("guard");
+        let inner = mark_tool_in_flight("test", id).expect("guard");
+        assert!(is_tool_in_flight("test", id));
         drop(inner);
-        assert!(is_tool_in_flight(id), "one registration still outstanding");
+        assert!(
+            is_tool_in_flight("test", id),
+            "one registration still outstanding"
+        );
         drop(outer);
-        assert!(!is_tool_in_flight(id));
+        assert!(!is_tool_in_flight("test", id));
     }
 
     #[test]
     fn started_calls_stay_known_after_they_finish() {
         let id = "toolu_inflight_test_started";
-        assert!(!was_tool_started(id));
-        drop(mark_tool_in_flight(id).expect("guard"));
-        assert!(was_tool_started(id), "a finished call was still started");
-        assert!(!is_tool_in_flight(id));
+        assert!(!was_tool_started("test", id));
+        drop(mark_tool_in_flight("test", id).expect("guard"));
+        assert!(was_tool_started("test", id));
+        assert!(!was_tool_started("another-session", id));
+        assert!(!is_tool_in_flight("test", id));
     }
 
     #[test]
     fn started_ledger_forgets_the_oldest_ids_first() {
         let mut ledger = StartedLedger::default();
         for n in 0..=STARTED_CAPACITY {
-            ledger.record(&format!("call-{n}"));
+            ledger.record(&key("test", &format!("call-{n}")));
         }
-        assert!(!ledger.seen.contains("call-0"));
-        assert!(ledger.seen.contains("call-1"));
+        assert!(!ledger.seen.contains(&key("test", "call-0")));
+        assert!(ledger.seen.contains(&key("test", "call-1")));
         assert_eq!(ledger.seen.len(), STARTED_CAPACITY);
     }
 
     #[test]
     fn empty_ids_are_not_tracked() {
-        assert!(mark_tool_in_flight("").is_none());
-        assert!(!is_tool_in_flight(""));
+        assert!(mark_tool_in_flight("test", "").is_none());
+        assert!(!is_tool_in_flight("test", ""));
+    }
+
+    #[test]
+    fn serverless_same_call_id_is_independent_across_sessions() {
+        let a = "alpha::shared";
+        let b = "beta::shared";
+        let id = "call::common";
+        let first = mark_tool_in_flight(a, id).unwrap();
+        assert!(!is_tool_in_flight(b, id));
+        assert!(!is_tool_in_flight("alpha::other", id));
+        let second = mark_tool_in_flight(b, id).unwrap();
+        drop(first);
+        assert!(!is_tool_in_flight(a, id));
+        assert!(is_tool_in_flight(b, id));
+        drop(second);
+        assert!(!is_tool_in_flight(b, id));
     }
 }

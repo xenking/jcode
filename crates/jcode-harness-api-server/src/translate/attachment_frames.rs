@@ -148,11 +148,7 @@ impl BridgeState {
         }
         frames.push(ServerFrame::event(ApiEvent::ToolDone {
             codemode: Self::codemode_summary(event),
-            ask: Self::ask_record(
-                event,
-                event["name"].as_str().unwrap_or(""),
-                full_output,
-            ),
+            ask: Self::ask_record(event, event["name"].as_str().unwrap_or(""), full_output),
             session_id,
             call_id: call_id.into(),
             name: event["name"].as_str().unwrap_or("").to_string(),

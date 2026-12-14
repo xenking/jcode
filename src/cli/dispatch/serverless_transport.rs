@@ -6,6 +6,11 @@ use super::{
 use crate::server;
 use anyhow::{Context, Result};
 use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+/// How long an interactive launch waits on the gateway before falling back to
+/// a local runtime. Kept well under the overall startup timeout.
+const SERVERLESS_EXCHANGE_TIMEOUT: Duration = Duration::from_secs(8);
 
 pub(super) fn serverless_default_enabled(has_cli_url: bool) -> bool {
     match optional_env("JCODE_SERVERLESS")
@@ -62,13 +67,40 @@ pub(super) async fn prepare_serverless_transport(
             let model = args.model.clone();
             let profile = args.provider_profile.clone();
             let url = url.to_owned();
+            let interactive_background_boot = args.command.is_none();
             let startup = async move {
-                crate::serverless_client::bootstrap_serverless_tui_env(
-                    &url,
-                    provider.as_arg_value(),
+                let exchange = tokio::time::timeout(
+                    SERVERLESS_EXCHANGE_TIMEOUT,
+                    crate::serverless_client::bootstrap_serverless_tui_env(
+                        &url,
+                        provider.as_arg_value(),
+                    ),
                 )
                 .await
-                .context("serverless grant exchange failed")?;
+                .map_err(|_| anyhow::anyhow!("timed out reaching {url}"))
+                .and_then(|result| result)
+                .context("serverless grant exchange failed");
+                if let Err(error) = exchange {
+                    if !interactive_background_boot {
+                        return Err(error);
+                    }
+                    // Offline or gateway unreachable: keep the session usable
+                    // by falling back to a plain local runtime on the same
+                    // per-run socket instead of leaving the TUI with no server.
+                    crate::logging::warn(&format!(
+                        "serverless unavailable, falling back to local runtime: {error:#}"
+                    ));
+                    crate::serverless_client::clear_serverless_env();
+                    spawn_owned_server_with_announce(
+                        &provider,
+                        model.as_deref(),
+                        profile.as_deref(),
+                        false,
+                    )
+                    .await
+                    .context("local fallback server failed to start")?;
+                    return Ok(());
+                }
                 if !headless {
                     spawn_owned_server_with_announce(
                         &provider,

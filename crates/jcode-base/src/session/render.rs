@@ -123,8 +123,27 @@ fn format_reasoning_markup(text: &str) -> String {
     out
 }
 
+fn auto_poke_summary(msg: &super::StoredMessage, tagged: bool) -> Option<&str> {
+    if !tagged && msg.display_role.is_none() {
+        return auto_poke_user_message_display_summary(msg);
+    }
+    if !matches!(msg.role, Role::User)
+        || !matches!(msg.display_role, None | Some(StoredDisplayRole::System))
+    {
+        return None;
+    }
+    let text = msg.content.iter().find_map(|block| match block {
+        ContentBlock::Text { text, .. } => Some(text.as_str()),
+        _ => None,
+    })?;
+    jcode_todo_policy::auto_poke_display_summary(text).or_else(|| {
+        (tagged && jcode_todo_policy::is_auto_poke_message(text))
+            .then(|| jcode_todo_policy::unwrap_auto_poke_reminder(text))
+    })
+}
+
 fn stored_message_renders_visible_message(msg: &super::StoredMessage) -> bool {
-    if is_internal_system_reminder(msg) {
+    if is_internal_system_reminder(msg) && auto_poke_summary(msg, true).is_none() {
         return false;
     }
 
@@ -597,7 +616,9 @@ fn render_messages_and_images_internal(
                 rendered.push(row);
             }
         }
-        if is_internal_system_reminder(msg) {
+        let internal_reminder = is_internal_system_reminder(msg);
+        let auto_poke = auto_poke_summary(msg, internal_reminder);
+        if internal_reminder && auto_poke.is_none() {
             continue;
         }
         let msg_timestamp_ms = msg.timestamp.map(|at| at.timestamp_millis());
@@ -620,7 +641,7 @@ fn render_messages_and_images_internal(
         // Gate continuations are model-facing instructions naming specific
         // todos and fields. In the transcript the user only wants to know a
         // check happened, so replace the body with a one-liner.
-        if let Some(summary) = auto_poke_user_message_display_summary(msg) {
+        if let Some(summary) = auto_poke {
             rendered.push(RenderedMessage {
                 role: "system".to_string(),
                 content: summary.to_string(),

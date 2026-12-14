@@ -751,6 +751,7 @@ impl App {
                                         self.update_terminal_title();
                                     }
                                     StreamEvent::WebSocketReconnected => {}
+                                    StreamEvent::SoftInterruptRelayed { .. } => {}
                                     StreamEvent::ConnectionPhase { phase } => {
                                         self.stream_message_ended = false;
                                         let was_connecting = matches!(

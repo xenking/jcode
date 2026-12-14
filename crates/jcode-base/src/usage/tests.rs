@@ -571,6 +571,7 @@ fn test_usage_data_from_provider_report_maps_limits_and_extra_usage() {
         anthropic_limit_reset: None,
         anthropic_banked_resets: None,
         error: None,
+        oauth_source_key: None,
         last_used_unix_secs: None,
         ..Default::default()
     };
@@ -952,11 +953,8 @@ fn attach_activity_refreshes_openai_oauth_totals_even_on_error() {
                 1
             );
         }
-        assert!(
-            report
-                .extra_info
-                .contains(&("Account label".into(), label.into()))
-        );
+        assert!(report.oauth_source_key.as_deref().unwrap().ends_with(label));
+        assert!(!report.extra_info.iter().any(|(_, value)| value == label));
         assert!(report.extra_info.contains(&("Plan".into(), "Plus".into())));
         assert!(report.error.is_some());
     }
@@ -995,11 +993,8 @@ fn attach_activity_refreshes_anthropic_oauth_totals_even_on_error() {
                 1
             );
         }
-        assert!(
-            report
-                .extra_info
-                .contains(&("Account label".into(), label.into()))
-        );
+        assert!(report.oauth_source_key.as_deref().unwrap().ends_with(label));
+        assert!(!report.extra_info.iter().any(|(_, value)| value == label));
         assert!(report.error.is_some());
         assert!(report.extra_info.contains(&("Plan".into(), "Max".into())));
     }
@@ -1610,4 +1605,25 @@ fn test_openai_credit_balance_keeps_a_spent_plan_usable() {
             "no usable credits ({credits}, spend_reached={spend_reached}) must stay exhausted"
         );
     }
+}
+
+#[test]
+fn masked_email_collisions_do_not_merge_usage() {
+    let mut results = Vec::new();
+    let provider_name = format!("OpenAI - {}", mask_email("alice@example.org"));
+    assert_eq!(
+        mask_email("alice@example.org"),
+        mask_email("anne@example.org")
+    );
+    for key in ["openai:oauth:openai-fox", "openai:oauth:openai-otter"] {
+        upsert_provider_usage(
+            &mut results,
+            ProviderUsage {
+                provider_name: provider_name.clone(),
+                oauth_source_key: Some(key.into()),
+                ..Default::default()
+            },
+        );
+    }
+    assert_eq!(results.len(), 2);
 }

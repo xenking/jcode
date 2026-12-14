@@ -483,19 +483,27 @@ pub(super) fn usage_report(
     let mut lines = vec!["Account router".to_string()];
     for (provider, accounts) in [("anthropic", anthropic), ("openai", openai)] {
         for account in accounts {
-            let name = account.email.as_deref().unwrap_or(&account.label);
+            let name = crate::auth::account_store::masked_account_name(account.email.as_deref());
             let mut parts = vec![format!("{provider} {name}")];
             if let Some(error) = &account.error {
                 parts.push(error.clone());
             }
             if let Some(text) = left(account.five_hour_ratio) {
-                parts.push(format!("{} {text}", account.primary_label.as_deref().unwrap_or("5h")));
+                parts.push(format!(
+                    "{} {text}",
+                    account.primary_label.as_deref().unwrap_or("5h")
+                ));
             }
             if let Some(text) = left(account.seven_day_ratio) {
-                parts.push(format!("{} {text}", account.secondary_label.as_deref().unwrap_or("7d")));
+                parts.push(format!(
+                    "{} {text}",
+                    account.secondary_label.as_deref().unwrap_or("7d")
+                ));
             }
             for window in &account.additional_windows {
-                parts.extend(left(Some(window.usage_ratio)).map(|t| format!("{} {t}", window.label)));
+                parts.extend(
+                    left(Some(window.usage_ratio)).map(|t| format!("{} {t}", window.label)),
+                );
             }
             if account.exhausted {
                 parts.push("exhausted".into());
@@ -1113,7 +1121,7 @@ mod usage_report_tests {
         let account = AccountUsageSnapshot {
             additional_windows: vec![],
             label: "otter".into(),
-            email: Some("j***5@gmail.com".into()),
+            email: Some("jane5@gmail.com".into()),
             exhausted: true,
             primary_label: Some("5h".into()),
             five_hour_ratio: Some(0.0),

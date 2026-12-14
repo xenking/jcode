@@ -239,7 +239,7 @@ fn model_picker_group_sort_key(entry: &PickerEntry) -> (bool, String, u8, String
         | Method::CodeAssistOAuth
         | Method::Copilot
         | Method::Cursor
-        | Method::AntigravityHttps
+        | Method::Antigravity
         | Method::GrokBuild => 0,
         Method::JcodeSubscription => 1,
         Method::AnthropicApiKey
@@ -842,10 +842,7 @@ impl App {
             self.provider.reasoning_effort()
         };
         let available_efforts = if self.is_remote {
-            inferred_reasoning_efforts(
-                self.remote_provider_name.as_deref(),
-                self.remote_provider_model.as_deref(),
-            )
+            self.remote_available_efforts()
         } else {
             self.provider.available_efforts()
         };
@@ -1009,10 +1006,7 @@ impl App {
             self.provider.reasoning_effort()
         };
         let available_efforts = if self.is_remote {
-            inferred_reasoning_efforts(
-                self.remote_provider_name.as_deref(),
-                self.remote_provider_model.as_deref(),
-            )
+            self.remote_available_efforts()
         } else {
             self.provider.available_efforts()
         };

@@ -43,9 +43,7 @@ impl Registry {
 
 /// Serve tool calls from `reader`, answering on `writer`, until EOF.
 ///
-/// The worker holds no model credentials and no conversation: it only sees
-/// the tool name, its input, and the identifiers needed to key background
-/// tasks and file locks.
+/// This unbound command transport does not accept inference requests.
 pub async fn run_worker<R, W>(reader: R, writer: W) -> Result<()>
 where
     R: AsyncRead + Unpin,
@@ -54,12 +52,92 @@ where
     run_worker_inner(reader, writer, true).await
 }
 
-async fn run_worker_inner<R, W>(reader: R, writer: W, set_global_worker_mode: bool) -> Result<()>
+pub(super) async fn run_worker_inner<R, W>(
+    reader: R,
+    writer: W,
+    set_global_worker_mode: bool,
+) -> Result<()>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin + Send + 'static,
 {
     run_worker_bound(reader, writer, set_global_worker_mode, None, None).await
+}
+
+/// Run a routed call so Alt+B/Ctrl+B can hand it off to the background.
+///
+/// For hosted (serverless) sessions the agent loop lives in the gateway, so
+/// the local agent never registers the call it is "awaiting". Without this,
+/// the server answered every background request with "No running tool to
+/// move to background" while e.g. a long `bg wait` blocked the turn.
+async fn execute_backgroundable(
+    registry: &Registry,
+    name: String,
+    input: serde_json::Value,
+    ctx: ToolContext,
+    read_only_checkout: bool,
+    supervised_bash: bool,
+) -> Result<ToolOutput> {
+    let session_id = ctx.session_id.clone();
+    let tool_name = name.clone();
+    let call_id = ctx.tool_call_id.clone();
+    let display_name = input
+        .get("intent")
+        .and_then(|v| v.as_str())
+        .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|s| !s.is_empty())
+        .map(|s| crate::util::truncate_str(&s, 28).to_string());
+    let registry = registry.clone();
+    let work = async move {
+        let work = crate::tool::session_policy::REMOTE_READ_ONLY_CHECKOUT.scope(
+            read_only_checkout,
+            registry.execute_local(&tool_name, input, ctx),
+        );
+        #[cfg(unix)]
+        if supervised_bash && tool_name == "bash" {
+            return crate::tool::BASH_SUPERVISED.scope((), work).await;
+        }
+        work.await
+    };
+    let Some(signal) = crate::server::background_tool_signal_for_session(&session_id) else {
+        return work.await;
+    };
+    let work = tokio::spawn(work);
+    // Aborting the outer call (gateway Cancel, disconnect) must still stop
+    // foreground work. Disarmed once the work is adopted by the background.
+    struct AbortGuard(Option<tokio::task::AbortHandle>);
+    impl Drop for AbortGuard {
+        fn drop(&mut self) {
+            if let Some(handle) = self.0.take() {
+                handle.abort();
+            }
+        }
+    }
+    let mut guard = AbortGuard(Some(work.abort_handle()));
+    let mut work = work;
+    signal.reset();
+    let running = crate::running_tool_registry::register(&session_id, &call_id, &name);
+    let result = tokio::select! {
+        biased;
+        res = &mut work => res.map_err(|e| anyhow::anyhow!("Tool task panicked: {e}"))?,
+        _ = signal.notified() => {
+            drop(running);
+            guard.0 = None;
+            signal.reset();
+            let info = crate::background::global()
+                .adopt_with_options(&name, display_name, &session_id, true, false, work)
+                .await;
+            return Ok(ToolOutput::new(format!(
+                "Tool '{}' was moved to background by user request (task_id: {}).\n\n{}",
+                name,
+                info.task_id,
+                crate::tool::BACKGROUND_WAIT_GUIDANCE
+            )));
+        }
+    };
+    drop(running);
+    guard.0 = None;
+    result
 }
 
 // Abort all child work even when the owner is dropped or a read fails.
@@ -133,10 +211,7 @@ where
                 tool_call_id,
                 working_dir,
                 read_only_checkout,
-                #[cfg(unix)]
                 supervised_bash,
-                #[cfg(not(unix))]
-                    supervised_bash: _,
             }) => {
                 let (session_id, working_dir) =
                     binding.clone().unwrap_or((session_id, working_dir));
@@ -153,18 +228,15 @@ where
                             graceful_shutdown_signal: None,
                             execution_mode: ToolExecutionMode::AgentTurn,
                         };
-                        let work = crate::tool::session_policy::REMOTE_READ_ONLY_CHECKOUT.scope(
+                        execute_backgroundable(
+                            &registry,
+                            name.clone(),
+                            input,
+                            ctx,
                             read_only_checkout,
-                            registry.execute_local(&name, input, ctx),
-                        );
-                        #[cfg(unix)]
-                        if supervised_bash && name == "bash" {
-                            crate::tool::BASH_SUPERVISED.scope((), work).await
-                        } else {
-                            work.await
-                        }
-                        #[cfg(not(unix))]
-                        work.await
+                            supervised_bash,
+                        )
+                        .await
                     } else {
                         Err(anyhow::anyhow!(
                             "tool `{name}` does not run in the execution environment"
@@ -200,6 +272,53 @@ where
                         crate::logging::debug(&format!(
                             "Execution worker output closed for call {id}"
                         ));
+                    }
+                });
+                tasks.0.retain(|task| !task.is_finished());
+                tasks.0.push(task.abort_handle());
+                running.insert(id, task.abort_handle());
+            }
+            Ok(Frame::Infer {
+                id,
+                binding: capability,
+                messages,
+                tools,
+                system,
+            }) => {
+                let results = results.clone();
+                let session = binding.as_ref().map(|(session, _)| session.clone());
+                let task = tokio::spawn(async move {
+                    let result = async {
+                        anyhow::ensure!(
+                            session.is_some() && !capability.trim().is_empty(),
+                            "inference requires a bound reverse worker"
+                        );
+                        let provider = crate::serverless_client::bound_inference_provider(
+                            &capability,
+                            session.as_deref().context("missing worker session")?,
+                        )?;
+                        let mut stream =
+                            provider.complete(&messages, &tools, &system, None).await?;
+                        use futures::StreamExt;
+                        while let Some(event) = stream.next().await {
+                            results
+                                .send(Frame::InferEvent {
+                                    id,
+                                    event: Box::new(event?),
+                                })
+                                .map_err(|_| anyhow::anyhow!("inference writer disconnected"))?;
+                        }
+                        Ok::<_, anyhow::Error>(())
+                    }
+                    .await;
+                    if results
+                        .send(Frame::InferEnd {
+                            id,
+                            error: result.err().map(|error| format!("{error:#}")),
+                        })
+                        .is_err()
+                    {
+                        crate::logging::debug("Inference writer closed before completion");
                     }
                 });
                 tasks.0.retain(|task| !task.is_finished());

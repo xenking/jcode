@@ -70,6 +70,7 @@ pub const ALL_OPENAI_MODELS: &[&str] = &[
     // GPT-6.2 Sol: latest generation and the default (also the failover
     // target when a Claude route drops). GPT-6.1 Sol stays selectable.
     DEFAULT_OPENAI_MODEL,
+    "gpt-6.3-astra",
     "gpt-6.1-sol",
     "gpt-6-astra",
     "gpt-5.6-sol",

@@ -36,8 +36,8 @@ impl Agent {
 /// Only a call this process began executing can honestly be called unfinished.
 /// Any other call may never have started, or ran in an earlier process, so the
 /// text states that its outcome is unknown instead of pretending it ran.
-pub(super) fn ended_turn_tool_text(tool_call_id: &str) -> String {
-    if crate::tool::inflight::was_tool_started(tool_call_id) {
+pub(super) fn ended_turn_tool_text(session_id: &str, tool_call_id: &str) -> String {
+    if crate::tool::inflight::was_tool_started(session_id, tool_call_id) {
         "[Tool did not finish before the turn ended]".to_string()
     } else {
         "[No result was recorded for this tool call. This server never started it, so its outcome is unknown. Do not assume it ran or did not run.]"
@@ -112,6 +112,7 @@ mod tests {
         let mut agent =
             agent_with_unanswered_calls(&["ended_turn_started", "ended_turn_unstarted"]);
         drop(crate::tool::inflight::mark_tool_in_flight(
+            agent.session.id(),
             "ended_turn_started",
         ));
 

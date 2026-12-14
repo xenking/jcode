@@ -193,7 +193,7 @@ fn removed_item_blockers_never_pause_work() {
 }
 
 #[test]
-fn running_dependencies_pause_without_consuming_budget_or_reviews() {
+fn running_dependencies_pause_without_consuming_reviews() {
     let mut policy = FollowUpPolicy::new(true);
     let mut state = snapshot(vec![TodoItem {
         requires_user_auth: None,
@@ -235,7 +235,10 @@ fn mixed_dependencies_poke_only_actionable_todos() {
         .follow_up
         .expect("independent work should continue");
     assert_eq!(follow_up.kind, FollowUpKind::IncompleteTodos);
-    assert!(follow_up.message.starts_with("You have 1 incomplete todo."));
+    assert!(
+        crate::unwrap_auto_poke_reminder(&follow_up.message)
+            .starts_with("You have 1 incomplete todo.")
+    );
     assert!(follow_up.message.contains("write-tests"));
     assert!(!follow_up.message.contains("blocked-validation"));
     assert!(is_auto_poke_message(&follow_up.message));
@@ -363,28 +366,6 @@ fn incomplete_budget_resets_after_clear_and_explicit_cycle_reset() {
     assert_skipped(policy.decide(&open), "auto-poke is off");
     let changed = snapshot(vec![todo("changed", "pending")]);
     assert_skipped(policy.decide(&changed), "auto-poke is off");
-}
-
-#[test]
-fn incomplete_budget_tracks_open_item_state_not_just_count() {
-    let mut budget = IncompleteTodoBudget::default();
-    let mut todos = vec![todo("a", "pending"), done("b", ConfidenceState::Verified)];
-    for _ in 0..INCOMPLETE_TODO_MAX_ATTEMPTS {
-        assert!(budget.allow_follow_up(&todos));
-    }
-    assert!(!budget.allow_follow_up(&todos));
-    // Unrelated completed-item wording does not buy more retries.
-    todos[1].content = "new completed wording".into();
-    assert!(!budget.allow_follow_up(&todos));
-    todos[0].status = "in_progress".into();
-    for _ in 0..INCOMPLETE_TODO_MAX_ATTEMPTS {
-        assert!(budget.allow_follow_up(&todos));
-    }
-    assert!(!budget.allow_follow_up(&todos));
-    todos[0].status = "cancelled".into();
-    assert!(budget.allow_follow_up(&todos));
-    todos[0].status = "in_progress".into();
-    assert!(budget.allow_follow_up(&todos));
 }
 
 #[test]
@@ -1121,5 +1102,17 @@ fn documented_stop_exempts_its_todos_from_validation_nudges() {
         !followup.message.contains("\"ship\""),
         "{}",
         followup.message
+    );
+}
+
+#[test]
+fn exhausted_legacy_budget_does_not_suppress_pokes_after_reload() {
+    let mut legacy = serde_json::to_value(FollowUpPolicy::new(true)).unwrap();
+    legacy["incomplete_budget"] =
+        serde_json::json!({"fingerprint":[["a","pending"]],"attempts":10});
+    let mut policy: FollowUpPolicy = serde_json::from_value(legacy).unwrap();
+    assert_eq!(
+        kind(&policy.decide(&snapshot(vec![todo("a", "pending")]))),
+        Some(FollowUpKind::IncompleteTodos)
     );
 }

@@ -12,7 +12,7 @@ fn test_openai_account_usage_details_are_discoverable_and_keep_switching() {
                     id_token: None,
                     account_id: Some(format!("acct_{label}")),
                     expires_at: None,
-                    email: None,
+                    email: Some(format!("{label}@example.org")),
                 })
                 .unwrap()
             })

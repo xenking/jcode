@@ -39,6 +39,8 @@ pub(super) fn without_status_usage_accounts<R>(draw: impl FnOnce() -> R) -> R {
     let _restore = Restore(OMIT_STATUS_USAGE_ACCOUNTS.replace(true));
     draw()
 }
+#[cfg(test)]
+pub(crate) use account_router::set_test_logins;
 
 /// UI chrome is single-line. Budget the same trailing cell as the transcript
 /// preparer so even an exactly-full header cannot acquire a continuation row.

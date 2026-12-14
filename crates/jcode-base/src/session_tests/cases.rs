@@ -1,6 +1,9 @@
 use super::*;
 use anyhow::{Result, anyhow};
 
+#[path = "initial_context.rs"]
+mod initial_context;
+
 #[test]
 fn session_loads_future_content_block() {
     let mut session = Session::create_with_id("session_future_block".into(), None, None);
@@ -3358,3 +3361,45 @@ include!("compaction_divider_tests.rs");
 
 #[path = "cases_additional_tests.rs"]
 mod additional_test_session_exists_roundtrip;
+
+#[test]
+fn hosted_handoff_rebuilds_provider_history_before_first_append() -> Result<()> {
+    let mut session = Session::create_with_id("handoff".into(), None, None);
+    session.add_message(
+        Role::User,
+        vec![ContentBlock::Text {
+            text: "Read the file".into(),
+            cache_control: None,
+        }],
+    );
+    session.add_message(
+        Role::Assistant,
+        vec![ContentBlock::ToolUse {
+            id: "call_1".into(),
+            name: "read".into(),
+            input: serde_json::json!({"file_path": "README.md"}),
+            thought_signature: None,
+        }],
+    );
+    session.add_message(
+        Role::User,
+        vec![ContentBlock::ToolResult {
+            tool_use_id: "call_1".into(),
+            content: "Hello".into(),
+            is_error: None,
+        }],
+    );
+
+    // Gateway handoff resumes directly from JSON, without a disk load or new user message.
+    let mut resumed: Session = serde_json::from_str(&serde_json::to_string(&session)?)?;
+    assert_eq!(resumed.provider_messages().len(), 3);
+    assert_eq!(
+        serde_json::to_value(resumed.provider_messages())?,
+        serde_json::to_value(session.messages_for_provider_uncached())?
+    );
+    assert_eq!(
+        resumed.provider_message_prefix_hashes(),
+        session.provider_message_prefix_hashes()
+    );
+    Ok(())
+}

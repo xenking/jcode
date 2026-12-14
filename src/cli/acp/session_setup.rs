@@ -2,12 +2,36 @@ use super::daemon_session::ReconnectSession;
 use super::reconnect::DaemonSocket;
 use super::*;
 
+fn acp_subscription(id: u64, cwd: &std::path::Path, target_session_id: Option<String>) -> Request {
+    Request::Subscribe {
+        system_prompt: None,
+        tool_allowlist: None,
+        supports_pdf_panels: false,
+        supports_user_response: false,
+        supports_applets: None,
+        supports_server_failover: true,
+        supports_turn_identity: false,
+        crash_on_disconnect: false,
+        continue_on_disconnect: false,
+        id,
+        working_dir: Some(cwd.display().to_string()),
+        selfdev: None,
+        target_session_id,
+        client_instance_id: Some("acp".to_string()),
+        client_has_local_history: false,
+        history_base: None,
+        allow_session_takeover: false,
+        terminal_env: crate::terminal_launch::snapshot_client_terminal_env(),
+        client_name: None,
+    }
+}
+
 impl AcpRuntime {
     async fn restore_connection(
         &self,
         context: &ReconnectSession,
         reload_id: Option<&str>,
-    ) -> Result<DaemonSocket> {
+    ) -> Result<(DaemonSocket, Vec<Value>)> {
         if let Some(reload_id) = reload_id {
             let status = crate::server::await_reload_handoff_for(
                 &self.socket_path,
@@ -92,27 +116,7 @@ impl AcpRuntime {
             .with_session_env(self.session_environment()?);
         let subscribe_id = 1;
         session
-            .send(&Request::Subscribe {
-                system_prompt: None,
-                tool_allowlist: None,
-                supports_pdf_panels: false,
-                supports_user_response: false,
-                supports_applets: None,
-                supports_server_failover: true,
-                supports_turn_identity: false,
-                crash_on_disconnect: false,
-                continue_on_disconnect: false,
-                id: subscribe_id,
-                working_dir: Some(cwd.display().to_string()),
-                selfdev: None,
-                target_session_id: None,
-                client_instance_id: Some("acp".to_string()),
-                client_has_local_history: false,
-                history_base: None,
-                allow_session_takeover: false,
-                terminal_env: crate::terminal_launch::snapshot_client_terminal_env(),
-                client_name: None,
-            })
+            .send(&acp_subscription(subscribe_id, &cwd, None))
             .await?;
         session.wait_for_done(subscribe_id).await?;
         session.apply_session_env().await?;
@@ -180,27 +184,11 @@ impl AcpRuntime {
             .with_session_env(self.session_environment()?);
         let resume_id = 1;
         session
-            .send(&Request::Subscribe {
-                system_prompt: None,
-                tool_allowlist: None,
-                supports_pdf_panels: false,
-                supports_user_response: false,
-                supports_applets: None,
-                supports_server_failover: true,
-                supports_turn_identity: false,
-                crash_on_disconnect: false,
-                continue_on_disconnect: false,
-                id: resume_id,
-                working_dir: Some(cwd.display().to_string()),
-                selfdev: None,
-                target_session_id: Some(target_session_id.clone()),
-                client_instance_id: Some("acp".to_string()),
-                client_has_local_history: false,
-                history_base: None,
-                allow_session_takeover: false,
-                terminal_env: crate::terminal_launch::snapshot_client_terminal_env(),
-                client_name: None,
-            })
+            .send(&acp_subscription(
+                resume_id,
+                &cwd,
+                Some(target_session_id.clone()),
+            ))
             .await?;
 
         let mut attached_id = target_session_id;

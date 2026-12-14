@@ -7,9 +7,9 @@ impl ClientConnection {
         match request {
             Request::RuntimeCommand { id, command, args } => {
                 let result: anyhow::Result<(serde_json::Value, String)> = async {
-                    // Stop/status must remain available while a loop's model or
-                    // tool turn owns the Agent mutex.
-                    if let Some(result) = super::super::runtime_ssh_loops::control(&self.client_session_id, &command, &args)? {
+                    let loop_busy = super::super::runtime_ssh_loops::handles(&command)
+                        && (self.client_is_processing || crate::turn_cancel_registry::has_active_turn(&self.client_session_id));
+                    if let Some(result) = super::super::runtime_ssh_loops::control_for_turn(&self.client_session_id, &command, &args, loop_busy)? {
                         return Ok(result);
                     }
                     // Supplemental SSH/cloud commands intentionally precede the shared
@@ -19,8 +19,7 @@ impl ClientConnection {
                         || super::super::runtime_ssh_accounts::handles(&command)
                         || super::super::runtime_ssh_host::handles(&command)
                     {
-                        if super::super::runtime_ssh_loops::handles(&command)
-                            && (self.client_is_processing || crate::turn_cancel_registry::has_active_turn(&self.client_session_id)) {
+                        if loop_busy {
                             anyhow::bail!("Session is busy. Stop/status are available now. Start or resume after the current turn.");
                         }
                         let mut guard = self.agent.try_lock().map_err(|_| anyhow::anyhow!("Session is busy. Retry this command after the current turn."))?;

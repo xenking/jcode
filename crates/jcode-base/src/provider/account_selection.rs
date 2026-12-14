@@ -74,8 +74,8 @@ impl MultiProvider {
                             .push(format!(
                                 "⚡ Routed {} account: **{}** -> **{}** (previous account unavailable)",
                                 Self::provider_label(target),
-                                label,
-                                next
+                                crate::auth::account_store::provider_account_name(Self::provider_key(target), &label),
+                                crate::auth::account_store::provider_account_name(Self::provider_key(target), &next)
                             ));
                             next
                         }

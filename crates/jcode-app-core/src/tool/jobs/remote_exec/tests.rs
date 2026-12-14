@@ -43,6 +43,28 @@ async fn execution_env_tracks_selected_dispatch_client_not_latest_attachment() {
     unregister_session_worker(b).await;
 }
 
+#[test]
+fn worker_usage_survives_mid_turn_detach() {
+    let s = |n: &str, l| (Some(n.to_owned()), l);
+    assert_eq!(
+        merge_worker_usage(s("a", Some(true)), (None, None)),
+        s("a", Some(true))
+    );
+    assert_eq!(
+        merge_worker_usage(s("a", Some(true)), s("a", None)),
+        s("a", Some(true))
+    );
+    assert_eq!(
+        merge_worker_usage(s("a", Some(true)), s("b", None)),
+        s("b", None)
+    );
+    assert_eq!(
+        merge_worker_usage(s("a", Some(true)), s("b", Some(false))),
+        s("b", Some(false))
+    );
+    assert_eq!(merge_worker_usage((None, None), (None, None)), (None, None));
+}
+
 #[tokio::test]
 async fn hook_input_failure_is_reported_instead_of_running_with_partial_input() {
     let input = "x".repeat(1024 * 1024);
@@ -315,4 +337,109 @@ async fn per_session_worker_registration_isolates_routing() {
     assert!(!has_remote_worker("session-local-only"));
     unregister_session_worker("session-remote-1").await;
     assert!(!has_remote_worker("session-remote-1"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn required_worker_session_never_falls_back_to_runtime_host() {
+    let session = "tenant-x::required-worker-offline";
+    assert!(routes("bash", session));
+    require_session_worker(session);
+    // Routed even with no worker attached (e.g. right after a runtime restart).
+    assert!(routes("bash", session));
+    assert!(!routes("todo", session));
+    let error = match client_for(session).await {
+        Ok(_) => panic!("offline required worker must not yield a client"),
+        Err(error) => format!("{error:#}"),
+    };
+    assert!(error.contains("offline"), "{error}");
+}
+
+/// Hosted sessions run tools here while the agent loop lives in the gateway.
+/// Alt+B must still find and background the running call.
+#[tokio::test]
+async fn worker_call_can_be_moved_to_background_by_session_signal() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = "exec-bg-test";
+    let signal = jcode_agent_runtime::InterruptSignal::new();
+    crate::server::register_background_tool_signal_for_tests(session, signal.clone());
+    let (mut to_worker, worker_in) = tokio::io::duplex(1 << 16);
+    let (worker_out, from_worker) = tokio::io::duplex(1 << 16);
+    let _worker = tokio::spawn(run_worker(worker_in, worker_out));
+    let mut from_worker = BufReader::new(from_worker).lines();
+    let frame = Frame::Call {
+        id: 1,
+        name: "bash".into(),
+        input: serde_json::json!({"command": "sleep 30", "timeout": 60000}),
+        session_id: session.into(),
+        message_id: "m".into(),
+        tool_call_id: "call-bg".into(),
+        working_dir: Some(dir.path().to_path_buf()),
+        read_only_checkout: false,
+        supervised_bash: false,
+    };
+    let line = serde_json::to_string(&frame).unwrap() + "\n";
+    to_worker.write_all(line.as_bytes()).await.unwrap();
+    let mut registered = false;
+    for _ in 0..200 {
+        if crate::running_tool_registry::current(session).is_some() {
+            registered = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(
+        registered,
+        "running call must be visible to background_tool"
+    );
+    signal.fire();
+    let line = tokio::time::timeout(std::time::Duration::from_secs(5), from_worker.next_line())
+        .await
+        .expect("backgrounded call must answer promptly")
+        .unwrap()
+        .unwrap();
+    let Frame::Result { output, error, .. } = serde_json::from_str(&line).unwrap() else {
+        panic!("expected result");
+    };
+    assert_eq!(error, None);
+    assert!(output.contains("moved to background"), "{output}");
+    assert!(crate::running_tool_registry::current(session).is_none());
+}
+
+#[tokio::test]
+async fn serverless_workspace_route_never_selects_host_or_global_pool() {
+    let session = "acme::first-turn";
+    let other = "acme-other::first-turn";
+    for id in [session, other] {
+        for name in ROUTED {
+            assert!(routes(name, id));
+        }
+        assert!(matches!(session_worker_config(id), Target::Offline));
+        assert!(client_for_once(id).await.is_err());
+    }
+    register_session_worker(session, "false", Some("/ignored".into()));
+    assert!(matches!(session_worker_config(session), Target::Offline));
+    let (stream, _peer) = tokio::io::duplex(256);
+    let (reader, writer) = tokio::io::split(stream);
+    attach_session_worker_stream(session, reader, writer, None).await;
+    assert!(matches!(session_worker_config(session), Target::Pool(key, _) if key == session));
+    assert!(client_for_once(session).await.is_ok());
+    assert!(client_for_once(other).await.is_err());
+    // A stale pooled connection cannot authorize dispatch after registration changes.
+    register_session_worker(session, "false", None);
+    assert!(client_for_once(session).await.is_err());
+    unregister_session_worker(session).await;
+    assert!(routes("read", session));
+    assert!(client_for_once(session).await.is_err());
+}
+
+#[test]
+fn serverless_every_supported_key_length_reserves_private_dispatch() {
+    for m in 1..=128 {
+        let owner = jcode_serverless::TenantId::remote("a".repeat(m)).unwrap();
+        for n in 1..=128 {
+            let session = "b".repeat(n);
+            assert!(!policy::scoped(&session));
+            assert!(policy::scoped(&owner.session_key(&session)));
+        }
+    }
 }

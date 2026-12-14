@@ -81,6 +81,11 @@ fn saved_account_catalogs_keep_work_personal_and_named_accounts_separate() {
         assert!(route.detail.contains(&format!("account {label}")));
         assert_eq!(route.account.as_deref(), Some(&*format!("claude:{label}")));
         assert!(route.icon.as_deref().is_some_and(|icon| !icon.is_empty()));
+        assert!(
+            route
+                .detail
+                .contains(&crate::usage::mask_email(&format!("{label}@example.test")))
+        );
         assert_eq!(
             super::super::RouteSelection::from_model_route(route).account_label(),
             Some(label)

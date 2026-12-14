@@ -243,43 +243,43 @@ fn account_ordinal(prefix: &str, label: &str) -> Option<usize> {
 // User-chosen labels and out-of-range suffixes are not numbered accounts.
 pub use crate::usage::mask_email;
 
-/// User-facing identity for a saved OAuth account: its masked email when
-/// known, otherwise the internal label.
-pub fn account_display_name(label: &str) -> String {
-    fn lookup<T>(accounts: anyhow::Result<T>) -> Option<T> {
-        match accounts {
-            Ok(accounts) => Some(accounts),
-            Err(_) => {
-                crate::logging::debug("Account display name lookup unavailable");
-                None
-            }
-        }
-    }
-    let claude = lookup(crate::auth::claude::list_accounts()).and_then(|accounts| {
-        accounts
-            .into_iter()
-            .find(|account| account.label == label)
-            .and_then(|account| account.email)
-    });
-    let email = claude.or_else(|| {
-        lookup(crate::auth::codex::list_accounts()).and_then(|accounts| {
-            accounts
-                .into_iter()
-                .find(|account| account.label == label)
-                .and_then(|account| {
-                    account.email.or_else(|| {
-                        account
-                            .id_token
-                            .as_deref()
-                            .and_then(crate::auth::codex::extract_email)
-                    })
-                })
-        })
-    });
+/// Render OAuth identity without ever falling back to a storage key.
+pub fn masked_account_name(email: Option<&str>) -> String {
     email
-        .filter(|email| !email.trim().is_empty())
-        .map(|email| mask_email(&email))
-        .unwrap_or_else(|| label.to_string())
+        .map(str::trim)
+        .filter(|value| {
+            value.split_once('@').is_some_and(|(local, domain)| {
+                !local.is_empty()
+                    && !domain.is_empty()
+                    && !domain.contains('@')
+                    && !value.contains(char::is_whitespace)
+                    && !value.contains(char::is_control)
+            })
+        })
+        .map(mask_email)
+        .unwrap_or_else(|| "Email unavailable".into())
+}
+
+/// Resolve a local saved login for display only.
+pub fn account_display_name(label: &str) -> String {
+    // A legacy custom label may exist under both providers. Never guess.
+    let accounts = crate::auth::account_pool::oauth_logins();
+    let mut matches = accounts.iter().filter(|a| a.label == label);
+    let email = matches.next().and_then(|a| a.email.as_deref());
+    masked_account_name(email.filter(|_| matches.next().is_none()))
+}
+
+pub fn provider_account_name(provider: &str, label: &str) -> String {
+    let email = match provider {
+        "claude" | "anthropic" => crate::auth::claude::list_accounts()
+            .ok()
+            .and_then(|accounts| accounts.into_iter().find(|a| a.label == label)?.email),
+        "openai" => crate::auth::codex::list_accounts()
+            .ok()
+            .and_then(|accounts| accounts.into_iter().find(|a| a.label == label)?.email),
+        _ => None,
+    };
+    masked_account_name(email.as_deref())
 }
 
 fn parse_account_ordinal(suffix: &str) -> Option<usize> {
@@ -734,6 +734,17 @@ mod tests {
         assert_eq!(canonical_account_label("claude", 2), "claude-fox");
         assert_eq!(canonical_account_label("openai", 32), "openai-penguin");
         assert_eq!(canonical_account_label("openai", 33), "openai-animal-33");
+    }
+
+    #[test]
+    fn account_identity_never_falls_back_to_internal_labels() {
+        for email in [None, Some(" "), Some("claude-otter"), Some("a@b@c")] {
+            assert_eq!(masked_account_name(email), "Email unavailable");
+        }
+        assert_eq!(
+            masked_account_name(Some("alice@example.org")),
+            "a***e@example.org"
+        );
     }
 
     #[test]

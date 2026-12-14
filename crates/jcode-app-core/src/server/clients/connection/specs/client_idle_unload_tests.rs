@@ -200,7 +200,7 @@ async fn idle_unload_preserves_attached_busy_pending_tool_and_active_coordinator
         ),
     ]);
     let _busy = crate::turn_activity::global().admit(busy).unwrap();
-    let _tool = crate::tool::inflight::mark_tool_in_flight("idle-unload-tool").unwrap();
+    let _tool = crate::tool::inflight::mark_tool_in_flight(tool, "idle-unload-tool").unwrap();
     assert!(
         crate::server::queue_soft_interrupt_for_session(
             queued,

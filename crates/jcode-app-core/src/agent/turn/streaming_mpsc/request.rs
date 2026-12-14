@@ -39,10 +39,13 @@ impl Agent {
         )
     }
 
-    /// The gateway reconciles the full transcript. ACP takes only visible user input.
-    pub(in crate::agent) fn native_agent_messages(&self) -> Vec<Message> {
+    /// The gateway reconciles the active transcript. ACP takes only visible user input.
+    pub(in crate::agent) async fn native_agent_messages(&mut self) -> Vec<Message> {
         if self.provider.name() == "serverless" {
-            let messages = self.session.messages_for_provider_uncached();
+            self.preflight_relay_context();
+            // Send the active native history, including any restored summary.
+            // The gateway reconciles this prefix with its own tool rounds.
+            let messages = self.gateway_continuation_history().await;
             return if messages
                 .last()
                 .is_some_and(|message| message.role == Role::User)
@@ -150,7 +153,7 @@ impl Agent {
             return Ok((
                 Vec::new(),
                 self.native_agent_system_prompt(),
-                self.native_agent_messages(),
+                self.native_agent_messages().await,
             ));
         }
         // Start provider transport setup before deriving and potentially

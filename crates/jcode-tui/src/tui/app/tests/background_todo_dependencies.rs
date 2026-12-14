@@ -21,7 +21,6 @@ fn complete_blocker_pauses_auto_pokes_until_cleared_but_not_independent_work() {
             assert!(!app.schedule_turn_end_followups());
             assert!(!app.schedule_auto_poke_followup_if_needed());
             assert!(app.queued_messages.is_empty());
-            assert_eq!(app.auto_poke_attempts, 0);
         }
         assert_poke_skip_mentions(&app, "Only the user can authorize the license");
         let mut reloaded = waiting_dependency_test_app();
@@ -80,7 +79,6 @@ fn goal_that_cannot_complete_pauses_its_pokes_survives_reload_and_resumes_when_c
         app.auto_poke_attempts = crate::todo::INCOMPLETE_TODO_MAX_ATTEMPTS;
         assert!(!app.schedule_turn_end_followups());
         assert!(!app.schedule_auto_poke_followup_if_needed());
-        assert_eq!(app.auto_poke_attempts, 0);
         assert!(app.queued_messages.is_empty());
         let mut reloaded = waiting_dependency_test_app();
         reloaded.remote_session_id = Some(app.session.id().to_owned());
@@ -153,10 +151,8 @@ fn await_dependency_suppresses_pokes_and_survives_reload_until_terminal_or_timeo
                 app.background_task_rows.is_empty(),
                 "no process row or PID is required"
             );
-            app.auto_poke_attempts = crate::todo::INCOMPLETE_TODO_MAX_ATTEMPTS;
             assert!(!app.schedule_auto_poke_followup_if_needed());
             assert!(!app.schedule_turn_end_followups());
-            assert_eq!(app.auto_poke_attempts, 0);
             assert!(app.queued_messages.is_empty());
             let snapshot = crate::todo::store::load_snapshot(
                 &crate::storage::jcode_dir().unwrap(),
@@ -291,7 +287,6 @@ fn background_dependency_mixed_poke_targets_only_actionable_names() {
         assert!(app.queued_messages[0].contains("- \"Finish ready-id\""));
         assert!(!app.queued_messages[0].contains("- ready-id:"));
         assert!(!app.queued_messages[0].contains("waiting-id"));
-        assert_eq!(app.auto_poke_attempts, 1);
     });
 }
 
@@ -317,7 +312,6 @@ fn background_dependency_terminal_or_unknown_resumes_actionable_work() {
             }
             assert!(app.schedule_auto_poke_followup_if_needed());
             assert_eq!(app.queued_messages.len(), 1);
-            assert_eq!(app.auto_poke_attempts, 1);
         }
     });
 }

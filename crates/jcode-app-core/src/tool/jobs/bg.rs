@@ -473,6 +473,24 @@ async fn filtered_tasks(
         (latest, latest)
     };
     let filter = parse_status_filter(params.status_filter.as_ref());
+    if super::remote_exec::reserved_worker_scope(&ctx.session_id) {
+        let mut finished = 0;
+        return manager
+            .list_owned(&ctx.session_id)
+            .await
+            .into_iter()
+            .filter(|task| {
+                if !task_matches_filter(task, &filter) {
+                    return false;
+                }
+                if task.status == BackgroundTaskStatus::Running {
+                    return true;
+                }
+                finished += 1;
+                finished <= per_session
+            })
+            .collect();
+    }
     manager
         .list_recent_matching(session, per_session, total, move |task| {
             task_matches_filter(task, &filter)
@@ -481,6 +499,25 @@ async fn filtered_tasks(
 }
 
 async fn resolve_task_ids(
+    manager: &background::BackgroundTaskManager,
+    ctx: &ToolContext,
+    params: &BgInput,
+    action: &str,
+    allow_multiple: bool,
+) -> Result<Vec<String>> {
+    let ids = select_task_ids(manager, ctx, params, action, allow_multiple).await?;
+    if super::remote_exec::reserved_worker_scope(&ctx.session_id) {
+        for id in &ids {
+            anyhow::ensure!(
+                manager.owned_by(&ctx.session_id, id).await,
+                "Task not found: {id}"
+            );
+        }
+    }
+    Ok(ids)
+}
+
+async fn select_task_ids(
     manager: &background::BackgroundTaskManager,
     ctx: &ToolContext,
     params: &BgInput,
@@ -760,9 +797,18 @@ impl Tool for BgTool {
     }
 
     async fn execute(&self, input: Value, ctx: ToolContext) -> Result<ToolOutput> {
+        Self::execute_with_manager(background::global(), input, ctx).await
+    }
+}
+
+impl BgTool {
+    async fn execute_with_manager(
+        manager: &background::BackgroundTaskManager,
+        input: Value,
+        ctx: ToolContext,
+    ) -> Result<ToolOutput> {
         let params: BgInput = serde_json::from_value(input)?;
         let action = resolve_action(&params)?;
-        let manager = background::global();
 
         match action.as_str() {
             "list" => {
@@ -925,6 +971,10 @@ impl Tool for BgTool {
             }
 
             "cleanup" => {
+                anyhow::ensure!(
+                    !super::remote_exec::reserved_worker_scope(&ctx.session_id),
+                    "Global background cleanup is unavailable in hosted sessions"
+                );
                 let max_age = params.max_age_hours.unwrap_or(24);
                 let filter = parse_status_filter(params.status_filter.as_ref());
                 let dry_run = params.dry_run.unwrap_or(false);
@@ -1258,6 +1308,10 @@ impl Tool for BgTool {
 #[cfg(test)]
 #[path = "bg_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../bg_ownership_tests.rs"]
+mod ownership_tests;
 
 /// `swarm await_members` hands back an `await-<key>-<generation>` dependency id.
 /// It lives in the durable await state, so `bg` must not look for it among

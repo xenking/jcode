@@ -61,6 +61,23 @@ class ForkGuardTests(unittest.TestCase):
         self.assertTrue((self.root / "observed").exists())
         self.assertEqual(self.invoke("--feature", "second").returncode, 0)
 
+    def test_every_bad_row_is_reported_in_one_pass(self):
+        (self.root / "scripts" / "accept.py").write_text("")
+        self.ledger([
+            self.row("prose", "`bash scripts/accept.py` with a fixture"),
+            self.row("placeholder", "`python3 scripts/accept.py --run <evidence-dir>`"),
+            "| pending | Keep behavior | own | src | `bash scripts/accept.py` | Introduced with this row |",
+        ])
+        result = self.invoke("--check")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("line 3: guard must be one command", result.stderr)
+        self.assertIn("line 4: guard has a placeholder argument", result.stderr)
+        self.assertIn("line 5: expected one or more Git commit IDs", result.stderr)
+        self.ledger([self.row("bare", "`scripts/accept.py`"), self.row("gone", "`bash scripts/gone.sh`")])
+        result = self.invoke("--check")
+        self.assertIn("bare: expected justrust, bash or python3 guard", result.stderr)
+        self.assertIn("gone: guard script does not exist", result.stderr)
+
     def test_a_zero_test_cargo_success_is_not_a_guard(self):
         self.assertIsNone(checks.PASSED.search("test result: ok. 0 passed; 0 failed"))
         self.assertIsNotNone(checks.PASSED.search("test result: ok. 1 passed; 0 failed"))

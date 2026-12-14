@@ -1188,12 +1188,14 @@ impl AcpReconnectFixture {
         let Request::Subscribe {
             id,
             target_session_id,
+            supports_server_failover,
             ..
         } = acp_daemon_request(&mut reader).await
         else {
             panic!("expected initial subscription")
         };
         assert!(target_session_id.is_none());
+        assert!(supports_server_failover);
         acp_daemon_event(&mut writer, json!({"type":"done", "id":id})).await;
         let env = if mode == SessionEnvMode::Inherit {
             let Request::SetSessionEnv { id, env } = acp_daemon_request(&mut reader).await else {
@@ -1226,13 +1228,9 @@ impl AcpReconnectFixture {
         if let Some(expected) = &mcp {
             acknowledge_acp_mcp(&mut reader, &mut writer, expected).await;
         }
-        let session = Arc::new(creating.await.unwrap().unwrap());
+        let session = creating.await.unwrap().unwrap();
         let session_id = session.id().to_owned();
-        runtime
-            .sessions
-            .lock()
-            .await
-            .insert(session_id.clone(), session);
+        runtime.register_session(session).await;
         Self {
             runtime,
             session_id,
@@ -1271,6 +1269,7 @@ impl AcpReconnectFixture {
             id,
             target_session_id,
             working_dir,
+            supports_server_failover,
             ..
         } = acp_daemon_request(&mut reader).await
         else {
@@ -1278,6 +1277,10 @@ impl AcpReconnectFixture {
         };
         assert_eq!(target_session_id.as_deref(), Some(self.session_id.as_str()));
         assert_eq!(working_dir.as_deref(), self._home.path().to_str());
+        assert!(
+            supports_server_failover,
+            "reattach must re-advertise failover"
+        );
         acp_daemon_event(&mut writer, json!({"type":"history", "id":id, "session_id":self.session_id, "messages":[], "provider_model":"saved-model"})).await;
         acp_daemon_event(&mut writer, json!({"type":"done", "id":id})).await;
         if let Some(expected_env) = &self.env {
@@ -1364,6 +1367,14 @@ async fn acp_idle_disconnect_reattaches_and_restores_env_and_model_before_follow
                 let mut fixture = AcpReconnectFixture::new(mode, model).await;
                 drop(fixture.daemon.take());
                 let (mut reader, mut writer) = fixture.reattach(model).await;
+                let mut line = String::new();
+                assert_ne!(fixture.client.read_line(&mut line).await.unwrap(), 0);
+                let update: Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(update["params"]["sessionId"], fixture.session_id);
+                assert_eq!(
+                    update["params"]["update"]["sessionUpdate"],
+                    "config_option_update"
+                );
                 fixture.prompt(42).await;
                 let Request::Message { id, content, .. } = acp_daemon_request(&mut reader).await
                 else {

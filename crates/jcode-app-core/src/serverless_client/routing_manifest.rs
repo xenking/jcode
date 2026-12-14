@@ -35,7 +35,8 @@ pub(super) fn account_status(key: &str) -> (bool, bool, Option<u64>) {
 }
 
 fn account_status_with_deadline(key: &str) -> (Option<u64>, bool, Option<u64>) {
-    let cooldown = crate::routing_availability::provider_unavailable_until_unix_ms_for_pool_key(key);
+    let cooldown =
+        crate::routing_availability::provider_unavailable_until_unix_ms_for_pool_key(key);
     let Some((provider, label)) = key.split_once(':') else {
         return (None, false, cooldown);
     };

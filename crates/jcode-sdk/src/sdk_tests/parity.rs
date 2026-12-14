@@ -284,6 +284,7 @@ const TS_ONLY: &[(&str, &str)] = &[("close", "Rust closes through Drop")];
 const RUST_SOURCE_FILES: &[&str] = &[
     "client.rs",
     "client/file_previews.rs",
+    "client/global_session_workers.rs",
     "client/queued_prompts.rs",
     "client/routing.rs",
     "client/session_policy.rs",
