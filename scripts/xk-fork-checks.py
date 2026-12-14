@@ -18,6 +18,7 @@ SPLIT = re.compile(r"(?<!\\)\|")
 KIND = re.compile(r"own|carried upstream PR #[1-9][0-9]*")
 IDENTIFIER = re.compile(r"[a-z][a-z0-9-]*")
 SHA = re.compile(r"`[0-9a-f]{7,40}`(?:, `[0-9a-f]{7,40}`)*")
+PLACEHOLDER = re.compile(r"<[^<>]*>")
 PASSED = re.compile(r"(?:test result: ok\.\s*|^\s*tests\s+)([1-9][0-9]*) passed", re.MULTILINE)
 
 
@@ -29,23 +30,39 @@ def parse(text):
     if start == len(lines) or lines[start] != SEPARATOR:
         raise ValueError("unexpected fork guard table separator")
     entries = {}
+    errors = []
     for lineno, line in enumerate(lines[start + 1 :], start + 2):
         if not line.startswith("|"):
             break
-        cells = [cell.strip() for cell in SPLIT.split(line)[1:-1]]
-        if len(cells) != 6 or any(not cell for cell in cells):
-            raise ValueError(f"line {lineno}: expected all six cells including guard")
-        key, _feature, kind, _paths, guard, commits = cells
-        if not IDENTIFIER.fullmatch(key) or key in entries or not KIND.fullmatch(kind):
-            raise ValueError(f"line {lineno}: invalid feature ID, duplicate ID, or invalid kind")
-        if not SHA.fullmatch(commits):
-            raise ValueError(f"line {lineno}: expected one or more Git commit IDs")
-        if not (guard.startswith("`") and guard.endswith("`") and guard.count("`") == 2):
-            raise ValueError(f"line {lineno}: guard must be one command")
-        entries[key] = shlex.split(guard[1:-1])
+        try:
+            key, command = parse_row(lineno, line, entries)
+        except ValueError as exc:
+            errors.append(str(exc))
+            continue
+        entries[key] = command
+    # Report every bad row at once so one sync round can fix the whole table.
+    if errors:
+        raise ValueError("\n".join(errors))
     if not entries:
         raise ValueError("empty fork guard table")
     return entries
+
+
+def parse_row(lineno, line, entries):
+    cells = [cell.strip() for cell in SPLIT.split(line)[1:-1]]
+    if len(cells) != 6 or any(not cell for cell in cells):
+        raise ValueError(f"line {lineno}: expected all six cells including guard")
+    key, _feature, kind, _paths, guard, commits = cells
+    if not IDENTIFIER.fullmatch(key) or key in entries or not KIND.fullmatch(kind):
+        raise ValueError(f"line {lineno}: invalid feature ID, duplicate ID, or invalid kind")
+    if not SHA.fullmatch(commits):
+        raise ValueError(f"line {lineno}: expected one or more Git commit IDs")
+    if not (guard.startswith("`") and guard.endswith("`") and guard.count("`") == 2):
+        raise ValueError(f"line {lineno}: guard must be one command")
+    command = shlex.split(guard[1:-1])
+    if any(PLACEHOLDER.search(arg) for arg in command):
+        raise ValueError(f"line {lineno}: guard has a placeholder argument")
+    return key, command
 
 
 def validate_guard(root, key, command):
@@ -71,8 +88,13 @@ def validate_guard(root, key, command):
         return
     if command[0] not in ("bash", "python3") or len(command) < 2:
         raise ValueError(f"{key}: expected justrust, bash or python3 guard")
+    if command[:3] == ["python3", "-m", "unittest"]:
+        return
     script = Path(command[1])
-    if script.parts[:1] != ("scripts",) or not (root / script).resolve().is_relative_to(root / "scripts") or not (root / script).is_file():
+    # Desktop guards may run the shared fork checks from the sibling CLI checkout.
+    base = root.parent / "jcode" if script.parts[:2] == ("..", "jcode") else root
+    relative = Path(*script.parts[2:]) if base != root else script
+    if relative.parts[:1] != ("scripts",) or not (base / relative).resolve().is_relative_to(base / "scripts") or not (base / relative).is_file():
         raise ValueError(f"{key}: guard script does not exist: {script}")
 
 
@@ -109,8 +131,14 @@ def main():
     root = args.repo.resolve()
     try:
         entries = parse((root / "docs/FORK_LEDGER.md").read_text(encoding="utf-8"))
+        errors = []
         for key, command in entries.items():
-            validate_guard(root, key, command)
+            try:
+                validate_guard(root, key, command)
+            except ValueError as exc:
+                errors.append(str(exc))
+        if errors:
+            raise ValueError("\n".join(errors))
         if args.feature is not None and args.feature not in entries:
             raise ValueError(f"unknown feature: {args.feature}")
     except (OSError, ValueError) as exc:

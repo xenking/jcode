@@ -27,6 +27,10 @@ pub(crate) async fn stream_response(
 
 /// The tenant variant shares the complete native HTTP parser but does not read
 /// saved credentials, account quota state, or persist model/usage caches.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors the native stream entry point"
+)]
 pub(crate) async fn stream_response_explicit(
     client: Client,
     credentials: Arc<RwLock<CodexCredentials>>,
@@ -242,6 +246,39 @@ pub(crate) async fn stream_response_explicit(
                 ]
             },
         );
+
+        // Some gateways reject the clock that the model requires for persistent
+        // reasoning. Only retry a pre-stream validation failure, never a live turn.
+        if status == StatusCode::BAD_REQUEST
+            && request
+                .pointer("/reasoning/experimental/persistent")
+                .is_some()
+            && serde_json::from_str::<Value>(&body).is_ok_and(|error| {
+                error["detail"] == "Unsupported tool type: clock"
+                    || error["error"]["message"] == "Unsupported tool type: clock"
+            })
+        {
+            let mut fallback = request.clone();
+            if let Some(tools) = fallback["tools"].as_array_mut() {
+                tools.retain(|tool| tool["type"] != "clock");
+            }
+            // Replacing reasoning also makes this retry strictly one-shot.
+            fallback["reasoning"] = reasoning_payload("max");
+            let notice = "Persistent unavailable: OpenAI rejected clock. Retrying at Max.";
+            jcode_base::logging::warn(notice);
+            return Box::pin(stream_response_explicit(
+                client,
+                credentials,
+                account_label,
+                &fallback,
+                turn_state,
+                notice.into(),
+                tx,
+                premium_route,
+                tenant_endpoint,
+            ))
+            .await;
+        }
 
         let speed_denial = requested_tier.as_deref().is_some_and(|tier| {
             matches!(tier, "fast" | "priority" | "ultrafast")

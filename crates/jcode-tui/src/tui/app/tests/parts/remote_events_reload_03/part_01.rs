@@ -629,7 +629,7 @@ fn test_reload_persisted_background_tasks_note_mentions_running_task() {
 
     assert!(note.contains(&info.task_id));
     assert!(note.contains("Do not rerun those commands"));
-    assert!(note.contains("wait for completion rather than repeatedly polling"));
+    assert!(note.contains("make progress on other useful work"));
 
     cleanup_background_task_files(&info.task_id);
 }

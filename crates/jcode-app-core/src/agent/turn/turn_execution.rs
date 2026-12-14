@@ -577,6 +577,7 @@ impl Agent {
         .map(|_| ())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn append_user_context_message_with_display_role(
         &mut self,
         user_message: &str,
@@ -602,6 +603,7 @@ impl Agent {
         Ok(image_event)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn append_user_context_message_unpersisted(
         &mut self,
         user_message: &str,

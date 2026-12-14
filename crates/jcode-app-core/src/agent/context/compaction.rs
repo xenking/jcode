@@ -527,7 +527,58 @@ impl Agent {
         }
     }
 
+    pub(crate) async fn gateway_continuation_history(&mut self) -> Vec<Message> {
+        let compaction = self.registry.compaction();
+        let mut manager = compaction.write().await;
+        manager.messages_for_api_with(self.session.provider_messages())
+    }
+
+    pub(super) fn preflight_relay_context(&mut self) {
+        let compaction = self.registry.compaction();
+        let due = {
+            let Ok(manager) = compaction.try_read() else {
+                return;
+            };
+            let history = self.session.provider_messages();
+            manager.should_compact_with(history)
+                || manager.hard_context_usage_with(history) >= crate::compaction::CRITICAL_THRESHOLD
+        };
+        if due {
+            self.checkpoint_relay("threshold");
+        }
+    }
+
+    pub(super) fn checkpoint_relay_error(&mut self, message: &str) {
+        if self.provider.name() == "serverless" && Self::is_context_limit_error(message) {
+            self.checkpoint_relay("context rejection");
+        }
+    }
+
+    fn checkpoint_relay(&mut self, reason: &str) {
+        let (notice, _) = self.request_manual_compaction();
+        logging::info(&format!("Serverless checkpoint ({reason}): {notice}"));
+    }
+
     pub fn request_manual_compaction(&mut self) -> (String, bool) {
+        if self.provider.name() == "serverless" {
+            // Requesting a summary through the relay would execute another agent turn.
+            let compaction = self.registry.compaction();
+            let Ok(mut manager) = compaction.try_write() else {
+                return ("Compaction is busy. Try again shortly.".into(), false);
+            };
+            let dropped = match manager.hard_compact_with(self.session.provider_messages()) {
+                Ok(count) => count,
+                Err(reason) => return (format!("Cannot compact: {reason}"), false),
+            };
+            self.sync_session_compaction_state_from_manager(&manager);
+            drop(manager);
+            self.note_compaction_applied();
+            self.persist_session_best_effort("manual serverless compaction");
+            return (
+                format!("Compacted {dropped} earlier messages locally. Full transcript retained."),
+                true,
+            );
+        }
         if !self.provider.supports_compaction() {
             return (
                 "Manual compaction is not available for this provider.".to_string(),
@@ -875,7 +926,9 @@ impl Agent {
         cache_read_input_tokens: Option<u64>,
         cache_creation_input_tokens: Option<u64>,
     ) {
-        if !self.provider.uses_jcode_compaction() || input_tokens == 0 {
+        if input_tokens == 0
+            || (!self.provider.uses_jcode_compaction() && self.provider.name() != "serverless")
+        {
             return;
         }
         let observed = self.effective_context_tokens_from_usage(

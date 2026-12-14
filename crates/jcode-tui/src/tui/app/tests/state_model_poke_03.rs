@@ -2781,7 +2781,7 @@ fn test_finish_turn_auto_pokes_again_when_todos_remain() {
 
         assert!(app.pending_queued_dispatch);
         assert_eq!(app.queued_messages().len(), 1);
-        assert!(app.queued_messages()[0].contains("Continue working, or update the todo tool."));
+        assert!(app.queued_messages()[0].contains("Keep working on them."));
     });
 }
 
@@ -3276,3 +3276,23 @@ mod prompt_history_keys;
 
 #[path = "state_model_poke_03_additional_tests.rs"]
 mod additional_test_open_work_rearms_auto_poke_after_completion_gate_breaker;
+
+#[test]
+fn timed_loop_requeues_and_stops() {
+    with_temp_jcode_home(|| {
+        let mut app = create_test_app();
+        assert!(super::commands::handle_session_command(&mut app, "/loop 0"));
+        assert!(app.timed_loop.is_none());
+        assert!(super::commands::handle_session_command(
+            &mut app,
+            "/loop 0.5 test this"
+        ));
+        assert!(app.queued_messages.pop().unwrap().contains("test this"));
+        app.pending_queued_dispatch = false;
+        assert!(app.schedule_turn_end_followups_after_response(true));
+        assert!(app.handle_timed_loop("/loop stop"));
+        assert!(app.queued_messages.is_empty());
+        assert!(!app.pending_queued_dispatch);
+        assert!(app.timed_loop.is_none());
+    });
+}

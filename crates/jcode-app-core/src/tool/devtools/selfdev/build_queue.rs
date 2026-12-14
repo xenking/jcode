@@ -568,6 +568,13 @@ export -f cargo
                                 &source_after_build,
                                 request.public_build_notes().as_deref(),
                             );
+                            if let Ok(mut file) = tokio::fs::OpenOptions::new()
+                                .append(true)
+                                .open(&output_path)
+                                .await
+                            {
+                                Self::append_output_line(&mut file, format!("Checking pushed master {} for a Linux + macOS snapshot (local edits excluded). See selfdev status for publication progress.", source_after_build.full_hash)).await;
+                            }
                         }
                         result
                     }

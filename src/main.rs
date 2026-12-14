@@ -6,6 +6,13 @@
 #[global_allocator]
 static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
+// System allocator plus a per-thread net heap counter, so the serverless
+// dashboard can attribute RAM to each session's running turn.
+#[cfg(not(feature = "jemalloc"))]
+#[global_allocator]
+static GLOBAL: jcode_tui::serverless::alloc_meter::CountingAlloc =
+    jcode_tui::serverless::alloc_meter::CountingAlloc;
+
 // Tune jemalloc for a long-running server with bursty allocations (e.g. loading
 // and unloading an ~87 MB ONNX embedding model). The defaults (muzzy_decay_ms:0,
 // retain:true, narenas:8*ncpu) caused 1.4 GB RSS in previous testing.
@@ -114,6 +121,8 @@ fn main() -> Result<()> {
 }
 
 fn run_main() -> Result<()> {
+    #[cfg(not(feature = "jemalloc"))]
+    jcode_tui::serverless::alloc_meter::mark_installed();
     configure_system_allocator();
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
@@ -171,7 +180,11 @@ fn run_main() -> Result<()> {
     // image left running, before this image spawns anything of its own.
     jcode::inherited_children::start();
 
+    // Unoptimized (debug and selfdev) builds keep large agent-turn futures on
+    // the worker stack; the 2 MiB default overflowed there. Reserve 8 MiB of
+    // address space per worker; release builds touch far less of it.
     let runtime = tokio::runtime::Builder::new_multi_thread()
+        .thread_stack_size(8 * 1024 * 1024)
         .enable_all()
         .build()?;
 

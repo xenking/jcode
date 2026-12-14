@@ -6,6 +6,10 @@ use super::{ApiEvent, BridgeState, ErrorCode, ServerFrame, Value};
 pub(super) enum SimpleKind {
     QueueControl,
     QueueSnapshot,
+    /// A swarm DM: `queued` once jcode kept it instead of waking the recipient.
+    AgentMessage {
+        queued: bool,
+    },
     QueueRemoval,
     QueueEdit,
     RuntimeCommand,
@@ -80,6 +84,7 @@ impl BridgeState {
                             | SimpleKind::Tools
                             | SimpleKind::ToolControl
                             | SimpleKind::OkOnDone
+                            | SimpleKind::AgentMessage { .. }
                             | SimpleKind::Routing
                             | SimpleKind::OkOnHistory
                             | SimpleKind::CompactedHistory

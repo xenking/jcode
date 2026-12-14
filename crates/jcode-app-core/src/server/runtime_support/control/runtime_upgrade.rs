@@ -295,6 +295,7 @@ pub(super) async fn handle(
             .args(["--no-update", "serve", "--socket"])
             .arg(super::socket_path());
         remove_runtime_identity(&mut command);
+        jcode_env::remove_embedder_seat_env(&mut command);
         command
             .stdin(Stdio::null())
             .stdout(Stdio::null())

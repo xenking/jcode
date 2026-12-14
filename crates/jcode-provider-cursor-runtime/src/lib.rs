@@ -520,6 +520,23 @@ impl Drop for StreamGuard {
     }
 }
 
+/// Fetched catalog every runtime in this process reads. `MultiProvider::fork`
+/// builds a fresh runtime per session, and only one of them is admitted to
+/// fetch per refresh window, so the result must reach all of them.
+fn shared_fetched_models() -> Arc<RwLock<Vec<String>>> {
+    // Unit tests write the catalog of their own provider and run in parallel.
+    #[cfg(test)]
+    {
+        Arc::default()
+    }
+    #[cfg(not(test))]
+    {
+        static SHARED: std::sync::LazyLock<Arc<RwLock<Vec<String>>>> =
+            std::sync::LazyLock::new(Arc::default);
+        SHARED.clone()
+    }
+}
+
 pub struct CursorCliProvider {
     client: reqwest::Client,
     model: Arc<RwLock<String>>,
@@ -617,11 +634,104 @@ impl CursorCliProvider {
     }
 
     fn seed_cached_catalog(&self) {
-        if let Some(catalog) = Self::load_persisted_catalog()
-            && let Ok(mut models) = self.fetched_models.write()
+        let mut models = self
+            .fetched_models
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // A fetched list already in memory is newer than the file.
+        if models.is_empty()
+            && let Some(catalog) = Self::load_persisted_catalog()
         {
             *models = catalog.models;
         }
+    }
+
+    /// Replace this runtime's fetched list. Returns a short diff when it changed.
+    fn install_catalog(&self, models: &[String]) -> Option<String> {
+        let mut current = self
+            .fetched_models
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if current.as_slice() == models {
+            return None;
+        }
+        let added: Vec<&str> = models
+            .iter()
+            .filter(|model| !current.contains(model))
+            .map(String::as_str)
+            .collect();
+        let removed: Vec<&str> = current
+            .iter()
+            .filter(|model| !models.contains(model))
+            .map(String::as_str)
+            .collect();
+        let diff = format!(
+            "{} models (added: [{}]; removed: [{}])",
+            models.len(),
+            added.join(", "),
+            removed.join(", ")
+        );
+        *current = models.to_vec();
+        Some(diff)
+    }
+
+    async fn fetch_catalog(&self) -> Result<Vec<String>> {
+        // Prefer the API key endpoint for backwards compatibility. When no
+        // key is configured, use the same managed/IDE OAuth resolution as the
+        // native AgentService transport. This is read-only and failures retain
+        // the static and persisted fallback catalog.
+        if let Some(api_key) = runtime_cursor_api_key() {
+            return fetch_available_models(&self.client, CursorModelsAuth::ApiKey(&api_key)).await;
+        }
+        match cursor_auth::resolve_direct_tokens(&self.client).await {
+            Ok(tokens) => match fetch_agent_models(&self.client, &tokens.access_token).await {
+                Ok(models) if !models.is_empty() => Ok(models),
+                Ok(_) => {
+                    fetch_available_models(
+                        &self.client,
+                        CursorModelsAuth::Bearer(&tokens.access_token),
+                    )
+                    .await
+                }
+                Err(agent_error) => fetch_available_models(
+                    &self.client,
+                    CursorModelsAuth::Bearer(&tokens.access_token),
+                )
+                .await
+                .with_context(|| format!("AgentService discovery also failed: {agent_error:#}")),
+            },
+            Err(error) => Err(error).context("no Cursor API key or OAuth credentials"),
+        }
+    }
+
+    async fn refresh_catalog(&self, force: bool) -> Result<()> {
+        if !jcode_base::provider::begin_cursor_model_catalog_refresh(force) {
+            // Another runtime fetched recently or is fetching now, into the
+            // shared list this runtime reads.
+            return Ok(());
+        }
+        let fetched = self.fetch_catalog().await;
+        jcode_base::provider::finish_cursor_model_catalog_refresh(
+            fetched.as_deref().unwrap_or_default(),
+        );
+        let models = match fetched {
+            Ok(models) => models,
+            Err(err) => {
+                jcode_base::logging::warn(&format!(
+                    "Cursor model catalog refresh failed; keeping fallback list: {}",
+                    err
+                ));
+                return Err(err);
+            }
+        };
+        if models.is_empty() {
+            return Ok(());
+        }
+        if let Some(diff) = self.install_catalog(&models) {
+            jcode_base::logging::info(&format!("Cursor model catalog changed: {diff}"));
+            Self::persist_catalog(&models);
+        }
+        Ok(())
     }
 
     fn ensure_forwarder_loop(&self) {
@@ -647,7 +757,7 @@ impl CursorCliProvider {
         let provider = Self {
             client: jcode_provider_core::shared_http_client(),
             model: Arc::new(RwLock::new(model)),
-            fetched_models: Arc::new(RwLock::new(Vec::new())),
+            fetched_models: shared_fetched_models(),
             fast: Arc::new(RwLock::new(None)),
             effort: Arc::new(RwLock::new(None)),
             multiplexer,
@@ -907,60 +1017,21 @@ impl Provider for CursorCliProvider {
     }
 
     async fn prefetch_models(&self) -> Result<()> {
-        // Prefer the API key endpoint for backwards compatibility. When no
-        // key is configured, use the same managed/IDE OAuth resolution as the
-        // native AgentService transport. This is read-only and failures retain
-        // the static and persisted fallback catalog.
-        let fetched = if let Some(api_key) = runtime_cursor_api_key() {
-            fetch_available_models(&self.client, CursorModelsAuth::ApiKey(&api_key)).await
-        } else {
-            match cursor_auth::resolve_direct_tokens(&self.client).await {
-                Ok(tokens) => match fetch_agent_models(&self.client, &tokens.access_token).await {
-                    Ok(models) if !models.is_empty() => Ok(models),
-                    Ok(_) => {
-                        fetch_available_models(
-                            &self.client,
-                            CursorModelsAuth::Bearer(&tokens.access_token),
-                        )
-                        .await
-                    }
-                    Err(agent_error) => fetch_available_models(
-                        &self.client,
-                        CursorModelsAuth::Bearer(&tokens.access_token),
-                    )
-                    .await
-                    .with_context(|| {
-                        format!("AgentService discovery also failed: {agent_error:#}")
-                    }),
-                },
-                Err(error) => Err(error).context("no Cursor API key or OAuth credentials"),
-            }
-        };
+        self.refresh_catalog(false).await
+    }
 
-        match fetched {
-            Ok(models) => {
-                if !models.is_empty() {
-                    jcode_base::logging::info(&format!(
-                        "Discovered Cursor models: {}",
-                        models.join(", ")
-                    ));
-                    Self::persist_catalog(&models);
-                    *self
-                        .fetched_models
-                        .write()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = models;
-                }
-            }
-            Err(err) => {
-                jcode_base::logging::warn(&format!(
-                    "Cursor model catalog refresh failed; keeping fallback list: {}",
-                    err
-                ));
-                return Err(err);
-            }
-        }
-
-        Ok(())
+    async fn refresh_model_catalog(
+        &self,
+    ) -> Result<jcode_provider_core::ModelCatalogRefreshSummary> {
+        let before_models = self.available_models_display();
+        let before_routes = self.model_routes();
+        self.refresh_catalog(true).await?;
+        Ok(jcode_provider_core::summarize_model_catalog_refresh(
+            before_models,
+            self.available_models_display(),
+            before_routes,
+            self.model_routes(),
+        ))
     }
 
     fn handles_tools_internally(&self) -> bool {

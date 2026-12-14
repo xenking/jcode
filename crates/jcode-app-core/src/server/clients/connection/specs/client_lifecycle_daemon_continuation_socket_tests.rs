@@ -63,7 +63,7 @@ async fn receive(reader: &mut BufReader<crate::transport::ReadHalf>) -> ServerEv
 }
 
 #[tokio::test]
-async fn ordinary_socket_auto_poke_is_bounded_and_has_one_final_done() {
+async fn ordinary_socket_finishes_before_its_batched_todo_reminder() {
     continuation_socket_workflow(false).await;
 }
 
@@ -299,21 +299,28 @@ async fn continuation_socket_workflow(disable_from_observer: bool) {
     .expect("the batched reminder starts a separate turn");
 
     if let Some((_, observer_reader, observer_writer)) = observer.as_mut() {
-        send(
-            observer_writer,
-            json!({"type":"runtime_command","id":11,"command":"poke","args":["off"]}),
-        )
-        .await;
-        loop {
-            let event = receive(observer_reader).await;
-            assert!(
-                !matches!(event, ServerEvent::Error { id: 11, .. }),
-                "control rejected while busy: {event:?}"
-            );
-            if matches!(event, ServerEvent::RuntimeCommandResult { id: 11, .. }) {
-                break;
+        for (id, args, enabled) in [(11, json!([]), true), (12, json!(["off"]), false)] {
+            send(
+                observer_writer,
+                json!({"type":"runtime_command","id":id,"command":"poke","args":args}),
+            )
+            .await;
+            loop {
+                match receive(observer_reader).await {
+                    ServerEvent::Error {
+                        id: got, message, ..
+                    } if got == id => {
+                        panic!("control rejected while busy: {message}");
+                    }
+                    ServerEvent::RuntimeCommandResult { id: got, data, .. } if got == id => {
+                        assert_eq!(data["poke_enabled"], enabled);
+                        break;
+                    }
+                    _ => {}
+                }
             }
         }
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
     }
     provider.release_continuation.notify_one();
     let mut wake_rows = 0;

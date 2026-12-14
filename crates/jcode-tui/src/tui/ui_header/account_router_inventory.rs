@@ -1,6 +1,7 @@
 //! Account inventory and width-constrained rows.
 
 use super::*;
+use crate::auth::account_store::masked_account_name as masked_identity;
 
 /// `icon provider  masked-email`: the account's icon first. `provider_key` is
 /// the routing id prefix (`claude`, `openai`).
@@ -69,7 +70,10 @@ pub(super) fn inventory_lines(
             && credential == Some(ActiveCredential::OAuth);
         let usage =
             crate::usage::cached_account_usage_status_snapshot(usage_provider, &account.label);
+        // An expired login cannot serve (and is not uploaded to serverless),
+        // so old cached quota bars would wrongly suggest it is usable.
         let quotas = match usage.as_ref() {
+            _ if expired => Vec::new(),
             Some(usage) => {
                 remaining_bars(usage, crate::config::config().display.usage_display_used())
             }
@@ -86,7 +90,14 @@ pub(super) fn inventory_lines(
             ),
             is_current,
         );
-        if quotas.is_empty() || usage.as_ref().is_some_and(|usage| usage.error.is_some()) {
+        if expired {
+            row.spans
+                .push(Span::styled(" · ", Style::default().fg(dim_color())));
+            row.spans.push(Span::styled(
+                format!("login expired, /login {}", account.provider),
+                Style::default().fg(auth_dot_color(AuthState::Expired)),
+            ));
+        } else if quotas.is_empty() || usage.as_ref().is_some_and(|usage| usage.error.is_some()) {
             row.spans
                 .push(Span::styled(" · ", Style::default().fg(dim_color())));
             row.spans.push(Span::styled(
@@ -698,19 +709,14 @@ fn vault_key_label(key: &str) -> String {
     }
 }
 
-/// Put the location glyph right after the status dot, keeping its color so
-/// the dot still carries health and the glyph only carries location.
+/// Replace the status dot with the location glyph, keeping the dot's color so
+/// the glyph carries health (color) and location (shape).
 pub(super) fn insert_location_glyph(line: &mut Line<'static>, location: Location) {
-    let color = line
-        .spans
-        .get(1)
-        .and_then(|span| span.style.fg)
-        .unwrap_or_else(dim_color);
-    let index = line.spans.len().min(2);
-    line.spans.insert(
-        index,
-        Span::styled(format!(" {}", location.glyph()), Style::default().fg(color)),
-    );
+    // Fold the glyph into the dot span (same color) so the identity stays at
+    // span index 2, which priority dimming, quota inlining and fitting rely on.
+    if let Some(dot) = line.spans.get_mut(1) {
+        dot.content = location.glyph().into();
+    }
 }
 
 #[cfg(test)]
@@ -739,12 +745,13 @@ mod location_tests {
     }
 
     #[test]
-    fn location_glyph_follows_dot_and_keeps_color() {
+    fn location_glyph_replaces_dot_and_keeps_color() {
         let mut line = detail(AuthState::Available, "anthropic API key".into(), false);
         let dot_color = line.spans[1].style.fg;
         insert_location_glyph(&mut line, Location::Both);
-        assert_eq!(line.spans[2].content, " ⇅");
-        assert_eq!(line.spans[2].style.fg, dot_color);
+        assert_eq!(line.spans[1].content, "⇅");
+        assert_eq!(line.spans[1].style.fg, dot_color);
+        assert!(line.spans[2].content.contains("anthropic"));
         assert_eq!(vault_key_label("claude:work"), "anthropic work");
         assert_eq!(vault_key_label("openai-api"), "openai    API key");
     }

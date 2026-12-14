@@ -127,7 +127,10 @@ pub(super) fn pick_failover_target(agent: &Agent, error: &str) -> Option<Failove
 
     // Otherwise use the same shared ranking the TUI uses.
     let current_api_method = agent.session_route_api_method().unwrap_or_default();
-    let source_key = jcode_provider_core::route_pool_key(&current_api_method);
+    let source_key = jcode_provider_core::route_pool_key_for_provider(
+        &current_api_method,
+        &agent.provider_name(),
+    );
     let pool = crate::auth::account_pool::AccountPool::load();
     let ranked = jcode_provider_core::rank_fallback_routes(
         &routes,
@@ -147,7 +150,10 @@ pub(super) fn pick_failover_target(agent: &Agent, error: &str) -> Option<Failove
             model_allowed(&route.model)
                 && crate::provider::MultiProvider::is_failover_route_pool_approved(&spec)
                 && !config.failover_model_excluded(&route.model)
-                && jcode_provider_core::route_pool_key(&route.api_method) != source_key
+                && jcode_provider_core::route_pool_key_for_provider(
+                    &route.api_method,
+                    &route.provider,
+                ) != source_key
         })
         .map(|route| {
             let selection = RouteSelection::from_model_route(route);
@@ -899,8 +905,9 @@ pub(super) async fn run_reserved_followups(
     reload_continuation: bool,
 ) -> anyhow::Result<()> {
     use super::runtime_ssh_loops::{
-        apply_effects, decide_followup, initialize_remote_session, merge_live_background_tasks,
-        pause_followups, record_followup, snapshot, turn_had_tool_calls,
+        apply_effects, decide_followup, initialize_remote_session, maybe_flag_sync_wait,
+        merge_live_background_tasks, pause_followups, record_followup, snapshot,
+        turn_had_tool_calls,
     };
     use crate::reminder_queue::{self as reminders, Snapshot};
     use crate::todo::followup::FollowUpKind;
@@ -918,6 +925,7 @@ pub(super) async fn run_reserved_followups(
             return Ok(());
         }
         let mut snapshot = snapshot(&session_id)?;
+        maybe_flag_sync_wait(agent, &session_id, &snapshot, &event_tx)?;
         let live = crate::background::global()
             .list()
             .await

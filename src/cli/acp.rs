@@ -327,13 +327,6 @@ fn prompt_response(stop_reason: &str, usage: &TurnUsage) -> Value {
 }
 
 impl SessionUiState {
-    fn record_model(&mut self, model: String, provider_name: Option<String>) {
-        self.model = Some(model);
-        if provider_name.is_some() {
-            self.provider_name = provider_name;
-        }
-    }
-
     fn from_history_fields(
         provider_name: Option<String>,
         provider_model: Option<String>,
@@ -369,6 +362,8 @@ struct AcpRuntime {
     provider_choice: ProviderChoice,
     model: Option<String>,
     provider_profile: Option<String>,
+    /// Optional capabilities the client advertised in `initialize`.
+    client_capabilities: Arc<std::sync::Mutex<AcpClientCapabilities>>,
     session_env: SessionEnvMode,
     socket_path: PathBuf,
     reconnect_timeout: std::time::Duration,
@@ -389,6 +384,7 @@ impl AcpRuntime {
             provider_choice,
             model,
             provider_profile,
+            client_capabilities: Arc::default(),
             session_env,
             socket_path: crate::server::socket_path(),
             reconnect_timeout: reconnect::RECONNECT_TIMEOUT,
@@ -445,6 +441,11 @@ impl AcpRuntime {
 
         match method {
             "initialize" => {
+                *self
+                    .client_capabilities
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                    AcpClientCapabilities::from_initialize_params(&message.params);
                 if let Some(id) = message.id {
                     self.write_result(id, initialize_result(&message.params, self.profile))
                         .await?;
@@ -527,10 +528,7 @@ impl AcpRuntime {
                 let session_id = session.id().to_owned();
                 let mut result = json!({ "sessionId": session_id });
                 session.add_configuration(&mut result).await;
-                self.sessions
-                    .lock()
-                    .await
-                    .insert(session_id.clone(), Arc::new(session));
+                self.register_session(session).await;
                 self.write_result(id, result).await?;
                 self.write_available_commands(&session_id).await?;
             }
@@ -601,10 +599,7 @@ impl AcpRuntime {
             Ok(session) => {
                 let mut result = json!({});
                 session.add_configuration(&mut result).await;
-                self.sessions
-                    .lock()
-                    .await
-                    .insert(session.id().to_owned(), Arc::new(session));
+                self.register_session(session).await;
                 self.write_result(id, result).await?;
                 self.write_available_commands(&session_id).await?;
             }
@@ -825,10 +820,7 @@ impl AcpRuntime {
                         }
                         let mut result = json!({ "sessionId": child_id });
                         session.add_configuration(&mut result).await;
-                        self.sessions
-                            .lock()
-                            .await
-                            .insert(child_id.clone(), Arc::new(session));
+                        self.register_session(session).await;
                         self.write_result(id, result).await?;
                         self.write_available_commands(&child_id).await?;
                     }
@@ -908,7 +900,6 @@ impl AcpRuntime {
             .await?;
             return Ok(());
         }
-
         let apply_result = match config_id.as_str() {
             CONFIG_ID_MODEL => session.select_model(value).await,
             CONFIG_ID_EFFORT => session.select_effort(value).await,
@@ -1151,7 +1142,7 @@ impl AcpRuntime {
             }
         };
 
-        let mut mapper = EventMapper::new(session.id().to_owned(), self.profile);
+        let mut mapper = self.event_mapper(&session);
         let mut outcome = TurnOutcome::default();
         let mut turn_usage = TurnUsage::default();
         loop {
@@ -1228,12 +1219,15 @@ impl AcpRuntime {
                     model,
                     provider_name,
                     error,
+                    reasoning_effort,
                     ..
                 } => {
                     // Mid-prompt model changes happen on provider failover;
                     // keep the selector in sync.
                     if error.is_none() {
-                        let config_options = session.observe_model(model, provider_name).await;
+                        let config_options = session
+                            .observe_model(model, provider_name, reasoning_effort)
+                            .await;
                         if !config_options.is_empty() {
                             self.write_notification(
                                 "session/update",
@@ -1250,16 +1244,8 @@ impl AcpRuntime {
                     }
                 }
                 other => {
-                    for update in mapper.map_event(other) {
-                        self.write_notification(
-                            "session/update",
-                            json!({
-                                "sessionId": session.id(),
-                                "update": update,
-                            }),
-                        )
-                        .await?;
-                    }
+                    let updates = mapper.map_event_routed(other);
+                    self.write_routed_updates(session.id(), updates).await?;
                 }
             }
         }
@@ -1298,14 +1284,22 @@ impl AcpRuntime {
     }
 
     async fn write_config_option_update(&self, session: &DaemonSession) -> Result<()> {
-        let config_options = session.configuration_options().await;
+        self.write_config_options_update(session.id(), session.configuration_options().await)
+            .await
+    }
+
+    async fn write_config_options_update(
+        &self,
+        session_id: &str,
+        options: Vec<Value>,
+    ) -> Result<()> {
         self.write_notification(
             "session/update",
             json!({
-                "sessionId": session.id(),
+                "sessionId": session_id,
                 "update": {
                     "sessionUpdate": "config_option_update",
-                    "configOptions": config_options,
+                    "configOptions": options,
                 }
             }),
         )
@@ -1395,13 +1389,22 @@ mod session_configuration;
 use session_configuration::*;
 
 struct EventMapper {
-    _session_id: String,
+    session_id: String,
     profile: AcpProfile,
+    client: AcpClientCapabilities,
+    /// Cross-prompt session state, shared with the idle drain.
+    activity: Arc<std::sync::Mutex<SessionActivity>>,
     current_tool_id: Option<String>,
     tool_inputs: HashMap<String, String>,
+    /// Last content sent per tool call, so later images keep its text.
+    tool_contents: HashMap<String, Vec<Value>>,
 }
 
 mod event_mapper;
+mod idle_drain;
+mod notices;
+mod subagents;
+use subagents::*;
 
 fn parse_json_object(input: &str) -> Option<Value> {
     let value: Value = serde_json::from_str(input).ok()?;
@@ -1582,3 +1585,9 @@ mod turn_envelope_tests;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod subagent_tests;
+
+#[cfg(test)]
+mod notice_tests;

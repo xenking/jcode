@@ -795,9 +795,9 @@ fn onboarding_frontier_provider_preference_matrix() {
 #[test]
 fn named_future_openai_flagships_beat_bundled_defaults_in_every_catalog_order() {
     // Futures must be newer than the bundled default, which this fork raised
-    // to GPT-6.2 Sol.
+    // to GPT-6.2 Sol, and absent from the bundled catalog (6.3 Astra ships).
     let bundled = jcode_provider_core::DEFAULT_OPENAI_MODEL;
-    for future in ["gpt-6.3-astra", "gpt-42.7-aurora", "gpt-6.10-horizon"] {
+    for future in ["gpt-6.4-astra", "gpt-42.7-aurora", "gpt-6.10-horizon"] {
         for models in [vec![bundled, future], vec![future, bundled]] {
             assert_eq!(
                 preferred_model_for_provider("openai", &models).as_deref(),

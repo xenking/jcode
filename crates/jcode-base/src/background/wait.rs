@@ -93,7 +93,7 @@ impl BackgroundTaskManager {
                 }
                 event = bus_rx.recv() => {
                     match event {
-                        Ok(BusEvent::BackgroundTaskCompleted(event)) if event.task_id == task_id => {
+                        Ok(BusEvent::BackgroundTaskCompleted(event)) if ownership::matches(&initial.session_id, task_id, &event.session_id, &event.task_id) => {
                             let task = self.status(task_id).await?;
                             return Some(BackgroundTaskWaitResult {
                                 reason: BackgroundTaskWaitReason::Finished,
@@ -102,7 +102,7 @@ impl BackgroundTaskManager {
                                 event_record: None,
                             });
                         }
-                        Ok(BusEvent::BackgroundTaskProgress(event)) if event.task_id == task_id => {
+                        Ok(BusEvent::BackgroundTaskProgress(event)) if ownership::matches(&initial.session_id, task_id, &event.session_id, &event.task_id) => {
                             if return_on_progress {
                                 let task = self.status(task_id).await?;
                                 let event_record = task.event_history.last().cloned();
@@ -114,7 +114,7 @@ impl BackgroundTaskManager {
                                 });
                             }
                         }
-                        Ok(BusEvent::BackgroundTaskStalled(event)) if event.task_id == task_id => {
+                        Ok(BusEvent::BackgroundTaskStalled(event)) if ownership::matches(&initial.session_id, task_id, &event.session_id, &event.task_id) => {
                             // A stall is always worth returning: the caller
                             // should decide whether to keep waiting or act.
                             let task = self.status(task_id).await?;

@@ -12,7 +12,7 @@ fn test_openai_account_usage_details_are_discoverable_and_keep_switching() {
                     id_token: None,
                     account_id: Some(format!("acct_{label}")),
                     expires_at: None,
-                    email: None,
+                    email: Some(format!("{label}@example.org")),
                 })
                 .unwrap()
             })
@@ -35,7 +35,11 @@ fn test_openai_account_usage_details_are_discoverable_and_keep_switching() {
         assert!(settings.contains("local midnight"));
         assert!(settings.contains("not your subscription bill"));
         for label in &labels {
-            assert!(settings.contains(&format!("(`{label}`)")));
+            // Account controls show the masked email, never the storage label.
+            assert!(!settings.contains(&format!("(`{label}`)")));
+            assert!(settings.contains(&crate::auth::account_store::mask_email(&format!(
+                "{label}@example.org"
+            ))));
             for (key, value) in crate::provider_activity_oauth::openai_oauth_usage_summary(label) {
                 assert!(settings.contains(&format!("- **{key}:** {value}")));
             }

@@ -82,7 +82,10 @@ impl App {
     ) {
         let text = match account_label {
             Some(label) => {
-                format!("{title} [{label}]: callback received, exchanging credentials...")
+                format!(
+                    "{title} [{}]: callback received, exchanging credentials...",
+                    crate::auth::account_store::account_display_name(label)
+                )
             }
             None => format!("{title}: callback received, exchanging credentials..."),
         };

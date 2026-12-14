@@ -84,8 +84,6 @@ fn snapshot_child_session(
         child.save_new_side_question()?;
     } else {
         child.save()?;
-    }
-    if copy_runtime_state {
         copy_fork_todo_state(parent_session_id, child.id())?;
     }
 

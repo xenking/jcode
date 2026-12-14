@@ -12,10 +12,11 @@
 
 use crate::{
     ConfidenceState, GateObservation, TODO_FINAL_RESPONSE_CONTINUATION_MESSAGE,
-    TODO_LONG_SESSION_REVIEW_MESSAGE, TodoGoal, TodoItem, TodoPlan, build_actionable_poke_message,
-    build_todo_confidence_spike_continuation_message, build_todo_ownership_continuation_message,
-    completed_groups_have_sufficient_delivery, completion_confidence_passes, spike_completed_todos,
-    todo_status_is_cancelled, todo_status_is_completed,
+    TODO_LONG_SESSION_REVIEW_MESSAGE, TodoGoal, TodoItem, TodoPlan,
+    build_actionable_poke_message_with_notes, build_todo_confidence_spike_continuation_message,
+    build_todo_ownership_continuation_message, completed_groups_have_sufficient_delivery,
+    completion_confidence_passes, spike_completed_todos, todo_status_is_cancelled,
+    todo_status_is_completed,
 };
 use serde::{Deserialize, Serialize};
 
@@ -45,6 +46,7 @@ fn retry_countdown(attempts_used: u8) -> String {
 /// Shared retry budget for clients that handle their own turn-end loop.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IncompleteTodoBudget {
+    #[serde(default, deserialize_with = "legacy_fingerprint")]
     fingerprint: Option<Vec<TodoItem>>,
     attempts: u8,
     /// A follow-up was granted and the turn it started has not been reported.
@@ -96,6 +98,17 @@ impl IncompleteTodoBudget {
             self.attempts = INCOMPLETE_TODO_MAX_ATTEMPTS;
         }
     }
+}
+
+/// Older persisted loop state stored `(id, status)` pairs. They cannot be
+/// compared with the current todo items, so they read as no fingerprint and
+/// the next poke starts a fresh budget instead of failing the whole restore.
+fn legacy_fingerprint<'de, D>(deserializer: D) -> Result<Option<Vec<TodoItem>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(value.and_then(|value| serde_json::from_value(value).ok()))
 }
 
 /// A swarm member that will still report back: its completion wakes the
@@ -298,11 +311,10 @@ pub struct FollowUpPolicy {
     last_ownership_fingerprint: Option<String>,
     #[serde(default)]
     last_ownership_work: Option<CanonicalTodoWork>,
+    #[serde(default)]
     incomplete_budget: IncompleteTodoBudget,
     gate_digest_enabled: bool,
     gate_digest_delivered: bool,
-    /// The skip notice last reported. An identical one on the next turn adds
-    /// nothing, so it is withheld until something else is decided.
     #[serde(default)]
     last_skip_notice: Option<String>,
 }
@@ -467,9 +479,7 @@ impl FollowUpPolicy {
             } else if let Some(reason) = todo_cannot_complete_reason(todo, goals) {
                 format!("goal cannot be completed: {reason}")
             } else {
-                // A todo waiting on a still-running task or await is healthy
-                // and already shown in the todo list. Task ids are opaque to
-                // the user, so it adds no blocker and never reaches a notice.
+                // Waiting on a running task or await is already shown in the todo list.
                 continue;
             };
             blockers.push(format!("{}: {reason}", todo.content));
@@ -487,8 +497,6 @@ impl FollowUpPolicy {
                             && !snapshot.running_swarm_members.is_empty()))))
         {
             // Waiting must not reset the fingerprint of an earlier poke.
-            // Waiting on a running task is silent: only real blockers are
-            // worth a notice.
             return if actionable.is_empty() && !blockers.is_empty() {
                 Decision::skipped(blockers.join(". "))
             } else {
@@ -509,7 +517,10 @@ impl FollowUpPolicy {
         }
 
         if !actionable.is_empty() {
-            return self.poke_incomplete(&actionable);
+            // Balance is judged on the whole plan, not just the actionable subset.
+            let balance = crate::throughput::imbalance_nudge(&snapshot.todos);
+            let notes: Vec<String> = balance.into_iter().collect();
+            return self.poke_incomplete(&actionable, &notes);
         }
 
         // Completing or removing the list ends the prior poke cycle.
@@ -652,7 +663,7 @@ impl FollowUpPolicy {
         Decision::default().with_effects(effects)
     }
 
-    fn poke_incomplete(&mut self, actionable: &[&TodoItem]) -> Decision {
+    fn poke_incomplete(&mut self, actionable: &[&TodoItem], notes: &[String]) -> Decision {
         self.final_response_requested = false;
         // Open work begins a new completion cycle.
         self.gate_digest_delivered = false;
@@ -660,7 +671,7 @@ impl FollowUpPolicy {
         self.last_ownership_fingerprint = None;
         self.last_ownership_work = None;
         let todos: Vec<_> = actionable.iter().map(|todo| (*todo).clone()).collect();
-        let message = build_actionable_poke_message(&todos);
+        let message = build_actionable_poke_message_with_notes(&todos, notes);
         // The budget covers the work this reminder names. A dependency that
         // finishes makes its todo actionable, which is new work to remind
         // about once, though the todo list itself did not change.
@@ -683,7 +694,7 @@ impl FollowUpPolicy {
         Decision::send(
             FollowUpKind::IncompleteTodos,
             message,
-            incomplete_poke_notice(count, self.incomplete_budget.attempts),
+            incomplete_poke_notice(count, self.incomplete_budget.attempts_used()),
         )
     }
 }

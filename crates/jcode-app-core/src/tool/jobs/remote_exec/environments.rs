@@ -58,7 +58,9 @@ pub async fn attach_session_worker_stream<R, W>(
     R: AsyncRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin + Send + 'static,
 {
-    attach_named_session_worker_stream(session_id, None, reader, writer, working_dir).await;
+    let _disconnected =
+        attach_named_session_worker_stream(session_id, None, None, reader, writer, working_dir)
+            .await;
 }
 
 /// Like [`attach_session_worker_stream`], but registers the stream as the
@@ -69,20 +71,28 @@ pub async fn attach_session_worker_stream<R, W>(
 pub async fn attach_named_session_worker_stream<R, W>(
     session_id: impl Into<String>,
     env_name: Option<String>,
+    client_env: Option<String>,
     reader: R,
     writer: W,
     working_dir: Option<PathBuf>,
-) where
+) -> tokio::sync::oneshot::Receiver<()>
+where
     R: AsyncRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin + Send + 'static,
 {
     let session_id = session_id.into();
-    let name = env_name
+    if session_id.starts_with(SWARM_CHILD_PREFIX) {
+        return oneshot::channel().1;
+    }
+    let announced = env_name
         .map(|n| sanitize_env_name(&n))
-        .filter(|n| !n.is_empty())
+        .filter(|n| !n.is_empty());
+    let name = announced
+        .clone()
         .unwrap_or_else(|| DEFAULT_ENV_NAME.to_string());
     let mut pool = CLIENTS.lock().await;
-    let client = spawn_client_io(reader, writer, None, String::new());
+    let (client, disconnected) =
+        spawn_client_io(reader, writer, None, String::new(), announced, client_env);
     let config = SessionWorkerConfig {
         command: String::new(),
         working_dir,
@@ -119,6 +129,7 @@ pub async fn attach_named_session_worker_stream<R, W>(
         pool.insert(Some(session_id), client);
     }
     ENV_CHANGED.notify_waiters();
+    disconnected
 }
 
 /// Remove a session's worker registration and tear down its live worker if any.
@@ -148,6 +159,19 @@ pub struct EnvStatus {
 
 /// List the execution environments known for `session_id`.
 pub fn list_envs(session_id: &str) -> Vec<EnvStatus> {
+    if session_id.starts_with(SWARM_CHILD_PREFIX) {
+        let Ok(target) = swarm_target(session_id) else {
+            return Vec::new();
+        };
+        return list_envs(&target.parent)
+            .into_iter()
+            .filter(|env| env.name == target.name)
+            .map(|env| EnvStatus {
+                active: true,
+                ..env
+            })
+            .collect();
+    }
     let envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
     let Some(entry) = envs.get(session_id) else {
         return Vec::new();
@@ -169,6 +193,10 @@ pub fn list_envs(session_id: &str) -> Vec<EnvStatus> {
 
 /// Make `name` the active execution environment for `session_id`.
 pub async fn switch_env(session_id: &str, name: &str) -> Result<EnvStatus> {
+    anyhow::ensure!(
+        !session_id.starts_with(SWARM_CHILD_PREFIX),
+        "swarm children are pinned to their parent's attached worker"
+    );
     let mut pool = CLIENTS.lock().await;
     let (config, client) = {
         let mut envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
@@ -266,4 +294,121 @@ pub(super) fn env_hint(session_id: &str) -> String {
     }
     hint.push_str(" A command that was in flight may or may not have completed.");
     hint
+}
+
+pub(super) const SWARM_CHILD_PREFIX: &str = "gateway-swarm:::";
+
+// Pin the attached slot, not its current stream or the parent's mutable selection.
+pub(super) struct SwarmTarget {
+    parent: String,
+    name: String,
+}
+
+static SWARM_TARGETS: std::sync::LazyLock<StdMutex<HashMap<String, Arc<SwarmTarget>>>> =
+    std::sync::LazyLock::new(|| StdMutex::new(HashMap::new()));
+
+struct SwarmBinding(String);
+
+impl Drop for SwarmBinding {
+    fn drop(&mut self) {
+        SWARM_TARGETS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.0);
+        ENV_CHANGED.notify_waiters();
+    }
+}
+
+/// Keep this guard for the child's lifetime. Only a live reverse-connected
+/// worker can be inherited, never a command, another alias or the global pool.
+pub(crate) fn bind_swarm_child(
+    parent: &str,
+    child: &str,
+) -> anyhow::Result<impl Send + Sync + use<>> {
+    anyhow::ensure!(
+        child
+            .strip_prefix(SWARM_CHILD_PREFIX)
+            .is_some_and(|id| { id.len() == 36 && uuid::Uuid::parse_str(id).is_ok() }),
+        "expected gateway-swarm:::<uuid> child id"
+    );
+    anyhow::ensure!(
+        !parent.is_empty() && !parent.starts_with(SWARM_CHILD_PREFIX),
+        "invalid swarm parent"
+    );
+    let envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
+    let name = envs
+        .get(parent)
+        .and_then(|entry| {
+            let name = entry.active.as_ref()?;
+            entry.envs.get(name)?.online().then_some(name)
+        })
+        .context("swarm parent has no live attached worker")?;
+    let workers = SESSION_WORKERS.lock().unwrap_or_else(|e| e.into_inner());
+    anyhow::ensure!(
+        workers
+            .get(parent)
+            .is_some_and(|cfg| cfg.command.is_empty()),
+        "swarm parent is not using an attached worker"
+    );
+    let mut targets = SWARM_TARGETS.lock().unwrap_or_else(|e| e.into_inner());
+    anyhow::ensure!(!targets.contains_key(child), "swarm child already bound");
+    targets.insert(
+        child.to_owned(),
+        Arc::new(SwarmTarget {
+            parent: parent.to_owned(),
+            name: name.clone(),
+        }),
+    );
+    Ok(SwarmBinding(child.to_owned()))
+}
+
+pub(super) fn swarm_target(child: &str) -> Result<Arc<SwarmTarget>> {
+    SWARM_TARGETS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(child)
+        .cloned()
+        .context("swarm child has no attached worker binding")
+}
+
+pub(super) fn swarm_worker(target: &SwarmTarget) -> Option<(Arc<Client>, Option<PathBuf>)> {
+    let envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
+    let slot = envs.get(&target.parent)?.envs.get(&target.name)?;
+    if !slot.online() {
+        return None;
+    }
+    Some((slot.client.clone()?, slot.config.working_dir.clone()))
+}
+
+pub(super) async fn swarm_client(child: &str) -> Result<(Arc<Client>, Option<PathBuf>)> {
+    let target = swarm_target(child)?;
+    let deadline = tokio::time::Instant::now() + REQUIRED_WORKER_RECONNECT_WAIT;
+    loop {
+        let notified = ENV_CHANGED.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        let worker = swarm_worker(&target);
+        // A waiting call must not follow a later binding of the same id.
+        anyhow::ensure!(
+            Arc::ptr_eq(&target, &swarm_target(child)?),
+            "swarm child binding changed"
+        );
+        if let Some(worker) = worker {
+            return Ok(worker);
+        }
+        tokio::time::timeout_at(deadline, notified)
+            .await
+            .context("swarm parent's attached worker is offline")?;
+    }
+}
+
+pub(super) fn inference_client(session_id: &str, client_env: &str) -> Option<Arc<Client>> {
+    let envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
+    envs.get(session_id)?
+        .envs
+        .values()
+        .filter(|slot| slot.online())
+        .filter_map(|slot| slot.client.as_ref())
+        .find(|client| client.client_env.as_deref() == Some(client_env))
+        .cloned()
 }

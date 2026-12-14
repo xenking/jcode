@@ -17,6 +17,7 @@ impl App {
             || self.pending_automatic_failover_route.is_some()
             || self.pending_automatic_failover_request_id.is_some()
             || error.contains("Session is not runnable here")
+            || error.contains("selected account is missing from the cloud vault")
         {
             return false;
         }
@@ -35,7 +36,15 @@ impl App {
                 || failover_decision.should_mark_provider_unavailable()
                 || crate::provider::parse_failover_prompt_message(error).is_some(),
         };
-        let source_identity = Self::fallback_pool_identity(&current_api_method);
+        let pool_identity = |method: &str, provider: &str| {
+            let method =
+                match crate::provider::ModelRouteApiMethod::parse_for_provider(method, provider) {
+                    crate::provider::ModelRouteApiMethod::Antigravity => "antigravity",
+                    _ => method,
+                };
+            Self::fallback_pool_identity(method)
+        };
+        let source_identity = pool_identity(&current_api_method, &current_provider);
         if !self.is_remote
             && failover_decision.should_mark_provider_unavailable()
             && let Some((key, _)) = source_identity.as_ref()
@@ -116,7 +125,7 @@ impl App {
                 ) && crate::provider::MultiProvider::is_failover_route_pool_approved(
                     &selection.routed_model_spec(),
                 ) && !config.failover_model_excluded(&route.model)
-                    && Self::fallback_pool_identity(&route.api_method) != source_identity
+                    && pool_identity(&route.api_method, &route.provider) != source_identity
             });
             if let Some(route) = approved {
                 let target_route =

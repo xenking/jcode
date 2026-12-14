@@ -52,6 +52,9 @@ impl OpenAIProvider {
             tier.as_deref(),
         );
         drop(credentials);
+        if matches!(mode.for_request(&request), OpenAITransportMode::HTTPS) {
+            return;
+        }
         if matches!(mode, OpenAITransportMode::Auto)
             && websocket_cooldown_remaining(
                 &self.websocket_cooldowns,

@@ -642,6 +642,9 @@ mod state;
 mod subscribe_working_dir;
 
 pub use self::session_control::SessionControlHandle;
+pub(crate) use self::session_control::background_tool_signal_for_session;
+#[cfg(test)]
+pub(crate) use self::session_control::register_background_tool_signal as register_background_tool_signal_for_tests;
 use self::session_control::{
     queue_soft_interrupt_for_session, register_background_tool_signal,
     register_session_interrupt_queue, remove_background_tool_signal,

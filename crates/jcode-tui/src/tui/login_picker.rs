@@ -721,11 +721,7 @@ fn claude_account_lines() -> Vec<Line<'static>> {
             .subscription_type
             .as_deref()
             .unwrap_or("subscription unknown");
-        let email = account
-            .email
-            .as_deref()
-            .map(mask_email)
-            .unwrap_or_else(|| "email unknown".to_string());
+        let email = crate::auth::account_store::masked_account_name(account.email.as_deref());
         lines.push(Line::from(vec![
             Span::styled(
                 if is_active { "● " } else { "○ " },
@@ -735,9 +731,9 @@ fn claude_account_lines() -> Vec<Line<'static>> {
                     MUTED
                 }),
             ),
-            Span::styled(account.label.clone(), Style::default().fg(Color::White)),
+            Span::styled(email, Style::default().fg(Color::White)),
             Span::styled(
-                format!(" · {} · {} · {}", email, account_status, plan),
+                format!(" · {account_status} · {plan}"),
                 Style::default().fg(MUTED),
             ),
         ]));
@@ -792,15 +788,7 @@ fn openai_account_lines() -> Vec<Line<'static>> {
             Some(_) => "expired",
             None => "valid",
         };
-        let email = account
-            .email
-            .as_deref()
-            .map(mask_email)
-            .unwrap_or_else(|| "email unknown".to_string());
-        let account_id = account
-            .account_id
-            .as_deref()
-            .unwrap_or("account id unknown");
+        let email = crate::auth::account_store::masked_account_name(account.email.as_deref());
         lines.push(Line::from(vec![
             Span::styled(
                 if is_active { "● " } else { "○ " },
@@ -810,11 +798,8 @@ fn openai_account_lines() -> Vec<Line<'static>> {
                     MUTED
                 }),
             ),
-            Span::styled(account.label.clone(), Style::default().fg(Color::White)),
-            Span::styled(
-                format!(" · {} · {} · {}", email, account_status, account_id),
-                Style::default().fg(MUTED),
-            ),
+            Span::styled(email, Style::default().fg(Color::White)),
+            Span::styled(format!(" · {account_status}"), Style::default().fg(MUTED)),
         ]));
     }
 
@@ -830,24 +815,6 @@ fn openai_account_lines() -> Vec<Line<'static>> {
         Span::styled("/account openai", Style::default().fg(Color::White)),
     ]));
     lines
-}
-
-fn mask_email(email: &str) -> String {
-    let Some((local, domain)) = email.split_once('@') else {
-        return email.to_string();
-    };
-
-    let masked_local = match local.chars().count() {
-        0 => "?".to_string(),
-        1..=2 => format!("{}*", local.chars().next().unwrap_or('?')),
-        _ => {
-            let first = local.chars().next().unwrap_or('?');
-            let last = local.chars().last().unwrap_or('?');
-            format!("{}***{}", first, last)
-        }
-    };
-
-    format!("{}@{}", masked_local, domain)
 }
 
 fn truncate_with_ellipsis(input: &str, width: usize) -> String {

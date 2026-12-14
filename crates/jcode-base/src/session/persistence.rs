@@ -687,7 +687,7 @@ impl Session {
     }
 
     fn save_inner(&mut self, force: bool, reject_lease: bool) -> Result<()> {
-        if self.is_ephemeral() {
+        if self.is_ephemeral() || self.externally_stored {
             return Ok(());
         }
         // Shutdown waits for this guard so it cannot exit mid-checkpoint.

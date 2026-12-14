@@ -1,4 +1,4 @@
-use super::reconnect::{DaemonSocket, DaemonTransport, ManagedConnection};
+use super::reconnect::{DaemonSocket, DaemonTransport, IdleEvent, ManagedConnection};
 use super::*;
 use std::future::Future;
 use std::time::Duration;
@@ -20,6 +20,7 @@ pub(super) struct DaemonSession {
     /// Sticky skill selection, resent with every prompt. The daemon treats a
     /// missing `active_skill` as "clear the selection", mirroring the TUI.
     active_skill: Mutex<Option<String>>,
+    activity: Arc<std::sync::Mutex<SessionActivity>>,
 }
 
 pub(super) struct ReconnectSession {
@@ -36,7 +37,10 @@ impl ReconnectSession {
         (&self.session_id, &self.working_dir)
     }
 
-    pub(super) async fn restore(&self, candidate: DaemonSession) -> Result<DaemonSocket> {
+    pub(super) async fn restore(
+        &self,
+        candidate: DaemonSession,
+    ) -> Result<(DaemonSocket, Vec<Value>)> {
         anyhow::ensure!(
             candidate.id() == self.session_id,
             "daemon attached a different ACP session"
@@ -50,17 +54,14 @@ impl ReconnectSession {
         if let Some(model) = model {
             candidate.select_model(model).await?;
         }
-        candidate.publish_configuration(&self.ui_state).await;
-        candidate.into_socket()
+        let state = candidate.ui_state.lock().await.clone();
+        let config_options = session_config_options(&state);
+        *self.ui_state.lock().await = state;
+        Ok((candidate.into_socket()?, config_options))
     }
 }
 
 impl DaemonSession {
-    async fn publish_configuration(&self, destination: &Mutex<SessionUiState>) {
-        let state = self.ui_state.lock().await.clone();
-        *destination.lock().await = state;
-    }
-
     pub(super) async fn set_session_mcp(&self, servers: Vec<SessionMcpServer>) -> Result<()> {
         let id = self.next_id();
         self.send(&Request::SetSessionMcp { id, servers }).await?;
@@ -124,15 +125,17 @@ impl DaemonSession {
                     model,
                     provider_name,
                     error,
+                    reasoning_effort,
                     ..
                 } if id == request_id => {
                     if let Some(error) = error {
                         anyhow::bail!(error);
                     }
-                    self.ui_state
-                        .lock()
-                        .await
-                        .record_model(model.clone(), provider_name);
+                    self.ui_state.lock().await.apply_model_changed(
+                        model.clone(),
+                        provider_name,
+                        reasoning_effort,
+                    );
                     *self.selected_model.lock().await = Some(requested);
                     return Ok(model);
                 }
@@ -209,11 +212,10 @@ impl DaemonSession {
 
     pub(super) async fn effort_description(&self) -> String {
         let state = self.ui_state.lock().await;
-        let current = state
-            .reasoning_effort
-            .as_deref()
-            .unwrap_or("provider default");
         let available = available_efforts(&state);
+        let current = effective_effort(&state, &available)
+            .or(state.reasoning_effort.as_deref())
+            .unwrap_or("provider default");
         if available.is_empty() {
             format!("Current reasoning effort: `{current}`.")
         } else {
@@ -248,9 +250,10 @@ impl DaemonSession {
         &self,
         model: String,
         provider_name: Option<String>,
+        reasoning_effort: Option<String>,
     ) -> Vec<Value> {
         let mut state = self.ui_state.lock().await;
-        state.record_model(model, provider_name);
+        state.apply_model_changed(model, provider_name, reasoning_effort);
         session_config_options(&state)
     }
 
@@ -361,6 +364,17 @@ impl DaemonSession {
         }
     }
 
+    pub(super) fn activity(&self) -> Arc<std::sync::Mutex<SessionActivity>> {
+        Arc::clone(&self.activity)
+    }
+
+    pub(super) fn take_idle_events(&mut self) -> Option<tokio::sync::mpsc::Receiver<IdleEvent>> {
+        match &mut self.transport {
+            DaemonTransport::Managed(connection) => connection.take_idle_events(),
+            DaemonTransport::Direct(_) => None,
+        }
+    }
+
     fn into_socket(self) -> Result<DaemonSocket> {
         match self.transport {
             DaemonTransport::Direct(socket) => Ok(socket),
@@ -376,7 +390,7 @@ impl DaemonSession {
     ) -> Result<Self>
     where
         F: Fn(Arc<ReconnectSession>, Option<String>) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<DaemonSocket>> + Send + 'static,
+        Fut: Future<Output = Result<(DaemonSocket, Vec<Value>)>> + Send + 'static,
     {
         let DaemonTransport::Direct(socket) = self.transport else {
             anyhow::bail!("cannot manage an already managed daemon connection");
@@ -420,6 +434,7 @@ impl DaemonSession {
             selected_model: Arc::new(Mutex::new(None)),
             working_dir: None,
             active_skill: Mutex::new(None),
+            activity: Arc::default(),
         }
     }
 

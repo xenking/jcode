@@ -14,8 +14,9 @@ pub(super) use auth_muse as auth_muse_helpers;
 #[path = "auth_types.rs"]
 mod auth_types;
 pub(crate) use self::auth_account_commands::{
-    account_command_from_picker, execute_account_command_remote, handle_account_command_remote,
-    handle_auth_command, handle_ssh_usage_command_remote, save_openai_fast_setting_local,
+    account_command_from_picker, account_targets, execute_account_command_remote,
+    handle_account_command_remote, handle_auth_command, handle_ssh_usage_command_remote,
+    save_openai_fast_setting_local,
 };
 
 fn resolve_account_provider_descriptor(
@@ -79,7 +80,10 @@ fn saved_account_route_selection(
         runtime_key,
         api_method: format!("{method}@{label}"),
         provider_label: provider_label.to_string(),
-        detail: format!("Saved account {label}"),
+        detail: format!(
+            "Saved account {}",
+            crate::auth::account_store::provider_account_name(provider_id, label)
+        ),
     })
 }
 

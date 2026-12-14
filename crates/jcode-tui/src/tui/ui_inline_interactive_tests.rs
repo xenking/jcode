@@ -374,11 +374,8 @@ fn picker_render_area_centers_in_centered_mode() {
 
 #[test]
 fn model_picker_method_display_uses_user_friendly_labels() {
-    assert_eq!(api_method_display("openai-oauth@work"), "oauth · work");
-    assert_eq!(
-        api_method_display("claude-oauth@personal"),
-        "oauth · personal"
-    );
+    assert_eq!(api_method_display("openai-oauth@work"), "oauth");
+    assert_eq!(api_method_display("claude-oauth@personal"), "oauth");
     assert_eq!(api_method_display("openai-oauth"), "oauth");
     assert_eq!(api_method_display("openai-api-key"), "api key");
     assert_eq!(api_method_display("openai-compatible:comtegra"), "api key");

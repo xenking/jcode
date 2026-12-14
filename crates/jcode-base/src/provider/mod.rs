@@ -73,8 +73,8 @@ pub use jcode_provider_core::{
     RouteCostSource, RouteSelection, RuntimeKey, dedupe_model_routes,
     explicit_model_provider_prefix, fresh_transport_client, grok_build_model_spec,
     inferred_reasoning_efforts, model_name_for_provider, normalize_copilot_model_name,
-    oauth_account_label, provider_from_model_key, shared_http_client,
-    summarize_model_catalog_refresh,
+    oauth_account_label, provider_from_model_key, reasoning::default_reasoning_effort,
+    shared_http_client, summarize_model_catalog_refresh,
 };
 pub use jcode_provider_core::{
     FallbackPickOptions, error_looks_like_credential_failure, model_route_provider_labels_match,
@@ -221,6 +221,7 @@ use self::dispatch::CompletionMode;
 
 mod session_restore;
 pub use self::models::begin_forced_anthropic_model_catalog_refresh_for_scope;
+pub use self::models::{begin_cursor_model_catalog_refresh, finish_cursor_model_catalog_refresh};
 pub use self::models::{
     AccountModelAvailability, AccountModelAvailabilityState, AnthropicModelCatalog,
     ModelCatalogHttpStatus, OpenAIModelCatalog, anthropic_catalog_scope_for_route,
@@ -614,7 +615,7 @@ impl MultiProvider {
             if !exists {
                 anyhow::bail!(
                     "Saved account '{}' no longer exists. Select an account with /model.",
-                    crate::auth::account_store::account_display_name(&bound_label)
+                    crate::auth::account_store::provider_account_name(key, &bound_label)
                 );
             }
             if let Some(reason) =
@@ -639,7 +640,7 @@ impl MultiProvider {
                 anyhow::bail!(
                     "{} ({}) is unavailable: {}",
                     Self::provider_label(active),
-                    crate::auth::account_store::account_display_name(&bound_label),
+                    crate::auth::account_store::provider_account_name(key, &bound_label),
                     reason
                 );
             }

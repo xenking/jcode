@@ -1268,3 +1268,18 @@ fn the_chosen_level_survives_a_re_pick_and_clears_on_default_or_another_model() 
     assert_eq!(provider.reasoning_effort(), None);
     assert!(provider.set_reasoning_effort("low").is_err());
 }
+
+#[test]
+fn unchanged_cursor_catalog_is_not_reinstalled() {
+    let provider = CursorCliProvider::new();
+    let models = vec!["cursor-a".to_string(), "cursor-b".to_string()];
+    provider.install_catalog(&models);
+    assert!(
+        provider.install_catalog(&models).is_none(),
+        "a refresh returning the same list must not log, persist or bump"
+    );
+    let diff = provider
+        .install_catalog(&["cursor-a".to_string(), "cursor-c".to_string()])
+        .expect("changed list");
+    assert_eq!(diff, "2 models (added: [cursor-c]; removed: [cursor-b])");
+}

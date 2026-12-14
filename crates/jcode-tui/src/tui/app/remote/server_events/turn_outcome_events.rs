@@ -90,7 +90,29 @@ pub(super) fn handle_error_event(
     let is_permanent_refresh_rejection =
         crate::auth::refresh_state::error_is_permanent_rejection(&message);
     let is_definitive_exhaustion = jcode_provider_core::is_definitive_usage_exhaustion(&message);
+    // Ownership is session-scoped, not provider-scoped. A reload can
+    // reconnect to a new generation while the old one still owns it.
+    let uncertain = message.contains("hosted turn outcome unknown:")
+        || [
+            "session already has an active turn",
+            "session already owned or unavailable",
+            "invalid or unavailable handoff",
+        ]
+        .iter()
+        .any(|reason| message.contains(&format!("turn failed (409 Conflict): {reason}")));
+    let cancelled = message.contains(
+        "turn failed (409 Conflict): turn execution or persistence failed: turn explicitly cancelled",
+    );
+    // The serverless client already attempted a vault refresh once.
+    let missing_login = message.contains("selected account is missing from the cloud vault")
+        || message.contains("No AI provider account is signed in on this machine");
+    let rejected = (!is_failover_prompt && !uncertain)
+        .then(|| super::event_dispatch::hosted_route_rejection(&message))
+        .flatten();
     let reset_duration = if pin_stopped
+        || uncertain
+        || cancelled
+        || missing_login
         || is_failover_prompt
         || is_permanent_refresh_rejection
         || is_definitive_exhaustion
@@ -156,11 +178,12 @@ pub(super) fn handle_error_event(
     if !pin_stopped && !is_failover_prompt {
         app.push_display_message(DisplayMessage {
             role: "error".to_string(),
-            content: match app.quota_cause(&message) {
-                Some(detail) => {
+            content: match (rejected, app.quota_cause(&message)) {
+                (Some(rejected), _) => rejected.to_owned(),
+                (None, Some(detail)) => {
                     format!("{} ({detail})", App::compact_provider_failure(&message))
                 }
-                None => App::compact_provider_failure(&message),
+                (None, None) => App::compact_provider_failure(&message),
             },
             tool_calls: vec![],
             duration_secs: None,
@@ -190,6 +213,18 @@ pub(super) fn handle_error_event(
         app.pause_exhausted_auto_resume(message, "Paused: pinned route unavailable");
         return false;
     }
+    if uncertain || cancelled || missing_login {
+        app.restore_terminal_remote_retry_input();
+        app.clear_pending_remote_retry();
+        crate::tui::app::commands::disable_auto_poke(app);
+        app.overnight_auto_poke = None;
+        if uncertain {
+            app.push_display_message(DisplayMessage::system(
+                "The hosted turn may still be running. Check the session before resending. Nothing was retried automatically.".to_string(),
+            ));
+        }
+        return false;
+    }
     // Account quota exhaustion (e.g. OpenAI `usage_limit_reached`):
     // the error line above is the whole explanation. Offer the next
     // pool account as one line and skip retry/poke chatter, since
@@ -209,6 +244,16 @@ pub(super) fn handle_error_event(
         {
             app.restore_failed_input_to_box();
         }
+        return false;
+    }
+    if rejected.is_some() {
+        app.restore_terminal_remote_retry_input();
+        app.clear_pending_remote_retry();
+        crate::tui::app::commands::disable_auto_poke(app);
+        app.overnight_auto_poke = None;
+        app.set_status_notice(
+            "Not retrying. Send again after resolving the account or model issue.",
+        );
         return false;
     }
     if crate::provider::parse_failover_prompt_message(&message).is_some() {

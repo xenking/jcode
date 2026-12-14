@@ -193,6 +193,8 @@ pub enum CreditsState {
 
 #[derive(Debug, Clone, Default)]
 pub struct ProviderUsage {
+    /// Stable activity ledger key. Never render this as account identity.
+    pub oauth_source_key: Option<String>,
     pub provider_name: String,
     /// Model routes advertised by the provider, or unknown if not reported.
     pub models: Option<bool>,

@@ -123,6 +123,7 @@ impl App {
             return false;
         }
         if self.guardrail_stops_exhausted_at_turn_end() {
+            self.stop_timed_loop();
             self.stop_auto_continuation_after_guardrail();
             return false;
         }
@@ -138,6 +139,13 @@ impl App {
         if self.has_pending_user_followup() {
             self.show_local_poke_skip("your queued message goes first");
             return false;
+        }
+        if self.timed_loop.is_some() {
+            if !final_response_delivered || self.all_open_todos_are_paused() {
+                self.stop_timed_loop();
+            } else {
+                return self.queue_loop_turn();
+            }
         }
         if self.is_remote {
             // Ordinary todo follow-ups belong to the daemon. Explicit local
@@ -560,7 +568,7 @@ impl App {
             self.pending_queued_dispatch = false;
         }
         if let Some(fingerprint) = self.current_incomplete_poke_fingerprint()
-            && text.starts_with("You have ")
+            && crate::todo::unwrap_auto_poke_reminder(text).starts_with("You have ")
         {
             // A peer owns continuation for this unchanged state. Do not send
             // competing retries from every attached window.

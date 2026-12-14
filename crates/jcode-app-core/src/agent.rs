@@ -1535,7 +1535,11 @@ impl Agent {
     pub(crate) fn seal_ended_turn_tools(&mut self) {
         if !self.is_graceful_shutdown() {
             self.reset_tool_output_tracking();
-            self.repair_missing_tool_outputs_with(&runtime_recovery::ended_turn_tool_text, false);
+            let session_id = self.session.id().to_string();
+            self.repair_missing_tool_outputs_with(
+                &|id| runtime_recovery::ended_turn_tool_text(&session_id, id),
+                false,
+            );
         }
     }
 
@@ -1628,7 +1632,8 @@ impl Agent {
                 // its real result is on the way, and synthesizing a
                 // placeholder now produces a duplicate tool_result that
                 // Anthropic rejects outright. See `tool::inflight`.
-                if skip_inflight && crate::tool::inflight::is_tool_in_flight(&id) {
+                if skip_inflight && crate::tool::inflight::is_tool_in_flight(self.session.id(), &id)
+                {
                     logging::info(&format!(
                         "Skipping missing tool-output repair for {id}: tool is still executing"
                     ));

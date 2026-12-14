@@ -169,7 +169,7 @@ pub(super) async fn fetch_all_openai_usage_reports() -> Vec<ProviderUsage> {
 
     vec![
         fetch_openai_usage_for_account(
-            openai_provider_display_name("default", None, 1, true),
+            openai_provider_display_name("", None, 1, true),
             creds,
             None,
         )
@@ -437,6 +437,7 @@ pub(super) async fn fetch_openai_usage_at(
         anthropic_limit_reset: None,
         anthropic_banked_resets: None,
         error: None,
+        oauth_source_key: None,
         last_used_unix_secs: None,
         account: None,
         credits,
@@ -569,6 +570,7 @@ pub(super) async fn fetch_openrouter_usage_report() -> Option<ProviderUsage> {
         error: None,
         last_used_unix_secs: None,
         account: None,
+        oauth_source_key: None,
         credits: None,
     })
 }
@@ -670,6 +672,7 @@ pub(super) async fn fetch_antigravity_usage_report() -> Option<ProviderUsage> {
         anthropic_limit_reset: None,
         anthropic_banked_resets: None,
         error: None,
+        oauth_source_key: None,
         last_used_unix_secs: None,
         account: None,
         credits: None,
@@ -717,6 +720,7 @@ pub(super) async fn fetch_gemini_usage_report() -> Option<ProviderUsage> {
         anthropic_limit_reset: None,
         anthropic_banked_resets: None,
         error: None,
+        oauth_source_key: None,
         last_used_unix_secs: None,
         account: None,
         credits: None,
@@ -851,6 +855,7 @@ pub(super) fn cursor_plan_usage_report(json: &serde_json::Value) -> ProviderUsag
         anthropic_limit_reset: None,
         anthropic_banked_resets: None,
         error: None,
+        oauth_source_key: None,
         last_used_unix_secs: None,
         account: None,
         credits: super::credits::cursor_credits(json),
@@ -936,6 +941,7 @@ pub(super) async fn cursor_key_status_report() -> ProviderUsage {
         anthropic_limit_reset: None,
         anthropic_banked_resets: None,
         error: None,
+        oauth_source_key: None,
         last_used_unix_secs: None,
         account: None,
         credits: None,
@@ -1064,6 +1070,7 @@ pub(super) async fn fetch_copilot_usage_report() -> Option<ProviderUsage> {
         anthropic_limit_reset: None,
         anthropic_banked_resets: None,
         error: None,
+        oauth_source_key: None,
         last_used_unix_secs: None,
         account: None,
         credits: None,

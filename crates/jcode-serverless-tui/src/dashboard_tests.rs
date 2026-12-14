@@ -1,4 +1,5 @@
 use super::*;
+use crate::session_columns::closed_status_color;
 
 #[test]
 fn tenant_labels_use_email_and_never_fall_back_to_ids() {
@@ -10,6 +11,20 @@ fn tenant_labels_use_email_and_never_fall_back_to_ids() {
     );
     snapshot.vault[0].email = Some("  ".into());
     assert_eq!(tenant_email(&snapshot, "jeremy"), "Email unavailable");
+    snapshot
+        .tenant_entitlements
+        .retain(|e| e.tenant_id != "jeremy");
+    snapshot
+        .tenant_entitlements
+        .push(jcode_serverless::gateway::TenantEntitlementSnapshot {
+            email: Some("new@user.dev".into()),
+            tenant_id: "jeremy".into(),
+            account_created_at_unix_s: None,
+            remaining_seconds: None,
+            limit_seconds: None,
+            plan: None,
+        });
+    assert_eq!(tenant_email(&snapshot, "jeremy"), "new@user.dev");
 }
 
 #[test]
@@ -30,6 +45,7 @@ fn all_tenant_tables_render_email_instead_of_opaque_ids() {
         providers: vec!["anthropic".into()],
     }];
     let mut state = DashboardState {
+        notice: None,
         snapshot: Some(snapshot),
         gateway_url: "demo".into(),
         demo: true,
@@ -76,7 +92,10 @@ fn sessions_show_exact_age_or_unknown_and_scroll_past_live_rows() {
     );
     assert!(rows.iter().any(|line| line.contains("Idle")));
     assert!(rows.iter().all(|line| !line.contains("sess_")));
-    assert!(rows.iter().any(|line| line.contains("Closed 2m 5s ago")));
+    assert!(
+        rows.iter().any(|line| line.contains("Closed 2m 5s ago")),
+        "{rows:#?}"
+    );
     let scrolled = session_lines(&snap, 55, 1, usize::MAX, true, 225);
     assert_eq!(scrolled.len(), 2);
     let last = scrolled[1].to_string();
@@ -110,6 +129,24 @@ fn session_status_colors_distinguish_live_closed_and_unconfirmed_offline() {
     snap.working_sessions = None;
     snap.active_turns = 1;
     check(&snap, "Connected", INPUT_TINT);
+}
+
+#[test]
+fn closed_sessions_turn_red_when_never_answered_or_failed() {
+    use jcode_serverless::gateway::SessionUsageSnapshot;
+    let row = |prompt: bool, tokens: Option<u64>| SessionUsageSnapshot {
+        last_prompt: prompt.then(|| "hi".into()),
+        tokens,
+        ..serde_json::from_value(serde_json::json!({
+            "tenant_id": "t", "session_id": "s", "provider": null,
+            "model": null, "tokens": null, "api_cost_usd": null
+        }))
+        .unwrap()
+    };
+    assert_eq!(closed_status_color(None), MUTED);
+    assert_eq!(closed_status_color(Some(&row(false, None))), MUTED);
+    assert_eq!(closed_status_color(Some(&row(true, Some(10)))), MUTED);
+    assert_eq!(closed_status_color(Some(&row(true, None))), BAD);
 }
 
 #[test]
@@ -149,10 +186,10 @@ fn keyboard_focus_cycles_between_sessions_and_runtime() {
     let mut view = View::default();
     let mut refresh = false;
     for (key, panel, tab) in [
-        (KeyCode::Left, Panel::Workers, "Environments"),
+        (KeyCode::Left, Panel::Workers, "History"),
         (KeyCode::Tab, Panel::Runtime, "AWS Host"),
         (KeyCode::Right, Panel::Runtime, "Vault"),
-        (KeyCode::Tab, Panel::Workers, "Environments"),
+        (KeyCode::Tab, Panel::Workers, "History"),
         (KeyCode::BackTab, Panel::Runtime, "Vault"),
     ] {
         assert!(view.on_key(key, KeyModifiers::NONE, &mut refresh));
@@ -164,6 +201,7 @@ fn keyboard_focus_cycles_between_sessions_and_runtime() {
 #[test]
 fn dump_renders_cleanly_at_standard_and_narrow_widths() {
     let state = DashboardState {
+        notice: None,
         gateway_url: "http://ec2-serverless.internal:8788".to_string(),
         demo: true,
         snapshot: Some(demo_snapshot()),
@@ -195,15 +233,24 @@ fn dump_renders_cleanly_at_standard_and_narrow_widths() {
         .unwrap();
     assert_eq!(sessions_border.chars().position(|c| c == '╮'), Some(134));
     assert!(wide.contains("AWS Host"));
-    assert!(dump(&view, &state, 170, 34).unwrap().contains("DIR / REPO"));
+    let expanded = dump(&view, &state, 320, 34).unwrap();
+    let worker = expanded.lines().find(|line| line.contains("12K↑")).unwrap();
+    assert!(worker.contains("serverless"), "{worker}");
+    let wider = dump(&view, &state, 170, 34).unwrap();
+    assert!(wider.contains("DIR / REPO"));
+    assert!(
+        wider.contains("CPU% RAM DISK") && wider.contains("7.2% 42.0M 1.5M"),
+        "{wider}"
+    );
     for value in [
         "TOKENS",
         "API EST $",
-        "PROVIDER/MODEL",
+        "MODEL",
+        "PROVIDER",
         "12K↑ 840↓",
         "$0.083",
-        "anthropic/son",
-        "LAST PROMPT",
+        "sonnet",
+        "LAST PRO",
         "RUNTIME/CLIENT",
         "1.2.1/1.5.0-dev",
         "PLAN TITLE",
@@ -211,7 +258,7 @@ fn dump_renders_cleanly_at_standard_and_narrow_widths() {
         "Test suite",
         "1.5.0-dev",
         "Runtime v1.2.2",
-        "3> Run the",
+        "3> Run t",
     ] {
         assert!(wide.contains(value), "{value}: {wide}");
     }
@@ -406,12 +453,12 @@ fn hours_and_subscription_colors_use_entitlement_values_before_clipping() {
 fn prompt_ordinal_has_its_own_color_and_legacy_previews_remain_unmodified() {
     let mut snap = demo_snapshot();
     for (n, fg) in [
-        (1, GOOD),
-        (9, GOOD),
+        (1, BAD),
+        (9, BAD),
         (10, WARN),
         (49, WARN),
-        (50, BAD),
-        (999, BAD),
+        (50, GOOD),
+        (999, GOOD),
     ] {
         snap.session_usage[0].prompt_count = Some(n);
         let rows = session_lines(&snap, 260, 30, 0, true, now_unix_s());
@@ -437,4 +484,30 @@ fn prompt_ordinal_has_its_own_color_and_legacy_previews_remain_unmodified() {
             .any(|line| line.to_string().contains("Run the tests")
                 && !line.to_string().contains('>'))
     );
+}
+
+#[test]
+fn onboarding_rows_are_marked_and_timeline_is_shown() {
+    let snap = demo_snapshot();
+    let rows: Vec<String> = session_lines(&snap, 140, 20, 0, false, now_unix_s())
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert!(
+        rows.iter()
+            .any(|r| r.contains("Closed") && r.contains("◆ jeremy@")),
+        "{rows:#?}"
+    );
+    assert!(rows.iter().filter(|r| r.contains('◆')).count() == 1);
+    let text: Vec<String> = crate::onboarding_lines(&snap, now_unix_s(), 120)
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    let text = text.join("\n");
+    assert!(text.contains("STUCK") && text.contains("1 stuck"), "{text}");
+    assert!(text.contains("grant") && text.contains("not in the uploaded vault"));
+    let mut empty = snap;
+    empty.onboarding.clear();
+    let text = crate::onboarding_lines(&empty, now_unix_s(), 120)[0].to_string();
+    assert!(text.contains("no onboarding data"));
 }

@@ -31,6 +31,9 @@ impl Drop for Env {
                 None => jcode_base::env::remove_var(key),
             }
         }
+        // `install_config` caches this test's egress rules process-wide. Drop
+        // them with the home they came from, or later tests dial its proxies.
+        jcode_base::config::invalidate_config_cache();
     }
 }
 

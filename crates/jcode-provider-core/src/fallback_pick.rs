@@ -20,7 +20,7 @@ fn api_method_is_oauth(api_method: &ModelRouteApiMethod) -> bool {
         ModelRouteApiMethod::ClaudeOAuth
             | ModelRouteApiMethod::OpenAIOAuth
             | ModelRouteApiMethod::CodeAssistOAuth
-            | ModelRouteApiMethod::AntigravityHttps
+            | ModelRouteApiMethod::Antigravity
             | ModelRouteApiMethod::GrokBuild
     )
 }
@@ -34,6 +34,16 @@ pub fn model_generation_rank(model: &str) -> usize {
     // Reserve a bounded range before curated ranks for future GPT generations.
     // Parse numeric components, not lexicographic strings (6.10 > 6.2).
     const CURATED_BASE: usize = 1_000_000;
+    // The catalog puts the configured default first, not necessarily the
+    // newest release. Rank newer flagships numerically whether bundled or
+    // discovered, leaving older and specialized models in curated order.
+    if let (Some(version), Some(default)) = (
+        frontier_gpt_version(normalized),
+        frontier_gpt_version(crate::DEFAULT_OPENAI_MODEL),
+    ) && version > default
+    {
+        return CURATED_BASE - 1 - (version.0 * 1000 + version.1);
+    }
     let position = |catalog: &[&str]| {
         catalog.iter().position(|candidate| {
             crate::model_id::strip_date_suffix(&crate::model_id::canonical(candidate))
@@ -44,15 +54,6 @@ pub fn model_generation_rank(model: &str) -> usize {
         position(crate::ALL_CLAUDE_MODELS).or_else(|| position(crate::ALL_OPENAI_MODELS))
     {
         return CURATED_BASE + position;
-    }
-    if let Some(version) = frontier_gpt_version(normalized) {
-        let newest_bundled = crate::ALL_OPENAI_MODELS
-            .iter()
-            .filter_map(|model| frontier_gpt_version(model))
-            .max();
-        if newest_bundled.is_some_and(|bundled| version > bundled) {
-            return CURATED_BASE - 1 - (version.0 * 1000 + version.1);
-        }
     }
     usize::MAX
 }
@@ -86,8 +87,9 @@ fn models_match(a: &str, b: &str) -> bool {
     a.trim().eq_ignore_ascii_case(b.trim())
 }
 
-fn api_methods_match(a: &str, b: &str) -> bool {
-    ModelRouteApiMethod::parse(a) == ModelRouteApiMethod::parse(b)
+fn api_methods_match(a: &str, a_provider: &str, b: &str, b_provider: &str) -> bool {
+    ModelRouteApiMethod::parse_for_provider(a, a_provider)
+        == ModelRouteApiMethod::parse_for_provider(b, b_provider)
 }
 
 /// Extra context about the failure that triggered the fallback search.
@@ -185,7 +187,12 @@ pub fn pick_next_fallback_route_with_options(
         .filter(|(_, route)| route.available)
         .filter_map(|(index, route)| {
             let same_model = models_match(&route.model, current_model);
-            let same_method = api_methods_match(&route.api_method, current_api_method);
+            let same_method = api_methods_match(
+                &route.api_method,
+                &route.provider,
+                current_api_method,
+                current_provider,
+            );
             let same_provider =
                 model_route_provider_labels_match(&route.provider, current_provider)
                     || models_match(&route.provider, current_provider);
@@ -217,9 +224,7 @@ pub fn pick_next_fallback_route_with_options(
 
             // Within a tier, prefer subscription (OAuth) logins, then preserve
             // the catalog's original ordering for determinism.
-            let prefers_oauth = u8::from(!api_method_is_oauth(&ModelRouteApiMethod::parse(
-                &route.api_method,
-            )));
+            let prefers_oauth = u8::from(!api_method_is_oauth(&route.api_method_kind()));
 
             Some((
                 tier,
@@ -515,6 +520,16 @@ pub fn route_pool_key(api_method: &str) -> Option<String> {
     }
 }
 
+/// [`route_pool_key`] for a route whose emitting provider is known. Antigravity's
+/// official ACP transport reports the generic `acp` api_method, but its billing
+/// identity is the same `antigravity` pool member as its legacy `https` routes.
+pub fn route_pool_key_for_provider(api_method: &str, provider_label: &str) -> Option<String> {
+    match ModelRouteApiMethod::parse_for_provider(api_method, provider_label) {
+        ModelRouteApiMethod::Antigravity => Some("antigravity".into()),
+        _ => route_pool_key(api_method),
+    }
+}
+
 /// The single account-router ranking shared by every fallback path
 /// (automatic countdown, manual Ctrl+Y offer, and server-side failover):
 /// the user's pool order first, then the newest-generation model, then the
@@ -539,10 +554,14 @@ pub fn rank_fallback_routes(
             let same_model = models_match(&route.model, current_model);
             // Different saved accounts are different credentials: a spent
             // `claude-oauth@fox` must not exclude `claude-oauth@otter`.
-            let same_method = api_methods_match(&route.api_method, current_api_method)
-                && crate::oauth_account_label(&route.api_method)
-                    .zip(crate::oauth_account_label(current_api_method))
-                    .is_none_or(|(a, b)| a == b);
+            let same_method = api_methods_match(
+                &route.api_method,
+                &route.provider,
+                current_api_method,
+                current_provider,
+            ) && crate::oauth_account_label(&route.api_method)
+                .zip(crate::oauth_account_label(current_api_method))
+                .is_none_or(|(a, b)| a == b);
             let same_provider =
                 model_route_provider_labels_match(&route.provider, current_provider)
                     || models_match(&route.provider, current_provider);
@@ -561,7 +580,7 @@ pub fn rank_fallback_routes(
             if options.credential_failure && same_provider && (same_method || unknown_method) {
                 return None;
             }
-            let pool_position = route_pool_key(&route.api_method)
+            let pool_position = route_pool_key_for_provider(&route.api_method, &route.provider)
                 .and_then(|key| pool_members.iter().position(|member| *member == key))
                 .unwrap_or(usize::MAX);
             let tier = if same_model && !same_method {
@@ -571,9 +590,7 @@ pub fn rank_fallback_routes(
             } else {
                 2
             };
-            let prefers_oauth = u8::from(!api_method_is_oauth(&ModelRouteApiMethod::parse(
-                &route.api_method,
-            )));
+            let prefers_oauth = u8::from(!api_method_is_oauth(&route.api_method_kind()));
             Some((
                 (
                     pool_position,
@@ -644,6 +661,8 @@ mod unified_rank_tests {
         // These models need not exist in the bundled arrays. Routes represent
         // the live discovery output consumed by the TUI and server.
         for future in [
+            // The fork default is gpt-6.2-sol, so only later versions count.
+            "gpt-6.3-astra",
             "gpt-42.7-aurora",
             "gpt-42.10-aurora",
             "openai/gpt-42.7-aurora",
@@ -667,6 +686,30 @@ mod unified_rank_tests {
                 "{future}"
             );
         }
+    }
+
+    #[test]
+    fn serverless_keeps_astra_on_the_next_account_when_available() {
+        let mut routes = vec![
+            route("gpt-6.3-astra", "openai-oauth@spent"),
+            route("gpt-6.1-sol", "openai-oauth@fox"),
+            route("gpt-6.3-astra", "openai-oauth@fox"),
+        ];
+        let rank = |routes: &[ModelRoute]| {
+            rank_fallback_routes(
+                routes,
+                "gpt-6.3-astra",
+                "serverless",
+                "openai-oauth@spent",
+                FallbackPickOptions {
+                    credential_failure: true,
+                },
+                &["openai:fox".into()],
+            )
+        };
+        assert_eq!(rank(&routes), vec![2, 1]);
+        routes[2].available = false;
+        assert_eq!(rank(&routes), vec![1]);
     }
 
     #[test]
@@ -787,63 +830,78 @@ mod unified_rank_account_tests {
             Some("zai")
         );
         assert_eq!(route_pool_key("remote-catalog"), None);
+        // #2543: Antigravity's official ACP transport shares the pool member
+        // of its legacy `https` routes; a generic ACP agent does not.
+        for method in ["acp", "cli", "https"] {
+            assert_eq!(
+                route_pool_key_for_provider(method, "Antigravity").as_deref(),
+                Some("antigravity")
+            );
+        }
+        assert_eq!(
+            route_pool_key_for_provider("acp", "Other Agent").as_deref(),
+            Some("acp")
+        );
     }
 
     #[test]
-    fn antigravity_https_route_respects_pool_priority_and_excludes_sibling_on_quota() {
-        let routes = vec![
-            ModelRoute {
-                speed_options: Vec::new(),
-                reasoning_efforts: None,
-                model: "gemini-4-neon-high".into(),
-                provider: "Antigravity".into(),
-                api_method: "https".into(),
-                available: true,
-                detail: String::new(),
-                usage: None,
-                cheapness: None,
-                account: None,
-                icon: None,
-            },
-            ModelRoute {
-                speed_options: Vec::new(),
-                reasoning_efforts: None,
-                model: "claude-opus-5-5".into(),
-                provider: "Anthropic".into(),
-                api_method: "claude-oauth@claude-otter".into(),
-                available: true,
-                detail: String::new(),
-                usage: None,
-                cheapness: None,
-                account: None,
-                icon: None,
-            },
-        ];
-        // Failing on Antigravity quota excludes sibling Antigravity models and picks next pool member.
-        let ranked = rank_fallback_routes(
-            &routes,
-            "gemini-4-neon-low",
-            "Antigravity",
-            "https",
-            FallbackPickOptions {
-                credential_failure: true,
-            },
-            &["antigravity".into(), "claude:claude-otter".into()],
-        );
-        assert_eq!(ranked, vec![1]);
+    fn antigravity_route_respects_pool_priority_and_excludes_sibling_on_quota() {
+        // `https` is the legacy transport, `acp` the official agy runtime (#2543).
+        for method in ["https", "acp"] {
+            let routes = vec![
+                ModelRoute {
+                    speed_options: Vec::new(),
+                    reasoning_efforts: None,
+                    model: "gemini-4-neon-high".into(),
+                    provider: "Antigravity".into(),
+                    api_method: method.into(),
+                    available: true,
+                    detail: String::new(),
+                    usage: None,
+                    cheapness: None,
+                    account: None,
+                    icon: None,
+                },
+                ModelRoute {
+                    speed_options: Vec::new(),
+                    reasoning_efforts: None,
+                    model: "claude-opus-5-5".into(),
+                    provider: "Anthropic".into(),
+                    api_method: "claude-oauth@claude-otter".into(),
+                    available: true,
+                    detail: String::new(),
+                    usage: None,
+                    cheapness: None,
+                    account: None,
+                    icon: None,
+                },
+            ];
+            // Failing on Antigravity quota excludes sibling Antigravity models and picks next pool member.
+            let ranked = rank_fallback_routes(
+                &routes,
+                "gemini-4-neon-low",
+                "Antigravity",
+                method,
+                FallbackPickOptions {
+                    credential_failure: true,
+                },
+                &["antigravity".into(), "claude:claude-otter".into()],
+            );
+            assert_eq!(ranked, vec![1], "{method}");
 
-        // Failing on OpenAI picks priority-0 Antigravity ("https") before priority-1 Claude.
-        let ranked_from_openai = rank_fallback_routes(
-            &routes,
-            "gpt-5.4",
-            "OpenAI",
-            "openai-oauth@openai-otter",
-            FallbackPickOptions {
-                credential_failure: true,
-            },
-            &["antigravity".into(), "claude:claude-otter".into()],
-        );
-        assert_eq!(ranked_from_openai, vec![0, 1]);
+            // Failing on OpenAI picks priority-0 Antigravity before priority-1 Claude.
+            let ranked_from_openai = rank_fallback_routes(
+                &routes,
+                "gpt-5.4",
+                "OpenAI",
+                "openai-oauth@openai-otter",
+                FallbackPickOptions {
+                    credential_failure: true,
+                },
+                &["antigravity".into(), "claude:claude-otter".into()],
+            );
+            assert_eq!(ranked_from_openai, vec![0, 1], "{method}");
+        }
     }
 }
 

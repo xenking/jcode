@@ -16,6 +16,7 @@ Keep response summaries under five lines.
 <!-- tools: swarm -->Prefer swarm over manual coordination while following the project's worktree rules.
 <!-- tools: bash -->Run commands noninteractively.
 <!-- tools: edit, apply_patch, write -->Use file-edit tools, not shell commands or scripts, to edit files.
+<!-- tools: todo -->Use the todo tool frequently.
 
 ## Tool selection
 

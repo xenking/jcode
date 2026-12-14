@@ -524,7 +524,7 @@ where
         map.clear();
         let now = Instant::now();
         for r in &results {
-            map.insert(r.provider_name.clone(), (now, r.clone()));
+            map.insert(report_key(r).to_owned(), (now, r.clone()));
         }
     }
 
@@ -539,10 +539,17 @@ where
     results
 }
 
+fn report_key(report: &ProviderUsage) -> &str {
+    report
+        .oauth_source_key
+        .as_deref()
+        .unwrap_or(&report.provider_name)
+}
+
 fn upsert_provider_usage(results: &mut Vec<ProviderUsage>, report: ProviderUsage) {
     if let Some(existing) = results
         .iter_mut()
-        .find(|existing| existing.provider_name == report.provider_name)
+        .find(|existing| report_key(existing) == report_key(&report))
     {
         *existing = report;
     } else {
@@ -583,6 +590,7 @@ fn attach_activity(report: &mut ProviderUsage, source_key: &str) {
             })
         });
     if let Some((label, mut details)) = oauth_details {
+        report.oauth_source_key = Some(source_key.to_owned());
         details.push(("Account label".to_string(), label.to_string()));
         let provider = if source_key.starts_with("openai:") {
             "openai"

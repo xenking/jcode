@@ -489,6 +489,9 @@ pub(super) async fn spawn_server_with_lifetime(
         for key in crate::serverless_client::SERVERLESS_SESSION_ENV {
             cmd.env_remove(key);
         }
+        // Likewise a seat's identity (an OpenRig `jcode acp` that found no
+        // daemon): every session on the shared daemon would sign as that seat.
+        jcode_env::remove_embedder_seat_env(&mut cmd);
     }
     if client_requested_selfdev {
         cmd.env("JCODE_DEBUG_CONTROL", "1");

@@ -294,8 +294,10 @@ pub(super) fn handle_git_status_completed(app: &mut App, completed: GitStatusCom
 
 #[path = "commands/session_command.rs"]
 mod session_command;
-#[allow(unused_imports)]
-pub(crate) use session_command::*;
+
+pub(super) fn handle_session_command(app: &mut App, trimmed: &str) -> bool {
+    app.handle_timed_loop(trimmed) || session_command::handle_session_command(app, trimmed)
+}
 
 pub(super) fn build_merge_prompt() -> String {
     String::from(

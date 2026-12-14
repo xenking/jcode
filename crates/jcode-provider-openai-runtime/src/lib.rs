@@ -158,6 +158,19 @@ enum OpenAITransportMode {
 }
 
 impl OpenAITransportMode {
+    fn for_request(self, request: &Value) -> Self {
+        // Only the HTTP path can recover a rejected hosted clock before
+        // streaming. Apply this before both socket reuse and fresh connects.
+        if request
+            .pointer("/reasoning/experimental/persistent")
+            .is_some()
+        {
+            Self::HTTPS
+        } else {
+            self
+        }
+    }
+
     fn from_config(raw: Option<&str>) -> Self {
         let Some(raw) = raw else {
             return Self::Auto;
@@ -1333,12 +1346,11 @@ impl OpenAIProvider {
             // We keep it stored so the UI/session reflect it and the agent appends
             // the swarm reminder to user messages; it is translated to a real
             // effort at request time by `api_reasoning_effort`.
-            "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "swarm" => {
-                Some(value)
-            }
+            "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "persistent"
+            | "swarm" => Some(value),
             other => {
                 jcode_base::logging::info(&format!(
-                    "Warning: Ignoring unsupported OpenAI reasoning effort '{}'; expected none|minimal|low|medium|high|xhigh|max.",
+                    "Warning: Ignoring unsupported OpenAI reasoning effort '{}'; expected none|minimal|low|medium|high|xhigh|max|persistent|swarm.",
                     other
                 ));
                 None

@@ -47,6 +47,8 @@ async fn awaited_member_snapshot(
             .iter()
             .map(|session_id| {
                 let mut ambiguous = false;
+                let past_member_visible =
+                    super::swarm_ancestry::visible_to(&members, req_session_id, session_id);
                 let member = members
                     .get(session_id)
                     .filter(|member| {
@@ -80,6 +82,7 @@ async fn awaited_member_snapshot(
                         )
                     }),
                     ambiguous,
+                    past_member_visible,
                 )
             })
             .collect::<Vec<_>>()
@@ -88,8 +91,15 @@ async fn awaited_member_snapshot(
         watch_ids
             .into_iter()
             .zip(live)
-            .map(|(session_id, (member, ambiguous))| {
+            .map(|(session_id, (member, ambiguous, past_member_visible))| {
                 let (resolved_id, name, status, completion_report) = member
+                    .or_else(|| {
+                        if ambiguous || !past_member_visible {
+                            return None;
+                        }
+                        super::swarm_mutation_state::departure(swarm_id, &session_id)
+                            .map(|(name, status)| (session_id.clone(), name, status, None))
+                    })
                     .or_else(|| {
                         (!ambiguous)
                             .then(|| stopped_member(swarm_id, &session_id))
@@ -158,6 +168,17 @@ fn include_stopped_swarm_members(
         }
     }
     statuses.sort_unstable_by(|a, b| a.session_id.cmp(&b.session_id));
+}
+
+/// A persisted non-terminal state does not prove the worker finished.
+#[cfg(test)]
+pub(super) fn terminal_status_label(status: &crate::session::SessionStatus) -> Option<String> {
+    use crate::session::SessionStatus;
+    match status {
+        SessionStatus::Crashed { .. } | SessionStatus::Error { .. } => Some("failed".into()),
+        SessionStatus::Closed => Some("stopped".into()),
+        _ => None,
+    }
 }
 
 async fn current_peer_ids(

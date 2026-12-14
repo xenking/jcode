@@ -165,7 +165,7 @@ impl Provider for OpenAIProvider {
         &self,
         mode: jcode_provider_core::CredentialMode,
     ) -> anyhow::Result<()> {
-        self.set_credential_mode_inner(mode.into(), false)
+        self.set_credential_mode_inner(mode, false)
     }
 
     async fn prewarm(&self, tools: &[ToolDefinition], system: &str) {
@@ -221,6 +221,7 @@ impl Provider for OpenAIProvider {
                 "Responses effort timeline rewrote the request prefix",
             );
         }
+        Self::apply_codex_budget(&mut request, messages);
         let request = Arc::new(request);
         let input = request["input"]
             .as_array()
@@ -249,7 +250,8 @@ impl Provider for OpenAIProvider {
             .transport_mode
             .try_read()
             .map(|g| *g)
-            .unwrap_or(OpenAITransportMode::HTTPS);
+            .unwrap_or(OpenAITransportMode::HTTPS)
+            .for_request(&request);
         let use_websocket_transport = match transport_mode_snapshot {
             OpenAITransportMode::HTTPS => false,
             OpenAITransportMode::WebSocket => true,
@@ -1182,11 +1184,12 @@ impl Provider for OpenAIProvider {
     fn set_reasoning_effort(&self, effort: &str) -> Result<()> {
         let requested = effort.trim().to_ascii_lowercase();
         if !requested.is_empty()
+            && requested != "persistent"
             && jcode_provider_core::canonical_reasoning_effort(&requested).is_none()
             && !jcode_base::prompt::is_swarm_effort(&requested)
         {
             anyhow::bail!(
-                "Unsupported OpenAI reasoning effort '{}'; expected none|minimal|low|medium|high|xhigh|max|swarm",
+                "Unsupported OpenAI reasoning effort '{}'; expected none|minimal|low|medium|high|xhigh|max|persistent|swarm",
                 effort
             );
         }
@@ -1227,13 +1230,7 @@ impl Provider for OpenAIProvider {
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let advertised = efforts.get(&model).map(Vec::as_slice);
-        if let Some(mut efforts) =
-            jcode_provider_core::reasoning::openai_reasoning_efforts(&model, advertised)
-        {
-            efforts.push("swarm");
-            return efforts;
-        }
-        jcode_provider_core::OPENAI_SELECTABLE_EFFORTS.to_vec()
+        jcode_provider_core::reasoning::openai_model_efforts(&model, advertised)
     }
 
     fn speed_options(&self, model: &str) -> Vec<jcode_provider_core::SpeedOption> {

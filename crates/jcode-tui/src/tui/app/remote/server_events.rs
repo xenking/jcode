@@ -991,7 +991,14 @@ fn handle_server_event_inner(
             app.status_notice = Some((format!("Reload: {}", message), std::time::Instant::now()));
             false
         }
-        event @ ServerEvent::History { .. } => handle_history_event(app, event, remote),
+        event @ ServerEvent::History { .. } => {
+            let redraw = handle_history_event(app, event, remote);
+            if redraw && remote.has_loaded_history() && !app.pending_server_reload && !app.is_replay
+            {
+                super::announce_serverless_connected(app);
+            }
+            redraw
+        }
         ServerEvent::CompactedHistory {
             id,
             session_id,

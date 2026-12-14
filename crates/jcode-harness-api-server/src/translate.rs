@@ -1,6 +1,8 @@
 //! Pure JSON-to-JSON translation between the harness API and the legacy
 //! internal protocol. Kept side-effect free so it is trivially unit-testable.
 
+mod agent_messages;
+mod send_refusal;
 mod assistant_text;
 mod control_replies;
 mod creation_policy;
@@ -112,6 +114,7 @@ pub struct BridgeState {
     /// Set only after a safe legacy ping capability probe succeeds.
     pub(crate) session_tools_supported: bool,
     pub(crate) force_stop_turn_supported: bool,
+    pub(crate) agent_messages_supported: bool,
     pub(crate) session_tool_policy_supported: bool,
     /// The daemon accepts soft interrupt ids and per-id cancellation, and
     /// replies to `background_tool` with a result.
@@ -163,6 +166,8 @@ pub struct BridgeState {
     /// Legacy and API ids for a context-only message. Its daemon completion
     /// event is a request reply, not a model turn boundary.
     pending_no_reply_message_id: Option<(u64, u64)>,
+    /// The last `send_message`: its legacy id, API id and the message it replaced as pending.
+    pending_send: Option<(u64, u64, Option<u64>)>,
     /// Legacy id of an in-flight `create/attach` subscribe.
     pending_attach_id: Option<(u64, u64, Option<String>)>,
     /// Live discovery can finish before the attach-state reply, notably for empty configs.
@@ -258,6 +263,7 @@ impl BridgeState {
             client_asks_supported: daemon.client_asks(),
             desktop_state_supported: daemon.desktop_state(),
             force_stop_turn_supported: daemon.force_stop_turn(),
+            agent_messages_supported: daemon.agent_messages(),
             supports_user_response: hello["supports_user_response"].as_bool().unwrap_or(false),
             supports_applets: hello["supports_applets"].as_bool(),
             supports_tool_output_delta: hello["supports_tool_output_delta"]
@@ -559,6 +565,11 @@ impl BridgeState {
             "done" | "error" if self.turn_fence.scoped() => {
                 // Control response handlers still need their legacy terminal.
                 let id = event["id"].as_u64().unwrap_or(0);
+                if event["type"] == "error"
+                    && let Some(reply) = self.refused_send(id, event)
+                {
+                    return vec![reply];
+                }
                 if self.pending_message_id == Some(id) {
                     if !self.turn_fence.active() {
                         return self.legacy_event_to_api_inner(event);
@@ -590,7 +601,11 @@ impl BridgeState {
                 }
                 if self.pending_control_done_ids.contains(&id)
                     || self.pending_simple.iter().any(|(pending_id, _, kind)| {
-                        *pending_id == id && *kind == SimpleKind::OkOnDone
+                        *pending_id == id
+                            && matches!(
+                                kind,
+                                SimpleKind::OkOnDone | SimpleKind::AgentMessage { .. }
+                            )
                     })
                     || self.pending_attach_subscribe_id == Some(id)
                     || self

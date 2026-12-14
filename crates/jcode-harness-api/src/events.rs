@@ -724,6 +724,13 @@ pub enum ApiEvent {
         from_name: Option<String>,
         message: String,
     },
+    /// Reply to `send_agent_message`: the DM reached `to_session`. `queued`
+    /// means jcode kept it for the recipient's next turn instead of waking it
+    /// (a cold, large recipient whose waking was not approved).
+    AgentMessageSent {
+        session_id: String,
+        queued: bool,
+    },
     SwarmWorkerNotice {
         session_id: String,
         message: String,

@@ -58,7 +58,7 @@ fn route_provider(route: &ModelRoute) -> std::borrow::Cow<'_, str> {
         Method::Cursor => "cursor".into(),
         Method::Bedrock => "bedrock".into(),
         Method::CodeAssistOAuth => "gemini".into(),
-        Method::AntigravityHttps => "antigravity".into(),
+        Method::Antigravity => "antigravity".into(),
         Method::GrokBuild => "grok-build".into(),
         _ => provider_key(&route.provider),
     }

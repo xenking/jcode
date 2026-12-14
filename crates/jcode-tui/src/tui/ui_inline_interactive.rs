@@ -38,11 +38,7 @@ fn pad_left_display(text: &str, width: usize) -> String {
 }
 
 fn api_method_display(raw: &str) -> String {
-    let method = crate::provider::ModelRouteApiMethod::parse(raw).display_label();
-    match jcode_provider_core::oauth_account_label(raw) {
-        Some(label) => format!("{method} · {label}"),
-        None => method,
-    }
+    crate::provider::ModelRouteApiMethod::parse(raw).display_label()
 }
 
 fn route_method_display(route: &crate::tui::PickerOption) -> String {
@@ -68,7 +64,7 @@ fn route_method_display(route: &crate::tui::PickerOption) -> String {
     // internal label is the last resort.
     match identity.and_then(|identity| identity.display_name.or(identity.email())) {
         Some(name) => format!("{icon}oauth · {name}"),
-        None => format!("{icon}{}", api_method_display(&route.api_method)),
+        None => format!("{icon}oauth · {label}"),
     }
 }
 

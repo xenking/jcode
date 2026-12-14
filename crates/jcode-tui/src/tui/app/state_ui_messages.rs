@@ -1,3 +1,4 @@
+use crate::tui::reload_notice::reload_notice_rank as shared_reload_notice_rank;
 #[path = "state_ui_messages_tool_durations.rs"]
 mod tool_durations;
 use tool_durations::carry_over_tool_durations;
@@ -47,12 +48,17 @@ fn display_message_from_stored_message(
             super::remote_notifications::typed_file_activity_display_message(&text)
                 .or_else(|| Some(DisplayMessage::system(text)))
         }
+        Some(crate::session::StoredDisplayRole::System) => {
+            let shown = crate::todo::auto_poke_display_summary(&text)
+                .map(str::to_owned)
+                .unwrap_or(text);
+            Some(DisplayMessage::system(shown))
+        }
         Some(crate::session::StoredDisplayRole::BackgroundTask) => {
             Some(DisplayMessage::background_task(text))
         }
         Some(
             crate::session::StoredDisplayRole::Swarm
-            | crate::session::StoredDisplayRole::System
             | crate::session::StoredDisplayRole::InterruptionNotice,
         ) => Some(DisplayMessage::system(text)),
         None => match message.role {
@@ -128,11 +134,10 @@ fn stored_message_visible_text(message: &crate::session::StoredMessage) -> Strin
 }
 
 impl App {
-    /// Keep explicit provider overload notices in chat, while transport details
+    /// Keep overload and effort downgrade notices in chat, while transport details
     /// remain transient. Check the current turn to deduplicate replayed notices
     /// even after another detail has replaced the status label.
     pub(super) fn apply_status_detail(&mut self, detail: String) {
-        const OVERLOAD_PREFIX: &str = "OpenAI reported server overload";
         // This is an authoritative daemon result, not the pre-request cached
         // baseline. Retain the measured reduction after transport status moves on.
         if detail.starts_with("🧊 Cache cold · reduced ")
@@ -145,15 +150,15 @@ impl App {
         {
             self.push_display_message(DisplayMessage::system(detail.clone()));
         }
-        if detail.starts_with(OVERLOAD_PREFIX)
+        let mut notices =
+            ["OpenAI reported server overload", "Persistent unavailable:"].into_iter();
+        if let Some(prefix) = notices.find(|prefix| detail.starts_with(prefix))
             && !self
                 .display_messages
                 .iter()
                 .rev()
                 .take_while(|message| message.role != "user")
-                .any(|message| {
-                    message.role == "system" && message.content.starts_with(OVERLOAD_PREFIX)
-                })
+                .any(|message| message.role == "system" && message.content.starts_with(prefix))
         {
             self.push_display_message(DisplayMessage::system(detail.clone()));
         }
@@ -675,13 +680,24 @@ impl App {
     /// drop a redundant later notice, or replace a plain UI notice with the
     /// more informative resume directive. Returns true if `message` was handled.
     fn try_collapse_reload_notice(&mut self, message: &DisplayMessage) -> bool {
-        let Some(new_rank) = reload_notice_rank(message) else {
+        let rank = |message: &DisplayMessage| {
+            if message.content == "Reload complete. Recovery is managed by the daemon."
+                && message.role == "system"
+                && message.title.is_none()
+                && message.tool_calls.is_empty()
+            {
+                Some(1)
+            } else {
+                shared_reload_notice_rank(message)
+            }
+        };
+        let Some(new_rank) = rank(message) else {
             return false;
         };
         let Some(last) = self.display_messages.last() else {
             return false;
         };
-        let Some(last_rank) = reload_notice_rank(last) else {
+        let Some(last_rank) = rank(last) else {
             return false;
         };
         if new_rank <= last_rank {
@@ -1221,27 +1237,4 @@ impl App {
             compacted_info.hidden_user_prompts,
         );
     }
-}
-
-/// 1 = UI-only reconnect/reload notice, 2 = resume directive/summary.
-fn reload_notice_rank(message: &DisplayMessage) -> Option<u8> {
-    if message.role != "system" || message.title.is_some() || !message.tool_calls.is_empty() {
-        return None;
-    }
-    let content = message.content.as_str();
-    if content.starts_with("✓ Reconnected successfully")
-        || content.starts_with("Reload complete - continuing")
-        // The daemon owns recovery: this only says so and resumes nothing.
-        || content == "Reload complete. Recovery is managed by the daemon."
-    {
-        return Some(1);
-    }
-    let stripped = content.strip_prefix("[auto] ").unwrap_or(content);
-    if content.starts_with("[auto] Your session was interrupted by a server reload")
-        || stripped.starts_with("Reload succeeded (")
-        || stripped.starts_with("Reload complete.")
-    {
-        return Some(2);
-    }
-    None
 }

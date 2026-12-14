@@ -17,7 +17,8 @@ pub(super) fn todos_event_key(event: &ServerEvent) -> Option<(String, String)> {
 pub(super) fn server_reload_starting() -> bool {
     matches!(
         crate::server::recent_reload_state(RELOAD_STARTING_GUARD_MAX_AGE),
-        Some(state) if state.phase == crate::server::ReloadPhase::Starting
+        Some(state) if state.pid == std::process::id()
+            && state.phase == crate::server::ReloadPhase::Starting
     )
 }
 

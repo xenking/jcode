@@ -132,6 +132,29 @@ pub fn command<S: AsRef<OsStr>>(program: S) -> std::process::Command {
     cmd
 }
 
+/// Variables an embedder sets for one of its seats (OpenRig names the seat,
+/// its node and occupant). They are per session: a shared daemon that inherits
+/// them from the client that happened to start it would sign every later
+/// session as that seat. Sessions get them back through their own session env.
+pub const EMBEDDER_SEAT_ENV_PREFIXES: [&str; 3] = ["OPENRIG_", "RIGGED_", "JCODE_SEAT_"];
+
+fn is_embedder_seat_var(key: &OsStr) -> bool {
+    key.to_str().is_some_and(|key| {
+        let key = key.to_ascii_uppercase();
+        EMBEDDER_SEAT_ENV_PREFIXES
+            .iter()
+            .any(|prefix| key.starts_with(prefix))
+    })
+}
+
+/// Keep the calling seat's identity out of a shared daemon this process spawns.
+pub fn remove_embedder_seat_env(cmd: &mut std::process::Command) -> &mut std::process::Command {
+    for (key, _) in vars_os().filter(|(key, _)| is_embedder_seat_var(key)) {
+        cmd.env_remove(key);
+    }
+    cmd
+}
+
 /// Apply the overlay to a tokio command.
 #[cfg(feature = "tokio")]
 pub fn apply_tokio(cmd: &mut tokio::process::Command) -> &mut tokio::process::Command {
@@ -224,6 +247,22 @@ mod tests {
         let _g = EnvVarGuard::remove("PATH");
         assert!(var_os("PATH").is_none());
         assert!(!vars_os().any(|(k, _)| k == "PATH"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_spawned_shared_daemon_does_not_inherit_the_seat_that_started_it() {
+        let _seat = EnvVarGuard::set("OPENRIG_SESSION_NAME", "dev-qa@workshop");
+        let _rigged = EnvVarGuard::set("RIGGED_NODE_ID", "n1");
+        let _socket = EnvVarGuard::set("JCODE_SEAT_SOCKET", "/seat.sock");
+        let _kept = EnvVarGuard::set("JCODE_ENV_SEAT_TEST_KEPT", "kept");
+        let mut cmd = command("/bin/sh");
+        remove_embedder_seat_env(&mut cmd);
+        let out = cmd
+            .args(["-c", "printf '%s|%s|%s|%s' \"$OPENRIG_SESSION_NAME\" \"$RIGGED_NODE_ID\" \"$JCODE_SEAT_SOCKET\" \"$JCODE_ENV_SEAT_TEST_KEPT\""])
+            .output()
+            .unwrap();
+        assert_eq!(out.stdout, b"|||kept");
     }
 }
 

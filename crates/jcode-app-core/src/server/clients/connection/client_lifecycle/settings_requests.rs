@@ -282,6 +282,7 @@ impl ClientConnection {
                     "client_lifecycle: reply result",
                 );
             }
+            Request::SetSessionName { id, name } => self.set_session_name(id, name).await,
             Request::SetSessionMcp { id, servers } => {
                 let result = self.set_session_mcp(servers).await;
                 send_client_event_best_effort(
