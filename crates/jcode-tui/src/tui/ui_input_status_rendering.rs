@@ -69,7 +69,16 @@ pub(in super::super) fn draw_status(
         String::new()
     };
 
-    let line = if let Some(build_progress) = crate::build::read_build_progress() {
+    let live_chrome = !crate::tui::secondary_render::active();
+    let status_tip = || {
+        live_chrome
+            .then(|| occasional_status_tip(area.width as usize, app.animation_elapsed() as u64))
+            .flatten()
+    };
+    let build_progress = live_chrome
+        .then(crate::build::read_build_progress)
+        .flatten();
+    let line = if let Some(build_progress) = build_progress {
         let spinner = super::super::activity_indicator(elapsed, 12.5);
         Line::from(vec![
             Span::styled(spinner, Style::default().fg(rgb(255, 193, 7))),
@@ -333,17 +342,13 @@ pub(in super::super) fn draw_status(
                 Span::styled("⚠ ", Style::default().fg(warning_color)),
                 Span::styled(warning, Style::default().fg(warning_color)),
             ])
-        } else if let Some(tip) =
-            occasional_status_tip(area.width as usize, app.animation_elapsed() as u64)
-        {
+        } else if let Some(tip) = status_tip() {
             Line::from(vec![Span::styled(tip, Style::default().fg(dim_color()))])
         } else {
             Line::from("")
         }
     } else {
-        if let Some(tip) =
-            occasional_status_tip(area.width as usize, app.animation_elapsed() as u64)
-        {
+        if let Some(tip) = status_tip() {
             Line::from(vec![Span::styled(tip, Style::default().fg(dim_color()))])
         } else {
             Line::from("")

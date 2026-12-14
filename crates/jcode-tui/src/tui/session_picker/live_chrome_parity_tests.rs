@@ -3,6 +3,30 @@ use super::*;
 use ratatui::{Terminal, backend::TestBackend};
 
 #[test]
+fn picker_status_does_not_render_live_tips() {
+    let _lock = viewport_snapshot_test_lock();
+    let state = TestState {
+        anim_elapsed: 28.0,
+        active_skill: Some("selfdev".into()),
+        ..Default::default()
+    };
+    let mut terminal = Terminal::new(TestBackend::new(100, 1)).unwrap();
+    crate::tui::ui::with_secondary_render(|| {
+        terminal
+            .draw(|frame| input_ui::draw_status(frame, &state, frame.area(), 0))
+            .unwrap();
+    });
+    let status: String = terminal
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect();
+    assert_eq!(status.trim(), "mode: selfdev");
+}
+
+#[test]
 fn picker_history_uses_identical_live_message_rendering_and_wrapping() {
     let _lock = viewport_snapshot_test_lock();
     let mut messages = Vec::new();
