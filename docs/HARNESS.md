@@ -214,6 +214,31 @@ the session is not in reactive compaction mode. Pass `0` or `null` to clear.
 The value is saved with the session. Rust: `client.set_compaction_threshold(id, Some(150_000))`;
 TypeScript: `await client.setCompactionThreshold(id, 150_000)`.
 
+## Agent names and DMs
+
+A daemon advertising `agent_messages_v1` lets a client that drives sessions
+(an embedder such as OpenRig) treat them as swarm members:
+
+- `set_agent_name {session_id, name}` names the attached session. The name is
+  one token of letters, digits and `@._-` (at most 64 characters), unique among
+  live sessions, and persisted with the session. DMs the session sends are
+  signed with it, and other sessions can address it by name.
+- `send_agent_message {session_id, to_session, message, tldr?}` sends a swarm DM
+  from the attached session, exactly as its own swarm tool would. The recipient
+  gets `agent_message` (a system entry, not a user prompt) and is woken, or the
+  DM joins its running turn. The reply is `agent_message_sent {queued}`.
+  `queued: true` means jcode kept the DM for a cold, large recipient's next turn
+  because waking it was not approved.
+
+Related behaviour a driving client can rely on: a `queue_prompt` lifts an
+earlier Stop the way `send_message` does; a first `attach_session` that names
+no loadable session answers an error and keeps the connection; and a
+`send_message` refused because a turn is already running is answered as an
+`invalid_request` reply to that request (after its `message_accepted`), while
+the running turn keeps its own `turn_done`. A shared daemon spawned or reloaded
+by a client never inherits that client's `OPENRIG_*`, `RIGGED_*` or
+`JCODE_SEAT_*` variables; sessions get theirs through `set_session_env`.
+
 ## Live ask cards
 
 A daemon advertising `ask_live_cards` sends `ask_request` snapshots with a
