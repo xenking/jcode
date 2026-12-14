@@ -338,7 +338,7 @@ mod handoff_env {
             );
         }
         // The real spawn path a bash tool shell takes: no handoff vars visible.
-        let out = Command::new("sh")
+        let out = jcode_env::command("sh")
             .arg("-c")
             .arg("env")
             .output()
@@ -346,8 +346,10 @@ mod handoff_env {
         let env_text = String::from_utf8_lossy(&out.stdout);
         for key in handoff_keys() {
             assert!(
-                !env_text.contains(key),
-                "child environment leaked {key}:\n{env_text}"
+                !env_text
+                    .lines()
+                    .any(|line| line.split_once('=').is_some_and(|(name, _)| name == key)),
+                "child environment leaked {key}"
             );
         }
         println!("HANDOFF-CHILD-OK");
