@@ -309,138 +309,165 @@ pub(super) async fn handle_client_with_peer(
     let writer = Arc::new(Mutex::new(writer));
     let mut line = String::new();
 
-    let mut initial_request = loop {
-        line.clear();
-        let n = match reader.read_line(&mut line).await {
-            Ok(n) => n,
-            Err(error) => {
-                crate::logging::error(&format!(
-                    "Client read error before initialization: {}",
-                    error
-                ));
-                return Ok(());
-            }
-        };
-        if n == 0 {
-            return Ok(());
-        }
-        if line.trim().is_empty() {
-            continue;
-        }
-
-        match decode_request(&line) {
-            Ok(request) => {
-                if let Request::GetUsageStats { id, query } = request {
-                    return write_direct_event(
-                        &writer,
-                        &crate::server::usage_stats::reply(id, query).await,
-                    )
-                    .await;
-                }
-                if let Request::BackgroundTasks {
-                    id,
-                    session_id,
-                    task_id,
-                    cancel,
-                    keep_open,
-                } = request
-                {
-                    let reply = super::background_task_inspection::handle(
-                        id,
-                        &session_id,
-                        task_id.as_deref(),
-                        cancel,
-                    )
-                    .await;
-                    write_direct_event(&writer, &reply).await?;
-                    if keep_open && !cancel {
-                        continue;
-                    }
+    // A first attach that names no loadable session is answered with an error
+    // and the connection waits for its next first request: a harness client
+    // keeps its channel and can attach elsewhere.
+    let (initial_request, initial_working_dir) = 'initial: loop {
+        let mut initial_request = loop {
+            line.clear();
+            let n = match reader.read_line(&mut line).await {
+                Ok(n) => n,
+                Err(error) => {
+                    crate::logging::error(&format!(
+                        "Client read error before initialization: {}",
+                        error
+                    ));
                     return Ok(());
                 }
-                if request.is_desktop_state_request() {
-                    return match crate::desktop_state::DesktopStateHub::global() {
-                        Ok(hub) => {
-                            let mut writer = writer.lock().await;
-                            super::desktop_state_stream::serve(
-                                request,
-                                &mut reader,
-                                &mut *writer,
-                                hub,
-                            )
-                            .await
+            };
+            if n == 0 {
+                return Ok(());
+            }
+            if line.trim().is_empty() {
+                continue;
+            }
+
+            match decode_request(&line) {
+                Ok(request) => {
+                    if let Request::GetUsageStats { id, query } = request {
+                        return write_direct_event(
+                            &writer,
+                            &crate::server::usage_stats::reply(id, query).await,
+                        )
+                        .await;
+                    }
+                    if let Request::BackgroundTasks {
+                        id,
+                        session_id,
+                        task_id,
+                        cancel,
+                        keep_open,
+                    } = request
+                    {
+                        let reply = super::background_task_inspection::handle(
+                            id,
+                            &session_id,
+                            task_id.as_deref(),
+                            cancel,
+                        )
+                        .await;
+                        write_direct_event(&writer, &reply).await?;
+                        if keep_open && !cancel {
+                            continue;
                         }
-                        Err(error) => {
-                            crate::logging::warn(&format!("desktop state store: {error:#}"));
-                            write_direct_event(
-                                &writer,
-                                &ServerEvent::DesktopStateRejected {
-                                    id: request.id(),
-                                    reason: crate::protocol::DesktopStateRejection::Unavailable,
-                                    message: "the Desktop state store is unavailable".into(),
-                                },
-                            )
-                            .await
+                        return Ok(());
+                    }
+                    if request.is_desktop_state_request() {
+                        return match crate::desktop_state::DesktopStateHub::global() {
+                            Ok(hub) => {
+                                let mut writer = writer.lock().await;
+                                super::desktop_state_stream::serve(
+                                    request,
+                                    &mut reader,
+                                    &mut *writer,
+                                    hub,
+                                )
+                                .await
+                            }
+                            Err(error) => {
+                                crate::logging::warn(&format!("desktop state store: {error:#}"));
+                                write_direct_event(
+                                    &writer,
+                                    &ServerEvent::DesktopStateRejected {
+                                        id: request.id(),
+                                        reason: crate::protocol::DesktopStateRejection::Unavailable,
+                                        message: "the Desktop state store is unavailable".into(),
+                                    },
+                                )
+                                .await
+                            }
+                        };
+                    }
+                    if !request.is_lightweight_control_request() {
+                        crate::logging::info(&format!(
+                            "[TIMING] handle_client initial request read: bytes={}, handler_to_read={}ms",
+                            line.len(),
+                            handler_start.elapsed().as_millis()
+                        ));
+                    }
+                    if request.is_lightweight_control_request() {
+                        let keep_connection_open = matches!(
+                            request,
+                            Request::Ping { .. }
+                                | Request::OpenrigHostIdentity { .. }
+                                | Request::SessionContextBreakdown { .. }
+                                | Request::SessionShakeTools { .. }
+                        );
+                        handle_lightweight_control_request(
+                            request,
+                            Arc::clone(&writer),
+                            LightweightControlContext {
+                                sessions: &sessions,
+                                global_session_id: &env.global_session_id,
+                                provider_template: &env.provider_template,
+                                swarm_members: &env.swarm_members,
+                                swarms_by_id: &env.swarms_by_id,
+                                shared_context: &env.shared_context,
+                                swarm_plans: &env.swarm_plans,
+                                swarm_coordinators: &env.swarm_coordinators,
+                                file_touch: &env.file_touch,
+                                channel_subscriptions: &env.channel_subscriptions,
+                                channel_subscriptions_by_session: &env.channel_subscriptions_by_session,
+                                client_connections: &env.client_connections,
+                                event_history: &env.event_history,
+                                event_counter: &env.event_counter,
+                                swarm_event_tx: &env.swarm_event_tx,
+                                mcp_pool: &env.mcp_pool,
+                                soft_interrupt_queues: &env.soft_interrupt_queues,
+                                await_members_runtime: &env.await_members_runtime,
+                                swarm_mutation_runtime: &env.swarm_mutation_runtime,
+                            },
+                        )
+                        .await?;
+                        // Native SSH probes daemon capability before sending its
+                        // Subscribe on this same stream. Ping must not consume the
+                        // connection, unlike the other one-shot control requests.
+                        if keep_connection_open {
+                            continue;
                         }
-                    };
+                        return Ok(());
+                    }
+                    break request;
                 }
-                if !request.is_lightweight_control_request() {
-                    crate::logging::info(&format!(
-                        "[TIMING] handle_client initial request read: bytes={}, handler_to_read={}ms",
-                        line.len(),
-                        handler_start.elapsed().as_millis()
-                    ));
-                }
-                if request.is_lightweight_control_request() {
-                    let keep_connection_open = matches!(
-                        request,
-                        Request::Ping { .. }
-                            | Request::OpenrigHostIdentity { .. }
-                            | Request::SessionContextBreakdown { .. }
-                            | Request::SessionShakeTools { .. }
-                    );
-                    handle_lightweight_control_request(
-                        request,
-                        Arc::clone(&writer),
-                        LightweightControlContext {
-                            sessions: &sessions,
-                            global_session_id: &env.global_session_id,
-                            provider_template: &env.provider_template,
-                            swarm_members: &env.swarm_members,
-                            swarms_by_id: &env.swarms_by_id,
-                            shared_context: &env.shared_context,
-                            swarm_plans: &env.swarm_plans,
-                            swarm_coordinators: &env.swarm_coordinators,
-                            file_touch: &env.file_touch,
-                            channel_subscriptions: &env.channel_subscriptions,
-                            channel_subscriptions_by_session: &env.channel_subscriptions_by_session,
-                            client_connections: &env.client_connections,
-                            event_history: &env.event_history,
-                            event_counter: &env.event_counter,
-                            swarm_event_tx: &env.swarm_event_tx,
-                            mcp_pool: &env.mcp_pool,
-                            soft_interrupt_queues: &env.soft_interrupt_queues,
-                            await_members_runtime: &env.await_members_runtime,
-                            swarm_mutation_runtime: &env.swarm_mutation_runtime,
+                Err(error) => {
+                    write_direct_event(
+                        &writer,
+                        &ServerEvent::Error {
+                            id: 0,
+                            message: format!("Invalid request: {}", error),
+                            retry_after_secs: None,
                         },
                     )
                     .await?;
-                    // Native SSH probes daemon capability before sending its
-                    // Subscribe on this same stream. Ping must not consume the
-                    // connection, unlike the other one-shot control requests.
-                    if keep_connection_open {
-                        continue;
-                    }
-                    return Ok(());
                 }
-                break request;
             }
-            Err(error) => {
+        };
+
+        match resolve_target_subscribe_working_dir(
+            &mut initial_request,
+            &sessions,
+            &env.swarm_members,
+        )
+        .await
+        .and_then(|()| initial_subscribe_working_dir(&initial_request))
+        {
+            Ok(working_dir) => break 'initial (initial_request, working_dir),
+            Err(message) => {
                 write_direct_event(
                     &writer,
                     &ServerEvent::Error {
-                        id: 0,
-                        message: format!("Invalid request: {}", error),
+                        id: initial_request.id(),
+                        message,
                         retry_after_secs: None,
                     },
                 )
@@ -448,7 +475,6 @@ pub(super) async fn handle_client_with_peer(
             }
         }
     };
-
     let supports_turn_identity = matches!(
         &initial_request,
         Request::Subscribe {
@@ -457,28 +483,6 @@ pub(super) async fn handle_client_with_peer(
         }
     );
     let initialization_activity = Some(crate::runtime_activity::global().try_enter()?);
-    let initial_working_dir = match resolve_target_subscribe_working_dir(
-        &mut initial_request,
-        &sessions,
-        &env.swarm_members,
-    )
-    .await
-    .and_then(|()| initial_subscribe_working_dir(&initial_request))
-    {
-        Ok(working_dir) => working_dir,
-        Err(message) => {
-            write_direct_event(
-                &writer,
-                &ServerEvent::Error {
-                    id: initial_request.id(),
-                    message,
-                    retry_after_secs: None,
-                },
-            )
-            .await?;
-            return Ok(());
-        }
-    };
     // Wait before publishing a provisional client or agent. Cancellation here
     // only drops a reservation waiter, never a partially attached session.
     let first_resume_slot = match &initial_request {
