@@ -421,42 +421,31 @@ mod tests {
         assert_eq!(fork.model(), provider.model());
     }
 
-    /// Serializes tests that rewrite process-wide state (env overlay, cwd).
-    static PROCESS_STATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
     struct ChatProxyCapture {
         requests: Vec<String>,
         items: Vec<String>,
     }
 
-    fn unique_temp_dir(tag: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "jcode-grok-{tag}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    struct RestoreCwd(std::path::PathBuf);
+
+    impl Drop for RestoreCwd {
+        fn drop(&mut self) {
+            std::env::set_current_dir(&self.0).expect("restore test process cwd");
+        }
     }
 
     /// Run one real `GrokBuildProvider::complete` turn against a local fake of
     /// the Grok CLI chat proxy and return every POSTed request plus the turn's
-    /// stream items. `before_turn` runs with the env overlay in place.
+    /// stream items. A stale resume ID runs from a different working directory.
     fn run_turn_against_fake_chat_proxy(
         messages: &[Message],
         resume_session_id: Option<&str>,
-        before_turn: impl FnOnce(),
     ) -> ChatProxyCapture {
         use jcode_base::env::EnvVarGuard;
         use std::io::{Read, Write};
 
-        let _lock = PROCESS_STATE_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let grok_home = unique_temp_dir("home");
+        let sandbox = jcode_base::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        let grok_home = sandbox.external_dir();
         std::fs::write(
             grok_home.join("auth.json"),
             format!(
@@ -523,7 +512,12 @@ mod tests {
             jcode_base::auth::grok_build::CLI_CHAT_PROXY_BASE_URL_ENV,
             format!("http://{address}/v1"),
         );
-        before_turn();
+        jcode_base::auth::grok_build::trust_cli_auth_for_future_use().unwrap();
+        let _cwd = resume_session_id.map(|_| {
+            let original = RestoreCwd(std::env::current_dir().unwrap());
+            std::env::set_current_dir(sandbox.root()).unwrap();
+            original
+        });
 
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -544,7 +538,6 @@ mod tests {
                 .await
         });
         let requests = rx.try_iter().collect();
-        let _ = std::fs::remove_dir_all(&grok_home);
         ChatProxyCapture { requests, items }
     }
 
@@ -580,8 +573,8 @@ mod tests {
     /// the system prompt only in the system slot.
     #[test]
     fn tool_completion_continues_the_turn_instead_of_restating_the_task() {
-        let capture = run_turn_against_fake_chat_proxy(&tool_round_trip_history(), None, || {});
-        assert_eq!(capture.requests.len(), 1, "{:?}", capture.requests);
+        let capture = run_turn_against_fake_chat_proxy(&tool_round_trip_history(), None);
+        assert_eq!(capture.requests.len(), 1, "{:?}", capture.items);
         let body = request_body(&capture.requests[0]);
         let messages = body["messages"].as_array().expect("messages");
         let roles: Vec<_> = messages
@@ -627,18 +620,10 @@ mod tests {
     /// produce a normal turn that carries the full history.
     #[test]
     fn turn_after_cwd_drift_ignores_stale_grok_session_and_sends_full_history() {
-        let original_cwd = std::env::current_dir().unwrap();
-        let drifted_cwd = unique_temp_dir("drifted-cwd");
         let mut history = tool_round_trip_history();
         history.push(Message::assistant_text("It is 21.5 degrees."));
         history.push(Message::user("and in fahrenheit?"));
-        let capture = run_turn_against_fake_chat_proxy(
-            &history,
-            Some("grok-session-from-/mnt/c/Users/HASAKI"),
-            || std::env::set_current_dir(&drifted_cwd).unwrap(),
-        );
-        std::env::set_current_dir(&original_cwd).unwrap();
-        let _ = std::fs::remove_dir_all(&drifted_cwd);
+        let capture = run_turn_against_fake_chat_proxy(&history, Some("grok-session-other-cwd"));
 
         assert!(
             capture.items.iter().all(|item| !item.starts_with("ERROR")
