@@ -157,6 +157,10 @@ async fn queue_restart(mode: &str) {
     })
     .await;
     until(&mut peer_reader, |e| matches!(e, ServerEvent::QueuedPrompts { id: 0, prompts } if prompts.iter().map(|p| p.client_id.as_str()).collect::<Vec<_>>() == ["c", "b"])).await;
+    // Do not let the retiring connection deliver the queue. Release Stop
+    // after it retires, since restoring a queue is itself a delivery admission.
+    let admission = crate::turn_activity::global();
+    let stop = admission.stop(&session_id).unwrap();
     drop(peer_writer);
     drop(peer_reader);
     drop(writer);
@@ -173,9 +177,20 @@ async fn queue_restart(mode: &str) {
         while crate::turn_cancel_registry::has_active_turn(&session_id) {
             tokio::task::yield_now().await;
         }
+        admission.wait_until_idle(&session_id).await;
     })
     .await
     .expect("old turn did not retire");
+    let persisted = crate::soft_interrupt_store::load(&session_id).unwrap();
+    assert_eq!(
+        persisted
+            .iter()
+            .filter_map(|prompt| prompt.client_id.as_deref())
+            .collect::<Vec<_>>(),
+        ["c", "b"]
+    );
+    drop(stop);
+    admission.resume(&session_id).unwrap();
     let provider2 = TerminalSocketProvider::default();
     let socket2 = home._runtime.path().join("mutations-2.sock");
     let server2 = crate::server::Server::new_with_paths(
