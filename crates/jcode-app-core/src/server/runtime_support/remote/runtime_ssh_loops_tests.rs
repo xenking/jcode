@@ -723,6 +723,54 @@ async fn ordinary_session_respects_host_default_off_and_explicit_on() {
 }
 
 #[tokio::test]
+async fn auto_poke_off_notice_rearms_after_todos_complete_or_clear() {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
+    crate::env::set_var("JCODE_HOME", home.path());
+    crate::config::Config::invalidate_cache();
+    let mut agent = Agent::new_with_initial_working_dir(
+        Arc::new(RecordingProvider::default()),
+        crate::tool::Registry::empty(),
+        home.path().to_str(),
+    );
+    let session_id = agent.session_id().to_owned();
+    initialize_remote_session(&session_id, false).unwrap();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut open = open_snapshot().todos;
+    let mut completed = open.clone();
+    completed[0].status = "completed".into();
+
+    for (id, closed) in [
+        ("first-task", Some(completed.as_slice())),
+        ("second-task", Some(&[][..])),
+        ("third-task", None),
+    ] {
+        open[0].id = id.into();
+        todo::save_todos(&session_id, &open).unwrap();
+        run_followups(&mut agent, tx.clone()).await.unwrap();
+        assert!(
+            matches!(rx.try_recv(), Ok(ServerEvent::Notification { message, .. }) if message == "Auto-poke skipped: auto-poke is off. Use /poke on to enable it."),
+            "new work ({id}) should get the auto-poke-off notice"
+        );
+        run_followups(&mut agent, tx.clone()).await.unwrap();
+        assert!(matches!(
+            rx.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+
+        if let Some(closed) = closed {
+            todo::save_todos(&session_id, closed).unwrap();
+            run_followups(&mut agent, tx.clone()).await.unwrap();
+            assert!(matches!(
+                rx.try_recv(),
+                Err(mpsc::error::TryRecvError::Empty)
+            ));
+        }
+    }
+}
+
+#[tokio::test]
 async fn cancelled_session_does_not_restart_for_unfinished_todos() {
     let _lock = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
