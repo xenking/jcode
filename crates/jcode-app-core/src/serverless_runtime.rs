@@ -1234,10 +1234,15 @@ mod tests {
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(allowance["limit_seconds"], 360000);
         verifier("account-test-token".into()).await.unwrap();
-        assert!(
-            !path.exists(),
-            "a missing paid entitlement must remove the stale override"
+        let allowance: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            allowance.get("limit_seconds"),
+            Some(&serde_json::Value::Null),
+            "a missing paid entitlement must clear the stored limit"
         );
+        assert_eq!(allowance["active"], true);
+        assert_eq!(allowance["plan"], "none");
         server.await.unwrap();
     }
 
