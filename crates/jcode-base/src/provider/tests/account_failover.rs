@@ -1072,7 +1072,6 @@ fn available_earlier_account_precedes_metered_route_after_work_exhaustion() {
                 &personal,
                 &models::OpenAIModelCatalog {
                     available_models: vec!["gpt-5.4".into()],
-                    context_limits: HashMap::from([("gpt-5.4".into(), 100_000)]),
                     ..Default::default()
                 },
             );
