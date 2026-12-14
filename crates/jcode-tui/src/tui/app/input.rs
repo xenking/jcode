@@ -343,6 +343,16 @@ fn insert_input_text_with_undo(app: &mut App, text: &str, typed: bool) {
 
     app.input.insert_str(app.cursor_pos, text);
     app.cursor_pos += text.len();
+    // The picker adds a space after `/model` before the user can finish a
+    // longer command name. Rejoin it only when it spells a hidden command.
+    if at_end
+        && let Some((command, suffix)) = app.input.trim_start().split_once(" -")
+        && matches!(command, "/login" | "/model" | "/models")
+        && crate::tui::fork_hidden_commands::hides_name(&format!("{}-{suffix}", &command[1..]))
+    {
+        app.input.remove(app.input.len() - suffix.len() - 2);
+        app.cursor_pos -= 1;
+    }
     scrub_osc_color_replies(app);
 
     // Typing the final command character immediately arms picker filtering.

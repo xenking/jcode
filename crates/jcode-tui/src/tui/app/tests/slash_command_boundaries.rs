@@ -75,6 +75,26 @@ fn fork_hidden_slash_commands_report_unknown_and_do_not_run() {
 }
 
 #[test]
+fn fork_hidden_slash_commands_reject_typed_model_status_alias() {
+    let mut app = create_test_app();
+    for ch in "/model-status".chars() {
+        app.handle_key(KeyCode::Char(ch), KeyModifiers::empty())
+            .unwrap();
+    }
+    assert_eq!(app.input(), "/model-status");
+
+    app.handle_key(KeyCode::Enter, KeyModifiers::empty())
+        .unwrap();
+    let message = app.display_messages().last().expect("unknown command");
+    assert_eq!(message.role, "error");
+    assert_eq!(
+        message.content,
+        "Unknown command '/model-status'. Use /help to list commands."
+    );
+    assert!(!app.pending_turn && !app.is_processing);
+}
+
+#[test]
 fn known_slash_commands_dispatch_locally_without_starting_a_turn() {
     for (input, expected) in [
         ("/help compact", "/compact"),
