@@ -168,20 +168,12 @@ async fn persistent_cancellation_waiting_lock_preserves_current_owner() {
     );
     let mut owner = provider.persistent_ws.lock().await;
     *owner = Some(state);
-    let stream = provider
-        .complete(&[ChatMessage::user("fixture")], &[], "fixture", None)
-        .await
-        .unwrap();
-    tokio::task::yield_now().await;
+    let messages = [ChatMessage::user("fixture")];
+    let mut completion = Box::pin(provider.complete(&messages, &[], "fixture", None));
+    assert!(futures::poll!(&mut completion).is_pending());
     assert!(Arc::strong_count(&provider.persistent_ws) >= 2);
-    drop(stream);
-    tokio::time::timeout(Duration::from_secs(1), async {
-        while Arc::strong_count(&provider.persistent_ws) > 1 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("cancelled producer must stop even while another turn owns the mutex");
+    drop(completion);
+    assert_eq!(Arc::strong_count(&provider.persistent_ws), 1);
     assert_eq!(owner.as_ref().unwrap().last_response_id, "resp_test");
     server.abort();
 }
