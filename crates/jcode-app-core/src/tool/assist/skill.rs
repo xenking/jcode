@@ -194,6 +194,11 @@ impl SkillTool {
         })?;
 
         ensure_model_invocable(&name, Some(skill))?;
+        crate::local_usage::record(
+            crate::local_usage::Kind::SkillLoad,
+            &skill.name,
+            crate::local_usage::Surface::current(),
+        );
 
         let base_dir = skill
             .path

@@ -33,6 +33,13 @@ use environment::validate_serverless_context_guard;
 
 pub(crate) async fn run_main(mut args: Args) -> Result<()> {
     args.validate_run_options()?;
+    if let Some(Command::UsageStats { json, since }) = &args.command {
+        anyhow::ensure!(
+            args.ssh.is_none(),
+            "usage-stats reads this machine only and does not support --ssh"
+        );
+        return super::usage_stats::run(*json, *since);
+    }
     adopt_runtime_handoff_env(args.command.as_ref());
     #[cfg(unix)]
     if let Some(Command::ApiBridge {
@@ -137,6 +144,9 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
     #[cfg(unix)]
     let explicit_serverless = args.explicit_serverless();
     match args.command {
+        Some(Command::UsageStats { .. }) => {
+            unreachable!("local usage report handled before runtime setup")
+        }
         Some(Command::Mcp { action }) => super::mcp::run(action).await?,
         Some(Command::Serve {
             replace,

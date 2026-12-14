@@ -48,6 +48,7 @@ pub mod embedding_backend;
 #[cfg(not(feature = "embeddings"))]
 pub mod embedding_stub;
 pub mod env;
+pub mod local_usage;
 pub use jcode_core::sys;
 pub mod external_auth;
 pub mod gateway;

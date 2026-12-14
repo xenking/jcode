@@ -1153,14 +1153,17 @@ impl ClientConnection {
             {
                 self.connection_client_name = Some(name.clone());
             }
-            match self
-                .route(
+            let surface = crate::local_usage::Surface::from_client_name(
+                self.connection_client_name.as_deref(),
+            );
+            match surface
+                .scope(self.route(
                     request,
                     RequestContext {
                         resume_slot,
                         request_decoded_at,
                     },
-                )
+                ))
                 .await?
             {
                 Outcome::Next => {}

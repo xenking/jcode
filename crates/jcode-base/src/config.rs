@@ -649,6 +649,9 @@ mod cloud_config_tests {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct Config {
+    /// Local, name-only command, skill and tool usage journal.
+    pub usage_stats: UsageStatsConfig,
+
     /// Local resource access after cloud handoff.
     pub cloud: CloudConfig,
     /// Idle session memory hibernation policy.
@@ -772,6 +775,18 @@ pub struct Config {
     /// them verbatim so a CLI settings save never wipes Desktop preferences.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub desktop: Option<toml::Table>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UsageStatsConfig {
+    pub enabled: bool,
+}
+
+impl Default for UsageStatsConfig {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
 }
 
 /// Self-development mode configuration (`[selfdev]`).

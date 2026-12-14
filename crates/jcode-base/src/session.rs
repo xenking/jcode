@@ -431,7 +431,7 @@ fn env_flag_enabled(name: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn default_is_test_session() -> bool {
+pub(crate) fn default_is_test_session() -> bool {
     env_flag_enabled("JCODE_TEST_SESSION")
 }
 

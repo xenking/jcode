@@ -947,6 +947,11 @@ impl Agent {
                     }
                     continue;
                 } else {
+                    crate::local_usage::record(
+                        crate::local_usage::Kind::SlashCommand,
+                        crate::local_usage::UNKNOWN_COMMAND,
+                        crate::local_usage::Surface::current(),
+                    );
                     println!("Unknown skill: /{}", invocation.name);
                     println!(
                         "Available: {}",

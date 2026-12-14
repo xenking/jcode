@@ -11,6 +11,15 @@ pub(in crate::tui::app) async fn submit_remote_slash_input(
     remote: &mut RemoteConnection,
     prepared: input::PreparedInput,
 ) -> Result<()> {
+    submit_remote_slash_after_dispatch(app, remote, prepared, false).await
+}
+
+pub(super) async fn submit_remote_slash_after_dispatch(
+    app: &mut App,
+    remote: &mut RemoteConnection,
+    prepared: input::PreparedInput,
+    first_already_recorded: bool,
+) -> Result<()> {
     let raw_input = prepared.raw_input.clone();
     if app.reject_hidden_slash_command(prepared.expanded.trim()) {
         return Ok(());
@@ -53,7 +62,7 @@ pub(in crate::tui::app) async fn submit_remote_slash_input(
     let Some(invocation) = snapshot.resolve_invocation(&raw_input) else {
         app.input = raw_input;
         app.cursor_pos = app.input.len();
-        app.submit_input();
+        app.submit_input_after_remote_dispatch(first_already_recorded);
         return Ok(());
     };
 
@@ -68,12 +77,19 @@ pub(in crate::tui::app) async fn submit_remote_slash_input(
         {
             match skill.command_line(invocation.raw_arguments(&prepared.expanded)) {
                 Ok(Some(command)) => {
+                    app_mod::commands_dispatch::record_slash(&skill.name);
+                    crate::local_usage::record(
+                        crate::local_usage::Kind::SkillActivation,
+                        &skill.name,
+                        crate::local_usage::Surface::Tui,
+                    );
                     return super::super::input_dispatch::submit_remote_input_shell(
                         app, remote, raw_input, command,
                     )
                     .await;
                 }
                 Err(error) => {
+                    app_mod::commands_dispatch::record_slash(&skill.name);
                     app.push_display_message(DisplayMessage::error(error.to_string()));
                     return Ok(());
                 }
@@ -95,7 +111,7 @@ pub(in crate::tui::app) async fn submit_remote_slash_input(
     let Some(trailing_prompt) = invocation.prompt else {
         app.input = raw_input;
         app.cursor_pos = app.input.len();
-        app.submit_input();
+        app.submit_input_after_remote_dispatch(first_already_recorded);
         return Ok(());
     };
 
@@ -105,7 +121,7 @@ pub(in crate::tui::app) async fn submit_remote_slash_input(
         // handling, including the helpful endorsed-skill installation hint.
         app.input = raw_input;
         app.cursor_pos = app.input.len();
-        app.submit_input();
+        app.submit_input_after_remote_dispatch(first_already_recorded);
         return Ok(());
     }
 
@@ -116,7 +132,7 @@ pub(in crate::tui::app) async fn submit_remote_slash_input(
     app.input = format!("/{}", skill_name);
     app.cursor_pos = app.input.len();
     app.pending_images.clear();
-    app.submit_input();
+    app.submit_input_after_remote_dispatch(first_already_recorded);
 
     let expanded_prompt = app
         .current_skills_snapshot()

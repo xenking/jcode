@@ -394,7 +394,10 @@ impl SkillRegistry {
     pub fn load_global() -> Result<Self> {
         // First-run import from Claude Code / Codex CLI
         Self::import_from_external();
+        Self::load_installed_global()
+    }
 
+    fn load_installed_global() -> Result<Self> {
         let mut registry = Self::default();
         registry.insert_builtin_skills();
 
@@ -464,6 +467,13 @@ impl SkillRegistry {
     pub fn load_for_working_dir(working_dir: Option<&Path>) -> Result<Self> {
         let mut registry = Self::load_global()?;
         registry.load_project_local_dirs(working_dir)?;
+        Ok(registry)
+    }
+
+    /// Read the installed catalog without importing skills or creating files.
+    pub fn load_installed() -> Result<Self> {
+        let mut registry = Self::load_installed_global()?;
+        registry.load_project_local_dirs(None)?;
         Ok(registry)
     }
 
