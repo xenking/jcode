@@ -451,6 +451,7 @@ pub(super) fn draw_queued(frame: &mut Frame, app: &dyn TuiState, area: Rect, sta
     }
 
     let pending_count = items.len();
+    let visible = usize::from(area.height.min(3));
     let first = app
         .selected_queued_prompt()
         .map(|index| index.saturating_sub(2))
@@ -459,7 +460,7 @@ pub(super) fn draw_queued(frame: &mut Frame, app: &dyn TuiState, area: Rect, sta
         .iter()
         .enumerate()
         .skip(first)
-        .take(3)
+        .take(visible)
         .map(|(i, (msg_type, msg))| {
             let normalized_msg = normalize_repaint_sensitive_notice_text(msg);
             let distance = pending_count.saturating_sub(i);
@@ -495,7 +496,12 @@ pub(super) fn draw_queued(frame: &mut Frame, app: &dyn TuiState, area: Rect, sta
             let remaining = usize::from(area.width)
                 .saturating_sub(spans.iter().map(Span::width).sum::<usize>());
             let hint_span = Span::styled(hint, Style::default().fg(dim_color()));
-            if i == first
+            if visible == 1 && pending_count > 1 && app.server_queued_prompts().is_empty() {
+                let more = Span::styled(format!(" +{}", pending_count - 1), msg_style);
+                let preview =
+                    truncate_cells(&normalized_msg, remaining.saturating_sub(more.width()));
+                spans.extend([Span::styled(preview, msg_style), more]);
+            } else if i == first
                 && matches!(msg_type, QueuedMsgType::Server(_, _, false))
                 && app.queued_prompt_edit_available()
                 && remaining > hint_span.width()
@@ -505,7 +511,7 @@ pub(super) fn draw_queued(frame: &mut Frame, app: &dyn TuiState, area: Rect, sta
             } else {
                 spans.push(Span::styled(normalized_msg, msg_style));
             }
-            Line::from(spans)
+            compact_status_fit(Line::from(spans), usize::from(area.width))
         })
         .collect();
 
