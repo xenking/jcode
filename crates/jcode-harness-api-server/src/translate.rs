@@ -593,7 +593,11 @@ impl BridgeState {
                 }
                 if self.pending_control_done_ids.contains(&id)
                     || self.pending_simple.iter().any(|(pending_id, _, kind)| {
-                        *pending_id == id && *kind == SimpleKind::OkOnDone
+                        *pending_id == id
+                            && matches!(
+                                kind,
+                                SimpleKind::OkOnDone | SimpleKind::AgentMessage { .. }
+                            )
                     })
                     || self.pending_attach_subscribe_id == Some(id)
                     || self

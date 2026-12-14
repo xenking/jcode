@@ -38,6 +38,32 @@ fn an_agent_message_is_a_swarm_dm_from_the_attached_session() {
 }
 
 #[test]
+fn an_agent_message_is_answered_while_the_sender_runs_a_turn() {
+    // A seat's agent runs `rig send` from its own turn, so its DM's terminal
+    // arrives while that turn is scoped. Dropping it hangs the caller.
+    let mut state = agent_state();
+    state.legacy_event_to_api(&json!({
+        "type":"turn_state", "session_id":state.session_id,
+        "runtime_generation":"runtime", "latest_turn_id":0,
+    }));
+    assert!(state.turn_fence.scoped());
+    let out = state.api_request_to_legacy(&json!({
+        "id": 11, "req": "send_agent_message", "session_id": "s1",
+        "to_session": "b", "message": "ping",
+    }));
+    let id = legacy_out(&out)["id"].as_u64().unwrap();
+    state.legacy_event_to_api(&json!({
+        "type": "runtime_command_result", "id": id, "command": "swarm_message",
+        "data": {"status": "sent", "external_target": "b"}, "message": "",
+    }));
+    let event = reply_event(
+        &state.legacy_event_to_api(&json!({"type": "done", "id": id})),
+        11,
+    );
+    assert_eq!(event["ev"], "agent_message_sent");
+}
+
+#[test]
 fn a_cold_queued_agent_message_says_it_was_not_delivered_now() {
     let mut state = agent_state();
     let out = state.api_request_to_legacy(&json!({
