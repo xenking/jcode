@@ -583,6 +583,7 @@ fn agent_failover_pool_order_beats_global_model_quality_and_configured_identity(
         let rt = enter_test_runtime();
         let _guard = rt.enter();
         let provider = agent_failover_fixture(&["gpt-6-astra"]);
+        let _ = crate::config::config();
         agent_failover_set_default_model("openai-api:gpt-6-astra").unwrap();
         crate::auth::account_pool::AccountPool {
             members: vec![
@@ -595,6 +596,7 @@ fn agent_failover_pool_order_beats_global_model_quality_and_configured_identity(
         }
         .save()
         .unwrap();
+        let _ = crate::config::config();
         agent_failover_catalog(
             &provider,
             vec![

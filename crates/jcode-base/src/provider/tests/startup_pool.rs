@@ -426,8 +426,10 @@ fn startup_pool_api_default_spellings_preserve_credential_pins() {
             let _guard = runtime.enter();
             let pool = startup_pool_fixture();
             crate::env::set_var("ANTHROPIC_API_KEY", "sk-anthropic-test");
+            let _ = crate::config::config();
             crate::config::Config::set_default_model(Some(model), hint).unwrap();
             pool.save().unwrap();
+            let _ = crate::config::config();
             let before = crate::config::Config::load().provider;
             let router = MultiProvider::new_fast();
             for provider in [router.fork(), router.fork_for_new_session()] {

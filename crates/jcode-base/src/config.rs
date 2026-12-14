@@ -414,10 +414,18 @@ pub fn config() -> &'static Config {
             // Direct file edits bypass set_default_model's account-pool sync.
             // Reconcile only a changed default in the same home, so unrelated
             // reloads never undo a deliberate pool ordering change.
-            if cache.fingerprint.path == fingerprint.path
-                && cache.config.provider.default_provider != next.provider.default_provider
-            {
-                changed_default_route = next.provider.default_provider.clone();
+            if cache.fingerprint.path == fingerprint.path {
+                let route = account_pool_default_route(
+                    next.provider.default_model.as_deref(),
+                    next.provider.default_provider.as_deref(),
+                );
+                let previous = account_pool_default_route(
+                    cache.config.provider.default_model.as_deref(),
+                    cache.config.provider.default_provider.as_deref(),
+                );
+                if route != previous {
+                    changed_default_route = route.map(str::to_owned);
+                }
             }
             cache.config = leak_config(next);
             // Loading applies env overrides that can themselves set env vars
@@ -452,6 +460,27 @@ pub fn config() -> &'static Config {
     }
 
     config
+}
+
+pub(crate) fn account_pool_default_route<'a>(
+    model: Option<&str>,
+    provider: Option<&'a str>,
+) -> Option<&'a str> {
+    use jcode_provider_core::AuthRoute;
+
+    // Only a configured default provider drives pool order. When set, an
+    // explicit credential prefix overrides a bare or conflicting hint.
+    let hint = provider?;
+    if let Some((prefix, model)) = model.and_then(|model| model.split_once(':'))
+        && !model.trim().is_empty()
+        && let Some(route) = AuthRoute::parse_explicit_credential_prefix(prefix)
+    {
+        return Some(route.session_provider_key());
+    }
+    match AuthRoute::parse(hint) {
+        Some(route) => Some(route.session_provider_key()),
+        None => Some(hint),
+    }
 }
 
 fn describe_config_reload(
