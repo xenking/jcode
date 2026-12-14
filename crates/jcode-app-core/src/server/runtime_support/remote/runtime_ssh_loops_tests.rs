@@ -699,11 +699,7 @@ async fn ordinary_session_respects_host_default_off_and_explicit_on() {
     )
     .unwrap();
     crate::config::Config::invalidate_cache();
-    // Two productive continuations, then a tool-less reply with no progress.
-    let provider = RecordingProvider {
-        progress_turns: 2,
-        ..Default::default()
-    };
+    let provider = RecordingProvider::default();
     let mut agent = Agent::new_with_initial_working_dir(
         Arc::new(provider.clone()),
         crate::tool::Registry::empty(),
@@ -729,10 +725,21 @@ async fn ordinary_session_respects_host_default_off_and_explicit_on() {
         .unwrap()
         .unwrap();
     run_followups(&mut agent, tx.clone()).await.unwrap();
+    assert!(matches!(
+        rx.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    ));
+    let deadline = crate::server::reminders::deadline(&session_id).expect("todo reminder");
     run_followups(&mut agent, tx).await.unwrap();
     assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
-    assert!(crate::server::reminders::deadline(&session_id).is_some());
-    assert!(rx.try_recv().is_err(), "registration is not model output");
+    assert_eq!(
+        crate::server::reminders::deadline(&session_id),
+        Some(deadline)
+    );
+    assert!(matches!(
+        rx.try_recv(),
+        Err(mpsc::error::TryRecvError::Disconnected)
+    ));
 }
 
 #[tokio::test]
