@@ -571,17 +571,21 @@ fn next_followup(
         None
     };
     let decision = if let Some(reason) = suppression {
+        let notice = format!("Auto-poke skipped: {reason}");
+        let already_announced = state.last_notice.as_deref() == Some(notice.as_str());
         if !snapshot
             .todos
             .iter()
             .any(todo::followup::is_incomplete_todo)
         {
+            if already_announced {
+                state.last_notice = None;
+            }
             return Default::default();
         }
         // A standing reason is announced once, not after every turn.
-        let notice = format!("Auto-poke skipped: {reason}");
         todo::followup::Decision {
-            notice: (state.last_notice.as_deref() != Some(notice.as_str())).then_some(notice),
+            notice: (!already_announced).then_some(notice),
             ..Default::default()
         }
     } else {
