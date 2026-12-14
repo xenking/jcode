@@ -1,3 +1,7 @@
+// The release layout of the `jcode::run()` future in `main` nests deeper than
+// the default 128 queries; jcode-app-core raises its limit the same way.
+#![recursion_limit = "256"]
+
 #[cfg(all(
     not(test),
     feature = "jemalloc",
