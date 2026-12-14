@@ -277,6 +277,25 @@ fn test_launcher_dir_uses_trimmed_install_dir_before_jcode_home() {
 
 #[test]
 fn test_launcher_dir_ignores_blank_overrides_and_uses_home_default() {
+    const CHILD: &str = "JCODE_TEST_BLANK_LAUNCHER_HOME_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let test_name = format!(
+            "{}::test_launcher_dir_ignores_blank_overrides_and_uses_home_default",
+            module_path!().split_once("::").unwrap().1
+        );
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &test_name])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "blank override child failed: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
     let (_lock, _env, temp) = isolated_launcher_env();
     set_var("JCODE_INSTALL_DIR", "   ");
     set_var("JCODE_HOME", "\t");
