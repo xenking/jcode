@@ -45,6 +45,27 @@ make_fork() {
     status=0
   fi
   git -C "$checkout" switch -q -c incoming
+  if [ "$repo" = desktop ]; then
+    # Historical Desktop refs can still name upstream Cargo sources. These
+    # fixture branches never build; remove that unrelated blocker for the merge tests.
+    python3 - "$checkout" <<'PY'
+from pathlib import Path
+import subprocess
+import sys
+
+root = Path(sys.argv[1])
+files = subprocess.check_output(["git", "-C", root, "ls-files", "-z"]).decode().split("\0")
+for path in (root / name for name in files if Path(name).name in {"Cargo.toml", "Cargo.lock"}):
+    old = path.read_bytes()
+    new = old.replace(b"github.com/1jehuang/", b"github.com/fixture/")
+    if old != new:
+        path.write_bytes(new)
+PY
+    git -C "$checkout" add -u
+    git -C "$checkout" commit -qm 'Fixture separates Desktop Cargo sources from upstream' --allow-empty
+    base=$(git -C "$checkout" rev-parse HEAD)
+    git -C "$checkout" branch -f "$branch" "$base"
+  fi
   git -C "$checkout" show "$readme_rev:README.md" > "$checkout/README.md"
   git -C "$checkout" add -- README.md
   git -C "$checkout" commit -qm 'Fixture restores the upstream README'
@@ -201,6 +222,34 @@ assert rows and all(row == [str(checkout), str(expected)] for row in rows), rows
 PY
 }
 
+expect_cargo_pin_bump_rejected() {
+  local source="$forks/jcode" syncdir="$tmp/sync-jcode" output code=0
+  local pin=0123456789abcdef0123456789abcdef01234567
+  local manifest=crates/jcode-app-core/Cargo.toml
+  git -C "$source" switch -q incoming
+  python3 - "$source/$manifest" "$pin" <<'PY'
+from pathlib import Path
+import re
+import sys
+
+path = Path(sys.argv[1])
+pattern = r'(?m)^(agentgrep\s*=\s*\{[^\n]*\brev\s*=\s*")[0-9a-f]{40}'
+new, count = re.subn(pattern, lambda m: m[1] + sys.argv[2], path.read_text())
+assert count == 1
+path.write_text(new)
+PY
+  git -C "$source" commit -qm 'Fixture upstream bumps the agentgrep revision' -- "$manifest"
+  git -C "$source" push -q "$tmp/upstream-jcode.git" HEAD:master
+  git -C "$source" switch -q master
+
+  output=$(XK_FORKS_DIR="$forks" XK_SYNC_DIR="$syncdir" "$here/xk-upstream-sync.sh" \
+    --repo jcode --continue --skip-checks --no-push 2>&1) || code=$?
+  printf '%s\n' "$output"
+  [ "$code" -eq 4 ]
+  [[ "$output" == *"upstream changed agentgrep to rev=$pin"* ]]
+  ! git -C "$syncdir/jcode" rev-parse -q --verify MERGE_HEAD >/dev/null
+}
+
 cli_header='# jcode (xenking fork)'
 desktop_header='# Jcode Desktop (xenking fork)'
 make_fork jcode "$jcode" master c7614da09 91853dbd2 "$cli_header"
@@ -226,4 +275,5 @@ printf '%s\n' "$output"
 [[ "$output" == *'8252d68f5 (CLI fixture) is not an ancestor of origin/master'* ]]
 git -C "$tmp/sync-jcode/jcode" revert --no-edit HEAD >/dev/null
 expect_late_origin_rejected
-printf '%s\n' 'Fork removals fixtures: restored README rejected, clean and conflicting upstream changes resolved, late origin regression rejected.'
+expect_cargo_pin_bump_rejected
+printf '%s\n' 'Fork removals fixtures: restored README rejected, upstream changes resolved, late origin regression and Cargo pin bump rejected.'

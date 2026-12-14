@@ -117,6 +117,8 @@ good = { git = "https://github.com/xenking/good", rev = "abc" }
         self.write("vendor/fixture/Cargo.toml", '''[target.'cfg(unix)'.dependencies.bad]
 git = "ssh://git@GitHub.com/1JeHuang/bad.git"
 rev = "bad"
+[patch."https://github.com/1jehuang/patched"]
+patched = { path = "../patched" }
 ''')
         self.write("vendor/fixture/Cargo.lock", '''[[package]]
 name = "bad"
@@ -130,8 +132,9 @@ dependencies = ["other 1.0.0 (git+https://github.com/1jehuang/other?rev=bad#bad)
         for repo in ("jcode", "desktop"):
             with self.subTest(repo=repo):
                 problems = [p for p in inspect(self.root, repo, "HEAD", []) if p.startswith("fork-cargo-sources:")]
-                self.assertEqual(len(problems), 3)
+                self.assertEqual(len(problems), 4)
                 self.assertTrue(any("vendor/fixture/Cargo.toml still names" in p for p in problems))
+                self.assertTrue(any("vendor/fixture/Cargo.toml still names https://github.com/1jehuang/patched" in p for p in problems))
                 self.assertTrue(any("vendor/fixture/Cargo.lock still names https://github.com/1jehuang/other" in p for p in problems))
 
 
