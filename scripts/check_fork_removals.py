@@ -18,9 +18,23 @@ MANUAL_JOBS = {
 }
 PR_CONDITION = "github.repository != 'xenking/jcode' || github.event_name != 'push'"
 MANUAL_CONDITION = "github.repository != 'xenking/jcode' || github.event_name == 'workflow_dispatch'"
-FORK_README_HEADER = "# jcode (xenking fork)"
-RETIRED_MEDIA_DIRS = ("assets/demos", "assets/readme", "assets/changelog")
-RETIRED_MEDIA_FILES = {"assets/niri-screenshot.png", "docs/jcode_reddit_dashboard.png"}
+FORK_CONTENT = {
+    "jcode": {
+        "readme_header": "# jcode (xenking fork)",
+        "media_roots": ("assets/demos", "assets/readme", "assets/changelog"),
+        "media_files": {
+            "assets": "niri-screenshot.png",
+            "assets/brand": "jcode-mark*.png",
+            "changelog/discord": "*.png",
+            "docs": "jcode_reddit_dashboard.png",
+        },
+    },
+    "desktop": {
+        "readme_header": "# Jcode Desktop (xenking fork)",
+        "media_roots": ("assets/changelog",),
+        "media_files": {"changelog/discord": "*.png"},
+    },
+}
 # Evidence commits supply the exact deleted paths, including renames out of an
 # old owner. Exceptions are present at the audit baseline, not blanket waivers.
 DELETIONS = {
@@ -92,13 +106,12 @@ def check_fork_ci(workflow):
     return problems
 
 
-def retired_media(path):
+def retired_media(content, path):
     directory, _, name = path.rpartition("/")
+    pattern = content["media_files"].get(directory)
     return (
-        path in RETIRED_MEDIA_FILES
-        or any(path == root or path.startswith(root + "/") for root in RETIRED_MEDIA_DIRS)
-        or (directory == "assets/brand" and fnmatchcase(name, "jcode-mark*.png"))
-        or (directory == "changelog/discord" and path.endswith(".png"))
+        any(path == root or path.startswith(root + "/") for root in content["media_roots"])
+        or (pattern is not None and fnmatchcase(name, pattern))
     )
 
 
@@ -122,11 +135,14 @@ def inspect(checkout, repo, tree, retired):
         if path.startswith(WORKFLOWS) and path.endswith((".yml", ".yaml")):
             reject("ci-prune", path, r'''^  ["']?schedule["']?\s*:''')
 
+    content = FORK_CONTENT[repo]
+    header = content["readme_header"]
+    if "README.md" not in paths or read("README.md").splitlines()[:1] != [header]:
+        problems.append(f"fork-readme: README.md must start with {header}")
+    problems.extend(f"retired-media: retired path returned: {path}"
+                    for path in sorted(paths) if retired_media(content, path))
+
     if repo == "jcode":
-        if "README.md" not in paths or read("README.md").splitlines()[:1] != [FORK_README_HEADER]:
-            problems.append(f"fork-readme: README.md must start with {FORK_README_HEADER}")
-        problems.extend(f"retired-media: retired path returned: {path}"
-                        for path in sorted(paths) if retired_media(path))
         ci = WORKFLOWS + "ci.yml"
         unexpected = sorted(path for path in paths if path.startswith(WORKFLOWS)
                             and path.endswith((".yml", ".yaml"))
@@ -173,11 +189,11 @@ def main():
 
     try:
         if args.staged_retired_media:
-            if args.repo == "jcode":
-                paths = set(git(args.checkout, "ls-files", "-z").split("\0"))
-                for path in sorted(paths):
-                    if retired_media(path):
-                        sys.stdout.buffer.write(path.encode("utf-8", "surrogateescape") + b"\0")
+            content = FORK_CONTENT[args.repo]
+            paths = set(git(args.checkout, "ls-files", "-z").split("\0"))
+            for path in sorted(paths):
+                if retired_media(content, path):
+                    sys.stdout.buffer.write(path.encode("utf-8", "surrogateescape") + b"\0")
             return 0
         retired = list(deleted_paths(args.checkout, args.repo))
         if args.deleted_workflows:

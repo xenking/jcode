@@ -122,9 +122,7 @@ merge_upstream() {
     log "$name: upstream/$branch already merged in $dir"
     return
   fi
-  local options=(-q --no-edit)
-  if [ "$name" = jcode ]; then options+=(--no-ff --no-commit); fi
-  git -C "$dir" merge "${options[@]}" "upstream/$branch" || status=$?
+  git -C "$dir" merge -q --no-edit --no-ff --no-commit "upstream/$branch" || status=$?
   if git -C "$dir" rev-parse -q --verify MERGE_HEAD >/dev/null; then
     finish_merge "$name" "$dir" "$branch"
   elif [ "$status" -ne 0 ]; then
@@ -136,8 +134,8 @@ merge_upstream() {
 finish_merge() {
   local name=$1 dir=$2 branch=$3 left
   # A resumed late-origin merge must not discard changes made by the fork.
-  if [ "$name" = jcode ] && git -C "$dir" merge-base --is-ancestor MERGE_HEAD "upstream/$branch"; then
-    keep_fork_readme_and_media "$dir"
+  if git -C "$dir" merge-base --is-ancestor MERGE_HEAD "upstream/$branch"; then
+    keep_fork_readme_and_media "$name" "$dir"
   fi
   keep_fork_workflow_deletions "$name" "$dir"
   left=$(git -C "$dir" diff --name-only --diff-filter=U)
@@ -146,16 +144,16 @@ finish_merge() {
 }
 
 keep_fork_readme_and_media() {
-  local dir=$1 path
+  local name=$1 dir=$2 path
   if ! git -C "$dir" diff --quiet HEAD -- README.md; then
     git -C "$dir" restore --source=HEAD --staged --worktree -- README.md
     log 'kept fork README.md'
   fi
-  removal_guard jcode "$dir" --staged-retired-media |
+  removal_guard "$name" "$dir" --staged-retired-media |
     while IFS= read -r -d '' path; do
       git -C "$dir" --literal-pathspecs rm -qf -- "$path" || exit
       log "kept fork deletion of $path"
-    done || die 4 "jcode: could not keep retired media out of $dir"
+    done || die 4 "$name: could not keep retired media out of $dir"
 }
 
 # Resolve only verified workflow deletions. An unknown deleted-by-us path is

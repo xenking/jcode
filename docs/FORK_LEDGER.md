@@ -252,3 +252,9 @@ The standalone self-dev Discord release check is separate from fork release CI. 
 
    If Desktop is not in a sibling directory, pass `--desktop /path/to/jcode-desktop`. The checker reads remote-tracking refs without changing either repo. Investigate a missing ancestor before removing a row.
 5. Run the behavior guards on the final candidate. Ancestry cannot detect a revert or behavior lost during conflict resolution. Use a private `JCODE_HOME`, `JCODE_TEST_SESSION=1`, and a separate socket for runtime tests.
+
+## Desktop README and changelog media
+
+| Repository | Change | Commits | Main locations | Check | Status |
+| --- | --- | --- | --- | --- | --- |
+| jcode-desktop | The fork owns its README and keeps the changelog text-only. Upstream sync keeps the fork README and drops returned media before committing the merge. | `acedac71`, `fc41584e`, `90892e1a` | `README.md`, `assets/changelog/`, `changelog/discord/*.png` | `scripts/test_fork_removals.sh` | origin |

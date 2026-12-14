@@ -14,13 +14,20 @@ origins="$tmp/github.com/xenking"
 mkdir -p "$forks" "$origins"
 removed=.github/workflows/discord-release.yml
 clean_media='changelog/discord/restored image.png'
-conflicting_media='assets/readme/modified.gif'
 kept_preview='assets/previews/kept.gif'
 
+conflicting_media_path() {
+  case "$1" in
+    jcode) echo 'assets/readme/modified.gif' ;;
+    desktop) echo 'assets/changelog/0.4.0/1-applets.png' ;;
+  esac
+}
+
 make_fork() {
-  local name=$1 source=$2 branch=$3 evidence=$4
+  local name=$1 source=$2 branch=$3 evidence=$4 readme_rev=$5 readme_header=$6
+  local repo=${name#jcode-} base ref="origin/$branch" result status=0 conflicting_media media_commit
   local checkout="$forks/$name" origin="$origins/$name.git" upstream="$tmp/upstream-$name.git"
-  local base ref="origin/$branch"
+  conflicting_media=$(conflicting_media_path "$repo")
   [ "$name" != jcode ] || ref=HEAD
   base=$(git -C "$source" rev-parse "$ref")
   git clone -q --shared --bare "$source" "$origin"
@@ -31,31 +38,37 @@ make_fork() {
   git -C "$checkout" config user.email 'fixture@example.invalid'
   git -C "$checkout" config commit.gpgsign false
   git -C "$checkout" config core.hooksPath /dev/null
-  git -C "$checkout" switch -q -c incoming
-  if [ "$name" = jcode ]; then
-    local result status=0
-    git -C "$checkout" show 91853dbd2:README.md > "$checkout/README.md"
-    git -C "$checkout" add -- README.md
-    git -C "$checkout" commit -qm 'Fixture restores the upstream README'
-    result=$(python3 "$here/check_fork_removals.py" jcode "$checkout" HEAD 2>&1) || status=$?
-    [ "$status" -eq 1 ]
-    [[ "$result" == *'fork-readme: README.md must start with # jcode (xenking fork)'* ]]
-    [[ "$result" != *'retired path returned:'* ]]
-    printf '%s\n' "$result"
-
-    mkdir -p "$checkout/assets/readme" "$checkout/assets/previews"
-    printf '%s\n' 'new changelog image' > "$checkout/$clean_media"
-    printf '%s\n' 'new upstream image' > "$checkout/$conflicting_media"
-    printf '%s\n' 'kept preview' > "$checkout/$kept_preview"
-    git -C "$checkout" add -- "$clean_media" "$conflicting_media" "$kept_preview"
-    git -C "$checkout" commit -qm 'Fixture adds images'
-    status=0
-    result=$(python3 "$here/check_fork_removals.py" jcode "$checkout" HEAD 2>&1) || status=$?
-    [ "$status" -eq 1 ]
-    [[ "$result" == *"retired path returned: $clean_media"* ]]
-    [[ "$result" == *"retired path returned: $conflicting_media"* ]]
-    [[ "$result" != *"retired path returned: $kept_preview"* ]]
+  if [ "$repo" = desktop ]; then
+    python3 "$here/check_fork_removals.py" desktop "$checkout" 90892e1a
   fi
+  git -C "$checkout" switch -q -c incoming
+  git -C "$checkout" show "$readme_rev:README.md" > "$checkout/README.md"
+  git -C "$checkout" add -- README.md
+  git -C "$checkout" commit -qm 'Fixture restores the upstream README'
+  result=$(python3 "$here/check_fork_removals.py" "$repo" "$checkout" HEAD 2>&1) || status=$?
+  printf '%s\n' "$result"
+  [ "$status" -eq 1 ]
+  [[ "$result" == *"fork-readme: README.md must start with $readme_header"* ]]
+  [[ "$result" != *'retired path returned:'* ]]
+
+  git -C "$checkout" switch -q --detach "$base"
+  mkdir -p "$checkout/${clean_media%/*}" "$checkout/${conflicting_media%/*}" "$checkout/${kept_preview%/*}"
+  printf '%s\n' 'new changelog image' > "$checkout/$clean_media"
+  printf '%s\n' 'new upstream image' > "$checkout/$conflicting_media"
+  printf '%s\n' 'kept preview' > "$checkout/$kept_preview"
+  git -C "$checkout" add -- "$clean_media" "$conflicting_media" "$kept_preview"
+  git -C "$checkout" commit -qm 'Fixture adds images'
+  status=0
+  result=$(python3 "$here/check_fork_removals.py" "$repo" "$checkout" HEAD 2>&1) || status=$?
+  printf '%s\n' "$result"
+  [ "$status" -eq 1 ]
+  [[ "$result" != *'fork-readme:'* ]]
+  [[ "$result" == *"retired path returned: $clean_media"* ]]
+  [[ "$result" == *"retired path returned: $conflicting_media"* ]]
+  [[ "$result" != *"retired path returned: $kept_preview"* ]]
+  media_commit=$(git -C "$checkout" rev-parse HEAD)
+  git -C "$checkout" switch -q incoming
+  git -C "$checkout" cherry-pick "$media_commit" >/dev/null
   git -C "$checkout" show "$evidence^:$removed" > "$checkout/$removed"
   git -C "$checkout" add -- "$removed"
   git -C "$checkout" commit -qm 'Fixture upstream reintroduces a retired workflow'
@@ -87,8 +100,9 @@ LEDGER
 }
 
 expect_rejected() {
-  local repo=$1 name=$2 branch=$3 before after output code
+  local repo=$1 name=$2 branch=$3 before after output code conflicting_media
   local syncdir="$tmp/sync-$repo"
+  conflicting_media=$(conflicting_media_path "$repo")
   before=$(git --git-dir="$origins/$name.git" rev-parse "refs/heads/$branch")
   code=0
   output=$(XK_FORKS_DIR="$forks" XK_SYNC_DIR="$syncdir" "$here/xk-upstream-sync.sh" \
@@ -98,15 +112,13 @@ expect_rejected() {
   [[ "$output" == *"retired path returned: $removed"* ]]
   [ "$(git -C "$syncdir/$name" rev-list --parents -n 1 HEAD | awk '{ print NF }')" -eq 3 ]
   git -C "$syncdir/$name" cat-file -e "HEAD:$removed"
-  if [ "$repo" = jcode ]; then
-    [[ "$output" != *'CONFLICT ('* ]]
-    [[ "$output" == *'kept fork README.md'* ]]
-    [[ "$output" == *"kept fork deletion of $conflicting_media"* ]]
-    [[ "$output" == *"kept fork deletion of $clean_media"* ]]
-    git -C "$syncdir/$name" diff --exit-code HEAD^1 HEAD -- README.md
-    [ -z "$(git -C "$syncdir/$name" ls-tree -r HEAD -- "$clean_media" "$conflicting_media")" ]
-    git -C "$syncdir/$name" cat-file -e "HEAD:$kept_preview"
-  fi
+  [[ "$output" != *'CONFLICT ('* ]]
+  [[ "$output" == *'kept fork README.md'* ]]
+  [[ "$output" == *"kept fork deletion of $conflicting_media"* ]]
+  [[ "$output" == *"kept fork deletion of $clean_media"* ]]
+  git -C "$syncdir/$name" diff --exit-code HEAD^1 HEAD -- README.md
+  [ -z "$(git -C "$syncdir/$name" ls-tree -r HEAD -- "$clean_media" "$conflicting_media")" ]
+  git -C "$syncdir/$name" cat-file -e "HEAD:$kept_preview"
   after=$(git --git-dir="$origins/$name.git" rev-parse "refs/heads/$branch")
   [ "$before" = "$after" ]
 
@@ -117,27 +129,29 @@ expect_rejected() {
 }
 
 expect_conflicting_readme_preserved() {
-  local source="$forks/jcode" syncdir="$tmp/sync-jcode" output
-  printf '%s\n' '# jcode (xenking fork)' '' 'New fork text' > "$syncdir/jcode/README.md"
-  git -C "$syncdir/jcode" add -- README.md
-  git -C "$syncdir/jcode" commit -qm 'Fixture fork updates README'
+  local repo=$1 name=$2 branch=$3 readme_header=$4 output conflicting_media
+  local source="$forks/$name" syncdir="$tmp/sync-$repo"
+  conflicting_media=$(conflicting_media_path "$repo")
+  printf '%s\n' "$readme_header" '' 'New fork text' > "$syncdir/$name/README.md"
+  git -C "$syncdir/$name" add -- README.md
+  git -C "$syncdir/$name" commit -qm 'Fixture fork updates README'
   git -C "$source" switch -q incoming
   printf '%s\n' '# upstream changed the README again' > "$source/README.md"
   printf '%s\n' 'modified upstream image' > "$source/$conflicting_media"
   git -C "$source" add -- README.md "$conflicting_media"
   git -C "$source" commit -qm 'Fixture upstream updates README and media'
-  git -C "$source" push -q "$tmp/upstream-jcode.git" HEAD:master
-  git -C "$source" switch -q master
+  git -C "$source" push -q "$tmp/upstream-$name.git" "HEAD:$branch"
+  git -C "$source" switch -q "$branch"
 
   output=$(XK_FORKS_DIR="$forks" XK_SYNC_DIR="$syncdir" "$here/xk-upstream-sync.sh" \
-    --repo jcode --continue --skip-checks --no-push 2>&1)
+    --repo "$repo" --continue --skip-checks --no-push 2>&1)
   printf '%s\n' "$output"
   [[ "$output" == *'CONFLICT (content): Merge conflict in README.md'* ]]
   [[ "$output" == *"CONFLICT (modify/delete): $conflicting_media"* ]]
   [[ "$output" == *'kept fork README.md'* ]]
   [[ "$output" == *"kept fork deletion of $conflicting_media"* ]]
-  git -C "$syncdir/jcode" diff --exit-code HEAD^1 HEAD -- README.md
-  [ -z "$(git -C "$syncdir/jcode" ls-tree -r HEAD -- "$conflicting_media")" ]
+  git -C "$syncdir/$name" diff --exit-code HEAD^1 HEAD -- README.md
+  [ -z "$(git -C "$syncdir/$name" ls-tree -r HEAD -- "$conflicting_media")" ]
 }
 
 expect_late_origin_rejected() {
@@ -183,11 +197,14 @@ assert rows and all(row == [str(checkout), str(expected)] for row in rows), rows
 PY
 }
 
-make_fork jcode "$jcode" master c7614da09
-make_fork jcode-desktop "$desktop" main c256d495
+cli_header='# jcode (xenking fork)'
+desktop_header='# Jcode Desktop (xenking fork)'
+make_fork jcode "$jcode" master c7614da09 91853dbd2 "$cli_header"
+make_fork jcode-desktop "$desktop" main c256d495 acedac71^ "$desktop_header"
 expect_rejected jcode jcode master
-expect_conflicting_readme_preserved
+expect_conflicting_readme_preserved jcode jcode master "$cli_header"
 expect_rejected desktop jcode-desktop main
+expect_conflicting_readme_preserved desktop jcode-desktop main "$desktop_header"
 ledger="$tmp/sync-jcode/jcode/docs/FORK_LEDGER.md"
 python3 - "$ledger" <<'PY'
 from pathlib import Path
