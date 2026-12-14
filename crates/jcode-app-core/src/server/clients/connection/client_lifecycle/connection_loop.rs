@@ -839,6 +839,18 @@ impl ClientConnection {
                             other => other,
                         };
                         dispatch_if_idle = true;
+                        // A queued prompt is a client's explicit input, like a
+                        // sent message: it lifts an earlier Stop, which only
+                        // fences automatic turns. A stopped turn still winding
+                        // down keeps the fence, and the enqueue says so.
+                        if (!content.trim().is_empty() || !images.is_empty())
+                            && let Err(error) =
+                                crate::turn_activity::global().resume(&self.client_session_id)
+                        {
+                            crate::logging::info(&format!(
+                                "queued prompt left the session stopped: {error}"
+                            ));
+                        }
                         let result = self
                             .session_control
                             .enqueue_user_prompt_with_skill(

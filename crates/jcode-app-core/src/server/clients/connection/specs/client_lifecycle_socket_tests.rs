@@ -1409,3 +1409,6 @@ mod part1;
 
 #[path = "client_lifecycle_socket_tests/attachments.rs"]
 mod attachments;
+
+#[path = "client_lifecycle_socket_tests/stopped_queue.rs"]
+mod stopped_queue;
