@@ -80,6 +80,7 @@ async fn persistent_cancellation_old_keepalive_preserves_replacement() {
     let persistent = Arc::new(Mutex::new(Some(state)));
     let keepalive = spawn_persistent_ws_keepalive_with_interval(
         Arc::downgrade(&persistent),
+        Arc::new(WsReconnectTracker::default()),
         old_connection,
         "fixture".to_string(),
         Duration::from_millis(1),
@@ -135,6 +136,7 @@ async fn persistent_cancellation_keepalive_abort_invalidates_before_handoff() {
     })));
     let keepalive = spawn_persistent_ws_keepalive_with_interval(
         Arc::downgrade(&persistent),
+        Arc::new(WsReconnectTracker::default()),
         connected_at,
         "fixture".to_string(),
         Duration::from_millis(1),

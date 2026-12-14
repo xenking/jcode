@@ -741,6 +741,7 @@ impl Agent {
                         crate::telemetry::record_connection_type(&connection);
                         self.last_connection_type = Some(connection);
                     }
+                    StreamEvent::WebSocketReconnected => {}
                     StreamEvent::ConnectionPhase { phase } if trace => {
                         eprintln!("[trace] connection_phase={phase}")
                     }

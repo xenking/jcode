@@ -53,6 +53,9 @@ impl Provider for OpenAIProvider {
             .write()
             .unwrap_or_else(|p| p.into_inner());
         if *current != session_id {
+            self.ws_reconnect
+                .generation
+                .fetch_add(1, AtomicOrdering::AcqRel);
             *current = session_id.to_owned();
             drop(current);
             self.canonical_input_cache.clear();
@@ -242,7 +245,6 @@ impl Provider for OpenAIProvider {
 
         self.finish_pending_continuation_reset().await;
         let persistent_ws = Arc::clone(&self.persistent_ws);
-        let turn_state = Arc::clone(&self.turn_state);
         let transport_mode_snapshot = self
             .transport_mode
             .try_read()
@@ -253,6 +255,37 @@ impl Provider for OpenAIProvider {
             OpenAITransportMode::WebSocket => true,
             OpenAITransportMode::Auto => Self::should_prefer_websocket(&model_id),
         };
+        let socket_guard = if use_websocket_transport {
+            Some(persistent_ws.lock().await)
+        } else {
+            self.ws_reconnect
+                .generation
+                .fetch_add(1, AtomicOrdering::AcqRel);
+            None
+        };
+        let reset_evidence = self
+            .ws_reconnect
+            .pending
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take();
+        drop(socket_guard);
+        let reconnect_generation = self.ws_reconnect.generation.load(AtomicOrdering::Acquire);
+        let reconnected = if let Some(evidence) = reset_evidence {
+            evidence.generation == reconnect_generation
+                && evidence.cache_key.as_deref()
+                    == request.get("prompt_cache_key").and_then(Value::as_str)
+                && evidence.identity
+                    == openai_websocket_prewarm::prewarm_identity(
+                        &*self.credentials.read().await,
+                        request.get("model").and_then(Value::as_str),
+                        request.get("service_tier").and_then(Value::as_str),
+                    )
+        } else {
+            false
+        };
+        let ws_reconnect = Arc::clone(&self.ws_reconnect);
+        let turn_state = Arc::clone(&self.turn_state);
         if use_websocket_transport {
             let warmed = self
                 .prewarm
@@ -265,6 +298,7 @@ impl Provider for OpenAIProvider {
                     drop(guard);
                     spawn_persistent_ws_keepalive(
                         Arc::downgrade(&persistent_ws),
+                        Arc::clone(&ws_reconnect),
                         connected_at,
                         model_id.clone(),
                     );
@@ -439,6 +473,7 @@ impl Provider for OpenAIProvider {
                 };
                 let mut retry_diagnostics =
                     super::openai_retry_diagnostics::OpenAIRetryDiagnostics::default();
+                let reconnected = reconnected && persistent_ws.lock().await.is_none();
                 if let Err(error) = verify_credential().await {
                     let _ = tx.send(Err(error)).await;
                     return;
@@ -665,6 +700,7 @@ impl Provider for OpenAIProvider {
                     // fallback) replays the response from the top.
                     let (attempt_tx, attempt_guard) =
                         jcode_provider_core::attempt_tracker::track_attempt_output(tx.clone());
+                    let mut completed_websocket = false;
                     let result = if use_websocket {
                         stream_response_websocket_persistent(
                             Arc::clone(&credentials),
@@ -672,9 +708,11 @@ impl Provider for OpenAIProvider {
                             &request,
                             attempt_tx,
                             Arc::clone(&persistent_ws),
+                            Arc::clone(&ws_reconnect),
                             Arc::clone(&turn_state),
                             &input_item_hashes,
                             premium_route.as_deref(),
+                            &mut completed_websocket,
                         )
                         .await
                     } else {
@@ -740,6 +778,15 @@ impl Provider for OpenAIProvider {
                             return;
                         }
                         Ok(()) => {
+                            if use_websocket
+                                && reconnected
+                                && attempt == 0
+                                && ws_reconnect.generation.load(AtomicOrdering::Acquire)
+                                    == reconnect_generation
+                                && completed_websocket
+                            {
+                                let _ = tx.send(Ok(StreamEvent::WebSocketReconnected)).await;
+                            }
                             log_openai_stream_lifecycle(
                                 jcode_base::logging::LogLevel::Debug,
                                 "attempt_success",
@@ -1439,6 +1486,7 @@ impl Provider for OpenAIProvider {
             websocket_cooldowns: Arc::clone(&self.websocket_cooldowns),
             websocket_failure_streaks: Arc::clone(&self.websocket_failure_streaks),
             persistent_ws: registered_persistent_ws(),
+            ws_reconnect: Arc::new(WsReconnectTracker::default()),
             canonical_input_cache: Default::default(),
             responses_effort_timeline: StdMutex::new(Default::default()),
             prewarm: Arc::new(openai_websocket_prewarm::PrewarmSlot::default()),

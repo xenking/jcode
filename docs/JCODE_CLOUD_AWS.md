@@ -12,7 +12,7 @@ Cloud access is bundled into paid Jcode subscriptions rather than sold as a seco
 ### User journey
 
 1. Run `/remote` on desktop or select **Jcode Cloud** in a client.
-2. Browser opens `https://jcode.sh/account`. During early access, the account
+2. The browser opens the hosted account page. During early access, the account
    page handles sign-in and plan management but does not yet provision a host.
 3. Sign in with the existing Jcode device/account identity. If needed, subscribe or upgrade.
 4. Pick the nearest supported region. Defaults are automatic and reversible.

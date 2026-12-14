@@ -11,8 +11,7 @@ Jcode plan, so it needs a Jcode account:
 
 1. Sign in or create an account: `/login jcode` in the TUI, or
    `jcode account login` in a shell. Both open a browser approval page.
-2. Choose a plan that includes Jcode Cloud at <https://jcode.sh/pricing>.
-3. Run `/cloud`.
+2. Run `/cloud`.
 
 Signed out, `/cloud` shows these steps and queues nothing. An expired sign-in
 or an account without a paid plan gets the matching step instead of a generic

@@ -172,6 +172,20 @@ impl Agent {
         }
         self.sync_skill_advice_pins();
         let session_id = self.session.id();
+        // The automatic sidecar can fall back to the process-wide key, not
+        // the labelled account that now owns this conversation.
+        if self.session.routed_key_account().is_some()
+            && config.model.is_none()
+            && self
+                .session
+                .effective_agent_model(
+                    "memory",
+                    crate::config::config().agents.memory_model.clone(),
+                )
+                .is_none_or(|model| model == "inherit")
+        {
+            return Ok(None);
+        }
         let request = advice::plan_judge(
             session_id,
             config.every_turns,

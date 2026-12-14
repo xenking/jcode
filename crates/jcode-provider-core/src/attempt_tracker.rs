@@ -59,6 +59,7 @@ fn stream_event_is_replay_visible(event: &StreamEvent) -> bool {
         | StreamEvent::TokenUsage { .. }
         | StreamEvent::CacheWriteLongTtlTokens(_)
         | StreamEvent::ConnectionType { .. }
+        | StreamEvent::WebSocketReconnected
         | StreamEvent::ConnectionPhase { .. }
         | StreamEvent::StatusDetail { .. }
         | StreamEvent::ServiceTier { .. }

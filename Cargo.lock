@@ -4252,6 +4252,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "jcode-mcp-bridge"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "hex",
+ "jcode-env",
+ "jcode-harness-api",
+ "jcode-sdk",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "uuid",
+]
+
+[[package]]
 name = "jcode-memory-types"
 version = "0.1.0"
 dependencies = [

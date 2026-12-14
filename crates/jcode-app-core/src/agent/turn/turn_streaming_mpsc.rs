@@ -410,6 +410,7 @@ impl Agent {
             let mut usage_cache_creation: Option<u64> = None;
             let mut saw_message_end = false;
             let mut openai_ws_delta = false;
+            let mut openai_ws_reconnected = false;
             let mut executed_native_tool = false;
             let mut retry_after_network_recovery = false;
             let mut stop_reason: Option<String> = None;
@@ -1066,6 +1067,7 @@ impl Agent {
                         self.last_connection_type = Some(connection.clone());
                         let _ = event_tx.send(ServerEvent::ConnectionType { connection });
                     }
+                    StreamEvent::WebSocketReconnected => openai_ws_reconnected = true,
                     StreamEvent::ConnectionPhase { phase } => {
                         let _ = event_tx.send(ServerEvent::ConnectionPhase {
                             phase: phase.to_string(),
@@ -1094,6 +1096,7 @@ impl Agent {
                         // Retry bodies can be reshaped after the initial capture.
                         canonical_input = None;
                         openai_ws_delta = false;
+                        openai_ws_reconnected = false;
                         // Preserve reported usage from the failed attempt, but
                         // never let its model or counters bleed into the retry.
                         self.rollback_attempt(&mut usage_recorder, &mut worker_budget)
@@ -1433,10 +1436,11 @@ impl Agent {
                         self.kv_cache_monitor.note_openai_ws_delta();
                     }
                 }
-                self.finish_kv_cache_monitor_request(
+                self.finish_kv_cache_monitor_request_with_reconnect(
                     usage_input.unwrap_or(0),
                     usage_cache_read,
                     usage_cache_creation,
+                    openai_ws_reconnected,
                 )
                 .map(Box::new)
             } else {

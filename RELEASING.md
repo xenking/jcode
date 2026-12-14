@@ -1,5 +1,7 @@
 # Releasing jcode
 
+For fork builds, see [Fork updates](docs/FORK_UPDATES.md). The upstream release runbook below also covers infrastructure not used by the fork.
+
 Official releases have two gates: **successful CI for the exact tagged commit** and **a complete platform asset set before publication**. Local preparation can save build time, but it does not bypass either gate. `.github/workflows/release.yml` owns final publication.
 
 ## Linux self-dev prereleases
@@ -15,7 +17,7 @@ Linux x86_64 testers can switch onto `selfdev-linux-<commit>` prereleases and
 live-update running sessions in one command:
 
 ```bash
-curl -fsSL https://jcode.sh/install | bash -s -- --prerelease
+curl -fsSL https://raw.githubusercontent.com/xenking/jcode/master/scripts/install.sh | bash -s -- --prerelease
 ```
 
 Once on a build with prerelease channel support, testers can also run

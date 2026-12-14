@@ -1585,9 +1585,11 @@ pub(super) async fn stream_response_websocket_persistent(
     request: &Value,
     tx: mpsc::Sender<Result<StreamEvent>>,
     persistent_ws: Arc<Mutex<Option<PersistentWsState>>>,
+    ws_reconnect: Arc<WsReconnectTracker>,
     turn_state: Arc<StdMutex<Option<String>>>,
     input_item_hashes: &[u64],
     premium_route: Option<&str>,
+    completed: &mut bool,
 ) -> Result<(), OpenAIStreamFailure> {
     let request_credentials = Arc::clone(&credentials);
     let result = after_authentication(
@@ -1599,11 +1601,13 @@ pub(super) async fn stream_response_websocket_persistent(
                 request,
                 tx.clone(),
                 persistent_ws,
+                ws_reconnect,
                 turn_state,
                 input_item_hashes,
                 access_token,
                 account_label,
                 premium_route,
+                completed,
             )
         },
     )
@@ -1617,11 +1621,13 @@ async fn stream_response_websocket_authenticated(
     request: &Value,
     tx: mpsc::Sender<Result<StreamEvent>>,
     persistent_ws: Arc<Mutex<Option<PersistentWsState>>>,
+    ws_reconnect: Arc<WsReconnectTracker>,
     turn_state: Arc<StdMutex<Option<String>>>,
     input_item_hashes: &[u64],
     access_token: String,
     account_label: Option<String>,
     premium_route: Option<&str>,
+    completed: &mut bool,
 ) -> Result<(), OpenAIStreamFailure> {
     use jcode_message_types::ConnectionPhase;
     let input_item_count = input_item_hashes.len();
@@ -2040,6 +2046,7 @@ async fn stream_response_websocket_authenticated(
                         last_api_activity_at = Instant::now();
                     }
                     if saw_response_completed {
+                        *completed = true;
                         break;
                     }
                 }
@@ -2119,6 +2126,7 @@ async fn stream_response_websocket_authenticated(
         drop(guard);
         spawn_persistent_ws_keepalive(
             Arc::downgrade(&persistent_ws),
+            ws_reconnect,
             connected_at,
             request_model_label.clone(),
         );

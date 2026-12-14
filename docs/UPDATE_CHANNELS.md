@@ -7,7 +7,7 @@ Jcode uses the **stable** update channel by default. Existing `main` channel use
 From any machine or existing jcode version (including older stable installs), run:
 
 ```sh
-curl -fsSL https://jcode.sh/install | bash -s -- --prerelease
+curl -fsSL https://raw.githubusercontent.com/xenking/jcode/master/scripts/install.sh | bash -s -- --prerelease
 ```
 
 This single command:
@@ -41,7 +41,7 @@ It selects the newest published prerelease with an asset for your platform and `
 jcode update --stable
 ```
 
-You can also run `/update stable` inside jcode, or `curl -fsSL https://jcode.sh/install | bash -s -- --stable`.
+You can also run `/update stable` inside jcode, or `curl -fsSL https://raw.githubusercontent.com/xenking/jcode/master/scripts/install.sh | bash -s -- --stable`.
 
 This persists `update_channel = "stable"` and explicitly permits installing the latest stable release even when returning from a prerelease build, then live-reloads running sessions. Normal automatic stable checks never downgrade. `jcode update` without flags keeps your saved channel.
 
