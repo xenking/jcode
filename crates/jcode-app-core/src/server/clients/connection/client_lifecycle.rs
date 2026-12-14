@@ -417,7 +417,8 @@ pub(super) async fn handle_client_with_peer(
                                 swarm_coordinators: &env.swarm_coordinators,
                                 file_touch: &env.file_touch,
                                 channel_subscriptions: &env.channel_subscriptions,
-                                channel_subscriptions_by_session: &env.channel_subscriptions_by_session,
+                                channel_subscriptions_by_session: &env
+                                    .channel_subscriptions_by_session,
                                 client_connections: &env.client_connections,
                                 event_history: &env.event_history,
                                 event_counter: &env.event_counter,

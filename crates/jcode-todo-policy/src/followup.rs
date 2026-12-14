@@ -315,6 +315,8 @@ pub struct FollowUpPolicy {
     incomplete_budget: IncompleteTodoBudget,
     gate_digest_enabled: bool,
     gate_digest_delivered: bool,
+    #[serde(default)]
+    last_skip_notice: Option<String>,
 }
 
 pub fn is_incomplete_todo(todo: &TodoItem) -> bool {
@@ -398,6 +400,12 @@ impl FollowUpPolicy {
         self.decide_after_turn(snapshot, false)
     }
 
+    /// Re-arm skip notices when a caller observes completion without asking
+    /// the policy to make a follow-up decision. Leave retry budgets unchanged.
+    pub fn clear_skip_notice(&mut self) {
+        self.last_skip_notice = None;
+    }
+
     /// Decide after a turn, suppressing only the final-response handoff when
     /// that turn already delivered a final response. All work and quality
     /// gates still run, and clean completion is latched for this todo state.
@@ -406,6 +414,18 @@ impl FollowUpPolicy {
         snapshot: &TodoSnapshot,
         final_response_delivered: bool,
     ) -> Decision {
+        let mut decision = self.evaluate(snapshot, final_response_delivered);
+        if decision.follow_up.is_some() || !snapshot.todos.iter().any(is_incomplete_todo) {
+            self.clear_skip_notice();
+        } else if decision.notice == self.last_skip_notice {
+            decision.notice = None;
+        } else if decision.notice.is_some() {
+            self.last_skip_notice.clone_from(&decision.notice);
+        }
+        decision
+    }
+
+    fn evaluate(&mut self, snapshot: &TodoSnapshot, final_response_delivered: bool) -> Decision {
         let todos = &snapshot.todos;
         let goals = &snapshot.goals;
         // A circuit breaker clears `armed` while every todo is complete. Re-arm
@@ -458,12 +478,8 @@ impl FollowUpPolicy {
                 format!("worker {worker} is running")
             } else if let Some(reason) = todo_cannot_complete_reason(todo, goals) {
                 format!("goal cannot be completed: {reason}")
-            } else if let Some(task) = todo.waiting_on.iter().find(|id| {
-                snapshot.running_background_tasks.contains(id)
-                    || snapshot.running_swarm_members.contains(id)
-            }) {
-                format!("waiting for running task {task}")
             } else {
+                // Waiting on a running task or await is already shown in the todo list.
                 continue;
             };
             blockers.push(format!("{}: {reason}", todo.content));

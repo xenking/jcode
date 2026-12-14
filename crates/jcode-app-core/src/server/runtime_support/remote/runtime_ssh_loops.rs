@@ -659,14 +659,15 @@ pub(super) fn apply_effects(session_id: &str, effects: &todo::followup::TodoEffe
     Ok(())
 }
 
-fn next_followup(
+fn next_followup_after_turn(
     state: &mut LoopState,
     snapshot: &todo::followup::TodoSnapshot,
+    reload_continuation: bool,
 ) -> todo::followup::Decision {
     if state.user_stopped {
         return Default::default();
     }
-    let suppression = if state.rearm_on_user_turn && !state.poke_enabled {
+    let suppression_notice = if state.rearm_on_user_turn && !state.poke_enabled {
         Some("auto-poke is paused. Use /poke to resume now.".into())
     } else if let Some(workflow) = &state.workflow {
         if !workflow.active {
@@ -683,40 +684,47 @@ fn next_followup(
         Some("auto-poke is off. Use /poke on to enable it.".into())
     } else {
         None
-    };
-    let decision = if let Some(reason) = suppression {
+    }
+    .map(|reason| format!("Auto-poke skipped: {reason}"));
+    if reload_continuation || suppression_notice.is_some() {
+        // These paths bypass the policy decision, but completion still ends
+        // the notice cycle. A resumed turn itself must not dispatch a poke.
         if !snapshot
             .todos
             .iter()
             .any(todo::followup::is_incomplete_todo)
         {
+            state.policy.clear_skip_notice();
+            if suppression_notice.is_some() && state.last_notice == suppression_notice {
+                state.last_notice = None;
+            }
             return Default::default();
         }
+        if reload_continuation {
+            return Default::default();
+        }
+    }
+    let decision = if let Some(notice) = suppression_notice {
+        // A standing reason is announced once, not after every turn.
         todo::followup::Decision {
-            notice: Some(format!("Auto-poke skipped: {reason}")),
+            notice: (state.last_notice.as_deref() != Some(notice.as_str())).then_some(notice),
             ..Default::default()
         }
     } else {
         state.policy.decide_after_turn(snapshot, true)
     };
     state.turns += u64::from(decision.follow_up.is_some());
-    state.last_notice = decision
+    // A quiet turn keeps the last announcement so a standing reason is not
+    // announced again when it recurs.
+    if let Some(notice) = decision
         .follow_up
         .as_ref()
         .map(|f| f.notice.clone())
-        .or_else(|| decision.notice.clone());
-    decision
-}
-
-fn next_followup_after_turn(
-    state: &mut LoopState,
-    snapshot: &todo::followup::TodoSnapshot,
-    reload_continuation: bool,
-) -> todo::followup::Decision {
-    if reload_continuation {
-        return Default::default();
+        .or_else(|| decision.notice.clone())
+    {
+        state.last_notice = Some(notice);
     }
-    next_followup(state, snapshot)
+    decision
 }
 
 pub(super) fn decide_followup(

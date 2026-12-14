@@ -71,7 +71,7 @@ Measured on the same journal sample, assistant messages that call tools: OpenAI 
 Full sources are in literature.md (46 sources opened) and industry-harnesses.md (12 harnesses, pinned commits).
 
 - For a fixed model, the harness moves cost far more than success rate. HarnessTax (arXiv:2612.05657) reports cost gaps up to 5.09x with success within a few points, and Pi with four tools on the cost-success frontier.
-- Role-specific prompts and tool scopes are common practice: Claude Code, oh-my-pi, Gemini CLI, Factory Droid.
+- Role-specific prompts and tool scopes are common practice: Claude Code, Gemini CLI, Factory Droid.
 - Model-specific treatment is common practice too. Codex keeps instructions in a per-model catalog, so "one prompt for all models" is false for Codex. OpenCode, Cursor, Amp and Gemini CLI vary the prompt by model. OpenCode, Cursor, Factory and Cline route GPT models to patch edits.
 - Nobody published a controlled Claude by OpenAI by DeepSeek matrix for one harness. Per-model prompts are a hypothesis to test here, not a result to copy.
 - Context files have a price. An AGENTS.md study (arXiv:2602.11988) measured over 20% higher inference cost on average with no general gain in task success.
@@ -106,7 +106,7 @@ Details, checks and limits for each row are in `log.md`.
 
 Applied:
 
-- **Role-scoped tools and prompts** (Claude Code, oh-my-pi, Gemini CLI, Factory Droid). Profiles are the documented path for every spawn.
+- **Role-scoped tools and prompts** (Claude Code, Gemini CLI, Factory Droid). Profiles are the documented path for every spawn.
 - **Small model-family deltas over one shared core** (Codex, OpenCode, Cursor, Amp, Gemini CLI). One built-in table, user rules win, no per-brand prompt fork.
 - **Edit format by family** (OpenCode, Cursor, Factory Droid, Cline). OpenAI models are told to prefer `apply_patch` for multi-hunk edits. No tool is removed.
 - **Do not advertise what a session cannot use** (literature on tool menus). `user_response` is hidden without a capable client. The catalog lists only skills the model may load.

@@ -3,6 +3,9 @@ use super::*;
 use crate::protocol::ServerEvent;
 use tokio::sync::mpsc;
 
+#[path = "runtime_ssh_loops_tests/notices.rs"]
+mod notices;
+
 /// Run inside the server turn task before releasing its processing guard. Never
 /// recursively invokes turn_failover, and rereads durable state each turn so
 /// stop/status work from another connection while a model/tool is busy.
@@ -39,6 +42,13 @@ fn enabled_state() -> LoopState {
         policy: todo::followup::FollowUpPolicy::new(true),
         ..Default::default()
     }
+}
+
+fn next_followup(
+    state: &mut LoopState,
+    snapshot: &todo::followup::TodoSnapshot,
+) -> todo::followup::Decision {
+    next_followup_after_turn(state, snapshot, false)
 }
 
 #[test]

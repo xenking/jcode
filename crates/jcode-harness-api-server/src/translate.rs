@@ -2,7 +2,6 @@
 //! internal protocol. Kept side-effect free so it is trivially unit-testable.
 
 mod agent_messages;
-mod send_refusal;
 mod assistant_text;
 mod control_replies;
 mod creation_policy;
@@ -13,6 +12,7 @@ mod event;
 mod prompt_queue;
 mod request;
 mod search_hooks;
+mod send_refusal;
 mod session_catalog;
 mod swarm_status;
 mod text_frames;
