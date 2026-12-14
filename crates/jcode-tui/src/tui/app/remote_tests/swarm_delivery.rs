@@ -573,18 +573,19 @@ fn todo_adoption_reminder_is_a_compact_system_row_live() {
     let mut remote = crate::tui::backend::RemoteConnection::dummy();
     remote.mark_history_loaded();
     let reminder = crate::todo::TODO_ADOPTION_NUDGE_MESSAGE;
-    let tagged = format!("<system-reminder>{reminder}</system-reminder>");
-    for (body, role) in [
-        (reminder, Some("system")),
-        (reminder, None),
-        (&tagged, Some("user")),
-    ] {
+    // The fork keeps an explicitly declared user role (see
+    // legacy_todo_delivery_does_not_create_an_owner_prompt) and labels the row.
+    for (body, role) in [(reminder, Some("system")), (reminder, None)] {
         handle_server_event(&mut app, soft_interrupt_injected(body, role), &mut remote);
         let row = app.display_messages().last().unwrap();
         assert_eq!(row.role, "system");
         assert_eq!(
             row.content,
-            crate::todo::auto_poke_display_summary(reminder).unwrap()
+            format!(
+                "{} · {}",
+                jcode_session_types::WakeKind::TodoReminder.label(),
+                crate::todo::auto_poke_display_summary(reminder).unwrap()
+            )
         );
         handle_server_event(
             &mut app,

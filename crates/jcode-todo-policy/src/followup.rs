@@ -46,6 +46,7 @@ fn retry_countdown(attempts_used: u8) -> String {
 /// Shared retry budget for clients that handle their own turn-end loop.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IncompleteTodoBudget {
+    #[serde(default, deserialize_with = "legacy_fingerprint")]
     fingerprint: Option<Vec<TodoItem>>,
     attempts: u8,
     /// A follow-up was granted and the turn it started has not been reported.
@@ -97,6 +98,17 @@ impl IncompleteTodoBudget {
             self.attempts = INCOMPLETE_TODO_MAX_ATTEMPTS;
         }
     }
+}
+
+/// Older persisted loop state stored `(id, status)` pairs. They cannot be
+/// compared with the current todo items, so they read as no fingerprint and
+/// the next poke starts a fresh budget instead of failing the whole restore.
+fn legacy_fingerprint<'de, D>(deserializer: D) -> Result<Option<Vec<TodoItem>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(value.and_then(|value| serde_json::from_value(value).ok()))
 }
 
 /// A swarm member that will still report back: its completion wakes the

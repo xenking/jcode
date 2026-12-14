@@ -55,7 +55,8 @@ pub(in super::super) fn is_todo_confidence_summary_message(message: &str) -> boo
 }
 
 pub(super) fn is_incomplete_todo_poke(message: &str) -> bool {
-    let trimmed = message.trim();
+    // Current pokes arrive wrapped in a system reminder.
+    let trimmed = crate::todo::unwrap_auto_poke_reminder(message.trim());
     trimmed.starts_with("You have ")
         && trimmed
             .lines()

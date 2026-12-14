@@ -1487,13 +1487,7 @@ fn handle_server_event_inner(
             point,
             tools_skipped,
             ..
-        } => {
-            let display_role = display_role.filter(|role| {
-                !matches!(role.as_str(), "system" | "user")
-                    || crate::todo::auto_poke_display_summary(&content).is_none()
-            });
-            app.handle_injected_context(content, display_role, point, tools_skipped)
-        }
+        } => app.handle_injected_context(content, display_role, point, tools_skipped),
         ServerEvent::MemoryInjected {
             count,
             prompt,

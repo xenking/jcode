@@ -50,7 +50,8 @@ pub(super) struct RestoredReloadInput {
     pub todo_confidence_spike_challenged: bool,
     pub last_todo_ownership_fingerprint: Option<String>,
     pub final_response_todo_fingerprint: Option<String>,
-    pub peer_poke_fingerprint: Option<String>,
+    pub last_auto_poke_fingerprint: Option<String>,
+    pub auto_poke_attempts: u8,
 }
 
 impl App {
@@ -567,10 +568,15 @@ impl App {
                     .get("final_response_todo_fingerprint")
                     .and_then(|v| v.as_str())
                     .map(str::to_owned),
-                peer_poke_fingerprint: value
-                    .get("peer_poke_fingerprint")
+                last_auto_poke_fingerprint: value
+                    .get("last_auto_poke_fingerprint")
                     .and_then(|v| v.as_str())
                     .map(str::to_owned),
+                auto_poke_attempts: value
+                    .get("auto_poke_attempts")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0)
+                    .min(u8::MAX as u64) as u8,
                 last_todo_ownership_fingerprint: value
                     .get("last_todo_ownership_fingerprint")
                     .and_then(|v| v.as_str())
@@ -613,7 +619,8 @@ impl App {
             todo_confidence_spike_challenged: false,
             last_todo_ownership_fingerprint: None,
             final_response_todo_fingerprint: None,
-            peer_poke_fingerprint: None,
+            last_auto_poke_fingerprint: None,
+            auto_poke_attempts: 0,
         })
     }
 

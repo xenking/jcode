@@ -39,7 +39,9 @@ impl App {
             self.push_turn_footer(duration);
         }
         let injected_images = self.mark_soft_interrupt_injected(&content);
-        let legacy_todo = display_role.is_none() && crate::todo::is_auto_poke_message(&content);
+        let legacy_todo = (display_role.is_none() && crate::todo::is_auto_poke_message(&content))
+            || (matches!(display_role.as_deref(), None | Some("system"))
+                && crate::todo::auto_poke_display_summary(&content).is_some());
         let role = display_role.unwrap_or_else(|| "user".to_string());
         let wake = jcode_session_types::WakeKinds::from_display_role(&role);
         if role == "background_task"

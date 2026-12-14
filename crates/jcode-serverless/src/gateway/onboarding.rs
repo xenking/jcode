@@ -102,6 +102,9 @@ fn session_files(tenant_dir: &Path) -> SessionFiles {
         let Some(name) = name.to_str() else { continue };
         out.observe(name);
     }
+    // Directory order differs across filesystems (APFS is not creation order).
+    out.transcripts.sort();
+    out.checkpoints.sort();
     out
 }
 
