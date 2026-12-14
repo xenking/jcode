@@ -89,6 +89,12 @@ impl Queue {
         self.items.is_empty()
     }
 
+    fn awaits_delivery(&self, subject: &str) -> bool {
+        self.items
+            .get(subject)
+            .is_some_and(|item| self.delivered.get(subject) != Some(&item.snapshot))
+    }
+
     fn register_subject(
         &mut self,
         subject: String,
@@ -402,12 +408,7 @@ fn load(session: &str) -> Result<Queue> {
 }
 
 pub(crate) fn todo_awaits_delivery(session: &str) -> bool {
-    load(session).is_ok_and(|queue| {
-        queue
-            .items
-            .get("todo")
-            .is_some_and(|item| queue.delivered.get("todo") != Some(&item.snapshot))
-    })
+    load(session).is_ok_and(|queue| queue.awaits_delivery("todo"))
 }
 
 #[cfg(test)]
