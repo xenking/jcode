@@ -261,7 +261,9 @@ fn background_dependency_waiting_preserves_poke_fingerprint_and_suppresses_revie
         );
         assert_eq!(app.last_auto_poke_fingerprint.as_deref(), Some("old state"));
         assert_eq!(app.todo_completion_gate_attempts, 2);
-        assert_poke_skip_mentions(&app, &task);
+        assert!(!app.display_messages().iter().any(|entry| {
+            entry.role == "system" && entry.content.starts_with("Auto-poke skipped:")
+        }));
         // The due timed review is still available after the dependency resolves.
         assert!(crate::todo::take_long_session_review_if_due(app.session.id()).unwrap());
     });

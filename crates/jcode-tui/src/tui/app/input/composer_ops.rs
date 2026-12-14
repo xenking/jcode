@@ -262,7 +262,35 @@ impl App {
                 self.auto_poke_attempts = 0;
             }
             self.auto_poke_outcome_pending = false;
-            self.show_local_poke_skip("all open todos are paused or waiting");
+            let reasons: Vec<_> = todos
+                .iter()
+                .filter(|todo| super::super::commands::is_incomplete_poke_todo(todo))
+                .filter_map(|todo| {
+                    let reason = if let Some(auth) = todo
+                        .requires_user_auth
+                        .as_ref()
+                        .filter(|_| crate::todo::todo_requires_user_auth(todo))
+                    {
+                        format!("needs your authorization: {}", auth.reason.trim())
+                    } else if let Some(worker) = todo.assigned_to.as_deref().filter(|worker| {
+                        self.remote_swarm_members.iter().any(|member| {
+                            member.session_id == *worker
+                                && member.report_back_to_session_id.as_deref()
+                                    == Some(todo_session_id)
+                                && crate::todo::swarm_member_is_working(&member.status)
+                        })
+                    }) {
+                        format!("worker {worker} is running")
+                    } else {
+                        let reason = crate::todo::todo_cannot_complete_reason(todo, &goals)?;
+                        format!("goal cannot be completed: {reason}")
+                    };
+                    Some(format!("{}: {reason}", todo.content))
+                })
+                .collect();
+            if !reasons.is_empty() {
+                self.show_local_poke_skip(&reasons.join(". "));
+            }
             return false;
         }
         let todo_session_id = todo_session_id.to_owned();
