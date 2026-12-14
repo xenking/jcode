@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, io, path::PathBuf};
 
 pub use crate::client_surface::Surface;
+use crate::config::{LocalUsageRecording, config};
 
 pub const UNKNOWN_COMMAND: &str = "<unknown>";
 
@@ -73,7 +74,7 @@ pub fn record(kind: Kind, name: &str, surface: Surface) {
         let value = value.trim();
         !value.is_empty() && value != "0" && !value.eq_ignore_ascii_case("false")
     });
-    if test_session || !crate::config::config().records_local_usage() {
+    if test_session || config().local_usage_recording == LocalUsageRecording::Disabled {
         return;
     }
     // Reject path separators, controls and anything outside the identifier alphabet.

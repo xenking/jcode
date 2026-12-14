@@ -365,10 +365,6 @@ fn populate_context_limits_from_config_ref(cfg: &Config) {
 }
 
 impl Config {
-    pub(crate) fn records_local_usage(&self) -> bool {
-        self.usage_stats.enabled
-    }
-
     /// The ACP protocol profile and default tool profile, respectively.
     pub fn acp_launch_profiles(&self) -> (&str, &str) {
         (&self.acp.profile, &self.acp.tool_profile)
@@ -654,7 +650,8 @@ mod cloud_config_tests {
 #[serde(default)]
 pub struct Config {
     /// Local, name-only command, skill and tool usage journal.
-    usage_stats: UsageStatsConfig,
+    #[serde(rename = "usage_stats")]
+    pub(crate) local_usage_recording: LocalUsageRecording,
 
     /// Local resource access after cloud handoff.
     pub cloud: CloudConfig,
@@ -781,15 +778,41 @@ pub struct Config {
     pub desktop: Option<toml::Table>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "UsageStatsSection", into = "UsageStatsSection")]
+pub(crate) enum LocalUsageRecording {
+    #[default]
+    Enabled,
+    Disabled,
+}
+
+#[derive(Serialize, Deserialize)]
 #[serde(default)]
-struct UsageStatsConfig {
+struct UsageStatsSection {
     enabled: bool,
 }
 
-impl Default for UsageStatsConfig {
+impl Default for UsageStatsSection {
     fn default() -> Self {
-        Self { enabled: true }
+        LocalUsageRecording::default().into()
+    }
+}
+
+impl From<UsageStatsSection> for LocalUsageRecording {
+    fn from(section: UsageStatsSection) -> Self {
+        if section.enabled {
+            Self::Enabled
+        } else {
+            Self::Disabled
+        }
+    }
+}
+
+impl From<LocalUsageRecording> for UsageStatsSection {
+    fn from(recording: LocalUsageRecording) -> Self {
+        Self {
+            enabled: matches!(recording, LocalUsageRecording::Enabled),
+        }
     }
 }
 
