@@ -221,7 +221,6 @@ use self::dispatch::CompletionMode;
 
 mod session_restore;
 pub use self::models::begin_forced_anthropic_model_catalog_refresh_for_scope;
-pub use self::models::{begin_cursor_model_catalog_refresh, finish_cursor_model_catalog_refresh};
 pub use self::models::{
     AccountModelAvailability, AccountModelAvailabilityState, AnthropicModelCatalog,
     ModelCatalogHttpStatus, OpenAIModelCatalog, anthropic_catalog_scope_for_route,
@@ -245,6 +244,7 @@ pub use self::models::{
     should_refresh_anthropic_model_catalog, should_refresh_anthropic_model_catalog_for_scope,
     should_refresh_openai_model_catalog,
 };
+pub use self::models::{begin_cursor_model_catalog_refresh, finish_cursor_model_catalog_refresh};
 pub use self::models::{
     begin_openai_model_catalog_refresh_for_scope, cached_openai_model_ids_for_scope,
     cached_openai_reasoning_efforts_for_scope, cached_openai_service_tiers_for_scope,
