@@ -17,28 +17,8 @@ mod tests {
 
     #[test]
     fn cached_oauth_reports_refresh_local_totals_without_refetching_quota() {
-        let _lock = crate::storage::lock_test_env();
-        let home = tempfile::tempdir().unwrap();
-        let cache = PROVIDER_USAGE_CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
-        struct Restore {
-            home: Option<std::ffi::OsString>,
-            cache: HashMap<String, (Instant, ProviderUsage)>,
-        }
-        impl Drop for Restore {
-            fn drop(&mut self) {
-                match self.home.take() {
-                    Some(home) => crate::env::set_var("JCODE_HOME", home),
-                    None => crate::env::remove_var("JCODE_HOME"),
-                }
-                *PROVIDER_USAGE_CACHE.get().unwrap().lock().unwrap() =
-                    std::mem::take(&mut self.cache);
-            }
-        }
-        let _restore = Restore {
-            home: jcode_env::var_os("JCODE_HOME"),
-            cache: std::mem::take(&mut *cache.lock().unwrap()),
-        };
-        crate::env::set_var("JCODE_HOME", home.path());
+        let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        let cache = ProviderUsageCache::default();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -82,7 +62,7 @@ mod tests {
                 .into_iter()
                 .map(|report| (report.provider_name.clone(), (fetched_at, report)))
                 .collect();
-            let initial = runtime.block_on(fetch_all_provider_usage());
+            let initial = runtime.block_on(fetch_all_provider_usage_with_cache(&cache, |_| {}));
             assert!(
                 initial[0]
                     .extra_info
@@ -112,9 +92,10 @@ mod tests {
             crate::provider_activity::record_use(&format!("claude:oauth:{label}"));
             for _ in 0..2 {
                 let mut updates = Vec::new();
-                let refreshed = runtime.block_on(fetch_all_provider_usage_progressive(|update| {
-                    updates.push(update)
-                }));
+                let refreshed = runtime
+                    .block_on(fetch_all_provider_usage_with_cache(&cache, |update| {
+                        updates.push(update)
+                    }));
                 assert_eq!(updates.len(), 1);
                 assert!(updates[0].from_cache && updates[0].done);
                 assert_eq!(refreshed.len(), 3);

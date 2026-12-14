@@ -170,9 +170,8 @@ const PROVIDER_USAGE_CACHE_TTL: Duration = Duration::from_secs(120);
 
 /// Cached provider usage reports (used by /usage command).
 /// Keyed by provider display name.
-static PROVIDER_USAGE_CACHE: std::sync::OnceLock<
-    std::sync::Mutex<HashMap<String, (Instant, ProviderUsage)>>,
-> = std::sync::OnceLock::new();
+type ProviderUsageCache = std::sync::Mutex<HashMap<String, (Instant, ProviderUsage)>>;
+static PROVIDER_USAGE_CACHE: std::sync::OnceLock<ProviderUsageCache> = std::sync::OnceLock::new();
 
 async fn fetch_anthropic_usage_data(
     access_token: String,
@@ -436,11 +435,21 @@ pub async fn fetch_all_provider_usage() -> Vec<ProviderUsage> {
 /// each provider/account finishes. Cached data is emitted immediately when
 /// available so the UI can show useful stale/fresh context while live refreshes
 /// are still in flight.
-pub async fn fetch_all_provider_usage_progressive<F>(mut on_update: F) -> Vec<ProviderUsage>
+pub async fn fetch_all_provider_usage_progressive<F>(on_update: F) -> Vec<ProviderUsage>
 where
     F: FnMut(ProviderUsageProgress) + Send,
 {
-    let cache = PROVIDER_USAGE_CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    let cache = PROVIDER_USAGE_CACHE.get_or_init(ProviderUsageCache::default);
+    fetch_all_provider_usage_with_cache(cache, on_update).await
+}
+
+async fn fetch_all_provider_usage_with_cache<F>(
+    cache: &ProviderUsageCache,
+    mut on_update: F,
+) -> Vec<ProviderUsage>
+where
+    F: FnMut(ProviderUsageProgress) + Send,
+{
     let openai_generation = openai_usage_generation();
 
     let now = Instant::now();
