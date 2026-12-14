@@ -3,6 +3,7 @@
 //! Config is loaded from `~/.jcode/config.toml` (or `$JCODE_HOME/config.toml`)
 //! Environment variables override config file settings.
 
+use self::config_file::account_pool_default_route;
 pub use jcode_config_types::{
     AdvisorConfig, AgentProfileConfig, AgentsConfig, AmbientConfig, ApiKeyModelCost,
     ApiKeyProfileConfig, AuthConfig, AutoJudgeConfig, AutoResetTrigger, AutoReviewConfig,
@@ -460,27 +461,6 @@ pub fn config() -> &'static Config {
     }
 
     config
-}
-
-pub(crate) fn account_pool_default_route<'a>(
-    model: Option<&str>,
-    provider: Option<&'a str>,
-) -> Option<&'a str> {
-    use jcode_provider_core::AuthRoute;
-
-    // Only a configured default provider drives pool order. When set, an
-    // explicit credential prefix overrides a bare or conflicting hint.
-    let hint = provider?;
-    if let Some((prefix, model)) = model.and_then(|model| model.split_once(':'))
-        && !model.trim().is_empty()
-        && let Some(route) = AuthRoute::parse_explicit_credential_prefix(prefix)
-    {
-        return Some(route.session_provider_key());
-    }
-    match AuthRoute::parse(hint) {
-        Some(route) => Some(route.session_provider_key()),
-        None => Some(hint),
-    }
 }
 
 fn describe_config_reload(
@@ -1277,7 +1257,7 @@ impl Default for DictationConfig {
 }
 
 pub mod change_report;
-mod config_file;
+pub(crate) mod config_file;
 pub use config_file::desktop_hidden_models;
 mod default_file;
 mod display_summary;

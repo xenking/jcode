@@ -2,6 +2,27 @@ use super::*;
 use crate::storage::jcode_dir;
 use std::path::PathBuf;
 
+pub(crate) fn account_pool_default_route<'a>(
+    model: Option<&str>,
+    provider: Option<&'a str>,
+) -> Option<&'a str> {
+    use jcode_provider_core::AuthRoute;
+
+    // Only a configured default provider drives pool order. When set, an
+    // explicit credential prefix overrides a bare or conflicting hint.
+    let hint = provider?;
+    if let Some((prefix, model)) = model.and_then(|model| model.split_once(':'))
+        && !model.trim().is_empty()
+        && let Some(route) = AuthRoute::parse_explicit_credential_prefix(prefix)
+    {
+        return Some(route.session_provider_key());
+    }
+    match AuthRoute::parse(hint) {
+        Some(route) => Some(route.session_provider_key()),
+        None => Some(hint),
+    }
+}
+
 /// Root of the shared config, as far as this module cares.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
