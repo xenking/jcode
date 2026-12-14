@@ -1,9 +1,9 @@
 {
-  "total": 4342,
+  "total": 4344,
   "totals_by_pattern": {
-    "dot_ok": 1809,
+    "dot_ok": 1810,
     "let_underscore": 1437,
-    "unwrap_or_default": 1096
+    "unwrap_or_default": 1097
   },
   "tracked_files": {
     "crates/jcode-app-core/src/agent.rs": {
@@ -791,11 +791,6 @@
       "let_underscore": 0,
       "unwrap_or_default": 0
     },
-    "crates/jcode-app-core/src/tool/devtools/selfdev/ui_diff.rs": {
-      "dot_ok": 1,
-      "let_underscore": 0,
-      "unwrap_or_default": 0
-    },
     "crates/jcode-app-core/src/tool/fs/apply_patch/plan.rs": {
       "dot_ok": 3,
       "let_underscore": 0,
@@ -1265,6 +1260,11 @@
       "dot_ok": 0,
       "let_underscore": 1,
       "unwrap_or_default": 0
+    },
+    "crates/jcode-base/src/client_surface.rs": {
+      "dot_ok": 0,
+      "let_underscore": 0,
+      "unwrap_or_default": 1
     },
     "crates/jcode-base/src/compaction.rs": {
       "dot_ok": 4,
@@ -2956,6 +2956,11 @@
       "let_underscore": 0,
       "unwrap_or_default": 0
     },
+    "crates/jcode-todo-policy/src/followup.rs": {
+      "dot_ok": 1,
+      "let_underscore": 0,
+      "unwrap_or_default": 0
+    },
     "crates/jcode-todo-policy/src/lib.rs": {
       "dot_ok": 0,
       "let_underscore": 0,
@@ -4225,6 +4230,11 @@
       "dot_ok": 2,
       "let_underscore": 5,
       "unwrap_or_default": 1
+    },
+    "src/cli/usage_stats.rs": {
+      "dot_ok": 1,
+      "let_underscore": 0,
+      "unwrap_or_default": 0
     },
     "src/main.rs": {
       "dot_ok": 2,

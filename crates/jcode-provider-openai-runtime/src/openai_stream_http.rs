@@ -27,6 +27,10 @@ pub(crate) async fn stream_response(
 
 /// The tenant variant shares the complete native HTTP parser but does not read
 /// saved credentials, account quota state, or persist model/usage caches.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors the native stream entry point"
+)]
 pub(crate) async fn stream_response_explicit(
     client: Client,
     credentials: Arc<RwLock<CodexCredentials>>,

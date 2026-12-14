@@ -1820,7 +1820,7 @@ impl Provider for AnthropicProvider {
     }
 
     fn set_session_credential_mode(&self, mode: jcode_provider_core::CredentialMode) -> Result<()> {
-        self.set_credential_mode_inner(mode.into(), false)
+        self.set_credential_mode_inner(mode, false)
     }
 
     fn set_model(&self, model: &str) -> Result<()> {

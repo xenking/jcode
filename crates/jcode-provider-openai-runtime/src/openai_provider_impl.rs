@@ -165,7 +165,7 @@ impl Provider for OpenAIProvider {
         &self,
         mode: jcode_provider_core::CredentialMode,
     ) -> anyhow::Result<()> {
-        self.set_credential_mode_inner(mode.into(), false)
+        self.set_credential_mode_inner(mode, false)
     }
 
     async fn prewarm(&self, tools: &[ToolDefinition], system: &str) {

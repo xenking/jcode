@@ -258,9 +258,7 @@ fn durable_user_turns(messages: &[ChatMessage]) -> Vec<DurableUserTurn> {
 
 /// A real user message on the wire: text/images only, not a tool result and not
 /// the dynamic `<system-reminder>` that `complete_split` appends.
-fn durable_user_turn_parts<'a>(
-    message: &'a ChatMessage,
-) -> Option<Vec<(&'static str, &'a str, &'a str)>> {
+fn durable_user_turn_parts(message: &ChatMessage) -> Option<Vec<(&'static str, &str, &str)>> {
     if message.role != Role::User {
         return None;
     }
