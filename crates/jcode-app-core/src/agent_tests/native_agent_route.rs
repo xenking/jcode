@@ -221,13 +221,10 @@ async fn serverless_relay_checkpoints_usage_and_rejections_without_replay() {
             agent.add_message(Role::User, user_text("latest task"));
             let before = agent.session.message_count();
             if !overflow {
-                agent
-                    .registry
-                    .compaction()
-                    .write()
-                    .await
-                    .set_budget(1_000_000);
-                agent.update_compaction_usage_from_stream(919_103, None, None);
+                agent.registry.compaction().write().await.set_budget(1_000);
+                // The fork caps provider reports at a plausible multiple of the
+                // local estimate, so stay near the threshold of a small budget.
+                agent.update_compaction_usage_from_stream(919, None, None);
             }
             let result = if streaming {
                 let (tx, _rx) = tokio_mpsc::unbounded_channel();

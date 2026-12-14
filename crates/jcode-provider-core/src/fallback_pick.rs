@@ -661,8 +661,8 @@ mod unified_rank_tests {
         // These models need not exist in the bundled arrays. Routes represent
         // the live discovery output consumed by the TUI and server.
         for future in [
+            // The fork default is gpt-6.2-sol, so only later versions count.
             "gpt-6.3-astra",
-            "gpt-6.2-astra",
             "gpt-42.7-aurora",
             "gpt-42.10-aurora",
             "openai/gpt-42.7-aurora",

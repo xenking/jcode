@@ -968,8 +968,9 @@ mod tests {
         );
         registry.execute("swarm", list, call(root)).await?;
         for (label, expected) in [("Todo hello", "completed"), ("block-worker", "stopped")] {
-            let input = json!({"action":"spawn", "intent":"test worker", "label":label,
-                "tasks":[format!("worker-test-task {label}")]});
+            let input = json!({"action":"spawn", "intent":"test worker", "label":label, "isolation":"shared",
+                // The fork seeds a missing lane from the spawn prompt; it has no `tasks` list.
+                "prompt":format!("worker-test-task {label}")});
             let out = registry.execute("swarm", input, call(root)).await?;
             let id = out.metadata.unwrap()["session_id"]
                 .as_str()

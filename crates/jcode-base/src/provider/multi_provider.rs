@@ -547,7 +547,8 @@ fn claude_saved_account_readiness_uses_live_access_or_usable_refresh() {
         (now - 60_000, "saved-account-fresh-refresh", true),
     ] {
         crate::auth::claude::upsert_account(crate::auth::claude::AnthropicAccount {
-            label: "claude-1".into(),
+            // Fork stores animal labels; numbered labels migrate on load.
+            label: "claude-otter".into(),
             access: "saved-access".into(),
             refresh: refresh.into(),
             expires,
@@ -557,7 +558,7 @@ fn claude_saved_account_readiness_uses_live_access_or_usable_refresh() {
         })
         .unwrap();
         assert_eq!(
-            saved_account_can_serve_model("claude", "claude-1", "claude-sonnet-4-6"),
+            saved_account_can_serve_model("claude", "claude-otter", "claude-sonnet-4-6"),
             expected
         );
     }

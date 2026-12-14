@@ -937,6 +937,9 @@ pub async fn start_agent_gateway(
     signer: TenantGrantSigner,
     provider_factory: ProviderFactory,
 ) -> Result<ServerlessGateway> {
+    // Unit tests start gateways inside the shared test process. Marking it
+    // would make every later local swarm test refuse its daemon socket.
+    #[cfg(not(test))]
     mark_agent_gateway_process();
     let worker_attach: WorkerAttachHandler =
         Arc::new(|ctx, session_id, stream, workdir, env_name, client_env| {

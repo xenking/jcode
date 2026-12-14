@@ -954,7 +954,12 @@ fn attach_activity_refreshes_openai_oauth_totals_even_on_error() {
             );
         }
         assert!(report.oauth_source_key.as_deref().unwrap().ends_with(label));
-        assert!(!report.extra_info.iter().any(|(_, value)| value == label));
+        // The fork keeps the account label visible beside the masked email.
+        assert!(
+            report
+                .extra_info
+                .contains(&("Account label".into(), label.into()))
+        );
         assert!(report.extra_info.contains(&("Plan".into(), "Plus".into())));
         assert!(report.error.is_some());
     }
@@ -994,7 +999,12 @@ fn attach_activity_refreshes_anthropic_oauth_totals_even_on_error() {
             );
         }
         assert!(report.oauth_source_key.as_deref().unwrap().ends_with(label));
-        assert!(!report.extra_info.iter().any(|(_, value)| value == label));
+        // The fork keeps the account label visible beside the masked email.
+        assert!(
+            report
+                .extra_info
+                .contains(&("Account label".into(), label.into()))
+        );
         assert!(report.error.is_some());
         assert!(report.extra_info.contains(&("Plan".into(), "Max".into())));
     }
