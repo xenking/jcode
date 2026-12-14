@@ -13,12 +13,30 @@ fn catalog_slot<P: ?Sized>(slot: &RwLock<Option<Arc<P>>>) -> Option<Arc<P>> {
         .clone()
 }
 
-async fn refresh_child_catalog(provider: &dyn Provider, force: bool) -> Result<()> {
-    if force {
+/// Refreshes one child and reports whether its catalog changed. The forced
+/// path's summary would answer that too, but a child that fails after a
+/// partial update returns no summary, so both paths compare the same way.
+async fn refresh_child_catalog(provider: &dyn Provider, force: bool) -> (Result<()>, bool) {
+    let before_models = provider.available_models_display();
+    let before_routes = provider.model_routes();
+    let result = if force {
         provider.refresh_model_catalog().await.map(|_| ())
     } else {
         provider.prefetch_models().await
-    }
+    };
+    let summary = summarize_model_catalog_refresh(
+        before_models,
+        provider.available_models_display(),
+        before_routes,
+        provider.model_routes(),
+    );
+    let changed = summary.models_added
+        + summary.models_removed
+        + summary.routes_added
+        + summary.routes_removed
+        + summary.routes_changed
+        > 0;
+    (result, changed)
 }
 
 impl MultiProvider {
@@ -88,14 +106,17 @@ impl MultiProvider {
         // Adding a target cannot silently skip forced refresh or error handling.
         let results = futures::future::join_all(self.catalog_targets().into_iter().map(
             |target| async move {
-                let result = refresh_child_catalog(target.provider.as_ref(), force).await;
-                (target, result)
+                let (result, changed) =
+                    refresh_child_catalog(target.provider.as_ref(), force).await;
+                (target, result, changed)
             },
         ))
         .await;
         let mut errors = Vec::new();
         let mut optional_errors = Vec::new();
-        for (target, result) in results {
+        let mut any_changed = false;
+        for (target, result, changed) in results {
+            any_changed |= changed;
             if let Err(err) = result {
                 let message = format!("{}: {err}", target.label);
                 if target.required {
@@ -119,8 +140,12 @@ impl MultiProvider {
         }
 
         // Other providers may have refreshed successfully even if the active
-        // provider failed. Never retain a stale memo after partial success.
-        self.invalidate_routes_memo_globally();
+        // provider failed, so never retain a stale memo after partial success.
+        // A refresh that changed nothing must not invalidate: every bump makes
+        // each subscribed client rebuild routes and restarts in-flight builds.
+        if any_changed {
+            self.invalidate_routes_memo_globally();
+        }
         if !errors.is_empty() {
             return Err(anyhow!("{}", errors.join("; ")));
         }

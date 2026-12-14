@@ -525,11 +525,16 @@ pub(super) async fn handle_client_with_peer(
 
 /// A single coalesced refresh, with bounded polling while a turn holds the agent.
 /// Keep retrying until idle rather than losing the last catalog update of a turn.
+/// A build that itself fails (the catalog kept changing underneath it) is not
+/// polled forever: after a few attempts the next `ModelsUpdated` re-arms it.
 #[derive(Default)]
 struct ModelCatalogRetry {
     deadline: Option<tokio::time::Instant>,
     attempts: u32,
+    failures: u32,
 }
+
+const MAX_FAILED_CATALOG_BUILDS: u32 = 3;
 
 impl ModelCatalogRetry {
     fn queue(&mut self) {
@@ -540,6 +545,15 @@ impl ModelCatalogRetry {
         let millis = 100u64 << self.attempts.min(4);
         self.attempts = self.attempts.saturating_add(1);
         self.deadline = Some(tokio::time::Instant::now() + Duration::from_millis(millis));
+    }
+
+    fn failed(&mut self) {
+        self.failures += 1;
+        if self.failures >= MAX_FAILED_CATALOG_BUILDS {
+            self.complete();
+        } else {
+            self.busy();
+        }
     }
 
     fn complete(&mut self) {
@@ -599,18 +613,19 @@ pub(super) async fn process_locked_message_streaming_mpsc(
     .await
 }
 
-/// Returns false when a busy agent or failed build requires another attempt.
+/// `Ok(false)`: a turn holds the agent, retry later. `Err`: the build failed.
 async fn publish_available_models_for_client(
     agent: &Arc<Mutex<Agent>>,
     tx: &mpsc::UnboundedSender<ServerEvent>,
     last: &mut PublishedCatalog,
     connection_id: &str,
-) -> bool {
-    let Some(catalog) = try_available_models_catalog_offloaded(agent).await else {
-        return false;
+) -> Result<bool> {
+    let Some((catalog, ())) = super::available_models_cache::try_for_agent(agent, |_| ()).await?
+    else {
+        return Ok(false);
     };
     if last.covers(&catalog) {
-        return true;
+        return Ok(true);
     }
     if let Some(event) = catalog.live_event() {
         let _ = tx.send(event.clone());
@@ -621,7 +636,7 @@ async fn publish_available_models_for_client(
         ));
     }
     last.record(&catalog);
-    true
+    Ok(true)
 }
 
 #[cfg(test)]

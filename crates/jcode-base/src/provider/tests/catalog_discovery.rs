@@ -84,6 +84,7 @@ fn catalog_refresh_reaches_every_runtime_slot_and_compatible_profile() {
         prefetches: Arc<std::sync::atomic::AtomicUsize>,
         forced: Arc<std::sync::atomic::AtomicUsize>,
         fail: Arc<std::sync::atomic::AtomicBool>,
+        discovered: Arc<std::sync::atomic::AtomicUsize>,
     }
     #[async_trait::async_trait]
     impl Provider for CatalogProbe {
@@ -106,7 +107,8 @@ fn catalog_refresh_reaches_every_runtime_slot_and_compatible_profile() {
             Arc::new(self.clone())
         }
         fn available_models_display(&self) -> Vec<String> {
-            vec![self.model()]
+            let discovered = self.discovered.load(std::sync::atomic::Ordering::SeqCst);
+            vec![format!("{}-{discovered}", self.model())]
         }
         async fn prefetch_models(&self) -> Result<()> {
             self.prefetches
@@ -119,6 +121,8 @@ fn catalog_refresh_reaches_every_runtime_slot_and_compatible_profile() {
             if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
                 anyhow::bail!("probe catalog unavailable");
             }
+            self.discovered
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Ok(ModelCatalogRefreshSummary::default())
         }
     }
@@ -188,6 +192,21 @@ fn catalog_refresh_reaches_every_runtime_slot_and_compatible_profile() {
         assert!(
             catalog_generation() > generation_before,
             "partial success must invalidate route memos even when the active catalog fails"
+        );
+
+        // Every upstream failing changes nothing, so this instance's route
+        // memo must survive. Invalidating it on each failed attempt made every
+        // subscribed client rebuild routes in a loop while upstreams flapped.
+        for (_, probe) in &probes {
+            probe.fail.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        provider.model_routes();
+        assert!(provider.routes_memo.lock().unwrap().is_some());
+        assert!(runtime.block_on(provider.refresh_catalogs(true)).is_err());
+        assert!(runtime.block_on(provider.refresh_catalogs(false)).is_ok());
+        assert!(
+            provider.routes_memo.lock().unwrap().is_some(),
+            "a refresh that changed no catalog must not invalidate route memos"
         );
     });
 }

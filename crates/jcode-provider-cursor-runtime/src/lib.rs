@@ -520,6 +520,10 @@ impl Drop for StreamGuard {
     }
 }
 
+/// Newest list any runtime in this process fetched. Session forks build their
+/// own runtime, and only one of them is admitted to fetch per refresh window.
+static LATEST_FETCHED_MODELS: RwLock<Vec<String>> = RwLock::new(Vec::new());
+
 pub struct CursorCliProvider {
     client: reqwest::Client,
     model: Arc<RwLock<String>>,
@@ -622,6 +626,102 @@ impl CursorCliProvider {
         {
             *models = catalog.models;
         }
+    }
+
+    /// Replace this runtime's fetched list. Returns a short diff when it changed.
+    fn install_catalog(&self, models: &[String]) -> Option<String> {
+        let mut current = self
+            .fetched_models
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if current.as_slice() == models {
+            return None;
+        }
+        let added: Vec<&str> = models
+            .iter()
+            .filter(|model| !current.contains(model))
+            .map(String::as_str)
+            .collect();
+        let removed: Vec<&str> = current
+            .iter()
+            .filter(|model| !models.contains(model))
+            .map(String::as_str)
+            .collect();
+        let diff = format!(
+            "{} models (added: [{}]; removed: [{}])",
+            models.len(),
+            added.join(", "),
+            removed.join(", ")
+        );
+        *current = models.to_vec();
+        Some(diff)
+    }
+
+    async fn fetch_catalog(&self) -> Result<Vec<String>> {
+        // Prefer the API key endpoint for backwards compatibility. When no
+        // key is configured, use the same managed/IDE OAuth resolution as the
+        // native AgentService transport. This is read-only and failures retain
+        // the static and persisted fallback catalog.
+        if let Some(api_key) = runtime_cursor_api_key() {
+            return fetch_available_models(&self.client, CursorModelsAuth::ApiKey(&api_key)).await;
+        }
+        match cursor_auth::resolve_direct_tokens(&self.client).await {
+            Ok(tokens) => match fetch_agent_models(&self.client, &tokens.access_token).await {
+                Ok(models) if !models.is_empty() => Ok(models),
+                Ok(_) => {
+                    fetch_available_models(
+                        &self.client,
+                        CursorModelsAuth::Bearer(&tokens.access_token),
+                    )
+                    .await
+                }
+                Err(agent_error) => fetch_available_models(
+                    &self.client,
+                    CursorModelsAuth::Bearer(&tokens.access_token),
+                )
+                .await
+                .with_context(|| format!("AgentService discovery also failed: {agent_error:#}")),
+            },
+            Err(error) => Err(error).context("no Cursor API key or OAuth credentials"),
+        }
+    }
+
+    async fn refresh_catalog(&self, force: bool) -> Result<()> {
+        if !jcode_base::provider::begin_cursor_model_catalog_refresh(force) {
+            // Another runtime fetched recently or is fetching now; show its list.
+            let latest = LATEST_FETCHED_MODELS
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if !latest.is_empty() {
+                self.install_catalog(&latest);
+            }
+            return Ok(());
+        }
+        let fetched = self.fetch_catalog().await;
+        jcode_base::provider::finish_cursor_model_catalog_refresh(
+            fetched.as_deref().unwrap_or_default(),
+        );
+        let models = match fetched {
+            Ok(models) => models,
+            Err(err) => {
+                jcode_base::logging::warn(&format!(
+                    "Cursor model catalog refresh failed; keeping fallback list: {}",
+                    err
+                ));
+                return Err(err);
+            }
+        };
+        if models.is_empty() {
+            return Ok(());
+        }
+        if let Some(diff) = self.install_catalog(&models) {
+            jcode_base::logging::info(&format!("Cursor model catalog changed: {diff}"));
+            Self::persist_catalog(&models);
+        }
+        *LATEST_FETCHED_MODELS
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = models;
+        Ok(())
     }
 
     fn ensure_forwarder_loop(&self) {
@@ -907,60 +1007,21 @@ impl Provider for CursorCliProvider {
     }
 
     async fn prefetch_models(&self) -> Result<()> {
-        // Prefer the API key endpoint for backwards compatibility. When no
-        // key is configured, use the same managed/IDE OAuth resolution as the
-        // native AgentService transport. This is read-only and failures retain
-        // the static and persisted fallback catalog.
-        let fetched = if let Some(api_key) = runtime_cursor_api_key() {
-            fetch_available_models(&self.client, CursorModelsAuth::ApiKey(&api_key)).await
-        } else {
-            match cursor_auth::resolve_direct_tokens(&self.client).await {
-                Ok(tokens) => match fetch_agent_models(&self.client, &tokens.access_token).await {
-                    Ok(models) if !models.is_empty() => Ok(models),
-                    Ok(_) => {
-                        fetch_available_models(
-                            &self.client,
-                            CursorModelsAuth::Bearer(&tokens.access_token),
-                        )
-                        .await
-                    }
-                    Err(agent_error) => fetch_available_models(
-                        &self.client,
-                        CursorModelsAuth::Bearer(&tokens.access_token),
-                    )
-                    .await
-                    .with_context(|| {
-                        format!("AgentService discovery also failed: {agent_error:#}")
-                    }),
-                },
-                Err(error) => Err(error).context("no Cursor API key or OAuth credentials"),
-            }
-        };
+        self.refresh_catalog(false).await
+    }
 
-        match fetched {
-            Ok(models) => {
-                if !models.is_empty() {
-                    jcode_base::logging::info(&format!(
-                        "Discovered Cursor models: {}",
-                        models.join(", ")
-                    ));
-                    Self::persist_catalog(&models);
-                    *self
-                        .fetched_models
-                        .write()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = models;
-                }
-            }
-            Err(err) => {
-                jcode_base::logging::warn(&format!(
-                    "Cursor model catalog refresh failed; keeping fallback list: {}",
-                    err
-                ));
-                return Err(err);
-            }
-        }
-
-        Ok(())
+    async fn refresh_model_catalog(
+        &self,
+    ) -> Result<jcode_provider_core::ModelCatalogRefreshSummary> {
+        let before_models = self.available_models_display();
+        let before_routes = self.model_routes();
+        self.refresh_catalog(true).await?;
+        Ok(jcode_provider_core::summarize_model_catalog_refresh(
+            before_models,
+            self.available_models_display(),
+            before_routes,
+            self.model_routes(),
+        ))
     }
 
     fn handles_tools_internally(&self) -> bool {

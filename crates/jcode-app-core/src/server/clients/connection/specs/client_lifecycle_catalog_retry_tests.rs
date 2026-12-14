@@ -91,3 +91,21 @@ async fn busy_model_catalog_updates_coalesce_and_retry_until_idle() {
     retry.busy();
     assert_eq!(retry.attempts, 1);
 }
+
+#[tokio::test]
+async fn failing_catalog_builds_stop_polling_until_the_next_models_update() {
+    let mut retry = ModelCatalogRetry::default();
+    retry.queue();
+    for _ in 1..MAX_FAILED_CATALOG_BUILDS {
+        retry.failed();
+        assert!(retry.deadline.is_some(), "a few failed builds still retry");
+    }
+    retry.failed();
+    assert!(
+        retry.deadline.is_none(),
+        "a build that keeps failing must not rebuild the catalog forever"
+    );
+    // The next ModelsUpdated re-arms the retry.
+    retry.queue();
+    assert!(retry.deadline.is_some());
+}

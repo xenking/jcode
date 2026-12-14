@@ -15,8 +15,9 @@ mod catalog_service;
 use catalog_refresh::note_openai_model_catalog_refresh_attempt_for_scope;
 pub use catalog_refresh::{
     begin_anthropic_model_catalog_refresh, begin_anthropic_model_catalog_refresh_for_scope,
-    begin_forced_anthropic_model_catalog_refresh_for_scope, begin_openai_model_catalog_refresh,
-    begin_openai_model_catalog_refresh_for_scope, finish_anthropic_model_catalog_refresh_for_scope,
+    begin_cursor_model_catalog_refresh, begin_forced_anthropic_model_catalog_refresh_for_scope,
+    begin_openai_model_catalog_refresh, begin_openai_model_catalog_refresh_for_scope,
+    finish_anthropic_model_catalog_refresh_for_scope, finish_cursor_model_catalog_refresh,
     finish_openai_model_catalog_refresh, finish_openai_model_catalog_refresh_for_scope,
     note_openai_model_catalog_refresh_attempt, should_refresh_anthropic_model_catalog,
     should_refresh_anthropic_model_catalog_for_scope, should_refresh_openai_model_catalog,
@@ -137,6 +138,15 @@ static OPENAI_MODEL_CATALOG_SERVICE: std::sync::LazyLock<ModelCatalogService> =
         )
     });
 static ANTHROPIC_MODEL_CATALOG_SERVICE: std::sync::LazyLock<ModelCatalogService> =
+    std::sync::LazyLock::new(|| {
+        ModelCatalogService::new(
+            ACCOUNT_MODEL_CACHE_TTL,
+            ACCOUNT_MODEL_REFRESH_RETRY_INTERVAL,
+            RUNTIME_UNAVAILABLE_TTL,
+        )
+    });
+/// Cursor's runtime keeps the ordered list itself; this only admits fetches.
+static CURSOR_MODEL_CATALOG_SERVICE: std::sync::LazyLock<ModelCatalogService> =
     std::sync::LazyLock::new(|| {
         ModelCatalogService::new(
             ACCOUNT_MODEL_CACHE_TTL,
