@@ -17,7 +17,7 @@ impl BridgeState {
                 },
             )];
         };
-        return vec![ServerFrame::reply(
+        vec![ServerFrame::reply(
             api_id,
             ApiEvent::RuntimeCommandResult {
                 session_id: self.session_id.clone().unwrap_or_default(),
@@ -25,6 +25,6 @@ impl BridgeState {
                 data: event["data"].clone(),
                 message: event["message"].as_str().unwrap_or("").into(),
             },
-        )];
+        )]
     }
 }
