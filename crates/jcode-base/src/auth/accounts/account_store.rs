@@ -35,7 +35,9 @@ impl Drop for StoreLockGuard {
             // Closing the last descriptor releases flock, including on unwind.
             owner.file = None;
             owner.thread = None;
-            self.lock.available.notify_one();
+            // A woken contender may fail to open or lock the file without
+            // ever becoming an owner that could wake the other waiters.
+            self.lock.available.notify_all();
         }
     }
 }
@@ -54,6 +56,8 @@ pub(crate) fn lock_store(home: &Path, store_name: &str) -> Result<StoreLockGuard
     let thread = std::thread::current().id();
     let mut owner = lock.owner.lock().unwrap_or_else(|e| e.into_inner());
     while owner.thread.is_some() && owner.thread != Some(thread) {
+        #[cfg(all(test, unix))]
+        tests::signal_store_waiter();
         owner = lock
             .available
             .wait(owner)
@@ -501,6 +505,99 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    thread_local! {
+        static STORE_WAITER: std::cell::Cell<Option<std::sync::mpsc::Sender<()>>> = const { std::cell::Cell::new(None) };
+    }
+
+    #[cfg(unix)]
+    pub(super) fn signal_store_waiter() {
+        if let Some(ready) = STORE_WAITER.take() {
+            ready.send(()).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn store_waiters_finish_when_the_woken_thread_cannot_open_the_lock() {
+        use std::{os::unix::fs::PermissionsExt, sync::mpsc, time::Duration};
+
+        let home = tempfile::tempdir().unwrap();
+        let store = "waiters.json";
+        let owner = lock_store(home.path(), store).unwrap();
+        let lock = Arc::clone(&owner.lock);
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let (all_waited, first, second) = std::thread::scope(|scope| {
+            for _ in 0..2 {
+                let (ready, done) = (ready_tx.clone(), done_tx.clone());
+                let path = home.path();
+                scope.spawn(move || {
+                    STORE_WAITER.set(Some(ready));
+                    let result = lock_store(path, store).map(|_| ());
+                    let _ = done.send(result);
+                });
+            }
+            let limit = Duration::from_secs(2);
+            let all_waited = (0..2).all(|_| ready_rx.recv_timeout(limit).is_ok());
+            if all_waited {
+                // All waiters passed path validation. Make the next open fail
+                // without removing or replacing the lock inode.
+                std::fs::set_permissions(home.path(), std::fs::Permissions::from_mode(0o777))
+                    .unwrap();
+            }
+            drop(owner);
+            let first = done_rx.recv_timeout(limit);
+            let second = done_rx.recv_timeout(limit);
+            // Rescue a stranded waiter so the regression fails instead of
+            // hanging the whole test process on a scoped thread join.
+            let owner = lock.owner.lock().unwrap();
+            lock.available.notify_all();
+            drop(owner);
+            (all_waited, first, second)
+        });
+        assert!(all_waited, "both contenders must reach the wait state");
+        for result in [first, second] {
+            let error = result
+                .expect("a waiter was stranded after the lock became free")
+                .expect_err("opening the unsafe lock directory must fail");
+            assert!(error.to_string().contains("Unsafe account store directory"));
+        }
+        std::fs::set_permissions(home.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(lock_store(home.path(), store).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn refresh_waiters_keep_waiting_when_another_open_fails() {
+        use std::{os::unix::fs::PermissionsExt, time::Duration};
+
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path();
+        let limit = Duration::from_secs(2);
+        let name = "refresh";
+        let owner = lock_refresh(path, name, limit).await.unwrap();
+        let mut waiting = [
+            Box::pin(lock_refresh(path, name, limit)),
+            Box::pin(lock_refresh(path, name, limit)),
+        ];
+        for waiter in &mut waiting {
+            assert!(futures::poll!(waiter).is_pending());
+        }
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let error = lock_refresh(path, name, limit).await.unwrap_err();
+        assert!(error.to_string().contains("Unsafe account store directory"));
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        drop(owner);
+        for waiter in waiting {
+            drop(
+                waiter
+                    .await
+                    .expect("existing refresh waiter acquires the released lock"),
+            );
+        }
+    }
 
     fn increment_store(home: &Path) {
         for _ in 0..40 {
