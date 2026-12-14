@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tomllib
 
 
 WORKFLOWS = ".github/workflows/"
@@ -21,6 +22,7 @@ MANUAL_CONDITION = "github.repository != 'xenking/jcode' || github.event_name ==
 FORK_CONTENT = {
     "jcode": {
         "readme_header": "# jcode (xenking fork)",
+        "retired_cargo_owner": "1jehuang",
         "media_roots": ("assets/demos", "assets/readme", "assets/changelog"),
         "media_files": {
             "assets": "niri-screenshot.png",
@@ -31,6 +33,7 @@ FORK_CONTENT = {
     },
     "desktop": {
         "readme_header": "# Jcode Desktop (xenking fork)",
+        "retired_cargo_owner": "1jehuang",
         "media_roots": ("assets/changelog",),
         "media_files": {"changelog/discord": "*.png"},
     },
@@ -115,6 +118,40 @@ def retired_media(content, path):
     )
 
 
+def cargo_git_sources(value):
+    if isinstance(value, dict):
+        if isinstance(url := value.get("git"), str):
+            yield url
+        if isinstance(source := value.get("source"), str) and source.startswith("git+"):
+            yield source.removeprefix("git+")
+        if isinstance(deps := value.get("dependencies"), list):
+            for dep in deps:
+                if isinstance(dep, str) and (match := re.search(r" \(git\+(.+)\)$", dep)):
+                    yield match[1]
+        if isinstance(patches := value.get("patch"), dict):
+            yield from patches
+        for item in value.values():
+            yield from cargo_git_sources(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from cargo_git_sources(item)
+
+
+def retired_cargo_sources(read, paths, owner):
+    host = rf"github\.com(?:(?::\d+)?/|:){re.escape(owner)}/"
+    for path in sorted(paths):
+        if path.rsplit("/", 1)[-1] not in {"Cargo.toml", "Cargo.lock"}:
+            continue
+        try:
+            cargo = tomllib.loads(read(path))
+        except tomllib.TOMLDecodeError as exc:
+            yield f"fork-cargo-sources: cannot read {path}: {exc}"
+            continue
+        for url in sorted(set(cargo_git_sources(cargo))):
+            if re.match(rf"(?i)(?:[\w+.-]+://)?(?:[^\s/@]+@)?{host}", url):
+                yield f"fork-cargo-sources: {path} still names {url}; use a fork and pin its rev"
+
+
 def inspect(checkout, repo, tree, retired):
     paths = set(git(checkout, "ls-tree", "-rz", "--name-only", tree).split("\0"))
     problems = [f"{rule}: retired path returned: {path}" for rule, path in retired if path in paths]
@@ -141,6 +178,7 @@ def inspect(checkout, repo, tree, retired):
         problems.append(f"fork-readme: README.md must start with {header}")
     problems.extend(f"retired-media: retired path returned: {path}"
                     for path in sorted(paths) if retired_media(content, path))
+    problems.extend(retired_cargo_sources(read, paths, content["retired_cargo_owner"]))
 
     if repo == "jcode":
         ci = WORKFLOWS + "ci.yml"

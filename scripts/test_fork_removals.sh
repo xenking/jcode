@@ -39,7 +39,10 @@ make_fork() {
   git -C "$checkout" config commit.gpgsign false
   git -C "$checkout" config core.hooksPath /dev/null
   if [ "$repo" = desktop ]; then
-    python3 "$here/check_fork_removals.py" desktop "$checkout" 90892e1a
+    result=$(python3 "$here/check_fork_removals.py" desktop "$checkout" 90892e1a 2>&1) || status=$?
+    [ "$status" -eq 1 ]
+    [[ "$result" == *'fork-cargo-sources: Cargo.lock still names https://github.com/1jehuang/gpui'* ]]
+    status=0
   fi
   git -C "$checkout" switch -q -c incoming
   git -C "$checkout" show "$readme_rev:README.md" > "$checkout/README.md"
@@ -80,6 +83,7 @@ make_fork() {
   # The production sync script takes its guard from the published CLI fork.
   if [ "$name" = jcode ]; then
     cp "$here/check_fork_removals.py" "$checkout/scripts/check_fork_removals.py"
+    cp "$here/keep_fork_cargo_sources.py" "$checkout/scripts/keep_fork_cargo_sources.py"
     cp "$here/check_fork_ledger.py" "$checkout/scripts/check_fork_ledger.py"
     cp "$here/xk-fork-checks.py" "$checkout/scripts/xk-fork-checks.py"
     cp "$jcode/.github/workflows/ci.yml" "$checkout/.github/workflows/ci.yml"
@@ -93,7 +97,7 @@ make_fork() {
 | jcode | CLI fixture | `c7614da09` | scripts | test | origin |
 | jcode-desktop | Desktop fixture | `c256d495` | scripts | test | origin |
 LEDGER
-    git -C "$checkout" add scripts/check_fork_removals.py scripts/check_fork_ledger.py scripts/xk-fork-checks.py docs/FORK_LEDGER.md .github/workflows/ci.yml
+    git -C "$checkout" add scripts/check_fork_removals.py scripts/keep_fork_cargo_sources.py scripts/check_fork_ledger.py scripts/xk-fork-checks.py docs/FORK_LEDGER.md .github/workflows/ci.yml
   fi
   git -C "$checkout" commit -qm 'Fixture fork advances independently' --allow-empty
   git -C "$checkout" push -q origin "HEAD:$branch"

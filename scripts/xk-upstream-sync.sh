@@ -90,6 +90,11 @@ check_removals() {
     die 4 "$1: fork-ledger guard failed. See docs/FORK_LEDGER.md."
 }
 
+cargo_sources() {
+  git -C "$ROOT/jcode" show "$guard_ref:scripts/keep_fork_cargo_sources.py" | python3 - "$@" ||
+    die 4 "$1: cannot keep fork Cargo sources in $2. See docs/FORK_LEDGER.md."
+}
+
 behind() {
   local src branch _up
   read -r src branch _up < <(fork_info "$1")
@@ -114,6 +119,9 @@ merge_upstream() {
   read -r src branch _up < <(fork_info "$name")
   dir="$WT/$(basename "$src")"
   if git -C "$dir" rev-parse -q --verify MERGE_HEAD >/dev/null; then
+    if git -C "$dir" merge-base --is-ancestor MERGE_HEAD "upstream/$branch"; then
+      cargo_sources "$name" "$dir" MERGE_HEAD
+    fi
     finish_merge "$name" "$dir" "$branch"
     log "$name: committed the resolved merge"
     return
@@ -122,8 +130,10 @@ merge_upstream() {
     log "$name: upstream/$branch already merged in $dir"
     return
   fi
+  cargo_sources "$name" "$dir" "upstream/$branch"
   git -C "$dir" merge -q --no-edit --no-ff --no-commit "upstream/$branch" || status=$?
   if git -C "$dir" rev-parse -q --verify MERGE_HEAD >/dev/null; then
+    cargo_sources "$name" "$dir" MERGE_HEAD --resolve
     finish_merge "$name" "$dir" "$branch"
   elif [ "$status" -ne 0 ]; then
     die 3 "$name: could not start upstream merge in $dir"
