@@ -887,6 +887,10 @@ mod tests {
                 .enable_all()
                 .build()
                 .unwrap();
+            if mode == "expired" {
+                runtime.block_on(probe_expired_backoff());
+                return;
+            }
             runtime.block_on(async {
                 let key = "label:subprocess-flight".to_string();
                 assert_eq!(last_good(&key).unwrap().five_hour, 0.4);
@@ -1415,48 +1419,46 @@ mod tests {
 
     #[test]
     fn expired_backoff_allows_one_new_probe_and_failure_keeps_limits_unknown() {
-        with_home(|| {
-            let key = "label:expired-backoff-fixture";
-            let map = HashMap::from([(
-                key.to_string(),
-                Entry {
-                    last_good: Some(Snapshot {
-                        fetched_unix_ms: now_ms() - 1_000_000,
-                        five_hour: 0.4,
-                        ..Default::default()
-                    }),
-                    error: Some("Usage API error (429 Too Many Requests)".into()),
-                    error_unix_ms: Some(now_ms() - 901_000),
+        let home = tempfile::tempdir().unwrap();
+        let map = HashMap::from([(
+            EXPIRED_BACKOFF_KEY,
+            Entry {
+                last_good: Some(Snapshot {
+                    fetched_unix_ms: now_ms() - 1_000_000,
+                    five_hour: 0.4,
                     ..Default::default()
-                },
-            )]);
-            crate::storage::write_json_secret(&path().unwrap(), &map).unwrap();
-            assert!(fresh(key).is_none());
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap();
-            runtime.block_on(async {
-                let data = super::super::flight::fetch(key.into(), || async {
-                    super::super::cache_anthropic_usage_failure(
-                        key.into(),
-                        "Usage API error (429 Too Many Requests)".into(),
-                    )
-                })
-                .await
-                .unwrap();
-                assert_eq!(data.five_hour, 0.4);
-                let snapshot =
-                    super::super::anthropic_snapshot_from_usage("fixture".into(), None, &data);
-                assert!(snapshot.error.is_some());
-                assert_eq!(snapshot.five_hour_ratio, None);
-                assert!(!snapshot.exhausted);
-                super::super::flight::fetch(key.into(), || async {
-                    panic!("renewed backoff must be reused")
-                })
-                .await
-                .unwrap();
-            });
-        });
+                }),
+                error: Some("Usage API error (429 Too Many Requests)".into()),
+                error_unix_ms: Some(now_ms() - 901_000),
+                ..Default::default()
+            },
+        )]);
+        crate::storage::write_json_secret(&cache_path(home.path()), &map).unwrap();
+        run_workers(home.path(), "expired", 1);
+    }
+
+    const EXPIRED_BACKOFF_KEY: &str = "label:expired-backoff-fixture";
+
+    async fn probe_expired_backoff() {
+        let key = EXPIRED_BACKOFF_KEY;
+        assert!(fresh(key).is_none());
+        let data = super::super::flight::fetch(key.into(), || async {
+            super::super::cache_anthropic_usage_failure(
+                key.into(),
+                "Usage API error (429 Too Many Requests)".into(),
+            )
+        })
+        .await
+        .unwrap();
+        assert_eq!(data.five_hour, 0.4);
+        let snapshot = super::super::anthropic_snapshot_from_usage("fixture".into(), None, &data);
+        assert!(snapshot.error.is_some());
+        assert_eq!(snapshot.five_hour_ratio, None);
+        assert!(!snapshot.exhausted);
+        super::super::flight::fetch(key.into(), || async {
+            panic!("renewed backoff must be reused")
+        })
+        .await
+        .unwrap();
     }
 }
