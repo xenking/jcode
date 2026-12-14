@@ -715,18 +715,19 @@ fn test_account_command_opens_account_picker() {
     with_temp_jcode_home(|| {
         let now_ms = chrono::Utc::now().timestamp_millis();
 
-        crate::auth::claude::upsert_account(crate::auth::claude::AnthropicAccount {
-            label: "claude-1".to_string(),
-            access: "claude_acc".to_string(),
-            refresh: "claude_ref".to_string(),
-            expires: now_ms + 60_000,
-            email: Some("claude@example.com".to_string()),
-            scopes: Vec::new(),
-            subscription_type: Some("pro".to_string()),
-        })
-        .unwrap();
+        let claude_label =
+            crate::auth::claude::upsert_account(crate::auth::claude::AnthropicAccount {
+                label: "claude-1".to_string(),
+                access: "claude_acc".to_string(),
+                refresh: "claude_ref".to_string(),
+                expires: now_ms + 60_000,
+                email: Some("claude@example.com".to_string()),
+                scopes: Vec::new(),
+                subscription_type: Some("pro".to_string()),
+            })
+            .unwrap();
 
-        crate::auth::codex::upsert_account(crate::auth::codex::OpenAiAccount {
+        let openai_label = crate::auth::codex::upsert_account(crate::auth::codex::OpenAiAccount {
             label: "work".to_string(),
             access_token: "acc".to_string(),
             refresh_token: "ref".to_string(),
@@ -752,7 +753,7 @@ fn test_account_command_opens_account_picker() {
                 crate::tui::PickerAction::Account(crate::tui::AccountPickerAction::Switch {
                     ref provider_id,
                     ref label
-                }) if provider_id == "claude" && label == "claude-1"
+                }) if provider_id == "claude" && label == &claude_label
             )
         }));
         assert!(
@@ -773,8 +774,8 @@ fn test_account_command_opens_account_picker() {
                 entry.action,
                 crate::tui::PickerAction::Account(crate::tui::AccountPickerAction::Switch {
                     ref provider_id,
-                    ..
-                }) if provider_id == "openai"
+                    ref label
+                }) if provider_id == "openai" && label == &openai_label
             )
         }));
         assert!(
@@ -928,17 +929,18 @@ fn test_account_command_combines_claude_and_openai_accounts() {
     with_temp_jcode_home(|| {
         let now_ms = chrono::Utc::now().timestamp_millis();
 
-        crate::auth::claude::upsert_account(crate::auth::claude::AnthropicAccount {
-            label: "claude-1".to_string(),
-            access: "claude_acc".to_string(),
-            refresh: "claude_ref".to_string(),
-            expires: now_ms + 60_000,
-            email: Some("claude@example.com".to_string()),
-            scopes: Vec::new(),
-            subscription_type: Some("pro".to_string()),
-        })
-        .unwrap();
-        crate::auth::codex::upsert_account(crate::auth::codex::OpenAiAccount {
+        let claude_label =
+            crate::auth::claude::upsert_account(crate::auth::claude::AnthropicAccount {
+                label: "claude-1".to_string(),
+                access: "claude_acc".to_string(),
+                refresh: "claude_ref".to_string(),
+                expires: now_ms + 60_000,
+                email: Some("claude@example.com".to_string()),
+                scopes: Vec::new(),
+                subscription_type: Some("pro".to_string()),
+            })
+            .unwrap();
+        let openai_label = crate::auth::codex::upsert_account(crate::auth::codex::OpenAiAccount {
             label: "openai-1".to_string(),
             access_token: "acc".to_string(),
             refresh_token: "ref".to_string(),
@@ -963,7 +965,7 @@ fn test_account_command_combines_claude_and_openai_accounts() {
                 crate::tui::PickerAction::Account(crate::tui::AccountPickerAction::Switch {
                     ref provider_id,
                     ref label
-                }) if provider_id == "claude" && label == "claude-1"
+                }) if provider_id == "claude" && label == &claude_label
             )
         }));
         assert!(picker.entries.iter().any(|entry| {
@@ -972,7 +974,7 @@ fn test_account_command_combines_claude_and_openai_accounts() {
                 crate::tui::PickerAction::Account(crate::tui::AccountPickerAction::Switch {
                     ref provider_id,
                     ref label
-                }) if provider_id == "openai" && label == "openai-1"
+                }) if provider_id == "openai" && label == &openai_label
             )
         }));
         assert!(
