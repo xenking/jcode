@@ -720,6 +720,7 @@ fn test_remote_non_jcode_catalog_repairs_poisoned_all_jcode_routes() {
             "claude-sonnet-5-5".to_string(),
             "gpt-6.1-sol".to_string(),
             "deepseek/deepseek-v4-pro".to_string(),
+            "deepseek/deepseek-v4-flash".to_string(),
         ];
         app.remote_model_options = app
             .remote_available_entries
@@ -747,11 +748,11 @@ fn test_remote_non_jcode_catalog_repairs_poisoned_all_jcode_routes() {
         }
 
         assert!(app.remote_model_options.iter().any(|route| {
-            route.model == "deepseek/deepseek-v4-pro"
-                && route.provider != crate::subscription_catalog::JCODE_PROVIDER_DISPLAY_NAME
+            route.model == "deepseek/deepseek-v4-flash" && route.api_method == "openrouter"
         }));
         assert!(app.remote_model_options.iter().all(|route| {
-            route.provider != crate::subscription_catalog::JCODE_PROVIDER_DISPLAY_NAME
+            route.model != "deepseek/deepseek-v4-pro"
+                && route.provider != crate::subscription_catalog::JCODE_PROVIDER_DISPLAY_NAME
                 && route.api_method != crate::subscription_catalog::JCODE_ROUTE_API_METHOD
         }));
     });
