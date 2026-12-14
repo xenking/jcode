@@ -1319,6 +1319,7 @@ impl App {
         app.runtime_mode = AppRuntimeMode::TestHarness;
         app.is_remote = false;
         app.is_replay = false;
+        app.client_binary_mtime = None;
         app
     }
 
