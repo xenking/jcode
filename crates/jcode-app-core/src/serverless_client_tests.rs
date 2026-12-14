@@ -77,7 +77,7 @@ fn reexec_runtime_mode_is_explicit_even_when_local() {
     for runtime in [None, Some(""), Some(" \t")] {
         assert_eq!(runtime_arg_for(runtime), "--no-serverless");
     }
-    for runtime in [Some("serverless"), Some("runtime.jcode.sh")] {
+    for runtime in [Some("serverless"), Some("runtime.example.test")] {
         assert_eq!(runtime_arg_for(runtime), "--serverless");
     }
 }

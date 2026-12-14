@@ -117,6 +117,7 @@ async def attach(args):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--session', required=True)
-    parser.add_argument('--gateway', default='https://runtime.jcode.sh')
+    # The fork ships no hosted gateway, so the operator names one.
+    parser.add_argument('--gateway', required=True)
     parser.add_argument('--idle-seconds', type=int, default=60)
     asyncio.run(attach(parser.parse_args()))

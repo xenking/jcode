@@ -577,7 +577,7 @@ mod tests {
         write(
             t,
             "sessions/a.checkpoint.json",
-            r#"{"prompt":"irm https://jcode.sh/install.ps1 | iex","provider":"anthropic","in_flight":true,"updated_at_unix_s":5}"#,
+            r#"{"prompt":"irm https://example.test/install.ps1 | iex","provider":"anthropic","in_flight":true,"updated_at_unix_s":5}"#,
         );
         write(
             t,
