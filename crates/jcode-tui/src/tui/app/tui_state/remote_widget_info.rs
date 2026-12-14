@@ -296,6 +296,10 @@ impl App {
                 .map(|auth_route| auth_route.resolved_credential().into());
         }
 
+        if self.provider.name().eq_ignore_ascii_case("serverless") {
+            return self.provider.active_resolved_credential().map(Into::into);
+        }
+
         // Authoritative, cache-free answer from the live provider whenever the
         // user has explicitly pinned a credential. This reflects exactly what the
         // next request will use, so an explicit OAuth<->API switch is visible on
