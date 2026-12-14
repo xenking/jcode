@@ -365,7 +365,7 @@ fn build_resume_command_uses_imported_jcode_session_for_codex() {
             "--fresh-spawn".to_string(),
             "--resume".to_string(),
             crate::import::imported_codex_session_id("codex-session-123"),
-            "--no-serverless".to_string(),
+            "--serverless".to_string(),
         ]
     );
     assert!(title.contains("Codex"));
