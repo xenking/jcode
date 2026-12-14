@@ -1,10 +1,24 @@
 use super::{
     AgentsConfig, AmbientConfig, Config, DiffDisplayMode, DisplayConfig, HookCommands,
-    LatexRenderingMode, McpToolsMode, ProviderConfig, SessionPickerResumeAction, SwarmSpawnMode,
-    ToolConfig, config_env_fingerprint, populate_context_limits_from_config_ref,
+    LatexRenderingMode, LocalUsageRecording, McpToolsMode, ProviderConfig,
+    SessionPickerResumeAction, SwarmSpawnMode, ToolConfig, config_env_fingerprint,
+    populate_context_limits_from_config_ref,
 };
 use std::ffi::OsString;
 use std::path::Path;
+
+#[test]
+fn local_usage_config_preserves_the_explicit_opt_out() {
+    for source in ["", "[usage_stats]\n"] {
+        let config: Config = toml::from_str(source).unwrap();
+        assert_eq!(config.local_usage_recording, LocalUsageRecording::Enabled);
+    }
+
+    let config: Config = toml::from_str("[usage_stats]\nenabled = false\n").unwrap();
+    assert_eq!(config.local_usage_recording, LocalUsageRecording::Disabled);
+    let saved: toml::Value = toml::from_str(&toml::to_string(&config).unwrap()).unwrap();
+    assert_eq!(saved["usage_stats"]["enabled"].as_bool(), Some(false));
+}
 
 fn restore_env_var(key: &str, previous: Option<OsString>) {
     if let Some(previous) = previous {
