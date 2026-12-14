@@ -770,6 +770,44 @@ async fn auto_poke_off_notice_rearms_after_todos_complete_or_clear() {
     }
 }
 
+#[test]
+fn resumed_todo_completion_rearms_auto_poke_notices_without_emitting_one() {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
+    crate::env::set_var("JCODE_HOME", home.path());
+    let cases = [
+        (
+            false,
+            "Auto-poke skipped: auto-poke is off. Use /poke on to enable it.",
+        ),
+        (
+            true,
+            "Auto-poke skipped: finish remote work: needs your authorization: Grant access",
+        ),
+    ];
+    let reopened = cases.map(|(enabled, notice)| {
+        let session_id = format!("resume-completion-{enabled}");
+        initialize_remote_session(&session_id, enabled).unwrap();
+        let mut snapshot = open_snapshot();
+        snapshot.todos[0].requires_user_auth = Some(todo::TodoUserAuth {
+            reason: "Grant access".into(),
+        });
+        let decide =
+            |snapshot: &_, resumed| decide_followup(&session_id, snapshot, resumed).unwrap();
+        assert_eq!(decide(&snapshot, false).notice.as_deref(), Some(notice));
+        assert_eq!(decide(&snapshot, true), Default::default());
+        assert_eq!(decide(&snapshot, false), Default::default());
+
+        snapshot.todos[0].status = "completed".into();
+        assert_eq!(decide(&snapshot, true), Default::default());
+        snapshot.todos[0].status = "pending".into();
+        snapshot.todos[0].id = "new-task".into();
+        decide(&snapshot, false).notice
+    });
+    assert_eq!(reopened, cases.map(|(_, notice)| Some(notice.to_owned())));
+}
+
 #[tokio::test]
 async fn cancelled_session_does_not_restart_for_unfinished_todos() {
     let _lock = crate::storage::lock_test_env();
