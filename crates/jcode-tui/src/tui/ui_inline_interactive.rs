@@ -42,6 +42,13 @@ fn api_method_display(raw: &str) -> String {
 }
 
 fn route_method_display(route: &crate::tui::PickerOption) -> String {
+    route_method_display_with_icon(route, crate::routing_accounts::resolved_account_icon)
+}
+
+fn route_method_display_with_icon(
+    route: &crate::tui::PickerOption,
+    resolve_icon: impl FnOnce(&str) -> Option<String>,
+) -> String {
     let Some(label) = jcode_provider_core::oauth_account_label(&route.api_method) else {
         return api_method_display(&route.api_method);
     };
@@ -56,7 +63,7 @@ fn route_method_display(route: &crate::tui::PickerOption) -> String {
         .or_else(|| {
             let account =
                 jcode_provider_core::route_pool_key(&route.api_method).unwrap_or_default();
-            crate::routing_accounts::resolved_account_icon(&account)
+            resolve_icon(&account)
         })
         .map(|icon| format!("{icon} "))
         .unwrap_or_default();

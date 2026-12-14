@@ -388,7 +388,10 @@ fn oauth_row_displays_email_instead_of_account_label() {
     route.api_method = "openai-oauth@work".into();
     route.detail = "account work · full.person@example.com · expired".into();
     assert_eq!(
-        route_method_display(route),
+        route_method_display_with_icon(route, |key| {
+            assert_eq!(key, "openai:work");
+            None
+        }),
         "oauth · full.person@example.com",
         "a provider with one login shows no icon"
     );
@@ -412,7 +415,10 @@ fn oauth_row_shows_the_account_name_and_plan_before_the_email() {
     route.api_method = "claude-oauth@claude-otter".into();
     route.detail =
         "account claude-otter [team · Max 20x] · t***m@example.com · requires extra usage".into();
-    assert_eq!(route_method_display(route), "oauth · team · Max 20x");
+    assert_eq!(
+        route_method_display_with_icon(route, |_| None),
+        "oauth · team · Max 20x"
+    );
     // The daemon's resolved icon (the provider has several logins, or the
     // user set one) leads the row.
     route.icon = Some("🦦".into());
