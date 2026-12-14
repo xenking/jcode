@@ -26,18 +26,17 @@ fn recent_project_review_prompt_is_bounded_read_only_and_requires_approval() {
 
 #[test]
 fn preparing_recent_project_review_finishes_onboarding_and_seeds_the_first_turn() {
-    let mut app = onboarding_test_app();
-    let _repository = seed_onboarding_git_project(&mut app);
-    let repository = app
-        .onboarding_recent_project_path()
-        .expect("test session should start in a Git repository");
-    let expected = App::onboarding_recent_project_review_prompt(&repository);
+    with_temp_jcode_home(|| {
+        let mut app = onboarding_test_app();
+        let repository = seed_onboarding_git_project(&mut app);
+        let expected = App::onboarding_recent_project_review_prompt(repository.path());
 
-    assert!(app.onboarding_prepare_recent_project_review());
+        assert!(app.onboarding_prepare_recent_project_review());
 
-    assert!(!app.onboarding_flow_active());
-    assert_eq!(app.input, expected);
-    assert_eq!(app.cursor_pos, app.input.len());
+        assert!(!app.onboarding_flow_active());
+        assert_eq!(app.input, expected);
+        assert_eq!(app.cursor_pos, app.input.len());
+    });
 }
 
 #[test]
