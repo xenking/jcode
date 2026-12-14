@@ -8,7 +8,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, io, path::PathBuf};
 
-pub use crate::runtime_activity::Surface;
+pub use crate::client_surface::Surface;
 
 pub const UNKNOWN_COMMAND: &str = "<unknown>";
 

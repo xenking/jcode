@@ -81,7 +81,7 @@ fn local_usage_stats_has_no_network_clients() {
     let source = [
         include_str!("../local_usage.rs"),
         include_str!("journal.rs"),
-        include_str!("../runtime_activity/surface.rs"),
+        include_str!("../client_surface.rs"),
     ]
     .join("\n");
     for network in [

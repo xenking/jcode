@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::future::Future;
 
-/// The client surface that initiated a unit of runtime work.
+/// The client surface that initiated runtime work.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Surface {
