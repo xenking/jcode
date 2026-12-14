@@ -69,9 +69,18 @@ fn open(path: &Path) -> Result<Connection> {
     }
     let db = Connection::open(path)?;
     db.busy_timeout(Duration::from_secs(2))?;
+    // Switching to WAL takes an exclusive lock on a rollback-journal database.
+    // A concurrent opener can still use the current mode without losing usage.
+    if let Err(error) = db.pragma_update(None, "journal_mode", "WAL")
+        && !matches!(
+            error.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+        )
+    {
+        return Err(error.into());
+    }
     db.execute_batch(
-        "PRAGMA journal_mode=WAL;
-        CREATE TABLE IF NOT EXISTS requests (
+        "CREATE TABLE IF NOT EXISTS requests (
           request_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, at TEXT NOT NULL,
           provider TEXT NOT NULL, model TEXT NOT NULL, api_method TEXT NOT NULL,
           cached_input INTEGER NOT NULL, uncached_input INTEGER NOT NULL, output INTEGER NOT NULL,
@@ -228,6 +237,31 @@ fn summarize_at(path: &Path) -> Result<Vec<RouteSummary>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn existing_usage_is_readable_while_wal_mode_cannot_be_enabled() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("usage.sqlite3");
+        record_at(&path, &request("saved", 0, 100, None)).unwrap();
+        let mut reader = Connection::open(&path).unwrap();
+        let journal: String = reader
+            .pragma_query_value(None, "journal_mode", |row| row.get(0))
+            .unwrap();
+        assert_eq!(journal, "wal");
+        reader
+            .pragma_update(None, "journal_mode", "DELETE")
+            .unwrap();
+        let snapshot = reader.transaction().unwrap();
+        let count = snapshot
+            .query_row("SELECT COUNT(*) FROM requests", [], |row| {
+                row.get::<_, u64>(0)
+            })
+            .unwrap();
+        assert_eq!(count, 1);
+
+        let routes = summarize_at(&path).unwrap();
+        assert_eq!(routes[0].requests, 1);
+    }
 
     fn request(id: &str, cached: u64, uncached: u64, miss: Option<&str>) -> RequestRecord {
         RequestRecord {
