@@ -116,6 +116,7 @@ const CAPABILITIES: &[Capability] = &[
     cap("set_compaction_threshold", "setCompactionThreshold"),
     cap("answer_routing_gate", "answerRoutingGate"),
     cap("routing_intent", "routingIntent"),
+    cap("route_pin", "routePin"),
     cap("routing_view", "routingView"),
     cap("configure_tools", "configureTools"),
     cap("list_tools", "listTools"),
