@@ -1325,10 +1325,14 @@ fn novita_static_models_are_available_before_live_catalog_refresh() {
         "zai-org/glm-5.3",
         "zai-org/glm-5.3-flash",
         "moonshotai/kimi-k3",
-        "deepseek/deepseek-v4-pro-0813",
     ] {
-        assert!(models.iter().any(|candidate| candidate == model));
+        assert!(models.iter().any(|candidate| candidate == model), "{model}");
     }
+    assert!(
+        !models
+            .iter()
+            .any(|model| model == "deepseek/deepseek-v4-pro-0813")
+    );
 }
 
 #[path = "provider_catalog_tests_additional_tests.rs"]
