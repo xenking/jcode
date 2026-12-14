@@ -69,7 +69,11 @@ impl Row {
 }
 
 pub fn record(kind: Kind, name: &str, surface: Surface) {
-    if crate::session::default_is_test_session() || !crate::config::config().records_local_usage() {
+    let test_session = jcode_env::var("JCODE_TEST_SESSION").is_ok_and(|value| {
+        let value = value.trim();
+        !value.is_empty() && value != "0" && !value.eq_ignore_ascii_case("false")
+    });
+    if test_session || !crate::config::config().records_local_usage() {
         return;
     }
     // Reject path separators, controls and anything outside the identifier alphabet.
