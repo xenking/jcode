@@ -68,7 +68,7 @@ dependencies = [
 [[package]]
 name = "agentgrep"
 version = "0.2.0"
-source = "git+https://github.com/1jehuang/agentgrep.git?rev=ff7ba82913f4c3a1d69062767d7661de7de80e4b#ff7ba82913f4c3a1d69062767d7661de7de80e4b"
+source = "git+https://github.com/xenking/agentgrep.git?rev=ff7ba82913f4c3a1d69062767d7661de7de80e4b#ff7ba82913f4c3a1d69062767d7661de7de80e4b"
 dependencies = [
  "clap",
  "globset",
@@ -5880,7 +5880,7 @@ dependencies = [
 [[package]]
 name = "mermaid-rs-renderer"
 version = "0.3.1"
-source = "git+https://github.com/1jehuang/mermaid-rs-renderer.git?tag=v0.3.1#2f993bd79a55235eb59a34d807852276ba25bea7"
+source = "git+https://github.com/xenking/mermaid-rs-renderer.git?rev=2f993bd79a55235eb59a34d807852276ba25bea7#2f993bd79a55235eb59a34d807852276ba25bea7"
 dependencies = [
  "anyhow",
  "fontdb",

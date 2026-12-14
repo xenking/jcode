@@ -19,7 +19,7 @@ base64 = "0.22"
 crossterm = { version = "0.29", features = ["event-stream"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 jcode-tui-workspace = { path = "../jcode-tui-workspace" }
-mermaid-rs-renderer = { git = "https://github.com/1jehuang/mermaid-rs-renderer.git", tag = "v0.3.1", optional = true, default-features = false }
+mermaid-rs-renderer = { git = "https://github.com/xenking/mermaid-rs-renderer.git", rev = "2f993bd79a55235eb59a34d807852276ba25bea7", optional = true, default-features = false }
 ratatui = "0.30"
 ratatui-image = { version = "10.0.6", default-features = false, features = ["crossterm"] }
 resvg = "0.46"
