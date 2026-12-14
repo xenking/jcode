@@ -365,6 +365,10 @@ fn populate_context_limits_from_config_ref(cfg: &Config) {
 }
 
 impl Config {
+    pub(crate) fn records_local_usage(&self) -> bool {
+        self.usage_stats.enabled
+    }
+
     /// The ACP protocol profile and default tool profile, respectively.
     pub fn acp_launch_profiles(&self) -> (&str, &str) {
         (&self.acp.profile, &self.acp.tool_profile)
@@ -650,7 +654,7 @@ mod cloud_config_tests {
 #[serde(default)]
 pub struct Config {
     /// Local, name-only command, skill and tool usage journal.
-    pub usage_stats: UsageStatsConfig,
+    usage_stats: UsageStatsConfig,
 
     /// Local resource access after cloud handoff.
     pub cloud: CloudConfig,
@@ -779,8 +783,8 @@ pub struct Config {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
-pub struct UsageStatsConfig {
-    pub enabled: bool,
+struct UsageStatsConfig {
+    enabled: bool,
 }
 
 impl Default for UsageStatsConfig {

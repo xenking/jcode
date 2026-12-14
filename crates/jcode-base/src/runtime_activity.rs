@@ -379,7 +379,7 @@ impl ActivityGate {
                 return None;
             }
         };
-        let future = crate::local_usage::Surface::current().scope(future);
+        let future = Surface::current().scope(future);
         Some(tokio::spawn(reserved.scope(future)))
     }
 }
@@ -388,6 +388,9 @@ pub fn global() -> &'static ActivityGate {
     static GATE: LazyLock<ActivityGate> = LazyLock::new(ActivityGate::default);
     &GATE
 }
+
+mod surface;
+pub use surface::Surface;
 
 /// Reserve synchronously before the first poll, inheriting ownership into
 /// detached callbacks. Tasks without a known owner remain globally blocking.

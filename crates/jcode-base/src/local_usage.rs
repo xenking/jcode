@@ -8,6 +8,8 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, io, path::PathBuf};
 
+pub use crate::runtime_activity::Surface;
+
 pub const UNKNOWN_COMMAND: &str = "<unknown>";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -26,44 +28,6 @@ impl Kind {
         Self::SkillActivation,
         Self::ToolCall,
     ];
-}
-
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Surface {
-    Tui,
-    DesktopBridge,
-    #[default]
-    Headless,
-}
-
-tokio::task_local! {
-    static REQUEST_SURFACE: Surface;
-}
-
-impl Surface {
-    pub fn from_client_name(name: Option<&str>) -> Self {
-        match name.and_then(|name| name.split('/').next()) {
-            Some("jcode-tui") => Self::Tui,
-            Some(name) if name == "jcode-desktop" || name.starts_with("jcode-desktop-") => {
-                Self::DesktopBridge
-            }
-            _ => Self::Headless,
-        }
-    }
-
-    pub fn current() -> Self {
-        REQUEST_SURFACE
-            .try_with(|surface| *surface)
-            .unwrap_or_default()
-    }
-
-    pub fn scope<F: std::future::Future>(
-        self,
-        future: F,
-    ) -> impl std::future::Future<Output = F::Output> {
-        REQUEST_SURFACE.scope(self, future)
-    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -105,7 +69,7 @@ impl Row {
 }
 
 pub fn record(kind: Kind, name: &str, surface: Surface) {
-    if crate::session::default_is_test_session() || !crate::config::config().usage_stats.enabled {
+    if crate::session::default_is_test_session() || !crate::config::config().records_local_usage() {
         return;
     }
     // Reject path separators, controls and anything outside the identifier alphabet.
