@@ -592,6 +592,9 @@ fn spawn_detached_at(
         .env_remove(generation::TARGET_ENV)
         .env_remove(generation::RELOAD_ID_ENV)
         .env_remove(generation::GENERATION_ENV);
+    // The runtime outlives this host; a seat identity it inherited would sign
+    // every later session as that seat.
+    jcode_env::remove_embedder_seat_env(&mut command);
     if let Some(target) = target {
         generation::prepare_launch(&mut command, target).map_err(std::io::Error::other)?;
     }

@@ -574,6 +574,9 @@ pub(super) async fn await_reload_signal(
                     cmd.args(["--no-update", "--no-selfdev", "--debug-socket"]);
                 }
                 cmd.arg("serve").arg("--socket").arg(socket.as_os_str());
+                // A daemon an embedder's seat once spawned carries that seat's
+                // identity; its replacement must not keep it.
+                jcode_env::remove_embedder_seat_env(&mut cmd);
                 // Auto provider detection is dominated by credential-file probes.
                 // The replacement process is the same trusted daemon with the same
                 // environment, so carry the already-resolved, non-secret status
