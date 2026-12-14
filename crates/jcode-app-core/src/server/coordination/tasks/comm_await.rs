@@ -625,10 +625,10 @@ pub(super) async fn handle_comm_await_members(
         {
             let same_members = initial_statuses.len() == final_response.members.len()
                 && initial_statuses.iter().all(|current| {
-                    final_response
-                        .members
-                        .iter()
-                        .any(|previous| previous.session_id == current.session_id && previous.status == current.status)
+                    final_response.members.iter().any(|previous| {
+                        previous.session_id == current.session_id
+                            && previous.status == current.status
+                    })
                 });
             let current_still_satisfies = initial_statuses.is_empty()
                 || (same_members && mode_satisfied(&initial_statuses, mode.as_deref()));

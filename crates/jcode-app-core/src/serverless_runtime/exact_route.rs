@@ -146,8 +146,14 @@ impl ExactRoute {
         let now = routing::now_unix_ms();
         if check_health && !route.is_healthy(now) {
             let exhausted = route.known_exhausted
-                && route.exhausted_until_unix_ms.is_none_or(|until| until > now);
-            let reason = if exhausted { "usage quota exhausted" } else { "cooling down" };
+                && route
+                    .exhausted_until_unix_ms
+                    .is_none_or(|until| until > now);
+            let reason = if exhausted {
+                "usage quota exhausted"
+            } else {
+                "cooling down"
+            };
             anyhow::bail!("exact route account unavailable: {reason}");
         }
         Ok(route)
@@ -214,9 +220,18 @@ mod tests {
             ExactRoute::parse("anthropic", "claude-future", Some("claude-oauth@Personal")).unwrap();
         let mut manifest = manifest();
         manifest.routes[1].known_exhausted = true;
-        assert!(exact.account("anthropic", &manifest).unwrap_err().to_string().contains("usage quota exhausted"));
+        assert!(
+            exact
+                .account("anthropic", &manifest)
+                .unwrap_err()
+                .to_string()
+                .contains("usage quota exhausted")
+        );
         manifest.routes[1].exhausted_until_unix_ms = Some(0);
-        assert_eq!(exact.account("anthropic", &manifest).unwrap().slot, "anthropic#4");
+        assert_eq!(
+            exact.account("anthropic", &manifest).unwrap().slot,
+            "anthropic#4"
+        );
         manifest.routes[1].known_exhausted = false;
         manifest.routes.push(manifest.routes[1].clone());
         assert!(exact.account("anthropic", &manifest).is_err());

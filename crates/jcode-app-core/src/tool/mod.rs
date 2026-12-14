@@ -175,14 +175,14 @@ mod builtin;
 mod read_hint;
 #[path = "registry/session_policy.rs"]
 mod session_policy;
-pub(crate) use session_policy::{
-    session_allows_tool, session_delegable_tool_selection, session_mcp_alias_is_allowed,
-};
 use session_policy::{budget_reporting_call, ensure_mcp_action_allowed, session_tool_policy};
 #[cfg(test)]
 pub(crate) use session_policy::{
     clear_session_tool_policy, session_mcp_dispatch_is_allowed,
     session_tool_policy_allows_tool_for_test, set_session_tool_policy,
+};
+pub(crate) use session_policy::{
+    session_allows_tool, session_delegable_tool_selection, session_mcp_alias_is_allowed,
 };
 
 #[derive(Default)]
@@ -203,8 +203,13 @@ pub(crate) struct SessionToolPolicyRegistration {
 
 impl Drop for SessionToolPolicyRegistration {
     fn drop(&mut self) {
-        let mut policies = CREATION_TOOL_POLICIES.write().unwrap_or_else(|e| e.into_inner());
-        if policies.get(&self.session_id).is_some_and(|p| p.owner == self.owner) {
+        let mut policies = CREATION_TOOL_POLICIES
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        if policies
+            .get(&self.session_id)
+            .is_some_and(|p| p.owner == self.owner)
+        {
             policies.remove(&self.session_id);
         }
     }
@@ -217,14 +222,24 @@ pub(crate) fn register_granted_tool_policy(
     grant_locked: bool,
     isolation: jcode_session_types::WorkerIsolation,
 ) -> SessionToolPolicyRegistration {
-    let mut policies = CREATION_TOOL_POLICIES.write().unwrap_or_else(|e| e.into_inner());
+    let mut policies = CREATION_TOOL_POLICIES
+        .write()
+        .unwrap_or_else(|e| e.into_inner());
     let registration = session_policy::register_granted_tool_policy(
-        session_id, allowed_tools, disabled_tools, grant_locked, isolation,
+        session_id,
+        allowed_tools,
+        disabled_tools,
+        grant_locked,
+        isolation,
     );
     let owner = NEXT_CREATION_POLICY_OWNER.fetch_add(1, Ordering::Relaxed);
     // Profile changes replace the ordinary policy but cannot widen the creation ceiling.
     policies.entry(session_id.to_string()).or_default().owner = owner;
-    SessionToolPolicyRegistration { _registration: registration, session_id: session_id.into(), owner }
+    SessionToolPolicyRegistration {
+        _registration: registration,
+        session_id: session_id.into(),
+        owner,
+    }
 }
 
 #[cfg(test)]
@@ -233,17 +248,30 @@ pub(crate) fn register_session_tool_policy(
     allowed_tools: Option<HashSet<String>>,
     disabled_tools: HashSet<String>,
 ) -> SessionToolPolicyRegistration {
-    register_granted_tool_policy(session_id, allowed_tools, disabled_tools, false, Default::default())
+    register_granted_tool_policy(
+        session_id,
+        allowed_tools,
+        disabled_tools,
+        false,
+        Default::default(),
+    )
 }
 
 pub(crate) fn install_creation_ceiling(session_id: &str, names: Option<&[String]>) {
-    if let Some(policy) = CREATION_TOOL_POLICIES.write().unwrap_or_else(|e| e.into_inner()).get_mut(session_id) {
+    if let Some(policy) = CREATION_TOOL_POLICIES
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_mut(session_id)
+    {
         policy.allowed = names.map(|names| names.iter().cloned().collect());
     }
 }
 
 pub(crate) fn creation_allows(session_id: &str, name: &str) -> bool {
-    CREATION_TOOL_POLICIES.read().unwrap_or_else(|e| e.into_inner()).get(session_id)
+    CREATION_TOOL_POLICIES
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(session_id)
         .and_then(|p| p.allowed.as_ref())
         .is_none_or(|names| names.contains(name) && !sdk::custom(session_id, name))
 }

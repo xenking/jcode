@@ -1154,7 +1154,10 @@ async fn send_turn_detailed(
         if let Some(prompt) = routing_consent::from_response(&body) {
             anyhow::bail!("{}", prompt.to_error_message());
         }
-        if body.trim().starts_with("turn execution or persistence failed: exact route account unavailable") {
+        if body
+            .trim()
+            .starts_with("turn execution or persistence failed: exact route account unavailable")
+        {
             anyhow::bail!(
                 "The selected serverless account is unavailable. Check its quota and vault connection in /account, or select another uploaded account in /model."
             );

@@ -673,7 +673,8 @@ where
     let mut legacy_reader = BufReader::new(legacy_read);
 
     let mut state = translate::BridgeState::open(&daemon, &hello, client_name);
-    state.session_tool_policy_supported = daemon_caps.iter().any(|cap| cap == "session_tool_policy");
+    state.session_tool_policy_supported =
+        daemon_caps.iter().any(|cap| cap == "session_tool_policy");
 
     // 3. Pump both directions in one select loop so translation state stays
     //    single-threaded.

@@ -273,7 +273,8 @@ mod environments {
             .clone()
             .unwrap_or_else(|| DEFAULT_ENV_NAME.to_string());
         let mut pool = CLIENTS.lock().await;
-        let (client, disconnected) = spawn_client_io(reader, writer, None, String::new(), announced, client_env);
+        let (client, disconnected) =
+            spawn_client_io(reader, writer, None, String::new(), announced, client_env);
         let config = SessionWorkerConfig {
             command: String::new(),
             working_dir,

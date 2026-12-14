@@ -344,7 +344,11 @@ impl Agent {
             miss.expected_tokens,
             miss.read_tokens,
             miss.documented_cause,
-            if reconnected { " reconnect_before_request=true" } else { "" },
+            if reconnected {
+                " reconnect_before_request=true"
+            } else {
+                ""
+            },
             miss.detail,
         );
         if expected_refresh {
