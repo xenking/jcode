@@ -235,9 +235,7 @@ async fn websocket_tunnels_through_the_account_proxy() {
 
 #[tokio::test]
 async fn api_key_inference_uses_the_bare_provider_entry() {
-    let _lock = jcode_base::storage::lock_test_env();
-    let home = tempfile::tempdir().unwrap();
-    let _home = Env::set(&[("JCODE_HOME", home.path().to_str().unwrap())]);
+    let _sandbox = jcode_base::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let proxy = Proxy::start().await;
     let dead = dead_proxy_url().await;
@@ -245,6 +243,8 @@ async fn api_key_inference_uses_the_bare_provider_entry() {
     let _env = Env::set(&[
         ("JCODE_OPENAI_API_BASE", &format!("{}/v1", upstream.url)),
         ("JCODE_OPENAI_TRANSPORT", "https"),
+        ("JCODE_RUNTIME_PROVIDER", "openai-api"),
+        ("OPENAI_API_KEY", "fixture-key"),
     ]);
     // An OAuth login is active, but it is not the credential in use.
     let login = account("login");
@@ -257,6 +257,7 @@ async fn api_key_inference_uses_the_bare_provider_entry() {
         &[("openai", "corp"), (&format!("openai:{login}"), "gone")],
     );
     let provider = provider("");
+    assert_eq!(provider.credential_mode(), OpenAICredentialMode::ApiKey);
 
     assert!(send(&provider).await);
     assert!(
