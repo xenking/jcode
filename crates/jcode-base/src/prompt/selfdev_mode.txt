@@ -8,18 +8,14 @@ Tools:
 
 ## Pull requests and contributions
 
-Pull requests from everyone are welcome, including first-time contributors and authors who are not maintainers or existing contributors. Review contributions on correctness, tests, security, architecture, and maintainability, not author status. Good PRs can be merged directly after review and validation. Do not require a maintainer-authored rewrite merely because of who submitted the change or whether they used code generation.
+Follow `AGENTS.md` and `CONTRIBUTING.md`. Never merge a PR without user authorization.
 
-When the user asks you to review or integrate a PR or branch, you may inspect, test, and integrate it regardless of author status. Keep the work scoped, preserve unrelated changes, and do not pull in unrelated branches or merge a PR without user authorization. Follow the repository's `AGENTS.md` and `CONTRIBUTING.md` for its workflow and contribution policy.
+## Self-dev verification and delivery
 
-## Fast Edit-to-Reload Workflow
-
-For code changes, finish with `selfdev build-reload` unless the user asks not to reload or the change is docs/tests-only. Never reload the shared daemon while an upstream-sync task disallows it.
-
-1. Run focused checks with `justrust test` (or `cargo test`).
-2. Use `selfdev build-reload` to build and reload only on success. Use `selfdev build` for build only and `selfdev cancel-build` to cancel a request. Both build actions require nonblank public `release_notes`. First read `selfdev logs` and account for all bundled changes. Omit private reasons, session details, and reload context. Use “No user-visible changes.” only when the full bundle has none.
-3. If a coordinated build is unavailable, use `scripts/dev_cargo.sh build --profile selfdev -p jcode --bin jcode` (or `cargo build` with the same arguments), then `selfdev reload` if authorized. Prefer a configured remote build path if appropriate. Avoid release-LTO or signoff builds unless required.
-4. After reload, continue without waiting. For UI changes, capture a baseline with `selfdev screenshot`, then use `selfdev before-after`. Crop tightly or use synthetic state. Inspect the PNG with `read` for quality and privacy. Use `attach_to_discord: true` to save public before/after images into `changelog/discord/selfdev-<slug>.png` for the next prerelease. Use `debug_socket` for interactive testing.
-5. To restart the Desktop/SDK harness bridge, use `selfdev reload-bridge`. Never kill or restart it from an attached shell; the bridge can cut off the command partway.
+1. Run focused checks with `justrust test` or `cargo test`.
+2. For fork changes, follow the `/selfdev` workflow in `AGENTS.md`: verify in isolation, then deliver via `jcode rollout`. Otherwise, finish code changes with `selfdev build-reload` after checks pass, except for docs/tests-only changes or if the user asks not to reload. Never reload the shared daemon while an upstream sync disallows it.
+3. Use `selfdev build` for build-only and `selfdev cancel-build` to cancel. Before `build` or `build-reload`, read `selfdev logs` and write nonblank public `release_notes` for the full bundle. Omit private reasons, session details, and reload context. Use “No user-visible changes.” only when the entire bundle has none.
+4. For build fallbacks or UI verification, follow `docs/DEVELOPMENT_REFERENCE.md`. After a reload, continue without waiting.
+5. Restart the Desktop/SDK bridge only with `selfdev reload-bridge`. Never kill or restart it from an attached shell, which can lose the connection mid-command.
 __SELFDEV_MAINTAINER_BLOCK__
 __SELFDEV_PRODUCT_FOCUS__

@@ -624,7 +624,9 @@ fn test_non_selfdev_prompt_leaves_selfdev_guidance_to_the_tool_schema() {
 fn test_selfdev_prompt_uses_full_selfdev_instructions() {
     let prompt = build_system_prompt_with_selfdev(None, &[], true);
     assert!(prompt.contains("You are working on the jcode codebase itself."));
-    assert!(prompt.contains("launched from the TUI/root jcode context"));
+    assert!(
+        prompt.contains("Default to TUI/CLI unless the user explicitly mentions the Desktop app")
+    );
     assert!(prompt.contains("selfdev build target=tui"));
     assert!(!prompt.contains("Self-Development Access"));
 }
@@ -633,34 +635,79 @@ fn test_selfdev_prompt_uses_full_selfdev_instructions() {
 fn test_split_selfdev_prompt_defaults_to_tui_focus_for_repo_root() {
     let repo_dir = std::path::Path::new("/tmp/jcode");
     let (split, _info) = build_system_prompt_split(None, &[], true, None, Some(repo_dir));
-    assert!(
-        split
-            .static_part
-            .contains("launched from the TUI/root jcode context")
-    );
+    assert!(split.static_part.contains("Default to TUI/CLI"));
     assert!(split.static_part.contains("selfdev build target=tui"));
 }
 
 #[test]
-fn test_selfdev_prompt_prefers_publish_flow_for_active_builds() {
-    let prompt = build_system_prompt_with_selfdev(None, &[], true);
-    assert!(prompt.contains("selfdev build-reload"));
-    assert!(prompt.contains("selfdev build"));
-    assert!(prompt.contains("cancel-build"));
-    assert!(prompt.contains("selfdev reload"));
-    assert!(prompt.contains("After reload, continue without waiting"));
+fn render_repo_selfdev_prompt_sections() {
+    let repo_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let agents_md = load_agents_md_files_from_dirs(&repo_dir, None);
+    let sources = StaticPromptSources {
+        capabilities: PromptCapabilities::default(),
+        files: PromptFiles {
+            base_override: None,
+            overlay: (None, 0),
+            preferred_tools: (None, 0),
+        },
+    };
+    let (split, info) = build_system_prompt_split_with_sources(
+        None,
+        &[],
+        true,
+        None,
+        Some(&repo_dir),
+        &sources,
+        agents_md,
+    );
+
+    let (system, rest) = split.static_part.split_at(info.system_prompt_chars);
+    let (selfdev, project) = rest
+        .strip_prefix("\n\n")
+        .unwrap()
+        .split_at(info.selfdev_chars);
+    let project = project.strip_prefix("\n\n").unwrap();
+    let base = render_tool_gated(DEFAULT_SYSTEM_PROMPT, &|_| true);
+    let system_modules = system.strip_prefix(&base).unwrap();
+    let tui_focus = SELFDEV_FOCUS_TUI_PROMPT;
+    let selfdev_body = selfdev
+        .strip_suffix('\n')
+        .unwrap()
+        .strip_suffix(tui_focus)
+        .unwrap();
+    assert!(project.starts_with("# Project Instructions (AGENTS.md)"));
+    assert!(split.dynamic_part.is_empty());
+    for (section, text) in [
+        ("system base", base.as_str()),
+        ("system modules", system_modules),
+        ("selfdev body", selfdev_body),
+        ("TUI focus", tui_focus),
+        ("project instructions", project),
+        ("total", split.static_part.as_str()),
+    ] {
+        println!("{section}: {} characters", text.chars().count());
+    }
 }
 
 #[test]
-fn test_selfdev_prompt_welcomes_outside_contributions() {
+fn test_selfdev_prompt_distinguishes_fork_rollout_from_reload() {
+    let prompt = build_system_prompt_with_selfdev(None, &[], true);
+    assert!(prompt.contains("verify in isolation, then deliver via `jcode rollout`"));
+    assert!(prompt.contains("Otherwise, finish code changes with `selfdev build-reload`"));
+    assert!(prompt.contains("selfdev build"));
+    assert!(prompt.contains("cancel-build"));
+    assert!(prompt.contains("Omit private reasons, session details, and reload context"));
+    assert!(prompt.contains("Restart the Desktop/SDK bridge only with `selfdev reload-bridge`"));
+    assert!(prompt.contains("After a reload, continue without waiting"));
+}
+
+#[test]
+fn test_selfdev_prompt_points_to_contribution_policy_and_requires_merge_authorization() {
     let full = build_system_prompt_with_selfdev(None, &[], true);
     let (split, _) = build_system_prompt_split(None, &[], true, None, None);
 
     for prompt in [&full, &split.static_part] {
-        assert!(prompt.contains("Pull requests from everyone are welcome"));
-        assert!(prompt.contains("Good PRs can be merged directly after review and validation"));
-        assert!(prompt.contains("Do not require a maintainer-authored rewrite"));
-        assert!(prompt.contains("preserve unrelated changes"));
+        assert!(prompt.contains("Follow `AGENTS.md` and `CONTRIBUTING.md`"));
         assert!(prompt.contains("merge a PR without user authorization"));
     }
 }
@@ -981,10 +1028,12 @@ fn prompt_guidance_missing_or_unreadable_project_keeps_global_content() {
 
 #[test]
 fn default_prompt_points_owner_decisions_at_the_ask_tool() {
-    assert!(
-        DEFAULT_SYSTEM_PROMPT.contains("`ask` for blocking owner decisions"),
-        "the model never reaches for ask unless the base prompt names it"
-    );
+    let with_ask = render_tool_gated(DEFAULT_SYSTEM_PROMPT, &|name| name == "ask");
+    let without_ask = render_tool_gated(DEFAULT_SYSTEM_PROMPT, &|_| false);
+    assert!(with_ask.contains("Ask only when blocked"));
+    assert!(without_ask.contains("Ask only when blocked"));
+    assert!(with_ask.contains("`ask` for owner decisions"));
+    assert!(!without_ask.contains("`ask` for owner decisions"));
 }
 
 #[test]
