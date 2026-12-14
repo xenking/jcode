@@ -65,11 +65,14 @@ pub fn most_recent_since(since: Instant) -> Option<DocumentedInvalidation> {
     let journal = JOURNAL
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    journal
-        .iter()
-        .rev()
-        .find(|entry| entry.at >= since)
-        .cloned()
+    matching_entry(&journal, since).cloned()
+}
+
+fn matching_entry(
+    journal: &VecDeque<DocumentedInvalidation>,
+    since: Instant,
+) -> Option<&DocumentedInvalidation> {
+    journal.iter().rev().find(|entry| entry.at >= since)
 }
 
 /// Clear the journal. Test-support only: process-global state otherwise leaks
@@ -87,9 +90,24 @@ mod tests {
 
     #[test]
     fn most_recent_since_filters_older_entries() {
-        let before = Instant::now();
-        record("test source", "detail");
-        let found = most_recent_since(before).expect("entry recorded after `before`");
-        assert_eq!(found.source, "test source");
+        use std::time::Duration;
+
+        let old = Instant::now();
+        let recent = old + Duration::from_secs(1);
+        let journal = VecDeque::from([
+            DocumentedInvalidation {
+                at: old,
+                source: "old",
+                detail: "old detail".into(),
+            },
+            DocumentedInvalidation {
+                at: recent,
+                source: "recent",
+                detail: "recent detail".into(),
+            },
+        ]);
+        assert_eq!(matching_entry(&journal, old).unwrap().source, "recent");
+        assert_eq!(matching_entry(&journal, recent).unwrap().source, "recent");
+        assert!(matching_entry(&journal, recent + Duration::from_secs(1)).is_none());
     }
 }
