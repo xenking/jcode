@@ -365,7 +365,7 @@ fn journal_flat_phase_error_shows_exact_hierarchy() {
 #[test]
 #[ignore = "requires an anonymized coordination journal in JCODE_COORD_REPLAY"]
 fn replay_coordination_journal_todo_parser() {
-    let path = std::env::var_os("JCODE_COORD_REPLAY").unwrap();
+    let path = jcode_env::var_os("JCODE_COORD_REPLAY").unwrap();
     let rows = std::fs::read_to_string(path).unwrap();
     for (index, line) in rows.lines().enumerate() {
         let row: Value = serde_json::from_str(line).unwrap();

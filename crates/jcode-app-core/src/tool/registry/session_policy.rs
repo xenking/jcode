@@ -89,21 +89,6 @@ impl Drop for SessionToolPolicyRegistration {
     }
 }
 
-#[cfg(test)]
-pub(crate) fn register_session_tool_policy(
-    session_id: &str,
-    allowed_tools: Option<HashSet<String>>,
-    disabled_tools: HashSet<String>,
-) -> SessionToolPolicyRegistration {
-    register_granted_tool_policy(
-        session_id,
-        allowed_tools,
-        disabled_tools,
-        false,
-        Default::default(),
-    )
-}
-
 pub(crate) fn register_granted_tool_policy(
     session_id: &str,
     allowed_tools: Option<HashSet<String>>,

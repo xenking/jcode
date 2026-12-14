@@ -71,7 +71,7 @@ pub(super) fn mcp_test_context(working_dir: &std::path::Path) -> ToolContext {
 async fn local_usage_stats_counts_a_skill_load_and_its_tool_dispatch_once() {
     use crate::local_usage::{self, Kind, Surface};
     const CHILD: &str = "JCODE_SKILL_USAGE_TEST_CHILD";
-    if std::env::var_os(CHILD).is_none() {
+    if jcode_env::var_os(CHILD).is_none() {
         let home = tempfile::tempdir().unwrap();
         let test = concat!(
             module_path!(),

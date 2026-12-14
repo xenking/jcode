@@ -560,7 +560,7 @@ async fn idle_cache_expiry_shakes_at_ttl_before_the_next_user_turn() {
 
 #[tokio::test]
 async fn process_restart_resolves_shake_original() {
-    let Some(session_id) = std::env::var_os("JCODE_RESTART_TEST_SESSION") else {
+    let Some(session_id) = jcode_env::var_os("JCODE_RESTART_TEST_SESSION") else {
         return;
     };
     let session_id = session_id.to_string_lossy().into_owned();

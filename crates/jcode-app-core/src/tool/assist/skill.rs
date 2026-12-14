@@ -602,6 +602,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(
+        clippy::await_holding_lock,
+        reason = "the process-wide test env lock must cover the whole async test"
+    )]
     async fn load_finds_new_global_skill_without_mutating_shared_registry() {
         let _lock = crate::storage::lock_test_env();
         struct Restore(Option<std::ffi::OsString>);

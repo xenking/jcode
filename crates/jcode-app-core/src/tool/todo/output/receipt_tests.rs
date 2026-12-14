@@ -367,7 +367,7 @@ async fn receipt_open_items_stay_bounded_on_large_plans() {
 async fn receipt_echoes_only_changed_goal_groups() {
     let _guard = crate::storage::lock_test_env();
     let directory = tempfile::TempDir::new().unwrap();
-    let _home = HomeGuard(std::env::var_os("JCODE_HOME"));
+    let _home = HomeGuard(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", directory.path());
     let session = "receipt-goal-echo";
     let tool = TodoTool::new();
@@ -554,7 +554,7 @@ fn long_session_fixture() -> (
 async fn todo_output_diet_bytes_on_a_long_session_plan() {
     let _guard = crate::storage::lock_test_env();
     let directory = tempfile::TempDir::new().unwrap();
-    let _home = HomeGuard(std::env::var_os("JCODE_HOME"));
+    let _home = HomeGuard(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", directory.path());
     let session = "todo-output-diet";
     let (todos, goals, plan) = long_session_fixture();

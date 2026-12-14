@@ -223,6 +223,10 @@ async fn mock_gateway_turn_error(status: &'static str, body: &'static str) -> St
 }
 
 #[tokio::test]
+#[allow(
+    clippy::await_holding_lock,
+    reason = "the process-wide test env lock must cover the whole async test"
+)]
 async fn only_missing_vault_conflict_invalidates_cached_grant() {
     let _lock = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
