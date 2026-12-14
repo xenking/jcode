@@ -181,6 +181,7 @@ fn compacted_prefix_prompts_keep_their_ordinals() {
 
 #[test]
 fn settled_open_and_wait_are_one_owner_decision() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     let mut session = Session::create_with_id("owner-prompts-open-wait".into(), None, None);
     let answer = "User answers:\n{\"pick\":\"yes\"}";
     let mut record = AskRecord::from_legacy(answer).expect("legacy answer fixture");

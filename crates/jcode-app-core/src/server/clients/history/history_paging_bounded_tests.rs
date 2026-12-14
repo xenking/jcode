@@ -2,6 +2,7 @@ use super::bounded::page_records;
 
 #[test]
 fn settled_open_wait_has_one_paged_ordinal() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     use crate::message::{ContentBlock, Role};
     let mut session =
         crate::session::Session::create_with_id("paged-ask-receipt-test".into(), None, None);
