@@ -153,11 +153,11 @@ pub(super) fn imported_reset_status(key: &str, token: &str) -> Option<serde_json
 }
 
 fn path() -> Option<PathBuf> {
-    Some(
-        crate::storage::jcode_dir()
-            .ok()?
-            .join("anthropic_usage_cache.json"),
-    )
+    Some(cache_path(&crate::storage::jcode_dir().ok()?))
+}
+
+fn cache_path(home: &Path) -> PathBuf {
+    home.join("anthropic_usage_cache.json")
 }
 
 fn now_ms() -> i64 {
@@ -889,6 +889,7 @@ mod tests {
                 .unwrap();
             runtime.block_on(async {
                 let key = "label:subprocess-flight".to_string();
+                assert_eq!(last_good(&key).unwrap().five_hour, 0.4);
                 let data = super::super::flight::fetch(key.clone(), || async {
                     use std::io::Write;
                     let mut counter = OpenOptions::new()
@@ -905,26 +906,26 @@ mod tests {
                 })
                 .await
                 .unwrap();
-                assert_eq!(data.five_hour, 0.4);
+                assert_eq!(data.five_hour, 0.4, "fixture cache: {data:?}");
                 assert!(data.last_error.unwrap().contains("429"));
             });
         }
     }
 
-    fn run_workers(mode: &str, count: usize) {
-        let root = crate::storage::jcode_dir().unwrap();
+    fn run_workers(root: &Path, mode: &str, count: usize) {
         let mut workers = Vec::new();
         for index in 0..count {
             workers.push(
-                jcode_env::command(std::env::current_exe().unwrap())
+                std::process::Command::new(std::env::current_exe().unwrap())
                     .args([
                         "--exact",
                         "usage::disk_cache::tests::subprocess_worker",
                         "--nocapture",
                     ])
+                    .env_clear()
                     .env(WORKER_ENV, mode)
                     .env("JCODE_USAGE_CACHE_TEST_INDEX", index.to_string())
-                    .env("JCODE_HOME", &root)
+                    .env("JCODE_HOME", root)
                     .stdout(std::process::Stdio::piped())
                     .stderr(std::process::Stdio::piped())
                     .spawn()
@@ -944,44 +945,46 @@ mod tests {
 
     #[test]
     fn subprocess_updates_preserve_every_account() {
-        with_home(|| {
-            run_workers("writes", 6);
-            let map = load();
-            assert_eq!(map.len(), 120);
-            for index in 0..6 {
-                for entry in 0..20 {
-                    assert!(map.contains_key(&format!("label:worker-{index}-{entry}")));
-                }
+        let home = tempfile::tempdir().unwrap();
+        run_workers(home.path(), "writes", 6);
+        let map: HashMap<String, Entry> =
+            crate::storage::read_json(&cache_path(home.path())).unwrap();
+        assert_eq!(map.len(), 120);
+        for index in 0..6 {
+            for entry in 0..20 {
+                assert!(map.contains_key(&format!("label:worker-{index}-{entry}")));
             }
-        });
+        }
     }
 
     #[test]
     fn subprocess_probes_coalesce_and_share_rate_limit_backoff() {
-        with_home(|| {
-            let mut map = HashMap::new();
-            map.insert(
-                "label:subprocess-flight".to_string(),
-                Entry {
-                    last_good: Some(Snapshot {
-                        fetched_unix_ms: now_ms() - 1_000_000,
-                        five_hour: 0.4,
-                        ..Default::default()
-                    }),
+        let home = tempfile::tempdir().unwrap();
+        let path = cache_path(home.path());
+        let key = "label:subprocess-flight";
+        let map = HashMap::from([(
+            key,
+            Entry {
+                last_good: Some(Snapshot {
+                    fetched_unix_ms: now_ms() - 1_000_000,
+                    five_hour: 0.4,
                     ..Default::default()
-                },
-            );
-            crate::storage::write_json_secret(&path().unwrap(), &map).unwrap();
-            run_workers("probe", 6);
-            assert_eq!(
-                std::fs::read_to_string(crate::storage::jcode_dir().unwrap().join("probes"))
-                    .unwrap(),
-                "probe\n"
-            );
-            let data = fresh("label:subprocess-flight").unwrap();
-            assert_eq!(data.five_hour, 0.4);
-            assert!(data.last_error.unwrap().contains("429"));
-        });
+                }),
+                ..Default::default()
+            },
+        )]);
+        crate::storage::write_json_secret(&path, &map).unwrap();
+        run_workers(home.path(), "probe", 6);
+        assert_eq!(
+            std::fs::read_to_string(home.path().join("probes")).unwrap(),
+            "probe\n"
+        );
+        let map: HashMap<String, Entry> = crate::storage::read_json(&path).unwrap();
+        let entry = &map[key];
+        assert!(deadline(entry).is_some_and(|next| next > now_ms()));
+        let data = entry_usage(entry);
+        assert_eq!(data.five_hour, 0.4);
+        assert!(data.last_error.unwrap().contains("429"));
     }
 
     #[test]
@@ -1014,14 +1017,8 @@ mod tests {
     fn with_home<T>(f: impl FnOnce() -> T) -> T {
         let _guard = crate::storage::lock_test_env();
         let dir = tempfile::tempdir().unwrap();
-        let previous = jcode_env::var_os("JCODE_HOME");
-        crate::env::set_var("JCODE_HOME", dir.path());
-        let result = f();
-        match previous {
-            Some(value) => crate::env::set_var("JCODE_HOME", value),
-            None => crate::env::remove_var("JCODE_HOME"),
-        }
-        result
+        let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", dir.path());
+        f()
     }
 
     #[test]
