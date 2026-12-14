@@ -730,6 +730,7 @@ mod tests {
             memory: None,
             codemode: None,
             ask: None,
+            ask_receipt: false,
             attachments: Vec::new(),
             response_stats: None,
             timestamp_ms: None,
@@ -770,6 +771,7 @@ mod tests {
             memory: None,
             codemode: None,
             ask: None,
+            ask_receipt: false,
             attachments: vec![
                 jcode_session_types::StoredAttachment::File {
                     name: "main.rs".into(),
@@ -826,6 +828,7 @@ mod tests {
             memory: None,
             codemode: None,
             ask: None,
+            ask_receipt: false,
             attachments: Vec::new(),
             response_stats: None,
             timestamp_ms: None,
