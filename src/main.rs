@@ -180,7 +180,11 @@ fn run_main() -> Result<()> {
     // image left running, before this image spawns anything of its own.
     jcode::inherited_children::start();
 
+    // Unoptimized (debug and selfdev) builds keep large agent-turn futures on
+    // the worker stack; the 2 MiB default overflowed there. Reserve 8 MiB of
+    // address space per worker; release builds touch far less of it.
     let runtime = tokio::runtime::Builder::new_multi_thread()
+        .thread_stack_size(8 * 1024 * 1024)
         .enable_all()
         .build()?;
 
