@@ -188,10 +188,7 @@ pub(in super::super) fn handle_help_command(app: &mut App, trimmed: &str) -> boo
         if let Some(help) = app.command_help(topic) {
             app.push_display_message(DisplayMessage::system(help));
         } else {
-            app.push_display_message(DisplayMessage::error(format!(
-                "Unknown command '{}'. Use /help to list commands.",
-                topic.trim()
-            )));
+            app.show_unknown_command(topic.trim());
         }
         return true;
     }

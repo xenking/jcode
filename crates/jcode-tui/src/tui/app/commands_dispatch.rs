@@ -216,10 +216,33 @@ pub(super) fn contains_registered_slash_command(input: &str) -> bool {
     !super::slash_command_parser::find_known_commands(input, &names).is_empty()
 }
 
+pub(super) fn record_slash(name: &str) {
+    use crate::local_usage::{Kind, Surface, record};
+    record(
+        Kind::SlashCommand,
+        name.strip_prefix('/').unwrap_or(name),
+        Surface::Tui,
+    );
+}
+
+pub(super) fn record_dispatched_slashes(input: &str, first_already_recorded: bool) {
+    let names: Vec<_> = super::registered_command_names().collect();
+    let matches = super::slash_command_parser::find_known_commands(input, &names);
+    for command in matches
+        .into_iter()
+        .skip(usize::from(first_already_recorded))
+    {
+        record_slash(&input[command.start..command.name_end]);
+    }
+}
+
 /// Returns `true` when a handler claimed the input. Callers own presentation
 /// concerns (clearing the input line, telemetry) because those differ between
 /// the local and remote entry points.
 pub(super) fn dispatch_local_command(app: &mut App, trimmed: &str) -> bool {
+    if app.reject_hidden_slash_command(trimmed) {
+        return true;
+    }
     let names: Vec<_> = super::registered_command_names().collect();
     let matches = super::slash_command_parser::find_known_commands(trimmed, &names);
     if matches.first().is_some_and(|command| command.start > 0) || matches.len() > 1 {
@@ -316,6 +339,43 @@ pub(super) fn ssh_test_runs_in_child(test_name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn local_usage_stats_counts_dispatched_commands_without_prompt_text() {
+        use crate::{
+            local_usage::{self, Kind},
+            tui::app::tests,
+        };
+        let test = concat!(
+            module_path!(),
+            "::local_usage_stats_counts_dispatched_commands_without_prompt_text"
+        )
+        .split_once("::")
+        .unwrap()
+        .1;
+        if tests::runs_in_isolated_process(test) {
+            return;
+        }
+        let mut app = tests::create_test_app();
+        for input in [
+            "/help private-help-topic",
+            "/usage-test-missing private-prompt",
+            "/another-unknown private-argument",
+        ] {
+            app.input = input.into();
+            app.submit_input();
+        }
+        let rows = local_usage::report([], None).unwrap();
+        assert_eq!(
+            rows.iter()
+                .map(|r| (r.kind, r.name.as_str(), r.count))
+                .collect::<Vec<_>>(),
+            [
+                (Kind::SlashCommand, local_usage::UNKNOWN_COMMAND, 2),
+                (Kind::SlashCommand, "help", 1)
+            ]
+        );
+    }
+
     #[test]
     fn ssh_ui_blocks_local_actions_and_preserves_text_and_cancel() {
         if super::ssh_test_runs_in_child(

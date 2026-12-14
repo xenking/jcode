@@ -379,6 +379,7 @@ impl ActivityGate {
                 return None;
             }
         };
+        let future = crate::client_surface::Surface::current().scope(future);
         Some(tokio::spawn(reserved.scope(future)))
     }
 }

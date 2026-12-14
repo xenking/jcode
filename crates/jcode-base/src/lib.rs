@@ -28,6 +28,7 @@ pub mod browser_detect;
 pub mod bus;
 pub mod cache_invalidation;
 pub mod cache_tracker;
+mod client_surface;
 pub mod catalog_generation;
 pub mod claude_live;
 pub mod client_focus;
@@ -48,6 +49,7 @@ pub mod embedding_backend;
 #[cfg(not(feature = "embeddings"))]
 pub mod embedding_stub;
 pub mod env;
+pub mod local_usage;
 pub use jcode_core::sys;
 pub mod external_auth;
 pub mod gateway;

@@ -961,7 +961,7 @@ fn test_registered_command_suggestions_include_aliases_and_hide_secret_commands(
     assert!(commands.contains(&"/models"));
     assert!(commands.contains(&"/sessions"));
     assert!(commands.contains(&"/dictation"));
-    assert!(commands.contains(&"/feedback"));
+    assert!(!commands.contains(&"/feedback"));
     assert!(commands.contains(&"/plan"));
     assert!(!commands.contains(&"/z"));
     assert!(!commands.contains(&"/zz"));
@@ -986,7 +986,7 @@ fn test_auth_doctor_command_suggestion_is_not_shadowed_by_provider_suggestions()
 }
 
 #[test]
-fn test_top_level_command_suggestions_include_config_and_subscription() {
+fn test_top_level_command_suggestions_include_config_but_not_subscription() {
     let app = create_test_app();
     let suggestions = app.get_suggestions_for("/con");
     assert!(suggestions.iter().any(|(cmd, _)| cmd == "/config"));
@@ -996,7 +996,7 @@ fn test_top_level_command_suggestions_include_config_and_subscription() {
     assert!(suggestions.iter().any(|(cmd, _)| cmd == "/alignment"));
 
     let suggestions = app.get_suggestions_for("/sub");
-    assert!(suggestions.iter().any(|(cmd, _)| cmd == "/subscription"));
+    assert!(!suggestions.iter().any(|(cmd, _)| cmd == "/subscription"));
 }
 
 #[test]

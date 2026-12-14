@@ -8,7 +8,8 @@ impl App {
         let argument = input.strip_prefix("/mode").unwrap_or_default().trim();
         if let Some(name) = argument.strip_prefix("toggle ") {
             let mut names = self.session.pinned_skill_names().to_vec();
-            if let Some(index) = names.iter().position(|active| active == name) {
+            let existing = names.iter().position(|active| active == name);
+            if let Some(index) = existing {
                 names.remove(index);
             } else {
                 names.push(name.into());
@@ -21,6 +22,13 @@ impl App {
                 return true;
             }
             self.session.set_pinned_skill_names(names);
+            if existing.is_none() && !self.is_remote {
+                crate::local_usage::record(
+                    crate::local_usage::Kind::SkillActivation,
+                    name,
+                    crate::local_usage::Surface::Tui,
+                );
+            }
             self.active_skill = self.session.pinned_skill().map(str::to_owned);
             if !self.is_remote {
                 if self.active_skill.is_some() {
@@ -63,6 +71,13 @@ impl App {
 
     /// Submit input - just sets up message and flags, processing happens in next loop iteration
     pub(in super::super) fn submit_input(&mut self) {
+        self.submit_input_after_remote_dispatch(false);
+    }
+
+    pub(in super::super) fn submit_input_after_remote_dispatch(
+        &mut self,
+        first_already_recorded: bool,
+    ) {
         let command = expand_paste_placeholders(self, &self.input)
             .trim()
             .to_string();
@@ -82,6 +97,7 @@ impl App {
         if crate::tui::is_ssh_remote() {
             let input = self.input.clone();
             if super::super::commands_dispatch::dispatch_local_command(self, input.trim()) {
+                super::super::commands_dispatch::record_dispatched_slashes(input.trim(), false);
                 self.input.clear();
                 self.cursor_pos = 0;
             } else {
@@ -138,11 +154,10 @@ impl App {
         let trimmed = input.trim();
         let handled = super::super::commands_dispatch::dispatch_local_command(self, trimmed);
         if handled {
-            let embedded =
-                super::super::commands_dispatch::contains_registered_slash_command(trimmed);
-            if trimmed.starts_with('/') || embedded {
-                crate::telemetry::record_command_family(trimmed);
-            }
+            super::super::commands_dispatch::record_dispatched_slashes(
+                trimmed,
+                first_already_recorded,
+            );
             return;
         }
 
@@ -176,8 +191,16 @@ impl App {
             }
 
             if let Some(skill) = skill {
+                if !first_already_recorded {
+                    super::super::commands_dispatch::record_slash(&skill.name);
+                }
                 match skill.command_line(invocation.raw_arguments(&input)) {
                     Ok(Some(command)) => {
+                        crate::local_usage::record(
+                            crate::local_usage::Kind::SkillActivation,
+                            &skill.name,
+                            crate::local_usage::Surface::Tui,
+                        );
                         self.run_input_shell_line(raw_input, &command);
                         return;
                     }
@@ -204,6 +227,11 @@ impl App {
                     return;
                 }
             } else {
+                if !first_already_recorded {
+                    super::super::commands_dispatch::record_slash(
+                        crate::local_usage::UNKNOWN_COMMAND,
+                    );
+                }
                 // Distinguish an endorsed-but-not-installed skill from a
                 // typo: the skill list advertises endorsed skills, so a bare
                 // "Unknown skill" for them reads like a bug (issue #445).

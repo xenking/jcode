@@ -1,0 +1,126 @@
+//! Name-only usage statistics. Callers must pass names from their registries, never raw input.
+
+mod journal;
+#[cfg(test)]
+mod tests;
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, io, path::PathBuf};
+
+pub use crate::client_surface::Surface;
+
+pub const UNKNOWN_COMMAND: &str = "<unknown>";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    SlashCommand,
+    SkillLoad,
+    SkillActivation,
+    ToolCall,
+}
+
+impl Kind {
+    pub const ALL: [Self; 4] = [
+        Self::SlashCommand,
+        Self::SkillLoad,
+        Self::SkillActivation,
+        Self::ToolCall,
+    ];
+}
+
+#[derive(Serialize, Deserialize)]
+struct Event<'a> {
+    kind: Kind,
+    name: std::borrow::Cow<'a, str>,
+    timestamp: DateTime<Utc>,
+    surface: Surface,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct Row {
+    pub kind: Kind,
+    pub name: String,
+    pub count: u64,
+    pub first_seen: Option<DateTime<Utc>>,
+    pub last_used: Option<DateTime<Utc>>,
+}
+
+impl Row {
+    fn new(kind: Kind, name: String) -> Self {
+        Self {
+            kind,
+            name,
+            count: 0,
+            first_seen: None,
+            last_used: None,
+        }
+    }
+
+    fn count(&mut self, timestamp: DateTime<Utc>) {
+        self.count += 1;
+        self.first_seen = Some(
+            self.first_seen
+                .map_or(timestamp, |first| first.min(timestamp)),
+        );
+        self.last_used = Some(self.last_used.map_or(timestamp, |last| last.max(timestamp)));
+    }
+}
+
+pub fn record(kind: Kind, name: &str, surface: Surface) {
+    let test_session = jcode_env::var("JCODE_TEST_SESSION").is_ok_and(|value| {
+        let value = value.trim();
+        !value.is_empty() && value != "0" && !value.eq_ignore_ascii_case("false")
+    });
+    if test_session || !crate::config::config().records_local_usage() {
+        return;
+    }
+    // Reject path separators, controls and anything outside the identifier alphabet.
+    if !(matches!((kind, name), (Kind::SlashCommand, UNKNOWN_COMMAND | "?"))
+        || (!name.is_empty()
+            && name
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.' | '+'))))
+    {
+        return;
+    }
+    if let Err(error) = journal_path().and_then(|path| {
+        journal::append(
+            &path,
+            &Event {
+                kind,
+                name: name.into(),
+                timestamp: Utc::now(),
+                surface,
+            },
+        )
+    }) {
+        crate::logging::debug(&format!("Local usage journal write failed: {error}"));
+    }
+}
+
+pub fn report(
+    registered: impl IntoIterator<Item = (Kind, String)>,
+    since: Option<DateTime<Utc>>,
+) -> io::Result<Vec<Row>> {
+    let mut rows = BTreeMap::new();
+    for (kind, name) in registered {
+        rows.insert((kind, name.clone()), Row::new(kind, name));
+    }
+    journal::visit(&journal_path()?, |event| {
+        if since.is_none_or(|since| event.timestamp >= since) {
+            let name = event.name.into_owned();
+            rows.entry((event.kind, name.clone()))
+                .or_insert_with(|| Row::new(event.kind, name))
+                .count(event.timestamp);
+        }
+    })?;
+    Ok(rows.into_values().collect())
+}
+
+fn journal_path() -> io::Result<PathBuf> {
+    Ok(crate::storage::jcode_dir()
+        .map_err(io::Error::other)?
+        .join("usage/events.jsonl"))
+}

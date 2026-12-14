@@ -1,8 +1,7 @@
 #[test]
 fn test_fast_release_command_starts_synthetic_user_turn() {
     let mut app = create_test_app();
-    app.input = "/fast-release".to_string();
-    app.submit_input();
+    assert!(super::commands::handle_session_command(&mut app, "/fast-release"));
 
     assert!(app.is_processing);
     assert!(app.pending_turn);
@@ -19,8 +18,7 @@ fn test_fast_release_command_starts_synthetic_user_turn() {
 #[test]
 fn test_cut_release_alias_starts_fast_release_turn() {
     let mut app = create_test_app();
-    app.input = "/cut-release".to_string();
-    app.submit_input();
+    assert!(super::commands::handle_session_command(&mut app, "/cut-release"));
 
     assert!(app.is_processing);
     assert!(app.pending_turn);
@@ -50,8 +48,7 @@ fn test_fast_release_prompt_uses_selfdev_cache() {
 #[test]
 fn test_fast_macos_release_command_uses_prepared_cross_build() {
     let mut app = create_test_app();
-    app.input = "/fast-macos-release".to_string();
-    app.submit_input();
+    assert!(super::commands::handle_session_command(&mut app, "/fast-macos-release"));
 
     assert!(app.is_processing);
     assert!(app.pending_turn);
@@ -71,6 +68,7 @@ fn test_fast_macos_release_command_uses_prepared_cross_build() {
 }
 
 #[test]
+#[ignore = "upstream help topic disabled by the fork"]
 fn test_help_topic_shows_fast_macos_release_details() {
     let mut app = create_test_app();
     app.input = "/help fast-macos-release".to_string();
@@ -90,8 +88,7 @@ fn test_help_topic_shows_fast_macos_release_details() {
 #[test]
 fn test_remote_release_command_uses_tag_only_ci_path() {
     let mut app = create_test_app();
-    app.input = "/remote-release".to_string();
-    app.submit_input();
+    assert!(super::commands::handle_session_command(&mut app, "/remote-release"));
 
     assert!(app.is_processing);
     assert!(app.pending_turn);
@@ -117,8 +114,7 @@ fn test_remote_release_command_uses_tag_only_ci_path() {
 #[test]
 fn test_commit_push_release_alias_starts_synthetic_user_turn() {
     let mut app = create_test_app();
-    app.input = "/commit-push-release".to_string();
-    app.submit_input();
+    assert!(super::commands::handle_session_command(&mut app, "/commit-push-release"));
 
     assert!(app.is_processing);
     assert!(app.pending_turn);
@@ -133,6 +129,7 @@ fn test_commit_push_release_alias_starts_synthetic_user_turn() {
 }
 
 #[test]
+#[ignore = "upstream help topic disabled by the fork"]
 fn test_help_topic_shows_cut_release_command_details() {
     let mut app = create_test_app();
     app.input = "/help cut-release".to_string();
@@ -151,6 +148,7 @@ fn test_help_topic_shows_cut_release_command_details() {
 }
 
 #[test]
+#[ignore = "upstream help topic disabled by the fork"]
 fn test_help_topic_shows_remote_release_command_details() {
     let mut app = create_test_app();
     app.input = "/help remote-release".to_string();
@@ -193,6 +191,7 @@ fn test_release_prompts_require_green_metadata_ci_before_tagging_or_staging() {
 }
 
 #[test]
+#[ignore = "upstream help topic disabled by the fork"]
 fn test_release_help_requires_ci_and_verified_publication() {
     for command in ["fast-release", "fast-macos-release", "remote-release", "cut-release"] {
         let mut app = create_test_app();

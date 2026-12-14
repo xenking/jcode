@@ -766,12 +766,13 @@ mod ssh_slash_tests {
             let mut remote = RemoteConnection::dummy();
             // No history makes normal remote prompts queue without a wire
             // send, providing a direct distinction from rejected commands.
-            for command in [
-                "/desktop",
-                "/workspace",
-                "/ssh other-host",
-                "/onboarding-sim",
-                "/update-rehearsal",
+            for (command, expected) in [
+                ("/desktop", "SSH"),
+                ("/workspace", "SSH"),
+                ("/ssh other-host", "SSH"),
+                ("/onboarding-sim", "Unknown command '/onboarding-sim'"),
+                ("/update-rehearsal", "Unknown command '/update-rehearsal'"),
+                ("/subscription status", "Unknown command '/subscription'"),
             ] {
                 let next_id = remote.next_request_id_for_test();
                 submit_remote_slash_input(
@@ -793,7 +794,8 @@ mod ssh_slash_tests {
                         .last()
                         .unwrap()
                         .content
-                        .contains("SSH")
+                        .contains(expected),
+                    "{command}"
                 );
             }
             for command in [

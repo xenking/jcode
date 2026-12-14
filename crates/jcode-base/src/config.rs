@@ -365,6 +365,10 @@ fn populate_context_limits_from_config_ref(cfg: &Config) {
 }
 
 impl Config {
+    pub(crate) fn records_local_usage(&self) -> bool {
+        self.usage_stats.enabled
+    }
+
     /// The ACP protocol profile and default tool profile, respectively.
     pub fn acp_launch_profiles(&self) -> (&str, &str) {
         (&self.acp.profile, &self.acp.tool_profile)
@@ -649,6 +653,9 @@ mod cloud_config_tests {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct Config {
+    /// Local, name-only command, skill and tool usage journal.
+    usage_stats: UsageStatsConfig,
+
     /// Local resource access after cloud handoff.
     pub cloud: CloudConfig,
     /// Idle session memory hibernation policy.
@@ -772,6 +779,18 @@ pub struct Config {
     /// them verbatim so a CLI settings save never wipes Desktop preferences.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub desktop: Option<toml::Table>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+struct UsageStatsConfig {
+    enabled: bool,
+}
+
+impl Default for UsageStatsConfig {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
 }
 
 /// Self-development mode configuration (`[selfdev]`).

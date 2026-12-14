@@ -238,6 +238,7 @@ fn test_help_topic_shows_command_details() {
 }
 
 #[test]
+#[ignore = "upstream help topic disabled by the fork"]
 fn test_help_topic_shows_provider_test_coverage_command_details() {
     let mut app = create_test_app();
     app.input = "/help provider-test-coverage".to_string();
@@ -301,8 +302,10 @@ fn slash_log_without_mark_shows_usage() {
 #[test]
 fn slash_provider_test_coverage_without_args_shows_cli_style_summary() {
     let mut app = create_test_app();
-    app.input = "/provider-test-coverage".to_string();
-    app.submit_input();
+    assert!(super::commands::handle_model_status_command(
+        &mut app,
+        "/provider-test-coverage"
+    ));
 
     assert!(app.model_status_scroll.is_some());
     assert!(
@@ -324,8 +327,10 @@ fn slash_provider_test_coverage_without_args_shows_cli_style_summary() {
 #[test]
 fn slash_provider_test_coverage_with_args_shows_provider_detail() {
     let mut app = create_test_app();
-    app.input = "/provider-test-coverage fpt FPT.AI-KIE-v1.7".to_string();
-    app.submit_input();
+    assert!(super::commands::handle_model_status_command(
+        &mut app,
+        "/provider-test-coverage fpt FPT.AI-KIE-v1.7"
+    ));
 
     assert!(app.model_status_scroll.is_some());
     assert!(
@@ -339,8 +344,10 @@ fn slash_provider_test_coverage_with_args_shows_provider_detail() {
 #[test]
 fn slash_provider_test_coverage_overlay_scrolls_with_mouse_wheel() {
     let mut app = create_test_app();
-    app.input = "/provider-test-coverage".to_string();
-    app.submit_input();
+    assert!(super::commands::handle_model_status_command(
+        &mut app,
+        "/provider-test-coverage"
+    ));
 
     assert_eq!(app.model_status_scroll, Some(0));
 

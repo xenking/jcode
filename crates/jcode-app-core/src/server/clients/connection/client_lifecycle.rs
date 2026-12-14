@@ -83,34 +83,37 @@ const REQUEST_HANDLER_STALL_THRESHOLDS_MS: [u64; 3] = [2_000, 10_000, 60_000];
 const FIRST_SUBSCRIBE_RESERVATION_TIMEOUT: Duration = Duration::from_secs(30);
 
 macro_rules! dispatch_queued_prompt {
-    ($conn:expr, $interrupted_only:expr) => {
-        start_next_queued_prompt(
-            &$conn.client_session_id,
-            &mut ProcessingState {
-                client_is_processing: &mut $conn.client_is_processing,
-                message_id: &mut $conn.processing_message_id,
-                session_id: &mut $conn.processing_session_id,
-                task: &mut $conn.processing_task,
-            },
-            &$conn.session_control,
-            &$conn.agent,
-            &$conn.client_event_tx,
-            &$conn.processing_done_tx,
-            $conn.active_terminal_env.clone(),
-            &SwarmStatusRefs {
-                members: &$conn.env.swarm_members,
-                swarms_by_id: &$conn.env.swarms_by_id,
-                event_history: &$conn.env.event_history,
-                event_counter: &$conn.env.event_counter,
-                event_tx: &$conn.env.swarm_event_tx,
-            },
-            &$conn.env.client_connections,
-            &$conn.client_connection_id,
-            $interrupted_only,
-            $conn.supports_server_failover,
-        )
-        .await
-    };
+    ($conn:expr, $interrupted_only:expr) => {{
+        let surface =
+            crate::local_usage::Surface::from_client_name($conn.connection_client_name.as_deref());
+        surface
+            .scope(start_next_queued_prompt(
+                &$conn.client_session_id,
+                &mut ProcessingState {
+                    client_is_processing: &mut $conn.client_is_processing,
+                    message_id: &mut $conn.processing_message_id,
+                    session_id: &mut $conn.processing_session_id,
+                    task: &mut $conn.processing_task,
+                },
+                &$conn.session_control,
+                &$conn.agent,
+                &$conn.client_event_tx,
+                &$conn.processing_done_tx,
+                $conn.active_terminal_env.clone(),
+                &SwarmStatusRefs {
+                    members: &$conn.env.swarm_members,
+                    swarms_by_id: &$conn.env.swarms_by_id,
+                    event_history: &$conn.env.event_history,
+                    event_counter: &$conn.env.event_counter,
+                    event_tx: &$conn.env.swarm_event_tx,
+                },
+                &$conn.env.client_connections,
+                &$conn.client_connection_id,
+                $interrupted_only,
+                $conn.supports_server_failover,
+            ))
+            .await
+    }};
 }
 
 #[path = "client_lifecycle/actions.rs"]
