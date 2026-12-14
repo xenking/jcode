@@ -23,11 +23,14 @@ pub fn cached_context_limit_for_model(model: &str) -> Option<usize> {
 pub fn populate_context_limits(models: HashMap<String, usize>) {
     if let Ok(mut cache) = CACHE.write() {
         for (model, limit) in models {
-            crate::logging::info(&format!(
-                "Context limit cache: {} = {}k",
-                model,
-                limit / 1000
-            ));
+            // Catalog refreshes repopulate the same limits; log only real changes.
+            if cache.get(&model) != Some(&limit) {
+                crate::logging::info(&format!(
+                    "Context limit cache: {} = {}k",
+                    model,
+                    limit / 1000
+                ));
+            }
             cache.insert(model, limit);
         }
     }
