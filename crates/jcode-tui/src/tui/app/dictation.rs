@@ -510,9 +510,17 @@ fn shell_command(command: &str) -> Command {
     {
         let mut cmd = jcode_env::tokio_command("sh");
         cmd.arg("-lc").arg(command);
-        // SAFETY: the hook only calls the async-signal-safe setsid wrapper.
+        let setup = || {
+            // The shell cannot trap SIGINT inherited as SIG_IGN.
+            // SAFETY: signal is async-signal-safe and runs only in the child.
+            if unsafe { libc::signal(libc::SIGINT, libc::SIG_DFL) } == libc::SIG_ERR {
+                return Err(std::io::Error::last_os_error());
+            }
+            jcode_sys::setsid()
+        };
+        // SAFETY: the hook only calls async-signal-safe functions.
         unsafe {
-            cmd.pre_exec(jcode_sys::setsid);
+            cmd.pre_exec(setup);
         }
         cmd
     }
@@ -530,11 +538,17 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn timeout_lets_a_slow_transcript_finish_after_the_interrupt() {
-        let mut child =
-            shell_command("trap 'sleep 4; echo words after the stop; exit 0' INT; sleep 30 & wait");
-        child.stdout(Stdio::piped());
-        let mut child = child.spawn().expect("spawn");
-        let stdout = child.stdout.take().expect("stdout");
+        use tokio::io::{AsyncBufReadExt, BufReader};
+
+        let mut command = shell_command(
+            "trap 'sleep 4; echo words after the stop; exit 0' INT; echo ready; read -r input",
+        );
+        command.stdin(Stdio::piped()).stdout(Stdio::piped());
+        let mut child = command.spawn().expect("spawn");
+        let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
+        let mut ready = String::new();
+        stdout.read_line(&mut ready).await.expect("shell readiness");
+        assert_eq!(ready.trim(), "ready");
         let buffer = Arc::new(Mutex::new(Vec::new()));
         let reader = tokio::spawn(read_stream_into_buffer(stdout, Arc::clone(&buffer)));
         let child = Arc::new(Mutex::new(Some(child)));
