@@ -1921,7 +1921,8 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .contains("exact route account unavailable")
+                .contains("selected serverless account is cooling down"),
+            "{error:#}"
         );
         server.await.unwrap();
     }
