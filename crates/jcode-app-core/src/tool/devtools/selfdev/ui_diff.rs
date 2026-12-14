@@ -18,7 +18,6 @@ pub(super) struct BeforeAfterArgs {
     pub(super) before: Option<String>,
     pub(super) after: Option<String>,
     pub(super) size: Option<String>,
-    pub(super) label: Option<String>,
     pub(super) before_crop_rows: Option<String>,
     pub(super) after_crop_rows: Option<String>,
     pub(super) before_label: Option<String>,
@@ -29,7 +28,6 @@ pub(super) struct BeforeAfterArgs {
     pub(super) auto_crop: Option<bool>,
     pub(super) sanitize: Option<bool>,
     pub(super) synthetic: Option<bool>,
-    pub(super) attach_to_discord: Option<bool>,
 }
 
 fn scratch_ui_dir() -> PathBuf {
@@ -184,28 +182,10 @@ pub(super) async fn do_before_after(
         anyhow::bail!("`after` file not found: {}", after_path.display());
     }
 
-    let attach_to_discord = args.attach_to_discord.unwrap_or(false);
-    let png_path = if let Some(explicit) = args.output {
-        PathBuf::from(explicit)
-    } else if attach_to_discord {
-        let root = repo_dir
-            .clone()
-            .or_else(|| std::env::current_dir().ok())
-            .ok_or_else(|| {
-                anyhow::anyhow!("cannot resolve repo directory for attach_to_discord")
-            })?;
-        let slug = sanitize_slug(
-            args.label
-                .as_deref()
-                .or(args.title.as_deref())
-                .unwrap_or("ui-diff"),
-        );
-        root.join("changelog")
-            .join("discord")
-            .join(format!("selfdev-{slug}.png"))
-    } else {
-        base_dir.join("before-after.png")
-    };
+    let png_path = args
+        .output
+        .map(PathBuf::from)
+        .unwrap_or_else(|| base_dir.join("before-after.png"));
     let script = resolve_composer_script(repo_dir.as_deref())?;
 
     let is_json = before_path
@@ -277,13 +257,8 @@ pub(super) async fn do_before_after(
         anyhow::bail!("compose_before_after.py failed: {}", stderr.trim());
     }
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    let discord_note = if attach_to_discord {
-        "\nDiscord auto-attach: saved under `changelog/discord/`. Commit & push it ONLY after visually verifying with `read` that zero private session content, emails, usernames, or secrets appear."
-    } else {
-        ""
-    };
     Ok(ToolOutput::new(format!(
-        "{stdout}\nPNG: {}\nPRIVACY & VISUAL CHECK REQUIRED: call `read` on `{}` right now and verify (1) zero real user prompts/transcripts, emails, local paths, or secrets are visible, and (2) the UI diff renders cleanly before sharing or committing.{discord_note}",
+        "{stdout}\nPNG: {}\nPRIVACY & VISUAL CHECK REQUIRED: call `read` on `{}` right now and verify (1) zero real user prompts/transcripts, emails, local paths, or secrets are visible, and (2) the UI diff renders cleanly before sharing or committing.",
         png_path.display(),
         png_path.display()
     )))

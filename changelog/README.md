@@ -16,6 +16,8 @@ consumed by jcode.sh and the GitHub release body.
   already exists when editing `v<version>.json`, update or remove it in the same
   commit so Discord never posts a stale override.
 
+Keep changelog entries and overrides text-only. Do not add image attachments.
+
 ## Entry schema
 
 ```json
