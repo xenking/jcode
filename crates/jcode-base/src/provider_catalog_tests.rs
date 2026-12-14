@@ -1286,25 +1286,10 @@ fn minimax_default_provider_applies_minimax_api_key_env_not_openrouter() {
     // openrouter.env. The earlier bug surfaced as
     // "OPENROUTER_API_KEY not found ..." when applying the configured
     // default_model.
-    let _lock = crate::storage::lock_test_env();
-    let _guard = EnvGuard::save(&[
-        "JCODE_OPENROUTER_API_KEY_NAME",
-        "JCODE_OPENROUTER_ENV_FILE",
-        "JCODE_OPENROUTER_API_BASE",
-        "JCODE_OPENROUTER_CACHE_NAMESPACE",
-        "JCODE_PROVIDER_PROFILE_ACTIVE",
-        "JCODE_NAMED_PROVIDER_PROFILE",
-    ]);
-    for v in [
-        "JCODE_OPENROUTER_API_KEY_NAME",
-        "JCODE_OPENROUTER_ENV_FILE",
-        "JCODE_OPENROUTER_API_BASE",
-        "JCODE_OPENROUTER_CACHE_NAMESPACE",
-        "JCODE_PROVIDER_PROFILE_ACTIVE",
-        "JCODE_NAMED_PROVIDER_PROFILE",
-    ] {
-        crate::env::remove_var(v);
-    }
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    crate::env::set_var("MINIMAX_API_KEY", "dedicated-test-key");
+    crate::env::set_var("OPENAI_API_KEY", "legacy-test-key");
+    crate::env::set_var("OPENROUTER_API_KEY", "openrouter-test-key");
 
     let selection = resolve_openai_compatible_profile_selection("minimax");
     assert_eq!(
