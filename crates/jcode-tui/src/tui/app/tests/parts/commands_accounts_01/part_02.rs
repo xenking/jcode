@@ -151,9 +151,10 @@ fn test_compact_notifications_command_persists_and_applies_immediately() {
         crate::config::Config::set_compact_notifications(false).expect("save default");
 
         let mut app = create_test_app();
-        app.input = "/compact-notifications on".to_string();
-
-        app.submit_input();
+        assert!(super::commands::handle_display_settings_command(
+            &mut app,
+            "/compact-notifications on"
+        ));
 
         let cfg = crate::config::Config::load();
         assert!(cfg.display.compact_notifications);
@@ -174,9 +175,10 @@ fn test_compact_notifications_status_reports_current_value() {
         crate::config::Config::set_compact_notifications(true).expect("save default");
 
         let mut app = create_test_app();
-        app.input = "/compact-notifications".to_string();
-
-        app.submit_input();
+        assert!(super::commands::handle_display_settings_command(
+            &mut app,
+            "/compact-notifications"
+        ));
 
         let last = app.display_messages().last().expect("missing response");
         assert_eq!(last.role, "system");
@@ -190,9 +192,10 @@ fn test_compact_notifications_status_reports_current_value() {
 #[test]
 fn test_compact_notifications_invalid_usage_shows_error() {
     let mut app = create_test_app();
-    app.input = "/compact-notifications maybe".to_string();
-
-    app.submit_input();
+    assert!(super::commands::handle_display_settings_command(
+        &mut app,
+        "/compact-notifications maybe"
+    ));
 
     let last = app.display_messages().last().expect("missing response");
     assert_eq!(last.role, "error");
@@ -222,8 +225,7 @@ fn test_mask_email_censors_local_part() {
 fn test_subscription_command_shows_jcode_status_scaffold() {
     with_temp_jcode_home(|| {
         let mut app = create_test_app();
-        app.input = "/subscription".to_string();
-        app.submit_input();
+        assert!(super::commands::handle_config_command(&mut app, "/subscription"));
 
         let msg = app
             .display_messages()
@@ -247,8 +249,7 @@ fn test_subscription_command_shows_jcode_status_scaffold() {
 #[test]
 fn test_subscribe_command_explains_unavailable_hosted_models_and_next_step() {
     let mut app = create_test_app();
-    app.input = "/subscribe".to_string();
-    app.submit_input();
+    assert!(super::auth::handle_auth_command(&mut app, "/subscribe"));
 
     let msg = app
         .display_messages()

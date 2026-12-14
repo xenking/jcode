@@ -69,7 +69,6 @@ A blocked command must not silently execute against the laptop.
 | `/mode` | Runtime | Show pinned session skills. `/mode toggle <skill>` adds or removes one, `/mode <skill>` replaces the set, and `/mode off` clears it. The host resolves skills and persists the selection. |
 | `/model`, `/models` | Wire + UI | Server catalog picker and explicit model selection. `/model refresh` requests a fresh server catalog. |
 | `/refresh-model-list` | Wire | Refresh provider catalogs on the server. |
-| `/provider-test-coverage`, `/model-status` | Runtime | Read persisted verification evidence from the VM, not the laptop. |
 | `/agents`, `/subagent-model`, `/subagent` | Runtime | Session/global role policy and daemon-side swarm spawn. No local headed terminal is opened. |
 | `/swarm-prompt` | Runtime | View effective host prompt or persist `set global|project <text>`. `edit` displays the host content and command-based editing instructions, never a laptop editor. |
 | `/observe`, `/splitview`, `/split-view` | UI | Client side panels use the rendered remote conversation and tool events. |
@@ -78,11 +77,10 @@ A blocked command must not silently execute against the laptop.
 | `/ssh` | Blocked | Nested SSH connection setup is not supported. |
 | `/remote` | Runtime | Manage the VM gateway status, pairing and config. Changes may require coordinated server restart, never automatic laptop restart. |
 | `/git` | Wire | `/git` and `/git status` run fixed `git status --short --branch` through daemon input-shell, using daemon CWD. Other arguments are rejected. |
-| `/colors`, `/color`, `/alignment`, `/latex`, `/thinking-display`, `/thinking`, `/reasoning`, `/compact-notifications`, `/show-agentgrep-output`, `/tool-call-details` | UI | Client presentation preferences intentionally belong to the displaying terminal. Saved settings affect the laptop UI, never VM session storage. |
+| `/colors`, `/color`, `/alignment`, `/latex` | UI | Client presentation preferences intentionally belong to the displaying terminal. Saved settings affect the laptop UI, never VM session storage. |
 | `/hotkeys`, `/keys`, `/keybindings` | UI | Inspect the displaying terminal's keys and personal hotkey usage, not VM keyboard state. |
 | `/terminal-setup` | UI | Configure the terminal displaying the client. This intentionally changes client terminal settings, not VM settings. |
 | `/commit`, `/merge`, `/commit-push`, `/commit-and-push` | Prompt | Agent executes git operations on the VM. These are not client-side git invocations. |
-| `/fast-release`, `/fast-macos-release`, `/merge-remote-release`, `/remote-release`, `/cut-release`, `/commit-push-release` | Prompt | Release instructions run through the VM agent. Host tools, credentials and platform builds must exist there. |
 | `/triage` | Prompt | Remote agent triage instruction. Requires the VM's GitHub access. |
 | `/transcript` | Runtime | Render the attached host session transcript as bounded text, without opening a VM path locally. |
 | `/autoreview`, `/autojudge`, `/review`, `/judge` | Runtime | Daemon session policy and daemon-side review/judge swarm spawn, not laptop child-window orchestration. |
@@ -106,20 +104,14 @@ A blocked command must not silently execute against the laptop.
 | `/id` | Client UI | Show and copy the attached session ID plus cached server/client identity and version metadata. Uses the displaying client's clipboard, with no host filesystem access. |
 | `/version`, `/changelog` | UI | Client build/changelog information. Version display labels cached server version separately. |
 | `/reset`, `/usage` | Runtime | Fetch host provider usage and review host-account-pinned quota resets. Reset consumption requires an explicit reviewed confirmation and never uses laptop credentials. |
-| `/subscribe`, `/hosted` | UI | Hosted-model information only. Login continues through the dedicated remote login bridge. |
-| `/subscription` | Runtime | VM subscription credentials and live account state when configured. |
-| `/productivity`, `/wrapped` | Runtime | Generate the VM's report, not laptop usage data. |
-| `/telemetry` | Runtime | Inspect/change runtime-host telemetry preferences. |
-| `/feedback`, `/support` | Client UI | Feedback uses client telemetry preferences. Support opens an email draft, never sends it, labels SSH/client diagnostics and omits laptop account identity. |
+| `/stats` | Wire | Show persisted usage and prompt-cache statistics from the daemon. |
+| `/productivity` | Runtime | Generate the VM's report, not laptop usage data. |
 | `/config`, `/log` | Runtime | Host config view/init/set and host log markers. Config output redacts sensitive fields. `edit` offers command-based editing rather than launching a local editor. |
 | `/open`, `/file` | Runtime | View bounded UTF-8 host files. Credential locations, private keys, device/process files and oversized files are refused. |
 | `/diff` | UI | Changes rendering mode only, not a filesystem diff request. |
-| `/onboarding-preview`, `/update-sim` | UI | UI-only client previews, no real authentication, downloads, installation or restart. |
-| `/onboarding-sim` | Blocked | The full onboarding rehearsal is not yet audited for SSH credential/import isolation. |
 | `/reload`, `/restart` | Runtime | Request graceful remote daemon reload using an available host binary, not a destructive laptop restart. |
 | `/rebuild`, `/selfdev`, `/update` | Runtime | Run host maintenance with progress/results. Prepared updates/builds require `/reload` to activate. Host toolchain and permissions still apply. |
 | `/client-reload` | Client lifecycle | Close the owned SSH adapter, then re-exec a client with explicit SSH host, server socket, binary, workspace and remote session ID. Never fall back to laptop session lookup. |
-| `/update-rehearsal` | Blocked | The local self-development install rehearsal is not a remote maintenance API. |
 | `/server-reload` | Wire | Explicit request to reload the remote daemon. Requires an available remote binary. |
 | `/resume`, `/sessions`, `/session`, `/active`, `/catchup`, `/back`, `/save`, `/unsave` | Wire + Runtime | List/select host sessions, replay current history, navigate back and persist host bookmarks. `/resume <remote-id>` switches this terminal, without consulting local session files. |
 | `/rename` | Wire | Rename attached server session, including `--clear`. |
@@ -135,7 +127,7 @@ A blocked command must not silently execute against the laptop.
 | `/acct` | Wire request | Sends a routing intent to the daemon (`status`, `pin`, `switch`, `hold`, `ack`, `paid`, `unstick`) and prints its reply. Nothing is read from or written to the laptop. |
 | `/finish-now` | Wire request | Asks the daemon to end the running turn at the next safe boundary with a summary instead of cancelling it. Nothing is read from or written to the laptop. |
 | `/cache` | Runtime | VM provider usage and Anthropic TTL setting. No cache eviction/prewarming or precise expiry guarantee. |
-| `/debug-visual`, `/screenshot-mode`, `/screenshot`, `/record` | Client UI | Debug and capture the displaying terminal using the existing local capture facilities. Capture files intentionally stay on the client. |
+| `/screenshot`, `/record` | Client UI | Capture the displaying terminal using the existing local capture facilities. Capture files intentionally stay on the client. |
 | `/continue`, `/resumeall`, `/resume-all` | Wire | Resume interrupted daemon sessions using `ResumeAllSessions`, not laptop session enumeration. |
 | `/z`, `/zz`, `/zzz`, `/zstatus` | Runtime | VM Copilot premium mode. Preserves normal/toggle-one/toggle-zero/status semantics without laptop config writes. |
 

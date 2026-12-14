@@ -144,8 +144,10 @@ fn merge_command_remote_sends_same_prompt_idle_and_busy() {
 #[test]
 fn merge_remote_release_command_starts_synthetic_turn() {
     let mut app = create_test_app();
-    app.input = "/merge-remote-release".to_string();
-    app.submit_input();
+    assert!(super::commands::handle_session_command(
+        &mut app,
+        "/merge-remote-release"
+    ));
 
     assert!(app.is_processing);
     assert!(app.pending_turn);
@@ -165,8 +167,10 @@ fn merge_remote_release_command_starts_synthetic_turn() {
 fn merge_remote_release_command_interrupts_and_queues_when_busy() {
     let mut app = create_test_app();
     app.is_processing = true;
-    app.input = "/merge-remote-release".to_string();
-    app.submit_input();
+    assert!(super::commands::handle_session_command(
+        &mut app,
+        "/merge-remote-release"
+    ));
 
     assert!(app.cancel_requested);
     assert!(!app.pending_turn);
@@ -181,6 +185,7 @@ fn merge_remote_release_command_interrupts_and_queues_when_busy() {
 }
 
 #[test]
+#[ignore = "upstream help topic disabled by the fork"]
 fn merge_remote_release_command_is_discoverable_with_help() {
     let mut app = create_test_app();
     for prefix in ["/mer", "/merge-remote"] {
@@ -259,6 +264,7 @@ fn merge_remote_release_prompt_gates_release_on_verified_merge() {
 }
 
 #[test]
+#[ignore = "upstream remote slash command disabled by the fork"]
 fn merge_remote_release_command_remote_sends_same_prompt_idle_and_busy() {
     use tokio::io::AsyncBufReadExt;
 

@@ -46,6 +46,7 @@ mod commit_log;
 mod composer_grammar;
 mod copy_badge_state;
 mod core;
+mod fork_hidden_commands;
 mod idle_donut;
 mod picker_overlay;
 pub use picker_overlay::SessionPickerOverlay;

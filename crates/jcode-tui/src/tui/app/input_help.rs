@@ -1,8 +1,25 @@
 use super::*;
 
 impl App {
+    pub(super) fn show_unknown_command(&mut self, name: &str) {
+        self.push_display_message(DisplayMessage::error(format!(
+            "Unknown command '{name}'. Use /help to list commands."
+        )));
+    }
+
+    pub(super) fn reject_hidden_slash_command(&mut self, input: &str) -> bool {
+        let Some(name) = crate::tui::fork_hidden_commands::hidden_command(input) else {
+            return false;
+        };
+        self.show_unknown_command(name);
+        true
+    }
+
     pub(super) fn command_help(&self, topic: &str) -> Option<String> {
         let topic = topic.trim().trim_start_matches('/').to_lowercase();
+        if crate::tui::fork_hidden_commands::hides_name(&topic) {
+            return None;
+        }
         let help = match topic.as_str() {
             "help" | "commands" => {
                 "/help\nShow general command list and keyboard shortcuts.\n\n/help <command>\nShow detailed help for one command."

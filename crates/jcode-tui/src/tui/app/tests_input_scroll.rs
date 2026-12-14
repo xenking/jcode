@@ -216,9 +216,7 @@ fn test_disconnected_key_handler_runs_reload_locally() {
 }
 
 #[test]
-fn test_disconnected_key_handler_runs_debug_command_locally() {
-    crate::tui::visual_debug::disable();
-
+fn test_disconnected_key_handler_rejects_hidden_command_locally() {
     let mut app = create_test_app();
     app.input = "/debug-visual off".to_string();
     app.cursor_pos = app.input.len();
@@ -227,13 +225,15 @@ fn test_disconnected_key_handler_runs_debug_command_locally() {
 
     assert!(app.input.is_empty());
     assert!(app.queued_messages().is_empty());
-    assert_eq!(app.status_notice(), Some("Visual debug: OFF".to_string()));
     let last = app
         .display_messages()
         .last()
         .expect("missing debug message");
-    assert_eq!(last.role, "system");
-    assert_eq!(last.content, "Visual debugging disabled.");
+    assert_eq!(last.role, "error");
+    assert_eq!(
+        last.content,
+        "Unknown command '/debug-visual'. Use /help to list commands."
+    );
 }
 
 #[test]

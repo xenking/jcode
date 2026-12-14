@@ -12,6 +12,9 @@ pub(in crate::tui::app) async fn submit_remote_slash_input(
     prepared: input::PreparedInput,
 ) -> Result<()> {
     let raw_input = prepared.raw_input.clone();
+    if app.reject_hidden_slash_command(prepared.expanded.trim()) {
+        return Ok(());
+    }
 
     if matches!(
         prepared.expanded.split_whitespace().next(),

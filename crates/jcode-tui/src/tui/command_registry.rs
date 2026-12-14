@@ -1,10 +1,10 @@
 //! The slash command table: names, one-line help, and which commands stay out of `/help`.
 
 #[derive(Clone, Copy)]
-pub(crate) struct RegisteredCommand {
-    pub(crate) name: &'static str,
-    pub(crate) help: &'static str,
-    pub(crate) hidden: bool,
+struct RegisteredCommand {
+    name: &'static str,
+    help: &'static str,
+    hidden: bool,
 }
 
 impl RegisteredCommand {
@@ -33,7 +33,7 @@ impl RegisteredCommand {
     }
 }
 
-pub(crate) const REGISTERED_COMMANDS: &[RegisteredCommand] = &[
+const REGISTERED_COMMANDS: &[RegisteredCommand] = &[
     RegisteredCommand::public("/help", "Show help and keyboard shortcuts"),
     RegisteredCommand::public("/?", "Show help and keyboard shortcuts"),
     RegisteredCommand::public("/commands", "Alias for /help"),
@@ -276,14 +276,19 @@ pub(crate) const REGISTERED_COMMANDS: &[RegisteredCommand] = &[
 /// hand-written sections have not covered, so a newly registered command can
 /// never be invisible to users.
 pub(crate) fn registered_command_entries() -> impl Iterator<Item = (&'static str, &'static str)> {
-    REGISTERED_COMMANDS
-        .iter()
+    enabled_commands()
         .filter(|command| !command.hidden)
         .map(|command| (command.name, command.help))
 }
 
 pub(crate) fn registered_command_names() -> impl Iterator<Item = &'static str> {
-    REGISTERED_COMMANDS.iter().map(|command| command.name)
+    enabled_commands().map(|command| command.name)
+}
+
+fn enabled_commands() -> impl Iterator<Item = &'static RegisteredCommand> {
+    REGISTERED_COMMANDS
+        .iter()
+        .filter(|command| super::fork_hidden_commands::hidden_command(command.name).is_none())
 }
 
 #[cfg(test)]

@@ -122,6 +122,9 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
         }
         let trimmed = prepared.expanded.trim();
 
+        if app.reject_hidden_slash_command(trimmed) {
+            return Ok(());
+        }
         if update::handle_lifecycle_control(app, remote, trimmed).await? {
             return Ok(());
         }
@@ -270,10 +273,7 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
             if let Some(help) = app.command_help(topic) {
                 app.push_display_message(DisplayMessage::system(help));
             } else {
-                app.push_display_message(DisplayMessage::error(format!(
-                    "Unknown command '{}'. Use /help to list commands.",
-                    topic.trim()
-                )));
+                app.show_unknown_command(topic.trim());
             }
             return Ok(());
         }

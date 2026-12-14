@@ -549,6 +549,11 @@ pub(super) fn draw_help_overlay(frame: &mut Frame, area: Rect, scroll: usize, ap
             lines.push(help_entry(&format!("/{}", skill), "Activate skill"));
         }
     }
+    lines.retain(|line| {
+        line.spans.get(1).is_none_or(|span| {
+            crate::tui::fork_hidden_commands::hidden_command(&span.content).is_none()
+        })
+    });
 
     lines.push(Line::from(""));
     lines.push(separator());
@@ -818,7 +823,7 @@ pub(super) fn draw_model_status_overlay(
             Block::default()
                 .borders(Borders::ALL)
                 .title(if title.is_empty() {
-                    " /provider-test-coverage ".to_string()
+                    " Provider test coverage ".to_string()
                 } else {
                     format!(" {title} ")
                 }),

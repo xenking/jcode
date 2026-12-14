@@ -220,6 +220,9 @@ pub(super) fn contains_registered_slash_command(input: &str) -> bool {
 /// concerns (clearing the input line, telemetry) because those differ between
 /// the local and remote entry points.
 pub(super) fn dispatch_local_command(app: &mut App, trimmed: &str) -> bool {
+    if app.reject_hidden_slash_command(trimmed) {
+        return true;
+    }
     let names: Vec<_> = super::registered_command_names().collect();
     let matches = super::slash_command_parser::find_known_commands(trimmed, &names);
     if matches.first().is_some_and(|command| command.start > 0) || matches.len() > 1 {

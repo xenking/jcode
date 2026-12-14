@@ -2,7 +2,7 @@
 mod onboarding_state;
 
 use super::*;
-use crate::tui::command_registry::REGISTERED_COMMANDS;
+use crate::tui::{command_registry::registered_command_entries, fork_hidden_commands};
 #[path = "state_ui_input_helpers_onboarding.rs"]
 mod onboarding;
 
@@ -66,19 +66,19 @@ impl App {
         ) {
             for skill in skills.list() {
                 let command = format!("/{}", skill.name);
-                if seen.insert(command.clone()) {
+                if fork_hidden_commands::hidden_command(&command).is_none()
+                    && seen.insert(command.clone())
+                {
                     commands.push((command, "Activate skill"));
                 }
             }
         }
 
         let mut seen = std::collections::HashSet::new();
-        let mut commands: Vec<(String, &'static str)> = REGISTERED_COMMANDS
-            .iter()
-            .filter(|command| !command.hidden)
-            .filter_map(|command| {
-                let name = command.name.to_string();
-                seen.insert(name.clone()).then_some((name, command.help))
+        let mut commands: Vec<(String, &'static str)> = registered_command_entries()
+            .filter_map(|(name, help)| {
+                let name = name.to_string();
+                seen.insert(name.clone()).then_some((name, help))
             })
             .collect();
 
@@ -88,7 +88,9 @@ impl App {
         if self.is_remote && !self.remote_skills.is_empty() {
             for skill in &self.remote_skills {
                 let command = format!("/{skill}");
-                if seen.insert(command.clone()) {
+                if fork_hidden_commands::hidden_command(&command).is_none()
+                    && seen.insert(command.clone())
+                {
                     commands.push((command, "Activate skill"));
                 }
             }
@@ -237,6 +239,9 @@ impl App {
         let input = super::slash_command_parser::active_token_before_cursor(input, cursor)
             .map_or(input, |(start, end)| &input[start..end]);
         let input = input.trim_start();
+        if fork_hidden_commands::hidden_command(input).is_some() {
+            return Vec::new();
+        }
 
         if crate::tui::is_ssh_remote() {
             // Do not enumerate local account labels, projects, or goals while
