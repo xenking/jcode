@@ -2530,14 +2530,19 @@ mod tests {
 
         let scoped_a = scoped_session_id(&tenant_a, "s-shared");
         let scoped_b = scoped_session_id(&tenant_b, "s-shared");
-        for _ in 0..50 {
-            if remote_exec::has_remote_worker(&scoped_a)
-                && remote_exec::has_remote_worker(&scoped_b)
-            {
+        // A scoped session reports a remote worker before one attaches, so
+        // wait until both environments are actually online.
+        let online = |scoped: &str| remote_exec::list_envs(scoped).iter().any(|env| env.online);
+        for _ in 0..1000 {
+            if online(&scoped_a) && online(&scoped_b) {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
+        assert!(
+            online(&scoped_a) && online(&scoped_b),
+            "reverse workers did not attach"
+        );
         assert!(remote_exec::has_remote_worker(&scoped_a));
         assert!(remote_exec::has_remote_worker(&scoped_b));
 
