@@ -458,20 +458,6 @@ pub(super) fn overscroll_truncate_spans(
     compact_status_fit(Line::from(spans), max_width).spans
 }
 
-pub(super) fn compact_status_fit(mut line: Line<'static>, width: usize) -> Line<'static> {
-    for span in &mut line.spans {
-        if span.content.chars().any(char::is_control) {
-            span.content = span
-                .content
-                .chars()
-                .map(|c| if c.is_control() { ' ' } else { c })
-                .collect::<String>()
-                .into();
-        }
-    }
-    jcode_tui_render::truncate_line_with_ellipsis_to_width(&line, width)
-}
-
 /// Format a working dir path home-relative (~/foo/bar), keeping the last 2 segments.
 /// Git facts for the status line. Cloud sessions keep their repository in
 /// `dual_git_info.cloud`, so prefer that over the (absent) local `git_info`.

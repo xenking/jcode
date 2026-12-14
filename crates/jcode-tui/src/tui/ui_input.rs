@@ -35,6 +35,20 @@ fn shell_mode_color() -> Color {
     rgb(110, 214, 151)
 }
 
+fn compact_status_fit(mut line: Line<'static>, width: usize) -> Line<'static> {
+    for span in &mut line.spans {
+        if span.content.chars().any(char::is_control) {
+            span.content = span
+                .content
+                .chars()
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .collect::<String>()
+                .into();
+        }
+    }
+    jcode_tui_render::truncate_line_with_ellipsis_to_width(&line, width)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ComposerMode {
     Chat,

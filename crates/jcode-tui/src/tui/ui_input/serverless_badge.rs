@@ -1,6 +1,6 @@
 //! Left-pinned serverless session badge for the overscroll status line.
 
-use super::overscroll_truncate_label;
+use super::compact_status_fit;
 use crate::tui::color_support::rgb;
 use ratatui::{prelude::*, widgets::Paragraph};
 
@@ -43,6 +43,9 @@ fn overscroll_serverless_badge(label: &str, max_width: usize) -> Vec<Span<'stati
     }
     vec![
         Span::styled("☁ ", icon),
-        Span::styled(overscroll_truncate_label(label, room), text),
+        Span::styled(
+            compact_status_fit(Line::from(label.to_owned()), room).to_string(),
+            text,
+        ),
     ]
 }
