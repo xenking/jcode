@@ -1359,13 +1359,30 @@ async fn check_restored_session(stopped_case: bool) {
             should_resume,
             "a skill announcement must neither start work nor hide an unfinished turn"
         );
-        let tasks = recovery.reconcile_once().await.tasks;
-        assert_eq!(tasks.len(), usize::from(should_resume));
-        for task in tasks {
-            tokio::time::timeout(Duration::from_secs(10), task)
-                .await
-                .unwrap()
-                .unwrap();
+        let work = recovery.reconcile_once().await;
+        if should_resume {
+            let cancellation = runtime.cancellation_token().child_token();
+            let _stop = cancellation.clone().drop_guard();
+            recovery.clone().spawn(cancellation, work);
+            tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    let mut line = String::new();
+                    assert!(reader.read_line(&mut line).await.unwrap() > 0);
+                    let event: ServerEvent = serde_json::from_str(&line).unwrap();
+                    match turn_payload(event) {
+                        ServerEvent::Done { id: 0 } => break,
+                        ServerEvent::Error { id: 0, message, .. } => {
+                            panic!("recovery failed: {message}")
+                        }
+                        _ => {}
+                    }
+                }
+                crate::turn_activity::global().wait_until_idle(&id).await;
+            })
+            .await
+            .expect("pending work must complete after attach");
+        } else {
+            assert!(work.tasks.is_empty() && work.pending.is_empty());
         }
         let after = provider.calls.load(Ordering::SeqCst);
         if should_resume {
