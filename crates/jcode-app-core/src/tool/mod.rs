@@ -1097,6 +1097,11 @@ impl Registry {
             validation::normalize_optional_nulls(&mut input, &schema);
         }
 
+        crate::local_usage::record(
+            crate::local_usage::Kind::ToolCall,
+            resolved_name,
+            crate::local_usage::Surface::current(),
+        );
         let tool_trace = crate::logging::LogLevel::Debug.is_enabled();
         if tool_trace {
             crate::logging::event_debug(

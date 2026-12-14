@@ -15,15 +15,7 @@
 
 ## Development Workflow
 
-| Contract | Enforcement |
-| --- | --- |
-| Swarm registry locks follow the canonical order and never span unrelated awaits | `python3 scripts/check_lock_order.py` (zero-violation budget) |
-| Test helpers isolate persistent homes and machine hooks together, never in production builds | `python3 scripts/check_test_isolation.py` (Cargo feature graph) |
-| Header, status and info-widget measurements use display cells and shared truncation | `python3 scripts/check_tui_chrome.py` (zero scalar-width budget) |
-| Quota bar glyphs have one owner, distinct from task-progress glyphs | `python3 scripts/check_usage_bar_owner.py` (no copied builders) |
-| Every runtime slot and compatible endpoint participates in cached and forced catalog refresh | `python3 scripts/check_catalog_fanout.py` (derived slot census and shared consumer) |
-| An idle Desktop-like client stays within daemon connection, state rewrite, log, and CPU budgets | `python3 scripts/check_idle_load.py <built-jcode>` (isolated 60-second runtime check, also run in Linux CI) |
-| Tracked files and file names describe features in general terms and never name private harnesses or repos | `python3 scripts/check_private_refs.py` (zero-hit budget, allowlist only for serde aliases) |
+Follow the [development contracts](docs/DEVELOPMENT_REFERENCE.md#contract-checks) and run their applicable scripts before publishing.
 
 - **Commit and push as you go** - Make small, scoped commits and push them to
   the current branch's remote as meaningful work is completed, rather than
@@ -81,59 +73,18 @@
   presenting a hardcoded list or a no-op refresh as live discovery.
 
 ## Install Notes
-- `~/.local/bin/jcode` is the launcher symlink used from `PATH`.
-- `~/.jcode/builds/current/jcode` is the active local/source-build channel; self-dev builds and `scripts/install_release.sh` point the launcher here.
-- `~/.jcode/builds/stable/jcode` is the stable release channel; `scripts/install.sh` installs this and points the launcher here.
-- `~/.jcode/builds/versions/<version>/jcode` stores immutable binaries.
-- `~/.jcode/builds/canary/jcode` still exists for canary/testing flows, but it is not the primary self-dev install path.
-- On Windows, the equivalents are `%LOCALAPPDATA%\\jcode\\bin\\jcode.exe` for the launcher, `%LOCALAPPDATA%\\jcode\\builds\\stable\\jcode.exe` for stable, and `%LOCALAPPDATA%\\jcode\\builds\\versions\\<version>\\jcode.exe` for immutable installs; `scripts/install.ps1` currently installs the stable channel.
-- Ensure `~/.local/bin` is **before** `~/.cargo/bin` in `PATH`.
+
+For setup or install debugging, see [launcher, PATH, and channel locations](docs/DEVELOPMENT_REFERENCE.md#install-paths).
 
 ## Verifying a change at runtime
 
-### Keep benchmark sessions out of user history
-
-For synthetic prompts and streaming/CPU/power benchmarks, set a dedicated
-`JCODE_HOME` and `JCODE_TEST_SESSION=1` for both the server and its clients,
-in addition to using a unique `--socket`. A private socket alone isolates the
-daemon, not persisted sessions. Never run synthetic benchmark prompts against
-the user's normal session storage. On Unix, also give the server and clients the
-same private `TMPDIR`: background task status and output use the OS temp
-folder (`$TMPDIR/jcode-bg-tasks`), not `JCODE_HOME`. Without this, an isolated
-benchmark and the regular daemon can see each other's background tasks.
-
-`cargo build` alone proves nothing about behavior. `jcode run` and interactive
-sessions are served by the long-lived daemon at
-`~/.jcode/builds/shared-server/jcode`, which is a symlink into
-`~/.jcode/builds/versions/<version>/`. Until that symlink is repointed and the
-daemon restarted (`jcode self-dev --build`), a freshly built binary is inert and
-every runtime check silently measures the old code.
-
-To test a change without disturbing the shared daemon or the caller's session,
-run your build against its own socket:
-
-```bash
-cargo build --profile selfdev
-(
-  root=$(mktemp -d) || exit 1
-  export JCODE_HOME="$root/home" TMPDIR="$root/tmp" JCODE_TEST_SESSION=1
-  mkdir -m 700 "$JCODE_HOME" "$TMPDIR" || exit 1
-  printf 'Isolated run directory: %s\n' "$root"
-  ./target/selfdev/jcode run --no-update --socket "$root/server.sock" '<prompt>'
-)
-```
-
-Remove the printed directory only after the isolated daemon and its background
-tasks have stopped and you no longer need their output.
-
-Two things that waste time otherwise:
-
-- `crate::logging::info` writes to a log file, not stderr, so instrumenting a
-  code path with it produces no visible output under `--trace`. Use `eprintln!`
-  for throwaway diagnostics and delete it before committing.
-- Confirm which binary you are actually inspecting. `strings` on
-  `builds/shared-server/jcode` reads a 70-byte symlink, not a program; resolve it
-  with `readlink -f` first.
+For synthetic prompts and streaming/CPU/power benchmarks, use a dedicated
+`JCODE_HOME`, `JCODE_TEST_SESSION=1`, and a private `--socket` for both server
+and clients. On Unix also share a private `TMPDIR` between them. Never use the
+user's normal session storage for synthetic benchmarks.
+Follow the [isolated runtime recipe](docs/DEVELOPMENT_REFERENCE.md#isolated-runtime-verification)
+to verify the built binary. For build fallbacks or UI changes, see
+[self-dev build and UI verification](docs/DEVELOPMENT_REFERENCE.md#self-dev-build-fallback-and-ui-verification).
 
 ## Fork notes (xenking/jcode, keep at end for clean upstream merges)
 - [Fork ledger](docs/FORK_LEDGER.md): CLI and Desktop features, confirmed removals, current owners and sync checks.

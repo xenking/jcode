@@ -2,6 +2,7 @@
 """Check a committed fork tree for deliberately retired paths and behavior."""
 
 import argparse
+from fnmatch import fnmatchcase
 from pathlib import Path
 import re
 import subprocess
@@ -17,6 +18,23 @@ MANUAL_JOBS = {
 }
 PR_CONDITION = "github.repository != 'xenking/jcode' || github.event_name != 'push'"
 MANUAL_CONDITION = "github.repository != 'xenking/jcode' || github.event_name == 'workflow_dispatch'"
+FORK_CONTENT = {
+    "jcode": {
+        "readme_header": "# jcode (xenking fork)",
+        "media_roots": ("assets/demos", "assets/readme", "assets/changelog"),
+        "media_files": {
+            "assets": "niri-screenshot.png",
+            "assets/brand": "jcode-mark*.png",
+            "changelog/discord": "*.png",
+            "docs": "jcode_reddit_dashboard.png",
+        },
+    },
+    "desktop": {
+        "readme_header": "# Jcode Desktop (xenking fork)",
+        "media_roots": ("assets/changelog",),
+        "media_files": {"changelog/discord": "*.png"},
+    },
+}
 # Evidence commits supply the exact deleted paths, including renames out of an
 # old owner. Exceptions are present at the audit baseline, not blanket waivers.
 DELETIONS = {
@@ -88,6 +106,15 @@ def check_fork_ci(workflow):
     return problems
 
 
+def retired_media(content, path):
+    directory, _, name = path.rpartition("/")
+    pattern = content["media_files"].get(directory)
+    return (
+        any(path == root or path.startswith(root + "/") for root in content["media_roots"])
+        or (pattern is not None and fnmatchcase(name, pattern))
+    )
+
+
 def inspect(checkout, repo, tree, retired):
     paths = set(git(checkout, "ls-tree", "-rz", "--name-only", tree).split("\0"))
     problems = [f"{rule}: retired path returned: {path}" for rule, path in retired if path in paths]
@@ -107,6 +134,13 @@ def inspect(checkout, repo, tree, retired):
     for path in sorted(paths):
         if path.startswith(WORKFLOWS) and path.endswith((".yml", ".yaml")):
             reject("ci-prune", path, r'''^  ["']?schedule["']?\s*:''')
+
+    content = FORK_CONTENT[repo]
+    header = content["readme_header"]
+    if "README.md" not in paths or read("README.md").splitlines()[:1] != [header]:
+        problems.append(f"fork-readme: README.md must start with {header}")
+    problems.extend(f"retired-media: retired path returned: {path}"
+                    for path in sorted(paths) if retired_media(content, path))
 
     if repo == "jcode":
         ci = WORKFLOWS + "ci.yml"
@@ -148,10 +182,19 @@ def main():
     parser.add_argument("repo", choices=DELETIONS)
     parser.add_argument("checkout", type=Path)
     parser.add_argument("ref", nargs="?", default="HEAD")
-    parser.add_argument("--deleted-workflows", action="store_true", help="print the known deleted workflow paths")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--deleted-workflows", action="store_true", help="print the known deleted workflow paths")
+    mode.add_argument("--staged-retired-media", action="store_true", help="print retired media in the index, NUL-separated")
     args = parser.parse_args()
 
     try:
+        if args.staged_retired_media:
+            content = FORK_CONTENT[args.repo]
+            paths = set(git(args.checkout, "ls-files", "-z").split("\0"))
+            for path in sorted(paths):
+                if retired_media(content, path):
+                    sys.stdout.buffer.write(path.encode("utf-8", "surrogateescape") + b"\0")
+            return 0
         retired = list(deleted_paths(args.checkout, args.repo))
         if args.deleted_workflows:
             for _, path in retired:

@@ -422,6 +422,11 @@ impl Agent {
         self.log_setting_changes("a skill invocation pinned it");
         self.session.save()?;
         self.sync_skill_advice_pins();
+        let surface = crate::local_usage::Surface::current();
+        if surface != crate::local_usage::Surface::Tui {
+            crate::local_usage::record(crate::local_usage::Kind::SlashCommand, name, surface);
+        }
+        crate::local_usage::record(crate::local_usage::Kind::SkillActivation, name, surface);
         Ok(())
     }
 
@@ -459,6 +464,11 @@ impl Agent {
                 format!("Pinned /{name} alongside the active modes."),
             )
         } else {
+            crate::local_usage::record(
+                crate::local_usage::Kind::SkillActivation,
+                &skill.name,
+                crate::local_usage::Surface::current(),
+            );
             let modes = if pinned.is_empty() {
                 String::new()
             } else {
@@ -501,6 +511,16 @@ impl Agent {
         if self.session.pinned_skill_names() == next && self.active_skill.as_ref() == next.first() {
             return Ok(());
         }
+        for name in next
+            .iter()
+            .filter(|name| !self.session.pinned_skill_names().contains(name))
+        {
+            crate::local_usage::record(
+                crate::local_usage::Kind::SkillActivation,
+                name,
+                crate::local_usage::Surface::current(),
+            );
+        }
         self.begin_setting_change();
         self.session.set_pinned_skill_names(next);
         self.active_skill = self.session.pinned_skill().map(str::to_owned);
@@ -533,6 +553,10 @@ impl Agent {
     }
 
     pub(crate) fn mode_command(&mut self, argument: &str) -> Result<String> {
+        let surface = crate::local_usage::Surface::current();
+        if surface != crate::local_usage::Surface::Tui {
+            crate::local_usage::record(crate::local_usage::Kind::SlashCommand, "mode", surface);
+        }
         match argument.trim() {
             "" => {}
             "off" => self.set_pinned_skill(None)?,
@@ -582,6 +606,11 @@ impl Agent {
             return false;
         }
         if !self.session.pinned_skill_names().contains(&name) {
+            crate::local_usage::record(
+                crate::local_usage::Kind::SkillActivation,
+                &name,
+                crate::local_usage::Surface::current(),
+            );
             self.session.set_pinned_skill_names(vec![name]);
         }
         self.restore_pinned_skill();

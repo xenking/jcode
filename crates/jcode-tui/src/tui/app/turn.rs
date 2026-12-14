@@ -1132,13 +1132,12 @@ impl App {
                                             execution_mode: crate::tool::ToolExecutionMode::AgentTurn,
                                         };
                                         attempt_clock.pause(event_at);
-                                        let tool_result = self
-                                            .registry
-                                            .execute(
+                                        let tool_result = crate::local_usage::Surface::Tui
+                                            .scope(self.registry.execute(
                                                 &tool_name,
                                                 crate::message::ToolCall::normalize_input_to_object(input),
                                                 ctx,
-                                            )
+                                            ))
                                             .await;
                                         crate::telemetry::record_tool_call();
                                         if tool_result.is_err() {
@@ -1471,7 +1470,10 @@ impl App {
                 let tool_start = Instant::now();
                 let _tool_work = crate::logging::watchdog::begin_work("turn.tool");
                 crate::logging::watchdog::set_detail(format!("tool={tool_name}"));
-                let mut tool_future = std::pin::pin!(registry.execute(&tool_name, tool_input, ctx));
+                let mut tool_future = std::pin::pin!(
+                    crate::local_usage::Surface::Tui
+                        .scope(registry.execute(&tool_name, tool_input, ctx))
+                );
 
                 // Subscribe to bus for subagent status updates
                 let mut bus_receiver = Bus::global().subscribe();

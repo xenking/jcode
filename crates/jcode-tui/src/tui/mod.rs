@@ -43,10 +43,16 @@ mod cloud_latency;
 mod cloud_status;
 pub(crate) mod color_support;
 mod command_registry;
+
+/// Names used by the slash dispatcher, including aliases and hidden commands.
+pub fn usage_command_names() -> impl Iterator<Item = &'static str> {
+    command_registry::registered_command_names()
+}
 mod commit_log;
 mod composer_grammar;
 mod copy_badge_state;
 mod core;
+mod fork_hidden_commands;
 mod idle_donut;
 mod picker_overlay;
 pub use picker_overlay::SessionPickerOverlay;

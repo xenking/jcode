@@ -365,9 +365,9 @@ mod reload_manifest;
 mod reload_timeout;
 
 #[test]
-fn selfdev_schema_advertises_fork_actions_and_gates_discord() {
+fn selfdev_schema_advertises_fork_actions_without_discord_export() {
     // Self-dev keeps the fork's local test and recovery tools and separates public notes from private context.
-    let schema = SelfDevTool::schema_for_mode(true, false);
+    let schema = SelfDevTool::schema_for(true);
     let props = schema["properties"]
         .as_object()
         .expect("selfdev schema should have properties");
@@ -413,21 +413,6 @@ fn selfdev_schema_advertises_fork_actions_and_gates_discord() {
             "standard selfdev schema should not expose {removed}"
         );
     }
-
-    // Maintainer mode additionally advertises the Discord export option.
-    let maintainer_schema = SelfDevTool::schema_for_mode(true, true);
-    let maintainer_props = maintainer_schema["properties"]
-        .as_object()
-        .expect("maintainer schema should have properties");
-    assert!(maintainer_props.contains_key("release_notes"));
-    assert!(maintainer_props.contains_key("attach_to_discord"));
-    let maintainer_actions: Vec<&str> = maintainer_schema["properties"]["action"]["enum"]
-        .as_array()
-        .expect("maintainer action enum")
-        .iter()
-        .filter_map(|v| v.as_str())
-        .collect();
-    assert!(maintainer_actions.contains(&"logs"));
 }
 
 #[test]

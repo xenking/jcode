@@ -1420,9 +1420,7 @@ fn handle_disconnected_local_command(app: &mut App, trimmed: &str) -> bool {
     let handled = super::commands_dispatch::dispatch_local_command(app, trimmed);
 
     if handled {
-        if trimmed.starts_with('/') {
-            crate::telemetry::record_command_family(trimmed);
-        }
+        super::commands_dispatch::record_dispatched_slashes(trimmed, false);
         app.input.clear();
         app.cursor_pos = 0;
         app.reset_tab_completion();

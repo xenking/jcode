@@ -67,6 +67,76 @@ pub(super) fn mcp_test_context(working_dir: &std::path::Path) -> ToolContext {
     }
 }
 
+#[tokio::test]
+async fn local_usage_stats_counts_a_skill_load_and_its_tool_dispatch_once() {
+    use crate::local_usage::{self, Kind, Surface};
+    const CHILD: &str = "JCODE_SKILL_USAGE_TEST_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let home = tempfile::tempdir().unwrap();
+        let test = concat!(
+            module_path!(),
+            "::local_usage_stats_counts_a_skill_load_and_its_tool_dispatch_once"
+        )
+        .split_once("::")
+        .unwrap()
+        .1;
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test])
+            .env_clear()
+            .env("HOME", home.path())
+            .env("JCODE_HOME", home.path())
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    let home = crate::storage::jcode_dir().unwrap();
+    let skill = home.join("skills/usage-load-probe");
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(skill.join("SKILL.md"), "---\nname: usage-load-probe\ndescription: Test local usage\n---\nPrivate skill contents.\n").unwrap();
+    let registry = Registry::new(Arc::new(MockProvider)).await;
+    Surface::DesktopBridge
+        .scope(async move {
+            crate::runtime_activity::spawn_session("mcp-registry-lifetime", async move {
+                registry
+                    .execute(
+                        "Skill",
+                        serde_json::json!({"action": "load", "name": "usage-load-probe"}),
+                        mcp_test_context(&home),
+                    )
+                    .await
+                    .unwrap();
+                std::fs::read_to_string(home.join("usage/events.jsonl")).unwrap()
+            })
+            .unwrap()
+            .await
+            .unwrap()
+        })
+        .await
+        .lines()
+        .for_each(|line| {
+            let event: Value = serde_json::from_str(line).unwrap();
+            assert_eq!(event["surface"], "desktop_bridge");
+            assert_eq!(event.as_object().unwrap().len(), 4);
+        });
+    let rows = local_usage::report([], None).unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|r| (r.kind, r.name.as_str(), r.count))
+            .collect::<Vec<_>>(),
+        [
+            (Kind::SkillLoad, "usage-load-probe", 1),
+            (Kind::ToolCall, "skill_manage", 1)
+        ]
+    );
+}
+
 pub(super) async fn register_empty_mcp_tools(registry: &Registry, working_dir: &std::path::Path) {
     let pool = Arc::new(crate::mcp::SharedMcpPool::new(
         crate::mcp::McpConfig::default(),

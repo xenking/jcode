@@ -41,7 +41,7 @@ git clone --depth 1 git@github.com:1jehuang/homebrew-jcode.git "$BREW_DIR" 2>/de
 cat > "$BREW_DIR/Formula/jcode.rb" <<EOF
 class Jcode < Formula
   desc "AI coding agent powered by Claude and ChatGPT"
-  homepage "https://github.com/1jehuang/jcode"
+  homepage "https://github.com/xenking/jcode"
   version "$VERSION_NUM"
   license "MIT"
 
@@ -112,7 +112,7 @@ pkgver=$VERSION_NUM
 pkgrel=1
 pkgdesc="AI coding agent powered by Claude and ChatGPT"
 arch=('x86_64')
-url="https://github.com/1jehuang/jcode"
+url="https://github.com/xenking/jcode"
 license=('MIT')
 provides=('jcode')
 conflicts=('jcode')

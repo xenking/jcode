@@ -415,6 +415,15 @@ pub(crate) enum Command {
         #[arg(long, value_name = "PATH", conflicts_with_all = ["json", "requests"])]
         dump_redacted: Option<std::path::PathBuf>,
     },
+    /// Show local slash-command, skill and tool usage (no daemon required)
+    UsageStats {
+        /// Print one JSON array with all usage rows
+        #[arg(long)]
+        json: bool,
+        /// Include events since a UTC date (YYYY-MM-DD) or an RFC 3339 timestamp
+        #[arg(long, value_parser = super::usage_stats::parse_since)]
+        since: Option<chrono::DateTime<chrono::Utc>>,
+    },
     /// Show the daemon's persisted token, prompt-cache and usage cost statistics
     Stats {
         /// Print a terminal summary (the default)

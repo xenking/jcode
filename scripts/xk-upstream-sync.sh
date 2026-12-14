@@ -110,15 +110,11 @@ ensure_worktree() {
 }
 
 merge_upstream() {
-  local name=$1 src branch _up dir
+  local name=$1 src branch _up dir status=0
   read -r src branch _up < <(fork_info "$name")
   dir="$WT/$(basename "$src")"
   if git -C "$dir" rev-parse -q --verify MERGE_HEAD >/dev/null; then
-    keep_fork_workflow_deletions "$name" "$dir"
-    local left
-    left=$(git -C "$dir" diff --name-only --diff-filter=U)
-    [ -z "$left" ] || die 3 "$name: unresolved conflicts remain in $dir:"$'\n'"$left"
-    git -C "$dir" commit -q --no-edit
+    finish_merge "$name" "$dir" "$branch"
     log "$name: committed the resolved merge"
     return
   fi
@@ -126,14 +122,38 @@ merge_upstream() {
     log "$name: upstream/$branch already merged in $dir"
     return
   fi
-  if ! git -C "$dir" merge -q --no-edit "upstream/$branch"; then
-    keep_fork_workflow_deletions "$name" "$dir"
-    local left
-    left=$(git -C "$dir" diff --name-only --diff-filter=U)
-    [ -z "$left" ] || die 3 "$name: merge conflicts in $dir. Resolve them (keep fork features, see AGENTS.md Fork notes), git add, then rerun with --continue:"$'\n'"$left"
-    git -C "$dir" commit -q --no-edit
+  git -C "$dir" merge -q --no-edit --no-ff --no-commit "upstream/$branch" || status=$?
+  if git -C "$dir" rev-parse -q --verify MERGE_HEAD >/dev/null; then
+    finish_merge "$name" "$dir" "$branch"
+  elif [ "$status" -ne 0 ]; then
+    die 3 "$name: could not start upstream merge in $dir"
   fi
   log "$name: merged $(git -C "$dir" rev-list --count "HEAD^1..upstream/$branch") upstream commits"
+}
+
+finish_merge() {
+  local name=$1 dir=$2 branch=$3 left
+  # A resumed late-origin merge must not discard changes made by the fork.
+  if git -C "$dir" merge-base --is-ancestor MERGE_HEAD "upstream/$branch"; then
+    keep_fork_readme_and_media "$name" "$dir"
+  fi
+  keep_fork_workflow_deletions "$name" "$dir"
+  left=$(git -C "$dir" diff --name-only --diff-filter=U)
+  [ -z "$left" ] || die 3 "$name: merge conflicts in $dir. Resolve them, git add, then rerun with --continue:"$'\n'"$left"
+  git -C "$dir" commit -q --no-edit
+}
+
+keep_fork_readme_and_media() {
+  local name=$1 dir=$2 path
+  if ! git -C "$dir" diff --quiet HEAD -- README.md; then
+    git -C "$dir" restore --source=HEAD --staged --worktree -- README.md
+    log 'kept fork README.md'
+  fi
+  removal_guard "$name" "$dir" --staged-retired-media |
+    while IFS= read -r -d '' path; do
+      git -C "$dir" --literal-pathspecs rm -qf -- "$path" || exit
+      log "kept fork deletion of $path"
+    done || die 4 "$name: could not keep retired media out of $dir"
 }
 
 # Resolve only verified workflow deletions. An unknown deleted-by-us path is

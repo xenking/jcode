@@ -19,6 +19,13 @@ impl App {
             self.session.set_pinned_skill_names(names);
         }
         self.active_skill = Some(name.clone());
+        if !self.is_remote && (changed || arguments.is_some()) {
+            crate::local_usage::record(
+                crate::local_usage::Kind::SkillActivation,
+                name,
+                crate::local_usage::Surface::Tui,
+            );
+        }
         if changed && !self.is_remote {
             self.append_turn_system_reminder(Some(format!("# Active Skill\n\n{}", prompt.trim())));
         }

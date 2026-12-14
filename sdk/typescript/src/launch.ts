@@ -728,8 +728,8 @@ export async function launchInstance(options: LaunchOptions = {}): Promise<Launc
           ? `could not run \`${binaryName}\`: jcode is not installed, or not on PATH. ` +
             (platformPackage
               ? `The bundled runtime package (${platformPackage}) is missing. Reinstall without ` +
-                "--omit=optional, install jcode from https://jcode.sh, or pass `binary` with its full path."
-              : "Install jcode from https://jcode.sh, or pass `binary` with its full path.")
+                "--omit=optional, install jcode from https://github.com/xenking/jcode#install, or pass `binary` with its full path."
+              : "Install jcode from https://github.com/xenking/jcode#install, or pass `binary` with its full path.")
           : `could not run \`${binaryName}\`: ${spawnError.message}`,
       );
     }

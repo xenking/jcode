@@ -121,7 +121,15 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
             return Ok(());
         }
         let trimmed = prepared.expanded.trim();
+        let first_already_recorded = app_mod::registered_command_names()
+            .find(|name| Some(*name) == trimmed.split_whitespace().next());
+        if let Some(name) = first_already_recorded {
+            app_mod::commands_dispatch::record_slash(name);
+        }
 
+        if app.reject_hidden_slash_command(trimmed) {
+            return Ok(());
+        }
         if update::handle_lifecycle_control(app, remote, trimmed).await? {
             return Ok(());
         }
@@ -270,10 +278,7 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
             if let Some(help) = app.command_help(topic) {
                 app.push_display_message(DisplayMessage::system(help));
             } else {
-                app.push_display_message(DisplayMessage::error(format!(
-                    "Unknown command '{}'. Use /help to list commands.",
-                    topic.trim()
-                )));
+                app.show_unknown_command(topic.trim());
             }
             return Ok(());
         }
@@ -1930,7 +1935,13 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
                 }
                 return input_dispatch::submit_explicit_remote_input(app, remote, prepared).await;
             }
-            submit_remote_slash_input(app, remote, prepared).await?;
+            slash_routing::submit_remote_slash_after_dispatch(
+                app,
+                remote,
+                prepared,
+                first_already_recorded.is_some(),
+            )
+            .await?;
             return Ok(());
         }
 

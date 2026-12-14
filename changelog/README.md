@@ -2,7 +2,7 @@
 
 User-facing changelog entries for jcode releases. One JSON file per release,
 written by the agent during `/cut-release`, reviewed in the release diff, and
-consumed by jcode.sh and the GitHub release body.
+used to generate the GitHub release body.
 
 ## Files
 
@@ -15,6 +15,8 @@ consumed by jcode.sh and the GitHub release body.
   a custom (usually multi-part) Discord post is genuinely needed, and if one
   already exists when editing `v<version>.json`, update or remove it in the same
   commit so Discord never posts a stale override.
+
+Keep changelog entries and overrides text-only. Do not add image attachments.
 
 ## Entry schema
 

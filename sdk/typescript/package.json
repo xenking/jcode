@@ -42,12 +42,12 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/1jehuang/jcode.git",
+    "url": "git+https://github.com/xenking/jcode.git",
     "directory": "sdk/typescript"
   },
-  "homepage": "https://github.com/1jehuang/jcode/tree/main/sdk/typescript#readme",
+  "homepage": "https://github.com/xenking/jcode/tree/master/sdk/typescript#readme",
   "bugs": {
-    "url": "https://github.com/1jehuang/jcode/issues"
+    "url": "https://github.com/xenking/jcode/issues"
   },
   "author": "Jeremy Huang",
   "sideEffects": false,
