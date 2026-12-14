@@ -2904,9 +2904,10 @@ fn context_is_the_reported_count_plus_only_what_was_added_since() {
     let mut messages = vec![make_text_message(Role::User, &"word ".repeat(400))];
     manager.seed_restored_messages_with(&messages);
     let estimate = manager.token_estimate_with(&messages);
-    // The provider saw this request as 50k tokens, far from our estimate.
-    manager.update_observed_input_tokens_with_estimate(50_000, estimate);
-    assert_eq!(manager.effective_token_count_with(&messages), 50_000);
+    // A plausible measurement can differ substantially from our estimate.
+    let reported = 2 * estimate;
+    manager.update_observed_input_tokens_with_estimate(reported as u64, estimate);
+    assert_eq!(manager.effective_token_count_with(&messages), reported);
 
     let added = make_text_message(Role::Assistant, &"more words ".repeat(300));
     let added_tokens = message_token_estimate(TokenFamily::Anthropic, &added);
@@ -2914,7 +2915,7 @@ fn context_is_the_reported_count_plus_only_what_was_added_since() {
     manager.notify_message_added_with(&added);
     assert_eq!(
         manager.effective_token_count_with(&messages),
-        50_000 + added_tokens,
+        reported + added_tokens,
         "reported base plus the estimated delta, not max(estimate, report)"
     );
 }
