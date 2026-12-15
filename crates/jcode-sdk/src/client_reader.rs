@@ -1,5 +1,63 @@
 use super::*;
 
+/// The session an event belongs to, when it names one.
+pub(super) fn event_session(event: &ApiEvent) -> Option<&str> {
+    use ApiEvent::*;
+    match event {
+        TextDelta { session_id, .. }
+        | TextDone { session_id, .. }
+        | TextReplace { session_id, .. }
+        | ReasoningDelta { session_id, .. }
+        | McpReady { session_id, .. }
+        | ReasoningDone { session_id, .. }
+        | ToolStart { session_id, .. }
+        | ToolInputDelta { session_id, .. }
+        | ToolExec { session_id, .. }
+        | ToolOutputDelta { session_id, .. }
+        | ToolDone { session_id, .. }
+        | ToolCall { session_id, .. }
+        | Tools { session_id, .. }
+        | SidePanelState { session_id, .. }
+        | TokenUsage { session_id, .. }
+        | RequestUsage { session_id, .. }
+        | ContextCapChanged { session_id, .. }
+        | CompactionThresholdChanged { session_id, .. }
+        | ContextOccupancy { session_id, .. }
+        | CacheKeepalive { session_id, .. }
+        | KvCacheMiss { session_id, .. }
+        | MemoryInjected { session_id, .. }
+        | MemoryActivity { session_id, .. }
+        | TurnDone { session_id, .. }
+        | SoftInterruptInjected { session_id, .. }
+        | TurnStopped { session_id, .. }
+        | BackgroundProgress { session_id, .. }
+        | BackgroundTasks { session_id, .. }
+        | PeerUserMessage { session_id, .. }
+        | AgentMessage { session_id, .. }
+        | SwarmWorkerNotice { session_id, .. }
+        | MessageAccepted { session_id, .. }
+        | AskRequest { session_id, .. }
+        | PermissionRequest { session_id, .. }
+        | SessionStatus { session_id, .. }
+        | SwarmStatus { session_id, .. }
+        | SessionRecovery { session_id, .. }
+        | ModelInfo { session_id, .. }
+        | ModelSwitch { session_id, .. }
+        | RuntimeInfo { session_id, .. }
+        | SpeedModeChanged { session_id, .. }
+        | SpeedModeReported { session_id, .. }
+        | ProviderStatusDetail { session_id, .. }
+        | PersistentTurn { session_id, .. }
+        | ConnectionPhase { session_id, .. }
+        | Models { session_id, .. }
+        | Compacted { session_id, .. }
+        | SessionRenamed { session_id, .. }
+        | History { session_id, .. } => Some(session_id.as_str()),
+        Attached { session, .. } => Some(session.session_id.as_str()),
+        _ => None,
+    }
+}
+
 /// The reader thread: correlates replies, fans stream events out.
 pub(super) fn spawn_reader(inner: Arc<Inner>, mut reader: Box<dyn BufRead + Send>) {
     std::thread::spawn(move || {

@@ -1,6 +1,11 @@
 use super::*;
 
 impl Agent {
+    pub(super) async fn yield_after_streamed_tools(&mut self) -> bool {
+        // The gateway sends a receipt here instead of committing a partial answer.
+        !self.is_graceful_shutdown() && crate::serverless_runtime::yield_after_tools(self).await
+    }
+
     pub(super) async fn wait_at_rollout_boundary(
         &mut self,
         unstarted: &[ToolCall],

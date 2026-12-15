@@ -8,6 +8,14 @@ mod session_memory_extraction;
 mod session_restore;
 
 impl Agent {
+    pub(super) async fn run_reserved_turn_streaming_mpsc(
+        &mut self,
+        lease: &TurnLease,
+        raw_event_tx: mpsc::UnboundedSender<ServerEvent>,
+    ) -> Result<()> {
+        self.run_turn_streaming_from_boundary(lease, raw_event_tx, &[]).await
+    }
+
     /// Run a single turn with the given user message
     pub async fn run_once(&mut self, user_message: &str) -> Result<()> {
         self.run_once_with_attachments(user_message, Vec::new()).await

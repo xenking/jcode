@@ -300,7 +300,6 @@ long-file crates/jcode-provider-doctor/src/provider_e2e.rs
 long-file crates/jcode-provider-openai-runtime/src/openai_stream_runtime.rs
 long-file crates/jcode-provider-openrouter-runtime/src/lib.rs
 long-file crates/jcode-provider-openrouter-runtime/src/openrouter_tests.rs
-long-file crates/jcode-sdk/src/client.rs
 long-file crates/jcode-setup-hints/src/lib.rs
 long-file crates/jcode-tui-mermaid/src/mermaid_viewport.rs
 long-file crates/jcode-tui-render/src/swarm_gallery.rs

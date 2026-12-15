@@ -14,14 +14,6 @@ mod streamed_tools;
 use streamed_tools::{StreamedToolRound, ToolRoundEnd};
 
 impl Agent {
-    pub(super) async fn run_reserved_turn_streaming_mpsc(
-        &mut self,
-        lease: &TurnLease,
-        raw_event_tx: mpsc::UnboundedSender<ServerEvent>,
-    ) -> Result<()> {
-        self.run_turn_streaming_from_boundary(lease, raw_event_tx, &[]).await
-    }
-
     pub(super) async fn run_turn_streaming_from_boundary(
         &mut self,
         lease: &TurnLease,
@@ -29,8 +21,6 @@ impl Agent {
         unstarted: &[String],
     ) -> Result<()> {
         self.validate_server_turn(lease)?;
-        // Holds streamed text back while no attached client is focused. Every
-        // other event flushes it first, and so does dropping this on return.
         let event_tx =
             crate::stream_batching::BatchingSender::new(raw_event_tx, self.session.id().to_owned());
         let _runtime_activity =
@@ -1996,11 +1986,7 @@ impl Agent {
             ) {
                 return Ok(());
             }
-            // No provider stream or foreground tool is live at point D. The
-            // gateway will send a receipt instead of committing a partial answer.
-            if !self.is_graceful_shutdown()
-                && crate::serverless_runtime::yield_after_tools(self).await
-            {
+            if self.yield_after_streamed_tools().await {
                 break;
             }
         }
