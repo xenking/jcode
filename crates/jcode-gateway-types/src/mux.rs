@@ -23,6 +23,7 @@ const PREFIX: usize = 5;
 const CHUNK_BYTES: usize = 64 * 1024;
 pub const MAX_CHANNELS: usize = 256;
 const MAX_QUEUED_BYTES: usize = 16 * 1024 * 1024;
+const BACKPRESSURE_TIMEOUT: Duration = Duration::from_millis(250);
 const OPEN: u8 = 0;
 const DATA: u8 = 1;
 const CLOSE: u8 = 2;
@@ -91,20 +92,17 @@ struct Incoming {
 
 impl Route {
     async fn deliver(&self, frame: Vec<u8>, bytes: &Arc<Semaphore>) -> bool {
-        let Ok(permit) = Arc::clone(bytes).try_acquire_many_owned(frame.len() as u32) else {
-            return false;
-        };
-        let incoming = Incoming {
-            frame,
-            _bytes: permit,
-        };
-        match self.inbound.try_send(incoming) {
-            Ok(()) | Err(mpsc::error::TrySendError::Closed(_)) => true,
-            Err(mpsc::error::TrySendError::Full(incoming)) => {
-                tokio::task::yield_now().await;
-                self.inbound.try_send(incoming).is_ok()
-            }
-        }
+        // Bursts can fill the queue while a reader is still consuming it.
+        // Wait for capacity without increasing either queue limit.
+        tokio::time::timeout(BACKPRESSURE_TIMEOUT, async {
+            let Ok(permit) = Arc::clone(bytes).acquire_many_owned(frame.len() as u32).await else {
+                return false;
+            };
+            let _ = self.inbound.send(Incoming { frame, _bytes: permit }).await;
+            true
+        })
+        .await
+        .unwrap_or(false)
     }
 }
 
@@ -180,7 +178,7 @@ where
                                     if let Some(channel) = channels.get(&id)
                                         && !channel.deliver(frame, &bytes).await
                                     {
-                                        // A crowded local stream must not stall other tabs or the state link.
+                                        // A stalled stream must not block peers indefinitely.
                                         channel.task.abort();
                                         channels.remove(&id);
                                         if out.send(Message::Binary(prefix(CLOSE, id))).await.is_err() { break; }
