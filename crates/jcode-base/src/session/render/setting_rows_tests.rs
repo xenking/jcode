@@ -89,3 +89,36 @@ fn a_session_without_a_prompt_shows_no_settings() {
     let session = session_with_rows(&[(5, "Provider: a → b (routing: limit reached)")], None);
     assert!(layout(&session).is_empty());
 }
+
+#[test]
+fn active_mode_feed_summarizes_injected_instructions_and_skips_reassertion() {
+    let mut session = Session::create_with_id("mode-feed".into(), None, None);
+    let mode = |names: &[&str]| {
+        Session::render_pinned_skill_announcement(
+            &names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>(),
+            |_| Some("PRIVATE_MODE_INSTRUCTIONS".into()),
+        )
+        .unwrap()
+    };
+    let first = mode(&["review"]);
+    let second = mode(&["review", "selfdev"]);
+    for notice in [&first, &first, &second] {
+        session.add_message_with_display_role(
+            Role::User,
+            vec![text(notice)],
+            Some(StoredDisplayRole::System),
+        );
+    }
+    session.add_message(Role::User, vec![text("Review these changes")]);
+    assert_eq!(
+        layout(&session),
+        [
+            ("mode_notice".into(), "Mode loaded: /review".into()),
+            (
+                "mode_notice".into(),
+                "Modes loaded: /review, /selfdev".into(),
+            ),
+            ("user".into(), "Review these changes".into()),
+        ]
+    );
+}
