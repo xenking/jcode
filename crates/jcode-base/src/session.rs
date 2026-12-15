@@ -147,6 +147,10 @@ pub struct Session {
     pub pinned_skills: Vec<String>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pinned_skill_arguments: std::collections::BTreeMap<String, String>,
+    /// Before this offset, the old renderer sent only the last run of mode
+    /// notices. Freeze that projection when appending the first new notice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    legacy_mode_prefix_len: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_allowlist: Option<Vec<String>>,
     /// Durable logical input turn identity for per-route usage deduplication.
@@ -341,6 +345,8 @@ struct SessionStartupStub {
     pinned_skills: Vec<String>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pinned_skill_arguments: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    legacy_mode_prefix_len: Option<usize>,
     tool_allowlist: Option<Vec<String>>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
@@ -523,6 +529,7 @@ impl Session {
         session.pinned_skill = stub.pinned_skill;
         session.pinned_skills = stub.pinned_skills;
         session.pinned_skill_arguments = stub.pinned_skill_arguments;
+        session.legacy_mode_prefix_len = stub.legacy_mode_prefix_len;
         session.tool_allowlist = stub.tool_allowlist;
         session.created_at = stub.created_at;
         session.updated_at = stub.updated_at;
@@ -581,6 +588,7 @@ impl Session {
         session.pinned_skill = snapshot.pinned_skill;
         session.pinned_skills = snapshot.pinned_skills;
         session.pinned_skill_arguments = snapshot.pinned_skill_arguments;
+        session.legacy_mode_prefix_len = snapshot.legacy_mode_prefix_len;
         session.tool_allowlist = snapshot.tool_allowlist;
         session.created_at = snapshot.created_at;
         session.updated_at = snapshot.updated_at;
@@ -1016,6 +1024,7 @@ impl Session {
             pinned_skill: None,
             pinned_skills: Vec::new(),
             pinned_skill_arguments: Default::default(),
+            legacy_mode_prefix_len: None,
             tool_allowlist: None,
             model_usage_turn_id: None,
             unknown_spend: Default::default(),
@@ -1516,7 +1525,7 @@ impl Session {
             memory,
         } = meta;
         let id = new_id("message");
-        self.append_stored_message(StoredMessage {
+        let message = StoredMessage {
             attachment_data: None,
             id: id.clone(),
             role,
@@ -1529,7 +1538,12 @@ impl Session {
             codemode,
             ask,
             memory,
-        });
+        };
+        if Self::mode_notice(&message).is_some() {
+            self.legacy_mode_prefix_len =
+                Some(self.legacy_mode_prefix_len().min(self.messages.len()));
+        }
+        self.append_stored_message(message);
         id
     }
 

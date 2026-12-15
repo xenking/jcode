@@ -287,6 +287,81 @@ async fn three_pinned_modes_survive_messages_reconnects_and_a_daemon_restart() {
 }
 
 #[tokio::test]
+async fn changing_modes_appends_to_the_sent_prefix_even_across_restart() {
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let (_project, mut agent) = mode_agent();
+    agent.set_pinned_skill(Some("pinned-probe")).unwrap();
+    agent.add_message(Role::User, Message::user("first request").content);
+    agent.add_message(Role::Assistant, Message::user("first reply").content);
+    let (before, _) = agent.messages_for_provider(None).await.unwrap();
+    assert_eq!(mode_announcements(&before), 1);
+
+    agent.set_pinned_skill(None).unwrap();
+    let (off, _) = agent.messages_for_provider(None).await.unwrap();
+    assert_prefix(&before, &off);
+    assert!(
+        serde_json::to_string(off.last().unwrap())
+            .unwrap()
+            .contains("Session mode is off.")
+    );
+
+    agent.set_pinned_skill(Some("pinned-probe")).unwrap();
+    let (again, _) = agent.messages_for_provider(None).await.unwrap();
+    assert_prefix(&off, &again);
+    assert_eq!(mode_announcements(&again), 2);
+    let id = agent.session_id().to_owned();
+    let mut restarted = Agent::new_with_session(
+        Arc::new(ArchiveReplayProvider { images: true }),
+        Registry::empty(),
+        Session::load(&id).unwrap(),
+        None,
+    );
+    let (restored, _) = restarted.messages_for_provider(None).await.unwrap();
+    assert_prefix(&again, &restored);
+    assert_eq!(mode_announcements(&restored), 2);
+}
+
+#[tokio::test]
+async fn upgrade_keeps_the_legacy_prefix_without_reintroducing_superseded_modes() {
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let (_project, mut agent) = mode_agent();
+    agent.set_pinned_skill(Some("pinned-probe")).unwrap();
+    agent.add_message(Role::User, Message::user("old request").content);
+    agent.set_pinned_skill(None).unwrap();
+    let mut snapshot = serde_json::to_value(agent.session_for_split()).unwrap();
+    snapshot
+        .as_object_mut()
+        .unwrap()
+        .remove("legacy_mode_prefix_len");
+    let mut upgraded = Agent::new_with_session(
+        Arc::new(ArchiveReplayProvider { images: true }),
+        Registry::empty(),
+        serde_json::from_value(snapshot).unwrap(),
+        None,
+    );
+    let (old, _) = upgraded.messages_for_provider(None).await.unwrap();
+    assert_eq!(mode_announcements(&old), 0);
+    assert!(
+        serde_json::to_string(&old)
+            .unwrap()
+            .contains("Session mode is off.")
+    );
+    upgraded.set_pinned_skill(Some("pinned-probe")).unwrap();
+    let (next, _) = upgraded.messages_for_provider(None).await.unwrap();
+    assert_prefix(&old, &next);
+    assert_eq!(mode_announcements(&next), 1);
+}
+
+fn assert_prefix(old: &[Message], next: &[Message]) {
+    assert!(next.len() >= old.len(), "history shrank");
+    assert_eq!(
+        serde_json::to_vec(old).unwrap(),
+        serde_json::to_vec(&next[..old.len()]).unwrap(),
+        "changing modes rewrote cached history"
+    );
+}
+
+#[tokio::test]
 async fn saved_duplicate_modes_do_not_reach_provider_input() {
     let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     let (_project, mut agent) = mode_agent();
