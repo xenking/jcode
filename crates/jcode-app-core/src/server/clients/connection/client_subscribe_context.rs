@@ -116,7 +116,14 @@ pub(super) async fn apply_creation_overrides(
     target: Option<&str>,
     tool_allowlist: Option<Vec<String>>,
     prompt: Option<&str>,
+    followup_policy: Option<crate::protocol::SessionFollowupPolicy>,
 ) -> anyhow::Result<()> {
+    if followup_policy.is_some() {
+        anyhow::ensure!(
+            provisional && target.is_none(),
+            "Follow-up policy requires a fresh session"
+        );
+    }
     if let Some(names) = tool_allowlist {
         anyhow::ensure!(
             provisional && target.is_none(),
@@ -126,6 +133,12 @@ pub(super) async fn apply_creation_overrides(
     }
     if let Some(prompt) = new_session_system_prompt(provisional, target, prompt) {
         agent.lock().await.set_system_prompt(prompt);
+    }
+    if let Some(policy) = followup_policy {
+        super::super::runtime_ssh_loops::set_followup_policy(
+            agent.lock().await.session_id(),
+            policy,
+        )?;
     }
     Ok(())
 }

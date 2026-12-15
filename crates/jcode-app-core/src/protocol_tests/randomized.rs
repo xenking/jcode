@@ -65,6 +65,7 @@ fn test_protocol_request_roundtrip_randomized_samples() -> Result<()> {
         let req = Request::Subscribe {
             system_prompt: None,
             tool_allowlist: None,
+            followup_policy: None,
             supports_pdf_panels: false,
             supports_user_response: false,
             supports_applets: None,
@@ -85,6 +86,7 @@ fn test_protocol_request_roundtrip_randomized_samples() -> Result<()> {
         let Request::Subscribe {
             system_prompt: _,
             tool_allowlist: _,
+            followup_policy: _,
             supports_pdf_panels: _,
             supports_user_response: _,
             supports_applets: _,

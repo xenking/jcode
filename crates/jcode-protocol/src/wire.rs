@@ -298,6 +298,8 @@ pub enum Request {
         system_prompt: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tool_allowlist: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        followup_policy: Option<crate::SessionFollowupPolicy>,
         /// Opt in to PDF panel payloads. Older clients only accept Markdown.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         supports_pdf_panels: bool,

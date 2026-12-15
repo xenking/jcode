@@ -1,7 +1,7 @@
 //! Daemon-owned turn-end continuation for every client. The persisted session
 //! policy owns auto-poke and workflow follow-ups, including while disconnected.
 //! Clients only control and display this state.
-use crate::protocol::ServerEvent;
+use crate::protocol::{ServerEvent, SessionFollowupPolicy};
 use crate::{agent::Agent, todo};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -27,6 +27,10 @@ const INTERRUPT_PAUSE_REARM_SECS: u64 = 5 * 60;
 struct LoopState {
     version: u32,
     poke_enabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    todo_reminders: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    todo_gate_digest: Option<bool>,
     rearm_on_user_turn: bool,
     user_prompt_since_pause: bool,
     paused_at_unix_secs: Option<u64>,
@@ -49,6 +53,8 @@ impl Default for LoopState {
         Self {
             version: 1,
             poke_enabled: false,
+            todo_reminders: None,
+            todo_gate_digest: None,
             rearm_on_user_turn: false,
             user_prompt_since_pause: false,
             paused_at_unix_secs: None,
@@ -131,6 +137,68 @@ fn read_state(path: &Path) -> Result<LoopState> {
         bail!("Unsupported remote loop state version {}", state.version);
     }
     Ok(state)
+}
+
+impl LoopState {
+    fn effective_policy(&self) -> SessionFollowupPolicy {
+        let features = &crate::config::config().features;
+        SessionFollowupPolicy {
+            todo_reminders: self.todo_reminders.unwrap_or(features.todo_reminders),
+            auto_poke: self.poke_enabled,
+            todo_gate_digest: self.todo_gate_digest.unwrap_or(features.todo_gate_digest),
+        }
+    }
+}
+
+pub(crate) fn todo_reminders_enabled(session_id: &str) -> bool {
+    state_path(session_id)
+        .and_then(|path| read_state(&path))
+        .is_ok_and(|state| state.effective_policy().todo_reminders)
+}
+
+pub(super) fn set_followup_policy(session_id: &str, policy: SessionFollowupPolicy) -> Result<()> {
+    update_state(session_id, |state| {
+        state.todo_reminders = Some(policy.todo_reminders);
+        state.todo_gate_digest = Some(policy.todo_gate_digest);
+        if state.poke_enabled != policy.auto_poke || state.rearm_on_user_turn {
+            if policy.auto_poke {
+                rearm_state(state);
+            } else {
+                state.poke_enabled = false;
+                state.rearm_on_user_turn = false;
+                state.user_prompt_since_pause = false;
+                state.paused_at_unix_secs = None;
+                state.paused_todo_fingerprint = None;
+                state.policy.disable();
+            }
+            if let Some(workflow) = &mut state.workflow {
+                workflow.active = policy.auto_poke;
+            }
+        }
+        state
+            .policy
+            .set_gate_digest_enabled(policy.todo_gate_digest);
+        Ok(())
+    })?;
+    if !policy.auto_poke {
+        cancel_todo_reminders(session_id);
+    } else if !policy.todo_gate_digest {
+        crate::reminder_queue::remove_subject(session_id, "todo-review");
+    }
+    Ok(())
+}
+
+pub(super) fn followup_policy_command(
+    session_id: &str,
+    args: &[String],
+) -> Result<(Value, String)> {
+    match args {
+        [] => initialize_remote_session(session_id, crate::config::config().features.auto_poke)?,
+        [policy] => set_followup_policy(session_id, serde_json::from_str(policy)?)?,
+        _ => bail!("Expected no arguments or one complete follow-up policy JSON object"),
+    }
+    let data = serde_json::to_value(read_state(&state_path(session_id)?)?.effective_policy())?;
+    Ok((data, "".into()))
 }
 
 /// Initialize daemon continuation once for any session. Never re-arm an explicit
@@ -745,7 +813,7 @@ pub(super) fn decide_followup(
         );
         state
             .policy
-            .set_gate_digest_enabled(crate::config::config().features.todo_gate_digest);
+            .set_gate_digest_enabled(state.effective_policy().todo_gate_digest);
         Ok(next_followup_after_turn(state, snapshot, reload, || {
             crate::reminder_queue::todo_awaits_delivery(session_id)
         }))

@@ -165,6 +165,7 @@ mod runtime_ssh_accounts;
 mod runtime_ssh_host;
 #[path = "server/runtime_support/remote/runtime_ssh_loops.rs"]
 mod runtime_ssh_loops;
+pub(crate) use runtime_ssh_loops::todo_reminders_enabled;
 #[path = "server/runtime_support/remote/runtime_ssh_sessions.rs"]
 mod runtime_ssh_sessions;
 #[path = "server/runtime_support/control/runtime_upgrade.rs"]

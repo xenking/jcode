@@ -181,6 +181,7 @@ impl Agent {
             }
             if !todo_nudge_sent
                 && turn_tool_calls > Self::TOOL_CALLS_BEFORE_TODO_NUDGE
+                && crate::server::todo_reminders_enabled(self.session_id())
                 && tools.iter().any(|tool| tool.name == "todo")
                 && crate::todo::load_todos(self.session.id())
                     .map(|t| t.is_empty())

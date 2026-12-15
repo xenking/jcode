@@ -283,6 +283,7 @@ async fn idle_waiting_session_precompacts_and_persists_a_divider() -> Result<()>
                 id: 1,
                 system_prompt: None,
                 tool_allowlist: None,
+                followup_policy: None,
                 supports_pdf_panels: false,
                 supports_user_response: false,
                 supports_applets: None,

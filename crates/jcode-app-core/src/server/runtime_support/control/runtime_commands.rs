@@ -450,6 +450,9 @@ pub(super) async fn execute(
             let message = usage_report(&anthropic, &openai);
             return Ok((json!({"anthropic": anthropic, "openai": openai}), message));
         }
+        RuntimeCommand::FollowupPolicy => {
+            return super::runtime_ssh_loops::followup_policy_command(agent.session_id(), args);
+        }
         RuntimeCommand::SkillSuggestion => {
             if let [action, id] = args
                 && action == "accept"

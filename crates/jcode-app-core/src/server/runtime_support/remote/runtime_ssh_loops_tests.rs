@@ -299,6 +299,116 @@ impl Provider for RecordingProvider {
 }
 
 struct RestoreHome(Option<std::ffi::OsString>);
+
+#[derive(Clone, Default)]
+struct TodoReminderProbe {
+    calls: Arc<AtomicUsize>,
+    reminders: Arc<AtomicUsize>,
+}
+
+#[async_trait::async_trait]
+impl Provider for TodoReminderProbe {
+    async fn complete(
+        &self,
+        messages: &[Message],
+        _: &[ToolDefinition],
+        _: &str,
+        _: Option<&str>,
+    ) -> Result<EventStream> {
+        self.reminders.store(
+            messages.iter().flat_map(|message| &message.content).filter(|block| {
+                matches!(block, ContentBlock::Text { text, .. } if text.contains(todo::TODO_ADOPTION_NUDGE_MESSAGE))
+            }).count(),
+            Ordering::SeqCst,
+        );
+        let mut events = Vec::new();
+        let first_call = self.calls.fetch_add(1, Ordering::SeqCst) == 0;
+        if first_call {
+            for n in 0..=todo::TODO_ADOPTION_NUDGE_AFTER_TOOL_CALLS {
+                events.extend([
+                    Ok(StreamEvent::ToolUseStart {
+                        id: format!("read-{n}"),
+                        name: "read".into(),
+                    }),
+                    Ok(StreamEvent::ToolInputDelta(
+                        json!({"file_path": format!("probe-{n}.txt")}).to_string(),
+                    )),
+                    Ok(StreamEvent::ToolUseEnd),
+                ]);
+            }
+        } else {
+            events.push(Ok(StreamEvent::TextDelta(
+                "Checked the fixture files.".into(),
+            )));
+        }
+        events.push(Ok(StreamEvent::MessageEnd {
+            stop_reason: Some(if first_call { "tool_use" } else { "end_turn" }.into()),
+        }));
+        Ok(Box::pin(futures::stream::iter(events)))
+    }
+
+    fn name(&self) -> &str {
+        "todo-reminder-test"
+    }
+
+    fn fork(&self) -> Arc<dyn Provider> {
+        Arc::new(self.clone())
+    }
+}
+
+#[tokio::test]
+async fn session_followup_policy_controls_model_visible_todo_reminder() {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
+    crate::env::set_var("JCODE_HOME", home.path());
+    crate::config::Config::invalidate_cache();
+    for n in 0..=todo::TODO_ADOPTION_NUDGE_AFTER_TOOL_CALLS {
+        std::fs::write(home.path().join(format!("probe-{n}.txt")), "fixture\n").unwrap();
+    }
+    for todo_reminders in [false, true] {
+        let provider = TodoReminderProbe::default();
+        let registry = crate::tool::Registry::new(Arc::new(provider.clone())).await;
+        let mut agent = Agent::new_with_initial_working_dir(
+            Arc::new(provider.clone()),
+            registry,
+            home.path().to_str(),
+        );
+        let id = agent.session_id().to_owned();
+        let policy = SessionFollowupPolicy {
+            todo_reminders,
+            auto_poke: false,
+            todo_gate_digest: false,
+        };
+        let (data, _) =
+            followup_policy_command(&id, &[serde_json::to_string(&policy).unwrap()]).unwrap();
+        assert_eq!(data, json!(policy));
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        super::super::turn_failover::process_locked_message_with_server_failover(
+            &mut agent,
+            "Read the fixture files.",
+            vec![],
+            None,
+            tx,
+        )
+        .await
+        .unwrap();
+        let mut injected = false;
+        while let Ok(event) = rx.try_recv() {
+            if matches!(event, ServerEvent::SoftInterruptInjected { content, .. } if content.contains(todo::TODO_ADOPTION_NUDGE_MESSAGE))
+            {
+                injected = true;
+            }
+        }
+        assert_eq!(injected, todo_reminders);
+        assert_eq!(
+            provider.reminders.load(Ordering::SeqCst),
+            usize::from(todo_reminders)
+        );
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
+    }
+}
+
 struct RestoreRuntime(Option<std::ffi::OsString>);
 impl Drop for RestoreRuntime {
     fn drop(&mut self) {

@@ -39,6 +39,8 @@ pub struct FeatureConfig {
     /// incomplete todos). `/poke on` / `/poke off` still override this per session
     /// (default: true)
     pub auto_poke: bool,
+    /// Remind the model to start a todo plan when working without one (default: true).
+    pub todo_reminders: bool,
     /// Opt in to automatic todo quality reviews: weak-point digests, confidence
     /// validation and spike checks, ownership checks, and long-session reviews.
     /// Requires auto-poke; independent of the display-only completion report.
@@ -87,6 +89,7 @@ impl Default for FeatureConfig {
             swarm: true,
             mermaid: true,
             auto_poke: true,
+            todo_reminders: true,
             todo_gate_digest: false,
             todo_gate_diagnostics: false,
             message_timestamps: true,

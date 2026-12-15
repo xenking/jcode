@@ -75,6 +75,7 @@ pub struct CreateSessionOptions {
     pub read_only: bool,
     /// Exact tool names permitted. Empty permits no tools.
     pub tool_allowlist: Option<Vec<String>>,
+    pub followup_policy: Option<jcode_harness_api::SessionFollowupPolicy>,
 }
 
 /// A duplex byte transport. Lets tests and future WebSockets plug in.
@@ -935,12 +936,19 @@ impl JcodeClient {
                 "Harness does not support session_tool_policy",
             ));
         }
+        if options.followup_policy.is_some() && !self.supports("session_followup_policy") {
+            return Err(Error::new(
+                ErrorKind::InvalidOption,
+                "Harness does not support session_followup_policy",
+            ));
+        }
         match self
             .request_ok(ApiRequest::CreateSession {
                 working_dir: options.working_dir,
                 system_prompt: options.system_prompt,
                 tool_allowlist: options.tool_allowlist,
                 read_only: options.read_only,
+                followup_policy: options.followup_policy,
             })?
             .event
         {

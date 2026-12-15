@@ -207,6 +207,15 @@ impl BridgeState {
                     "session_id must not be empty",
                 );
             }
+            if command == jcode_harness_api::RuntimeCommand::FollowupPolicy
+                && !self.session_followup_policy_supported
+            {
+                return Self::error_reply(
+                    api_id,
+                    ErrorCode::UnknownRequest,
+                    "Daemon does not support session_followup_policy",
+                );
+            }
             let id = self.legacy_id();
             self.pending_simple
                 .push((id, api_id, SimpleKind::RuntimeCommand));
@@ -431,6 +440,9 @@ impl BridgeState {
                 if req == "create_session" {
                     if let Some(names) = ceiling {
                         subscribe["tool_allowlist"] = json!(names);
+                    }
+                    if let Some(policy) = request.get("followup_policy").filter(|p| !p.is_null()) {
+                        subscribe["followup_policy"] = policy.clone();
                     }
                     if let Some(prompt) = request["system_prompt"].as_str() {
                         subscribe["system_prompt"] = json!(prompt);

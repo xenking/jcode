@@ -646,12 +646,12 @@ where
     let mut capabilities = daemon.hello_capabilities(openrig_host_cap);
     for cap in ["tool_output_delta", "turn_outcome", "named_token_usage"]
         .into_iter()
-        .chain(
-            daemon_caps
-                .iter()
-                .map(String::as_str)
-                .filter(|cap| matches!(*cap, "mcp_ready" | "session_tool_policy")),
-        )
+        .chain(daemon_caps.iter().map(String::as_str).filter(|cap| {
+            matches!(
+                *cap,
+                "mcp_ready" | "session_tool_policy" | "session_followup_policy"
+            )
+        }))
     {
         if !capabilities.iter().any(|existing| existing == cap) {
             capabilities.push(cap.to_owned());
@@ -675,6 +675,9 @@ where
     let mut state = translate::BridgeState::open(&daemon, &hello, client_name);
     state.session_tool_policy_supported =
         daemon_caps.iter().any(|cap| cap == "session_tool_policy");
+    state.session_followup_policy_supported = daemon_caps
+        .iter()
+        .any(|cap| cap == "session_followup_policy");
 
     // 3. Pump both directions in one select loop so translation state stays
     //    single-threaded.

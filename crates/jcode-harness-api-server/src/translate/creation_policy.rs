@@ -12,11 +12,20 @@ impl BridgeState {
         let Ok(jcode_harness_api::ApiRequest::CreateSession {
             read_only,
             tool_allowlist,
+            followup_policy,
             ..
         }) = serde_json::from_value(request.clone())
         else {
             return Err("Invalid create_session options");
         };
+        if followup_policy.is_some() {
+            if self.session_id.is_some() || self.pending_attach_id.is_some() {
+                return Err("A follow-up policy requires a fresh connection at creation");
+            }
+            if !self.session_followup_policy_supported {
+                return Err("Daemon does not support session_followup_policy");
+            }
+        }
         if !read_only && tool_allowlist.is_none() {
             return Ok(None);
         }
@@ -46,6 +55,29 @@ impl BridgeState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_followup_policy_is_applied_at_create_and_requires_daemon_support() {
+        let policy = json!({"todo_reminders": false, "auto_poke": true, "todo_gate_digest": false});
+        let request = json!({"req": "create_session", "followup_policy": policy});
+        let mut state = BridgeState::default();
+        assert!(matches!(
+            state.api_request_to_legacy(&request).as_slice(),
+            [Outbound::Reply(_)]
+        ));
+        state.session_followup_policy_supported = true;
+        let invalid =
+            json!({"req": "create_session", "followup_policy": {"todo_reminders": false}});
+        assert!(matches!(
+            state.api_request_to_legacy(&invalid).as_slice(),
+            [Outbound::Reply(_)]
+        ));
+        assert!(
+            matches!(&state.api_request_to_legacy(&request)[0], Outbound::Legacy(frame)
+            if frame["type"] == "subscribe" && frame["followup_policy"] == policy)
+        );
+    }
+
     #[test]
     fn restricted_creation_is_atomic_and_fails_closed() {
         for (options, expected) in [

@@ -1,6 +1,6 @@
 # Todo follow-up configuration
 
-The aggregate turn-end weak-point reminder is **disabled by default**, including for existing configurations that omit the setting. The display-only **Todo completion** report does not depend on this toggle or on auto-poke.
+The aggregate turn-end weak-point reminder is **disabled by default**, including for existing configurations that omit the setting. The display-only **Todo completion** report does not depend on this toggle or on auto-poke. To disable prompts to start a plan during a turn, set `features.todo_reminders = false`. Harness clients can override these defaults [per session](HARNESS.md#session-follow-up-policy).
 
 To opt in, add the following to `~/.jcode/config.toml` (or your `JCODE_HOME/config.toml`):
 
