@@ -215,6 +215,8 @@ mod tests {
     #[test]
     fn failure_backs_off_then_recovery_clears_it() {
         let _guard = crate::storage::lock_test_env();
+        let home = tempfile::tempdir().expect("tempdir");
+        let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
         let name = "ledger-backoff-test";
         assert!(backoff(name).is_none());
         let first = record_failure(name, "boom");
@@ -233,6 +235,8 @@ mod tests {
     #[test]
     fn login_errors_are_reported_as_needing_login() {
         let _guard = crate::storage::lock_test_env();
+        let home = tempfile::tempdir().expect("tempdir");
+        let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
         let name = "ledger-login-test";
         record_failure(
             name,
@@ -249,9 +253,8 @@ mod tests {
     #[test]
     fn backoff_is_shared_through_the_home_file_with_private_permissions() {
         let _guard = crate::storage::lock_test_env();
-        let previous = jcode_env::var_os("JCODE_HOME");
         let home = tempfile::tempdir().expect("tempdir");
-        jcode_env::set_var("JCODE_HOME", home.path());
+        let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
         record_failure("shared-file-test", "boom");
         // A different process sees the same state: nothing but the file is shared.
         let file = home.path().join(FILE);
@@ -264,10 +267,6 @@ mod tests {
                 .permissions()
                 .mode();
             assert_eq!(mode & 0o077, 0);
-        }
-        match previous {
-            Some(home) => jcode_env::set_var("JCODE_HOME", home),
-            None => jcode_env::remove_var("JCODE_HOME"),
         }
     }
 
