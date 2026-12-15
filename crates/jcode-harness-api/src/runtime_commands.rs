@@ -42,6 +42,8 @@ pub enum RuntimeCommand {
     /// Skill advice: `status`, `dismiss <id> [--mute]`, `mute`, `unmute`.
     /// Runs without the session lock, so it answers during a turn.
     SkillSuggestion,
+    /// Read (no args) or replace (one JSON argument) the session's follow-up policy.
+    FollowupPolicy,
 }
 
 /// Structured runtime data plus a human-readable rendering. Data is command

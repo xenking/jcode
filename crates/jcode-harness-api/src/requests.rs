@@ -208,6 +208,9 @@ pub enum ApiRequest {
         tool_allowlist: Option<Vec<String>>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         read_only: bool,
+        /// Override the server's follow-up defaults for this new session.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        followup_policy: Option<crate::SessionFollowupPolicy>,
     },
 
     /// Attach to an existing session and subscribe to its event stream.

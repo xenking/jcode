@@ -254,6 +254,7 @@ pub(super) fn connection_presence_pong(
             "session_tools".into(),
             "session_tool_policy".into(),
             crate::protocol::VIDEO_INPUT_CAPABILITY.into(),
+            "session_followup_policy".into(),
             "mcp_ready".into(),
             jcode_background_types::BACKGROUND_TASKS_CAPABILITY.into(),
             jcode_background_types::PERSISTENT_BACKGROUND_TASKS_CAPABILITY.into(),

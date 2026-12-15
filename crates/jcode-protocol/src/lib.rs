@@ -503,6 +503,14 @@ pub type ReloadRecoverySnapshot = jcode_selfdev_types::ReloadRecoveryDirective;
 mod wire;
 pub use wire::{AccountUsageSnapshot, AccountUsageWindow, DaemonIdentity, Request, ServerEvent};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionFollowupPolicy {
+    pub todo_reminders: bool,
+    pub auto_poke: bool,
+    pub todo_gate_digest: bool,
+}
+
 /// Identity of a turn within one runtime incarnation. Request IDs are not turn IDs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TurnIdentity {

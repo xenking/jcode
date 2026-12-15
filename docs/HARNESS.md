@@ -16,6 +16,31 @@ deletion. Plain `--stdio` does not request this cleanup. Explicit attachment,
 detach, fork, transfer, or a switch of session relinquishes cleanup ownership.
 This option does not reclaim an already lost daemon connection or kill a daemon.
 
+## Session follow-up policy
+
+With the `session_followup_policy` capability, a fresh connection can send
+`create_session` with all three booleans in `followup_policy`:
+
+```json
+{"v":1,"id":2,"req":"create_session","followup_policy":{"todo_reminders":false,"auto_poke":false,"todo_gate_digest":false}}
+```
+
+- `todo_reminders` controls in-turn prompts to start a todo plan.
+- `auto_poke` controls daemon follow-ups when work is left open. `/poke on`
+  and `/poke off` change this switch without replacing the other two.
+- `todo_gate_digest` controls end-of-turn quality reviews, including validation
+  and the weak-point digest. These reviews also require auto-poke.
+
+Without an override, the daemon uses `[features]` defaults: `todo_reminders =
+true`, `auto_poke = true`, and `todo_gate_digest = false`. The explicit policy
+persists across attach and daemon restart. It does not disable the todo tool or
+display-only completion reports.
+
+On an idle attached session, read the effective policy with `runtime_command`,
+`command: "followup_policy"`, and no `args`. Replace it using one argument
+containing a JSON object with all three booleans. `runtime_command_result.data`
+returns the effective policy. Use the attached session's ID in `session_id`.
+
 ## Session subprocess environment
 
 Clients can replace the current session's subprocess environment overrides using

@@ -887,6 +887,7 @@ impl Agent {
             }
         }
         if !crate::todo::todo_adoption_nudge_due(names.iter().copied(), false, already_nudged)
+            || !crate::server::todo_reminders_enabled(self.session_id())
             || crate::todo::load_todos(self.session_id()).is_ok_and(|todos| !todos.is_empty())
         {
             return;

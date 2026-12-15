@@ -14,6 +14,7 @@ impl ClientConnection {
                 id,
                 system_prompt,
                 tool_allowlist,
+                followup_policy,
                 supports_pdf_panels: requested_pdf_panels,
                 supports_user_response: requested_user_response,
                 supports_applets: requested_applets,
@@ -52,6 +53,7 @@ impl ClientConnection {
                     target_session_id.as_deref(),
                     tool_allowlist,
                     system_prompt.as_deref(),
+                    followup_policy,
                 )
                 .await
                 {
