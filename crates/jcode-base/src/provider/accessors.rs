@@ -9,22 +9,25 @@ impl MultiProvider {
         }
     }
 
-    /// Select `model` on the runtime serving the active provider, leaving its
-    /// login, profile and route as they are.
-    pub(super) fn set_active_runtime_model(&self, model: &str) -> Result<()> {
-        let runtime = match self.active_provider() {
+    /// Resolve the concrete runtime, including a named profile occupying the
+    /// OpenRouter slot, so media checks and prewarming use the same route.
+    pub(super) fn active_execution_provider(&self) -> Option<Arc<dyn Provider>> {
+        match self.active_provider() {
             ActiveProvider::Claude => self.anthropic_provider(),
             ActiveProvider::OpenAI => self.openai_provider(),
             ActiveProvider::Copilot => self.copilot_provider(),
             ActiveProvider::Antigravity => self.antigravity_provider(),
             ActiveProvider::Gemini => self.gemini_provider(),
             ActiveProvider::Cursor => self.cursor_provider(),
-            ActiveProvider::Bedrock => self
-                .bedrock_provider()
-                .map(|provider| provider as Arc<dyn Provider>),
+            ActiveProvider::Bedrock => self.bedrock_provider().map(|p| p as Arc<dyn Provider>),
             ActiveProvider::OpenRouter => self.active_openrouter_execution_provider(),
-        };
-        runtime
+        }
+    }
+
+    /// Select `model` on the runtime serving the active provider, leaving its
+    /// login, profile and route as they are.
+    pub(super) fn set_active_runtime_model(&self, model: &str) -> Result<()> {
+        self.active_execution_provider()
             .ok_or_else(|| anyhow::anyhow!("The active provider is not available"))?
             .set_model(model)
     }

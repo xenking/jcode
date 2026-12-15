@@ -191,6 +191,7 @@ impl ClientConnection {
                             }
                             start_processing_message(
                                 ProcessingMessage {
+                                    inline_html: crate::tool::inline_html::advertised(self.connection_client_name.as_deref()),
                                     jarvis_voice: false,
                                     resume_cache_pause: false,
                                     attachment_data: None,

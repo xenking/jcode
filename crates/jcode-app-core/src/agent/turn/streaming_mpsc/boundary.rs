@@ -32,11 +32,12 @@ impl Agent {
         Ok(!self.is_graceful_shutdown())
     }
 
+    #[cfg(test)]
     pub(in crate::agent) async fn run_turn_streaming_mpsc(
         &mut self,
         raw_event_tx: mpsc::UnboundedSender<ServerEvent>,
     ) -> Result<()> {
-        self.run_turn_streaming_from_boundary(raw_event_tx, &[])
-            .await
+        let lease = self.claim_server_turn()?;
+        self.run_reserved_turn_streaming_mpsc(&lease, raw_event_tx).await
     }
 }

@@ -128,10 +128,7 @@ pub(crate) fn run_migrate(
             label: credentials.label().to_string(),
         });
         if let Some(account) = &auth_account {
-            sess.apply_route(crate::session::Route {
-                route_api_method: Some(account.route()),
-                ..sess.route()
-            });
+            sess.pin_route(account.route());
         }
         let epoch = selected.epoch;
         if selected.session_id != sess.id() {
@@ -209,10 +206,7 @@ pub(crate) fn run_migrate(
                 .context("missing member working directory")?;
             member.manifest.repo = Some(member_repo);
             if let Some(account) = &member.manifest.auth_account {
-                sess.apply_route(crate::session::Route {
-                    route_api_method: Some(account.route()),
-                    ..sess.route()
-                });
+                sess.pin_route(account.route());
             }
             sess.apply_lineage(crate::session::Lineage {
                 migration_epoch: member.manifest.epoch,

@@ -95,7 +95,8 @@ pub struct RemoteConnection {
     cloud_authority: Option<std::sync::Weak<std::sync::atomic::AtomicBool>>,
     screen_feed: Option<screen::ScreenFeed>,
     pub(crate) jarvis_tools_configured: bool,
-    pub(crate) local_tools_request: Option<u64>,
+    // Remember the submitted mode, not the possibly changed preference at ack time.
+    pub(crate) local_tools_request: Option<(u64, bool)>,
     cloud_callbacks: Vec<tokio::task::AbortHandle>,
     client_instance_id: Option<String>,
     next_request_id: u64,
@@ -129,6 +130,8 @@ pub struct RemoteConnection {
     server_accepts_file_attachments: bool,
     server_accepts_force_stop: bool,
     last_keyboard_cancel: Option<Instant>,
+    /// A hot-reloaded composer can still be talking to an image-only daemon.
+    server_accepts_video: Option<bool>,
     /// Last (focused, hidden) state reported to this server, if any.
     reported_focus: Option<(bool, bool)>,
     last_account_usage_poll: Option<Instant>,
@@ -182,8 +185,8 @@ pub(crate) enum SessionPolicyChange<'a> {
 }
 
 pub(crate) trait RemoteEventState {
-    fn finish_local_tools_request(&mut self, _id: u64, _accepted: bool) -> bool {
-        false
+    fn finish_local_tools_request(&mut self, _id: u64, _accepted: bool) -> Option<bool> {
+        None
     }
     /// Replay has no outstanding control requests. Live connections track IDs.
     fn finish_runtime_command(&mut self, _id: u64) -> bool {
@@ -220,43 +223,6 @@ mod auth;
 mod cloud;
 
 impl RemoteConnection {
-    async fn verify_ssh_ready(&mut self, deadline: Duration) -> Result<()> {
-        let id = self.next_request_id;
-        self.next_request_id += 1;
-        tokio::time::timeout(deadline, async {
-            self.send_request(Request::Ping { id }).await?;
-            // Before Subscribe, only our Pong is valid. Bound the frame and
-            // preserve bytes buffered after its newline for the event reader.
-            let mut frame = Vec::new();
-            loop {
-                let available = self.reader.fill_buf().await?;
-                if available.is_empty() {
-                    anyhow::bail!("SSH transport closed before the remote daemon was ready");
-                }
-                let newline = available.iter().position(|byte| *byte == b'\n');
-                let count = newline.map_or(available.len(), |index| index + 1);
-                if frame.len() + count > 8192 {
-                    anyhow::bail!("SSH readiness reply exceeds 8192 bytes");
-                }
-                frame.extend_from_slice(&available[..count]);
-                self.reader.consume(count);
-                if newline.is_some() {
-                    break;
-                }
-            }
-            match serde_json::from_slice::<ServerEvent>(&frame)? {
-                ServerEvent::Pong {
-                    id: reply_id,
-                    native_ssh_protocol: Some(1),
-                    ..
-                } if reply_id == id => Ok(()),
-                _ => anyhow::bail!("invalid SSH daemon readiness reply"),
-            }
-        })
-        .await
-        .map_err(|_| anyhow::anyhow!("SSH daemon readiness timed out"))?
-    }
-
     /// Connect to the server and optionally resume a specific session.
     ///
     /// When `client_has_local_history` is true, the client already restored the
@@ -323,6 +289,7 @@ impl RemoteConnection {
             server_accepts_queued_prompts: false,
             server_accepts_queue_editing: false,
             server_accepts_file_attachments: false,
+            server_accepts_video: None,
             reported_focus: None,
             last_account_usage_poll: None,
             call_output_tokens_seen: 0,
@@ -738,6 +705,13 @@ impl RemoteConnection {
     /// Record the capability list from a Pong. Stream keepalive Pongs carry
     /// none and must not clear what the server already advertised.
     pub fn note_server_capabilities(&mut self, capabilities: &[String]) {
+        if !capabilities.is_empty() {
+            self.server_accepts_video = Some(
+                capabilities
+                    .iter()
+                    .any(|capability| capability == crate::protocol::VIDEO_INPUT_CAPABILITY),
+            );
+        }
         if capabilities
             .iter()
             .any(|cap| cap == jcode_session_types::FILE_ATTACHMENTS_CAPABILITY)
@@ -778,6 +752,23 @@ impl RemoteConnection {
     /// The daemon can hold a queued prompt open for in-place editing.
     pub fn supports_queued_prompt_editing(&self) -> bool {
         self.server_accepts_queue_editing
+    }
+
+    pub(crate) fn video_send_error(&self, images: &[(String, String)]) -> Option<&'static str> {
+        if self.server_accepts_video == Some(true)
+            || !images.iter().any(|(mime, _)| mime.starts_with("video/"))
+        {
+            return None;
+        }
+        Some(if self.server_accepts_video.is_none() {
+            "Waiting for the Jcode server to confirm video support. Try again once connected."
+        } else {
+            "This Jcode server cannot receive video. Update it and reconnect, or run /server-reload."
+        })
+    }
+
+    pub(crate) fn video_capability_pending(&self) -> bool {
+        self.server_accepts_video.is_none()
     }
 
     /// Tell the server whether this window has focus, and whether an
@@ -1471,6 +1462,7 @@ impl RemoteConnection {
             server_accepts_queued_prompts: false,
             server_accepts_queue_editing: false,
             server_accepts_file_attachments: false,
+            server_accepts_video: None,
             reported_focus: None,
             last_account_usage_poll: None,
             call_output_tokens_seen: 0,

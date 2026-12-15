@@ -2,8 +2,10 @@
 
 use super::{Tool, ToolContext, ToolOutput};
 use crate::comm_format::{
-    comm_cleanup_candidate_session_ids, default_comm_await_target_statuses,
-    default_comm_cleanup_target_statuses, format_comm_awaited_members_with_reports,
+    comm_cleanup_candidate_session_ids as cleanup_candidate_session_ids,
+    default_comm_await_target_statuses,
+    default_comm_cleanup_target_statuses as default_cleanup_target_statuses,
+    format_comm_awaited_members_with_reports,
     format_comm_channels, format_comm_context_entries, format_comm_context_history,
     format_comm_members, format_comm_plan_followup, format_comm_plan_status,
     format_comm_status_snapshot, format_comm_tool_summary, latest_assistant_comm_report,
@@ -40,6 +42,37 @@ mod reasoning;
 use reasoning::{
     Spawned, append_notes, external_dm_output, queued_cold_output, spawn_result, wake,
 };
+
+fn prepare_spawn_lane(
+    session_id: &str,
+    label: &str,
+    phase: Option<u32>,
+    prompt: Option<&str>,
+    tasks: &[String],
+) -> Result<(String, usize)> {
+    let write = crate::todo::TodoWrite::lock(session_id)?;
+    let todos = write.load()?;
+    let title = derive_swarm_task_label(label).unwrap_or_else(|| label.to_owned());
+    let mut n = todos.len() + 1;
+    while todos.iter().any(|t| t.id == format!("lane-{n}")) {
+        n += 1;
+    }
+    let (updated, lane_id) = crate::todo::stages::ensure_spawn_lane_with_tasks(
+        &todos,
+        label,
+        phase,
+        &title,
+        prompt,
+        &format!("lane-{n}"),
+        tasks,
+    );
+    if updated != todos {
+        write.save_lane(&updated, &lane_id)?;
+    }
+    let count = crate::todo::stages::lane_todos_for_worker(&updated, &lane_id).len();
+    Ok((lane_id, count))
+}
+
 
 fn check_error(response: &ServerEvent) -> Option<&str> {
     if let ServerEvent::Error { message, .. } = response {
@@ -136,26 +169,6 @@ async fn fetch_plan_status(session_id: &str) -> Result<PlanGraphStatus> {
 
 fn format_plan_followup(summary: &PlanGraphStatus) -> String {
     format_comm_plan_followup(summary)
-}
-
-fn default_cleanup_target_statuses() -> Vec<String> {
-    default_comm_cleanup_target_statuses()
-}
-
-fn cleanup_candidate_session_ids(
-    owner_session_id: &str,
-    members: &[AgentInfo],
-    target_status: &[String],
-    requested_session_ids: &[String],
-    force: bool,
-) -> Vec<String> {
-    comm_cleanup_candidate_session_ids(
-        owner_session_id,
-        members,
-        target_status,
-        requested_session_ids,
-        force,
-    )
 }
 
 fn auto_assignment_needs_spawn(response: &ServerEvent) -> bool {

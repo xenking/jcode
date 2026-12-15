@@ -305,6 +305,7 @@ pub(super) fn handle_history_event(
             app.queued_messages.clear();
             app.queued_images.clear();
             app.queued_commands.clear();
+            app.queued_command_attachments.clear();
             app.interleave_message = None;
             app.interleave_images.clear();
             app.clear_pending_soft_interrupt_tracking();

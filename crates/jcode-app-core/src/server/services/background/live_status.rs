@@ -4,9 +4,7 @@
 use crate::protocol::{ServerEvent, SwarmLiveStatus};
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
-#[cfg(test)]
-use std::time::Duration;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 static LIVE: LazyLock<Mutex<HashMap<String, Projection>>> = LazyLock::new(Mutex::default);
 static CHANGED: LazyLock<tokio::sync::watch::Sender<u64>> =
@@ -20,6 +18,11 @@ struct Projection {
     value: SwarmLiveStatus,
     started: Instant,
     ended: Option<Instant>,
+    streaming_started: Option<Instant>,
+    streaming_elapsed: Duration,
+    total_output: u64,
+    call_output: u64,
+    new_call: bool,
     tool_inputs: HashMap<String, String>,
     last_tool_id: Option<String>,
     interruption_reason: Option<String>,
@@ -34,13 +37,54 @@ impl Projection {
             },
             started: now,
             ended: None,
+            streaming_started: None,
+            streaming_elapsed: Duration::ZERO,
+            total_output: 0,
+            call_output: 0,
+            new_call: true,
             tool_inputs: HashMap::new(),
             last_tool_id: None,
             interruption_reason: None,
         }
     }
 
-    fn observe(&mut self, event: &ServerEvent, _now: Instant) {
+    fn pause(&mut self, now: Instant) {
+        if let Some(start) = self.streaming_started.take() {
+            self.streaming_elapsed += now.saturating_duration_since(start);
+        }
+    }
+
+    fn stream(&mut self, phase: &str, now: Instant) {
+        if self.value.phase != phase {
+            phase.clone_into(&mut self.value.phase);
+        }
+        self.value.stream_message_ended = false;
+        self.streaming_started.get_or_insert(now);
+    }
+
+    fn usage(&mut self, input: Option<u64>, output: Option<u64>, now: Instant) {
+        if self.new_call {
+            self.call_output = 0;
+            self.new_call = false;
+            self.value.input_tokens = None;
+            self.value.output_tokens = None;
+        }
+        self.value.input_tokens = input.or(self.value.input_tokens);
+        let Some(output) = output else { return };
+        self.total_output = self
+            .total_output
+            .saturating_add(output.saturating_sub(self.call_output));
+        self.call_output = self.call_output.max(output);
+        self.value.output_tokens = Some(output);
+        let elapsed = self.streaming_elapsed
+            + self
+                .streaming_started
+                .map_or(Duration::ZERO, |s| now.saturating_duration_since(s));
+        self.value.output_tps_milli = (elapsed.as_secs_f64() > 0.1 && self.total_output > 0)
+            .then(|| (self.total_output as f64 * 1000.0 / elapsed.as_secs_f64()) as u64);
+    }
+
+    fn observe(&mut self, event: &ServerEvent, now: Instant) {
         let event = match event {
             ServerEvent::TurnEvent { event, .. } => event.as_ref(),
             event => event,
@@ -73,24 +117,11 @@ impl Projection {
                     }
                 }
             }
-            ServerEvent::TextDelta { .. } | ServerEvent::ReasoningDelta { .. } => {
-                self.value.phase = if matches!(event, ServerEvent::ReasoningDelta { .. }) {
-                    "thinking"
-                } else {
-                    "streaming"
-                }
-                .into();
-                self.value.stream_message_ended = false;
-            }
-            ServerEvent::TokenUsage {
-                input,
-                output,
-                output_tps_milli,
-                ..
-            } => {
-                self.value.input_tokens = Some(*input);
-                self.value.output_tokens = Some(*output);
-                self.value.output_tps_milli = *output_tps_milli;
+            ServerEvent::TextDelta { .. } => self.stream("streaming", now),
+            ServerEvent::ReasoningDelta { .. } => self.stream("thinking", now),
+            ServerEvent::TokenUsage { input, output, output_tps_milli, .. } => {
+                self.usage(Some(*input), Some(*output), now);
+                self.value.output_tps_milli = output_tps_milli.or(self.value.output_tps_milli);
             }
             ServerEvent::ToolCall { name, input, .. } => {
                 self.value.tool_name = Some(name.clone());
@@ -122,13 +153,20 @@ impl Projection {
                 self.value.phase = "sending".into();
             }
             ServerEvent::MessageEnd { .. } => {
+                self.pause(now);
                 self.value.stream_message_ended = true;
                 // Provider stop tokens describe one response, not why the
                 // worker is idle/stopped. Only lifecycle/interrupt reasons
                 // belong in the user-facing stop explanation.
             }
-            ServerEvent::KvCacheRequest { .. } => self.value.output_tps_milli = None,
+            ServerEvent::KvCacheRequest { .. } => {
+                self.pause(now);
+                self.new_call = true;
+                self.value.output_tps_milli = None;
+            }
             ServerEvent::RetryRollback { .. } => {
+                self.pause(now);
+                self.new_call = true;
                 self.value.phase = "connecting".into();
                 self.value.input_tokens = None;
                 self.value.output_tokens = None;
@@ -162,6 +200,7 @@ impl Projection {
 
     fn finish(&mut self, status: &str, reason: Option<&str>, now: Instant) {
         self.ended.get_or_insert(now);
+        self.pause(now);
         self.value.phase = status.into();
         self.value.tool_name = None;
         self.value.tool_intent = None;
@@ -192,6 +231,69 @@ impl Projection {
             .as_millis()
             .min(u64::MAX as u128) as u64;
         value
+    }
+}
+
+/// A headless worker owns its projection. Unlike an opened session it has no
+/// daemon event stream, and must not register in the global session map.
+pub(crate) struct CaptureStatus(Mutex<Projection>);
+
+impl CaptureStatus {
+    pub(crate) fn new() -> Self {
+        Self(Mutex::new(Projection::new(Instant::now())))
+    }
+
+    pub(crate) fn request(&self) {
+        let mut p = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        p.pause(Instant::now());
+        p.new_call = true;
+        p.value.phase = "sending".into();
+        p.value.connection_phase = None;
+        p.value.stream_message_ended = false;
+    }
+
+    pub(crate) fn observe(&self, event: &crate::message::StreamEvent) {
+        use crate::message::StreamEvent as E;
+        let mut p = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        match event {
+            E::ThinkingStart | E::ThinkingDelta(_) => p.stream("thinking", now),
+            E::TextDelta(_) | E::ToolUseStart { .. } => p.stream("streaming", now),
+            E::TokenUsage {
+                input_tokens,
+                output_tokens,
+                ..
+            } => p.usage(*input_tokens, *output_tokens, now),
+            E::ConnectionPhase { phase } => p.observe(
+                &ServerEvent::ConnectionPhase {
+                    phase: phase.to_string(),
+                },
+                now,
+            ),
+            E::RetryRollback { attempt, max } => {
+                p.observe(
+                    &ServerEvent::RetryRollback {
+                        attempt: *attempt,
+                        max: *max,
+                    },
+                    now,
+                );
+                p.value.connection_phase = None;
+            }
+            E::MessageEnd { .. } => {
+                p.pause(now);
+                // The tool bus supplies the actual running tool, if any.
+                p.value.phase = "running".into();
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn snapshot(&self) -> SwarmLiveStatus {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .snapshot(Instant::now())
     }
 }
 

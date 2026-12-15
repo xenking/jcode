@@ -803,7 +803,11 @@ pub(super) fn swarm_notification_usage_label(
 
 fn style_swarm_await_token(token: &str) -> Style {
     let trimmed = token.trim();
-    if trimmed == "timed out" || trimmed.ends_with(" timed out") || trimmed.ends_with(" blocked") {
+    if trimmed == "timed out"
+        || trimmed.ends_with(" timed out")
+        || trimmed.ends_with(" blocked")
+        || trimmed.starts_with("interrupted by gateway restart")
+    {
         Style::default().fg(todo_warning_color())
     } else if trimmed.ends_with(" failed") || trimmed.ends_with(" cancelled") {
         Style::default().fg(todo_failure_color())
@@ -825,15 +829,11 @@ fn style_swarm_await_token(token: &str) -> Style {
 }
 
 pub(super) fn render_compact_swarm_await(
-    title: &str,
     content: &str,
     width: u16,
-) -> Option<Vec<Line<'static>>> {
-    if title != "🐝 Swarm await" {
-        return None;
-    }
+) -> Vec<Line<'static>> {
     if width == 0 {
-        return Some(Vec::new());
+        return Vec::new();
     }
     // Older persisted notifications may contain only a checkmark and a count.
     let content = content.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -867,7 +867,7 @@ pub(super) fn render_compact_swarm_await(
     if markdown::center_code_blocks() {
         left_pad_lines_for_centered_mode(&mut lines, width);
     }
-    Some(lines)
+    lines
 }
 
 pub(super) fn render_compact_plan_graph(
@@ -1053,8 +1053,8 @@ pub(crate) fn render_swarm_message(
     {
         return lines;
     }
-    if let Some(lines) = render_compact_swarm_await(title, &msg.content, width) {
-        return lines;
+    if title == "🐝 Swarm await" {
+        return render_compact_swarm_await(&msg.content, width);
     }
     if let Some(lines) = render_compact_plan_graph(title, &msg.content, width) {
         return lines;

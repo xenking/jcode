@@ -56,6 +56,7 @@ fn accepted_reload_recovery_continuation_marks_intent_delivered() -> anyhow::Res
 
         start_processing_message(
             ProcessingMessage {
+            inline_html: false,
                 attachment_data: None,
                 queued_client_id: None,
                 jarvis_voice: false,
@@ -121,6 +122,7 @@ fn accepted_reload_recovery_continuation_marks_intent_delivered() -> anyhow::Res
         // delivered_replay_is_reminder_only), so it is not a no-op.
         start_processing_message(
             ProcessingMessage {
+            inline_html: false,
                 attachment_data: None,
                 queued_client_id: None,
                 jarvis_voice: false,
@@ -189,6 +191,7 @@ fn accepted_reload_recovery_continuation_marks_intent_delivered() -> anyhow::Res
             }
             start_processing_message(
                 ProcessingMessage {
+            inline_html: false,
                     attachment_data: None,
                     queued_client_id: None,
                     jarvis_voice: false,
@@ -290,6 +293,7 @@ fn reload_starting_rejects_new_turns_for_multiple_sessions() {
 
             start_processing_message(
                 ProcessingMessage {
+            inline_html: false,
                     attachment_data: None,
                     queued_client_id: None,
                     jarvis_voice: false,

@@ -299,9 +299,17 @@ fn short_tagged_auto_poke_keeps_its_count_on_resume() {
 
 #[test]
 fn todo_adoption_reminder_is_a_compact_system_row_on_resume() {
+    assert_compact_reminder_on_resume(crate::todo::TODO_ADOPTION_NUDGE_MESSAGE);
+}
+
+#[test]
+fn swarm_parallelism_reminder_is_a_compact_system_row_on_resume() {
+    assert_compact_reminder_on_resume(crate::todo::SWARM_PARALLELISM_NUDGE_MESSAGE);
+}
+
+fn assert_compact_reminder_on_resume(reminder: &str) {
     let mut session = Session::create_with_id("todo-reminder".into(), None, None);
     session.add_message(Role::User, vec![text("Use the todo tool")]);
-    let reminder = crate::todo::TODO_ADOPTION_NUDGE_MESSAGE;
     for role in [None, Some(StoredDisplayRole::System)] {
         session.add_message_with_display_role(Role::User, vec![text(reminder)], role);
     }

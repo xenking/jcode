@@ -3,6 +3,7 @@ use crate::network_retry::test_hooks::{TestNetworkHooks, with_test_network_hooks
 
 #[derive(Clone)]
 enum MockCallScript {
+    Events(Vec<StreamEvent>),
     ConnectError(String),
     ThroughEgress { url: String },
     HttpError(String),
@@ -14,6 +15,7 @@ enum MockCallScript {
 }
 
 struct ScriptedNetworkProvider {
+    relay: bool,
     scripts: Arc<std::sync::Mutex<std::collections::VecDeque<MockCallScript>>>,
     calls: Arc<std::sync::Mutex<usize>>,
 }
@@ -21,6 +23,7 @@ struct ScriptedNetworkProvider {
 impl ScriptedNetworkProvider {
     fn new(scripts: Vec<MockCallScript>) -> Self {
         Self {
+            relay: false,
             scripts: Arc::new(std::sync::Mutex::new(scripts.into())),
             calls: Arc::new(std::sync::Mutex::new(0)),
         }
@@ -46,6 +49,7 @@ impl Provider for ScriptedNetworkProvider {
             .unwrap_or_else(|| MockCallScript::SuccessText("fallback done".to_string()));
 
         match script {
+            MockCallScript::Events(events) => Ok(Box::pin(futures::stream::iter(events.into_iter().map(Ok)))),
             MockCallScript::ConnectError(err) => Err(anyhow::anyhow!(err)),
             MockCallScript::ThroughEgress { url } => {
                 let response = jcode_base::egress::transport("openai", None)
@@ -151,8 +155,13 @@ impl Provider for ScriptedNetworkProvider {
         "mock-network"
     }
 
+    fn supports_compaction(&self) -> bool { true }
+    fn owns_agent_loop(&self) -> bool { self.relay }
+    fn relays_remote_agent_activity(&self) -> bool { self.relay }
+
     fn fork(&self) -> Arc<dyn Provider> {
         Arc::new(Self {
+            relay: self.relay,
             scripts: self.scripts.clone(),
             calls: self.calls.clone(),
         })
@@ -373,6 +382,156 @@ async fn refused_connection_does_not_record_unknown_spend() {
         ),
         (0, 0, 0)
     );
+}
+
+async fn run_script(agent: &mut Agent, streaming: bool) -> Result<()> {
+    let hooks = TestNetworkHooks::from_probe_sequence(vec![true]);
+    with_test_network_hooks(hooks, async {
+        if streaming {
+            let (tx, _rx) = tokio_mpsc::unbounded_channel();
+            agent
+                .run_once_streaming_mpsc("continue", Vec::new(), None, tx)
+                .await
+        } else {
+            agent.run_once_capture("continue").await.map(|_| ())
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn streamed_errors_cannot_replay_a_relay_or_a_completed_tool() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    for streaming in [false, true] {
+        for relay in [false, true] {
+            for message in [
+                "connection reset by peer",
+                "context_length_exceeded: prompt is too long",
+            ] {
+                let mut events = vec![];
+                if !relay {
+                    events.push(StreamEvent::ToolResult {
+                        tool_use_id: "already-ran".into(),
+                        content: "ok".into(),
+                        is_error: false,
+                    });
+                }
+                events.push(StreamEvent::Error {
+                    message: message.into(),
+                    retry_after_secs: None,
+                });
+                let mut provider =
+                    ScriptedNetworkProvider::new(vec![MockCallScript::Events(events)]);
+                provider.relay = relay;
+                let calls = provider.calls.clone();
+                let mut agent = Agent::new(Arc::new(provider), Registry::empty());
+                for _ in 0..20 {
+                    agent.add_message(Role::User, Message::user("old").content);
+                    agent.add_message(Role::Assistant, Message::user("reply").content);
+                }
+                let error = run_script(&mut agent, streaming).await.unwrap_err();
+                assert!(format!("{error:#}").contains(message));
+                assert_eq!(*calls.lock().unwrap(), 1);
+                assert!(agent.session.compaction().is_none());
+                if !relay {
+                    assert_eq!(
+                        crate::network_retry::hosted_turn_stop(&error.to_string()),
+                        Some(crate::network_retry::HostedTurnStop::CommittedWork)
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn relay_keeps_completed_tool_round_across_rollback_or_terminal_error() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    for streaming in [false, true] {
+        for failed in [false, true] {
+            let mut events = vec![
+                StreamEvent::TextDelta("checked once".into()),
+                StreamEvent::ToolUseStart {
+                    id: "unique".into(),
+                    name: "read".into(),
+                },
+                StreamEvent::ToolInputDelta("{}".into()),
+                StreamEvent::ToolUseEnd,
+                StreamEvent::ToolResult {
+                    tool_use_id: "unique".into(),
+                    content: "stored".into(),
+                    is_error: false,
+                },
+            ];
+            if failed {
+                events.push(StreamEvent::Error {
+                    message: "hosted turn not replayable: 429".into(),
+                    retry_after_secs: Some(1),
+                });
+            } else {
+                events.extend([
+                    StreamEvent::TextDelta("discard".into()),
+                    StreamEvent::RetryRollback { attempt: 2, max: 3 },
+                    StreamEvent::TextDelta("clean answer".into()),
+                    StreamEvent::MessageEnd {
+                        stop_reason: Some("end_turn".into()),
+                    },
+                ]);
+            }
+            let mut provider = ScriptedNetworkProvider::new(vec![MockCallScript::Events(events)]);
+            provider.relay = true;
+            let mut agent = Agent::new(Arc::new(provider), Registry::empty());
+            assert_eq!(run_script(&mut agent, streaming).await.is_err(), failed);
+            let blocks: Vec<_> = agent
+                .session.iter_messages()
+                .flat_map(|m| m.content.iter())
+                .collect();
+            assert_eq!(
+                blocks
+                    .iter()
+                    .filter(|b| matches!(b,ContentBlock::ToolUse{id,..} if id=="unique"))
+                    .count(),
+                1
+            );
+            assert_eq!(blocks.iter().filter(|b| matches!(b,ContentBlock::ToolResult{tool_use_id,content,..} if tool_use_id=="unique" && content=="stored")).count(), 1);
+            assert!(
+                !blocks
+                    .iter()
+                    .any(|b| matches!(b,ContentBlock::Text{text,..} if text.contains("discard")))
+            );
+            assert_eq!(
+                blocks
+                    .iter()
+                    .any(|b| matches!(b,ContentBlock::Text{text,..} if text=="clean answer")),
+                !failed
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn opening_another_stream_does_not_reset_the_compaction_budget() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    for streaming in [false, true] {
+        let provider = ScriptedNetworkProvider::new(vec![
+            MockCallScript::StreamEventError {
+                message: "context_length_exceeded: prompt is too long".into()
+            };
+            12
+        ]);
+        let calls = provider.calls.clone();
+        let mut agent = Agent::new(Arc::new(provider), Registry::empty());
+        for _ in 0..256 {
+            agent.add_message(Role::User, Message::user("older context").content);
+            agent.add_message(Role::Assistant, Message::user("previous response").content);
+        }
+        run_script(&mut agent, streaming).await.unwrap_err();
+        let count = *calls.lock().unwrap();
+        assert!(
+            (2..=Agent::MAX_CONTEXT_LIMIT_RETRIES as usize + 1).contains(&count),
+            "requests: {count}"
+        );
+    }
 }
 
 #[tokio::test]

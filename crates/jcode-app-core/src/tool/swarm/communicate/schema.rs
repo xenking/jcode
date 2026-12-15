@@ -156,6 +156,11 @@ pub(super) fn parameters() -> Value {
             },
             "modes": {"type": "array", "items": {"type": "string"}, "description": "Skills to pin."},
             "tools": {"type": "array", "items": {"type": "string"}, "description": "Tool names or MCP scopes."},
+            "tasks": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "Spawn: ordered todos seeded into the worker's lane."
+            },
             "spawn": {
                 "type": "object", "description": "Omit for leaf workers.",
                 "required": ["depth", "max_agents"], "additionalProperties": false,

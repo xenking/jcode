@@ -110,10 +110,11 @@ mod idle_unload;
 #[path = "server/execution/routing/jade_relay.rs"]
 mod jade_relay;
 #[path = "server/execution/turns/lane_dispatch.rs"]
-mod lane_dispatch;
+pub(crate) mod lane_dispatch;
 mod lifecycle;
 #[path = "server/services/background/live_status.rs"]
 mod live_status;
+pub(crate) use live_status::CaptureStatus;
 #[path = "server/execution/turns/live_turn.rs"]
 pub(crate) mod live_turn;
 #[path = "server/services/integrations/mobile_local.rs"]
@@ -243,6 +244,7 @@ use self::swarm_channels::{
 };
 use self::swarm_event_history::{record_swarm_event, record_swarm_event_for_session};
 pub(super) use self::swarm_mutation_state::SwarmMutationRuntime;
+pub(crate) use self::swarm_persistence::standalone_active_workers;
 use self::swarm_persistence::{
     LoadedSwarmRuntimeState, capture_swarm_state_version,
     load_runtime_state as load_persisted_swarm_runtime_state,
@@ -1272,9 +1274,7 @@ impl Server {
         // Sessions the previous process image owned are about to reconnect.
         // Parse the large ones in the background before their markers are
         // pruned, so resume skips the parse on the critical path.
-        crate::session::prewarm::spawn_prewarm(crate::session::prewarm::sessions_owned_by(
-            std::process::id(),
-        ));
+        runtime_upgrade::prewarm_owned_sessions();
         let (pruned_active_pids, failed_active_pids) =
             crate::storage::prune_active_pids_owned_by(std::process::id());
         if pruned_active_pids + failed_active_pids > 0 {

@@ -6,7 +6,8 @@ use crate::message::{ContentBlock, Role};
 use crate::session::StoredMessage;
 
 use super::{
-    run_command_mcp_enabled, run_single_message_with_agent, wait_for_cold_cache_mcp_tools,
+    RunPrompt, run_command_mcp_enabled, run_single_message_with_agent,
+    wait_for_cold_cache_mcp_tools,
 };
 
 /// Run a standalone, in-process agent, including its local continuation loop.
@@ -19,7 +20,7 @@ pub(in crate::cli) async fn run_single_message_command(
     model: Option<&str>,
     persistence: RunPersistence<'_>,
     effort: Option<&str>,
-    message: &str,
+    prompt: RunPrompt,
     output: RunOutput<'_>,
 ) -> Result<()> {
     let provider = crate::cli::provider_init::init_provider_for_run(
@@ -64,9 +65,12 @@ pub(in crate::cli) async fn run_single_message_command(
     };
     if let RunPersistence::Resume(session_id) = persistence {
         let requested_route = requested_resume_route(choice, model, &agent);
-        if let Err(error) =
-            resume_session_for_run(&mut agent, session_id, requested_route.as_deref(), message)
-        {
+        if let Err(error) = resume_session_for_run(
+            &mut agent,
+            session_id,
+            requested_route.as_deref(),
+            &prompt.message,
+        ) {
             agent.mark_closed();
             return Err(error);
         }
@@ -78,7 +82,7 @@ pub(in crate::cli) async fn run_single_message_command(
         return Err(error.context(format!("Could not set reasoning effort to {effort:?}")));
     }
 
-    run_single_message_with_agent(&mut agent, provider, message, output).await
+    run_single_message_with_agent(&mut agent, provider, prompt, output).await
 }
 
 /// `-p`/`-m` are an explicit route choice that outranks the saved one. `-m` is

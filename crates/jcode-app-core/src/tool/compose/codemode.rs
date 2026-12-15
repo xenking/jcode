@@ -60,6 +60,7 @@ struct RegistryHost {
     registry: Arc<dyn ToolHost>,
     ctx: ToolContext,
     counter: AtomicUsize,
+    uncertain: Arc<std::sync::atomic::AtomicBool>,
     ledger: Arc<CallLedger>,
     group: Arc<tokio::sync::RwLock<()>>,
     /// Time spent waiting on a person, excluded from the script's deadline.
@@ -101,8 +102,12 @@ impl Host for RegistryHost {
         let group = self.group.clone();
         let human_wait = self.human_wait.clone();
         let approval_notes = self.approval_notes.clone();
+        let uncertain = self.uncertain.clone();
         let sub_ctx = self.ctx.for_subcall(format!("codemode-{n}-{name}"));
         Box::pin(async move {
+            if uncertain.load(Ordering::Acquire) {
+                return Err("Script stopped after losing a tool receipt".into());
+            }
             let args = match args {
                 Value::Object(mut map) => {
                     // Keep the existing opt-in for tools with their own query defaults.
@@ -161,7 +166,12 @@ impl Host for RegistryHost {
                             .cloned(),
                     })
                 }
-                Err(err) => Err(crate::util::format_error_chain(&err).into()),
+                Err(err) => {
+                    if err.is::<super::remote_exec::UnknownToolOutcome>() {
+                        uncertain.store(true, Ordering::Release);
+                    }
+                    Err(crate::util::format_error_chain(&err).into())
+                }
             }
         })
     }
@@ -447,7 +457,9 @@ impl Tool for CodemodeTool {
         let ledger = Arc::new(CallLedger::live(&ctx.session_id, &ctx.tool_call_id));
         let console = Arc::new(Mutex::new(None));
         let approval_notes = Arc::<Mutex<Vec<String>>>::default();
+        let uncertain = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let host = Arc::new(RegistryHost {
+            uncertain: uncertain.clone(),
             registry,
             ctx: ctx.clone(),
             counter: AtomicUsize::new(0),
@@ -491,6 +503,14 @@ impl Tool for CodemodeTool {
         let store_result = store_result.with_context(|| {
             format!("codemode executed but its store was NOT persisted:\n{report}")
         });
+        if uncertain.load(Ordering::Acquire) {
+            return Err(super::remote_exec::UnknownToolOutcome::new(
+                "A codemode subcall lost its receipt. Do not rerun the script.",
+            ).with_partial(codemode_ledger::attach(
+                ToolOutput::new(report),
+                ledger.summary(CodemodeStatus::Error),
+            )).into());
+        }
         if let Err(error) = store_result {
             return Err(StoreError {
                 error,

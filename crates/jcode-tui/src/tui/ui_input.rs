@@ -13,7 +13,7 @@ pub(super) use skill_suggestion_row::{draw_skill_suggestion, skill_suggestion_he
 #[path = "ui_input_status_rendering.rs"]
 mod status_rendering;
 pub(super) use status_rendering::last_response_age_for_footer;
-pub(super) use status_rendering::{build_notification_spans, draw_input, draw_status};
+pub(super) use status_rendering::{build_notification_spans, composer_text_hint, draw_input, draw_status};
 
 use super::inline_interactive_ui::format_elapsed;
 use super::selection_highlight::highlight_line_selection;
@@ -328,7 +328,7 @@ pub(super) fn wrapped_input_line_count(
         prompt_char,
         caret_color,
         prompt_len,
-        &|number| app.input_image_attached(number),
+        &|kind, number| app.input_has_attachment(kind, number),
         voice_ghost(preview.as_ref()),
     );
     lines.len().max(1)
@@ -336,7 +336,7 @@ pub(super) fn wrapped_input_line_count(
 
 pub(super) fn pending_prompt_count(app: &dyn TuiState) -> usize {
     let pending_count = if app.is_processing() {
-        app.pending_soft_interrupts().len()
+        app.pending_soft_interrupts().iter().filter(|msg| !msg.is_empty()).count()
     } else {
         0
     };
@@ -374,48 +374,49 @@ pub(super) fn pending_queue_preview(app: &dyn TuiState) -> Vec<String> {
             normalized.chars().take(100).collect::<String>()
         ));
     }
+    let mut push_preview = |indicator: &str, msg: &str| {
+        let normalized = normalize_repaint_sensitive_notice_text(msg);
+        let text = normalized.chars().take(100).collect::<String>();
+        previews.push(format!("{indicator} {text}"));
+    };
     if app.is_processing() {
         for msg in app.pending_soft_interrupts() {
             if !msg.is_empty() {
-                let normalized = normalize_repaint_sensitive_notice_text(msg);
-                previews.push(format!(
-                    "queued ⏎ {}",
-                    normalized.chars().take(100).collect::<String>()
-                ));
+                push_preview("↻", msg);
             }
         }
         if let Some(msg) = app.interleave_message()
             && !msg.is_empty()
         {
-            let normalized = normalize_repaint_sensitive_notice_text(msg);
-            previews.push(format!(
-                "⚡ {}",
-                normalized.chars().take(100).collect::<String>()
-            ));
+            push_preview("⚡", msg);
         }
     }
     for msg in app.queued_commands() {
-        let normalized = normalize_repaint_sensitive_notice_text(msg);
-        previews.push(format!(
-            "⏳ {}",
-            normalized.chars().take(100).collect::<String>()
-        ));
+        push_preview("⏳", msg);
     }
     for msg in app
         .queued_messages()
         .iter()
         .filter(|msg| !crate::todo::is_auto_poke_message(msg))
     {
-        let normalized = normalize_repaint_sensitive_notice_text(msg);
-        previews.push(format!(
-            "⏳ {}",
-            normalized.chars().take(100).collect::<String>()
-        ));
+        push_preview("⏳", msg);
     }
     previews
 }
 
+#[cfg(test)]
 pub(super) fn draw_queued(frame: &mut Frame, app: &dyn TuiState, area: Rect, start_num: usize) {
+    draw_queued_aligned(frame, app, area, start_num, Alignment::Right, 0);
+}
+
+pub(super) fn draw_queued_aligned(
+    frame: &mut Frame,
+    app: &dyn TuiState,
+    area: Rect,
+    start_num: usize,
+    alignment: Alignment,
+    last_row_reserved: u16,
+) {
     let mut items: Vec<(QueuedMsgType, &str)> = Vec::new();
     for (index, prompt) in app.server_queued_prompts().iter().enumerate() {
         items.push((
@@ -451,17 +452,28 @@ pub(super) fn draw_queued(frame: &mut Frame, app: &dyn TuiState, area: Rect, sta
     }
 
     let pending_count = items.len();
-    let visible = usize::from(area.height.min(3));
+    let visible = pending_count.min(usize::from(area.height));
     let first = app
         .selected_queued_prompt()
-        .map(|index| index.saturating_sub(2))
-        .unwrap_or(0);
-    let lines: Vec<Line> = items
+        .map(|index| index.saturating_sub(visible.saturating_sub(1)))
+        .unwrap_or_else(|| {
+            if app.server_queued_prompts().is_empty() && visible > 1 {
+                pending_count.saturating_sub(visible)
+            } else {
+                0
+            }
+        });
+    let lines: Vec<_> = items
         .iter()
         .enumerate()
         .skip(first)
         .take(visible)
         .map(|(i, (msg_type, msg))| {
+            let width = usize::from(if i + 1 == (first + visible).min(pending_count) {
+                area.width.saturating_sub(last_row_reserved)
+            } else {
+                area.width
+            });
             let normalized_msg = normalize_repaint_sensitive_notice_text(msg);
             let distance = pending_count.saturating_sub(i);
             let num_color = rainbow_prompt_color(distance);
@@ -493,7 +505,7 @@ pub(super) fn draw_queued(frame: &mut Frame, app: &dyn TuiState, area: Rect, sta
                 Span::raw(" "),
             ];
             let hint = " [↑ edit]";
-            let remaining = usize::from(area.width)
+            let remaining = width
                 .saturating_sub(spans.iter().map(Span::width).sum::<usize>());
             let hint_span = Span::styled(hint, Style::default().fg(dim_color()));
             if visible == 1 && pending_count > 1 && app.server_queued_prompts().is_empty() {
@@ -511,15 +523,17 @@ pub(super) fn draw_queued(frame: &mut Frame, app: &dyn TuiState, area: Rect, sta
             } else {
                 spans.push(Span::styled(normalized_msg, msg_style));
             }
-            compact_status_fit(Line::from(spans), usize::from(area.width))
+            (compact_status_fit(Line::from(spans), width), width as u16)
         })
         .collect();
 
-    let mut paragraph = Paragraph::new(lines);
-    if app.centered_mode() {
-        paragraph = paragraph.alignment(Alignment::Center);
+    let alignment = if app.centered_mode() { Alignment::Center } else { alignment };
+    for (row, (line, width)) in lines.into_iter().enumerate() {
+        frame.render_widget(
+            Paragraph::new(line).alignment(alignment),
+            Rect::new(area.x, area.y + row as u16, width, 1),
+        );
     }
-    frame.render_widget(paragraph, area);
 }
 
 fn format_stream_tokens(tokens: u64) -> String {
@@ -1137,7 +1151,7 @@ pub(crate) fn draw_preview_input(frame: &mut Frame, area: Rect, next_prompt: usi
         prompt,
         user_color(),
         prompt_len,
-        &|_| false,
+        &|_, _| false,
     );
     frame.render_widget(Paragraph::new(lines), area);
 }
@@ -1368,7 +1382,7 @@ pub(crate) fn wrap_input_text<'a>(
         prompt_char,
         caret_color,
         prompt_len,
-        &|_| false,
+        &|_, _| false,
     )
 }
 
@@ -1382,7 +1396,7 @@ fn wrap_input_text_with_images<'a>(
     prompt_char: &'a str,
     caret_color: Color,
     prompt_len: usize,
-    attached: &dyn Fn(usize) -> bool,
+    attached: &dyn Fn(&str, usize) -> bool,
 ) -> (Vec<Line<'a>>, usize, usize) {
     wrap_input_text_with_ghost(
         input,
@@ -1409,7 +1423,7 @@ fn wrap_input_text_with_ghost<'a>(
     prompt_char: &'a str,
     caret_color: Color,
     prompt_len: usize,
-    attached: &dyn Fn(usize) -> bool,
+    attached: &dyn Fn(&str, usize) -> bool,
     ghost: Option<(&str, Style)>,
 ) -> (Vec<Line<'a>>, usize, usize) {
     let ghost_start = input.chars().count();
@@ -1426,17 +1440,15 @@ fn wrap_input_text_with_ghost<'a>(
         }
         None => (input, None),
     };
-    let image_ranges: Vec<(std::ops::Range<usize>, bool)> = input
-        .match_indices("[image ")
-        .filter_map(|(start, _)| {
-            let suffix = &input[start + 7..];
-            let digits = suffix.bytes().take_while(u8::is_ascii_digit).count();
-            if digits == 0 || !suffix[digits..].starts_with(']') {
-                return None;
-            }
-            let char_start = input[..start].chars().count();
-            let present = suffix[..digits].parse::<usize>().is_ok_and(attached);
-            Some((char_start..char_start + 8 + digits, present))
+    let attachment_ranges: Vec<_> = crate::tui::attachment::MARKER
+        .captures_iter(input)
+        .filter_map(|captures| {
+            let tag = captures.get(0)?;
+            let char_start = input[..tag.start()].chars().count();
+            let present = captures[2]
+                .parse::<usize>()
+                .is_ok_and(|n| attached(&captures[1], n));
+            Some((char_start..char_start + tag.len(), present))
         })
         .collect();
     let cursor_char_pos = crate::tui::core::byte_offset_to_char_index(input, cursor_pos);
@@ -1463,7 +1475,7 @@ fn wrap_input_text_with_ghost<'a>(
             let position = segment.start_char + offset;
             let style = if let Some(ghost_style) = ghost_style.filter(|_| position >= ghost_start) {
                 ghost_style
-            } else if let Some((_, present)) = image_ranges
+            } else if let Some((_, present)) = attachment_ranges
                 .iter()
                 .find(|(range, _)| range.contains(&position))
             {

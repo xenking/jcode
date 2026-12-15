@@ -10,6 +10,7 @@ use ratatui::prelude::*;
 use unicode_width::UnicodeWidthStr;
 #[path = "ui_header/account_router.rs"]
 mod account_router;
+pub(in crate::tui) use account_router::limits as startup_limits;
 #[path = "ui_header/routing_chip.rs"]
 mod routing_chip;
 
@@ -280,12 +281,7 @@ impl Drop for ChangelogEntriesOverrideGuard {
     }
 }
 
-pub(super) fn account_router_generation() -> u64 {
-    if crate::tui::is_ssh_remote() {
-        return 0;
-    }
-    account_router::generation()
-}
+pub(super) use account_router::generation as account_router_generation;
 
 pub(crate) fn capitalize(s: &str) -> String {
     let mut chars = s.chars();

@@ -485,35 +485,26 @@ impl App {
     }
 
     pub(super) fn toggle_input_stash(&mut self) {
-        let current =
-            (!self.input.is_empty() || !self.pending_images.is_empty()).then(|| StashedInput {
-                text: std::mem::take(&mut self.input),
-                cursor: std::mem::take(&mut self.cursor_pos),
-                pastes: std::mem::take(&mut self.pasted_contents),
-                images: std::mem::take(&mut self.pending_images),
-                undo: std::mem::take(&mut self.input_undo_stack),
-            });
-        let previous = std::mem::replace(&mut self.stashed_input, current);
-        if let Some(stash) = previous {
-            self.apply_input_stash(stash);
-        }
+        let stash = !self.input.is_empty() || !self.pending_images.is_empty();
+        let (mut draft, notice) = match (self.stashed_input.take(), stash) {
+            (None, false) => return,
+            (Some(draft), false) => (draft, "📋 Input restored from stash"),
+            (Some(draft), true) => (draft, "📋 Swapped input with stash"),
+            (None, true) => (input::ComposerDraft::default(), "📋 Input stashed"),
+        };
+        draft.swap(self);
+        self.stashed_input = stash.then_some(draft);
         self.reset_tab_completion();
         self.sync_model_picker_preview_from_input();
-    }
-
-    fn apply_input_stash(&mut self, stash: StashedInput) {
-        self.input = stash.text;
-        self.cursor_pos = stash.cursor;
-        self.pasted_contents = stash.pastes;
-        self.pending_images = stash.images;
-        self.input_undo_stack = stash.undo;
+        self.set_status_notice(notice);
     }
 
     pub(super) fn restore_stash_after_send(&mut self) {
         if self.input.is_empty()
-            && let Some(stash) = self.stashed_input.take()
+            && self.pending_images.is_empty()
+            && let Some(mut draft) = self.stashed_input.take()
         {
-            self.apply_input_stash(stash);
+            draft.swap(self);
             self.sync_model_picker_preview_from_input();
         }
     }

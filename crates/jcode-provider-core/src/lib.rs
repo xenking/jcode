@@ -18,6 +18,7 @@ pub mod picker_hidden;
 pub mod picker_order;
 pub mod pricing;
 pub mod reasoning;
+pub mod recovery;
 pub mod request_compression;
 pub mod request_scope;
 pub mod retry_after;
@@ -48,7 +49,7 @@ pub fn worker_request_is_pinned() -> bool {
 
 pub use account_routing::{
     VAULT_ROUTING_MANIFEST_VERSION, VaultAccountRoute, VaultRoutingManifest, account_routing_rank,
-    order_account_candidates, rotate_account_candidates,
+    oauth_account_label, order_account_candidates, rotate_account_candidates,
 };
 pub use request_scope::{
     RequestScope, account_limit_fail_fast, roll_back_for_replay, with_account_limit_fail_fast,
@@ -368,6 +369,11 @@ pub trait Provider: Send + Sync {
         false
     }
 
+    /// Whether this specific model and transport understand native video input.
+    fn supports_video_input(&self) -> bool {
+        false
+    }
+
     /// Whether this provider path natively supports deferred tool definitions
     /// (`ToolDefinition::defer_loading`) loaded by `ContentBlock::ToolReference`
     /// without invalidating the prompt cache. Providers that return false must
@@ -414,6 +420,15 @@ pub trait Provider: Send + Sync {
     }
     /// Allow consented account rotation for an automatically selected source route.
     fn set_automatic_account_failover(&self, _enabled: bool) {}
+    /// Selection intent, independent of the account's current availability.
+    fn automatic_account_failover(&self) -> bool {
+        false
+    }
+    /// Change relay policy only if this model and credential are still active.
+    fn set_account_failover_for(&self, _model: &str, _method: &str, _enabled: bool) -> bool {
+        false
+    }
+    fn set_retry_recoverable_rate_limits(&self, _enabled: bool) {}
 
     /// List available models for this provider.
     fn available_models(&self) -> Vec<&'static str> {
@@ -1355,19 +1370,6 @@ pub enum ModelRouteApiMethod {
     Other(String),
 }
 
-/// Account-qualified OAuth method, preserving the case-sensitive saved label.
-pub fn oauth_account_label(method: &str) -> Option<&str> {
-    let (base, label) = method.trim().split_once('@')?;
-    if !matches!(base, "claude-oauth" | "openai-oauth")
-        || label.is_empty()
-        || label.contains([':', '@'])
-        || label.chars().any(char::is_control)
-    {
-        return None;
-    }
-    Some(label)
-}
-
 /// Marks a route's detail line as the catalog's own account identity, never a
 /// later diagnostic: `account <label> [<display name>] · <email> · <note>`.
 const ACCOUNT_IDENTITY_PREFIX: &str = "account ";
@@ -1780,14 +1782,12 @@ impl ResolvedCredential {
     }
 }
 
-#[path = "route_pricing.rs"]
 mod route_pricing;
 pub use route_pricing::{
     RouteBillingKind, RouteCheapnessEstimate, RouteCostConfidence, RouteCostSource,
 };
 
 #[cfg(test)]
-#[path = "saved_account_route_tests.rs"]
 mod saved_account_route_tests;
 
 #[cfg(test)]

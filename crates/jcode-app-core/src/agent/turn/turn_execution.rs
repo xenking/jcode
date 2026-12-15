@@ -10,29 +10,24 @@ mod session_restore;
 impl Agent {
     /// Run a single turn with the given user message
     pub async fn run_once(&mut self, user_message: &str) -> Result<()> {
+        self.run_once_with_attachments(user_message, Vec::new()).await
+    }
+
+    pub async fn run_once_with_attachments(
+        &mut self,
+        user_message: &str,
+        attachments: Vec<(String, String)>,
+    ) -> Result<()> {
         crate::turn_activity::global()
             .wait_new_turns_open(self.session.id())
             .await;
-        let _turn = self.claim_server_turn()?;
+        let lease = self.claim_server_turn()?;
         self.ensure_cache_protection_allows_request()?;
         let _runtime_activity =
             crate::runtime_activity::global().try_enter_session(self.session.id())?;
         self.announce_late_mcp_tools().await;
         self.announce_late_skills();
-        let input_id = self.add_message(
-            Role::User,
-            vec![ContentBlock::Text {
-                text: crate::prompt::with_swarm_user_message_reminder(
-                    user_message,
-                    self.provider.reasoning_effort().as_deref(),
-                ),
-                cache_control: None,
-            }],
-        );
-        if !user_message.trim().is_empty() {
-            self.begin_model_usage_turn(&input_id);
-        }
-        self.session.save()?;
+        self.append_user_context_message(user_message, attachments, None)?;
         if trace_enabled() {
             eprintln!("[trace] session_id {}", self.session.id());
         }
@@ -40,7 +35,7 @@ impl Agent {
         let start_message_index = self.message_count();
         let start_unknown_spend = self.session.unknown_spend_totals();
         self.fire_turn_start_hook("run");
-        let result = self.run_turn(true).await.map(|_| ());
+        let result = self.run_turn_observed(&lease, true, None).await.map(|_| ());
         // `jcode run` uses this path, so headless turns fire the same
         // lifecycle hooks as streaming turns (docs/HOOKS.md).
         self.fire_turn_end_hook(
@@ -65,10 +60,19 @@ impl Agent {
         user_message: &str,
         display_role: Option<crate::session::StoredDisplayRole>,
     ) -> Result<String> {
+        self.run_once_capture_observed(user_message, display_role, None).await
+    }
+
+    pub(crate) async fn run_once_capture_observed(
+        &mut self,
+        user_message: &str,
+        display_role: Option<crate::session::StoredDisplayRole>,
+        status: Option<&crate::server::CaptureStatus>,
+    ) -> Result<String> {
         crate::turn_activity::global()
             .wait_new_turns_open(self.session.id())
             .await;
-        let _turn = self.claim_server_turn()?;
+        let lease = self.claim_server_turn()?;
         self.ensure_cache_protection_allows_request()?;
         let _runtime_activity =
             crate::runtime_activity::global().try_enter_session(self.session.id())?;
@@ -93,7 +97,7 @@ impl Agent {
             eprintln!("[trace] session_id {}", self.session.id());
         }
         let start_message_index = self.message_count();
-        let result = self.run_turn(false).await;
+        let result = self.run_turn_observed(&lease, false, status).await;
         // Headless and debug turns end here without the lifecycle hook.
         self.spawn_advisor_auto_review(result.is_ok(), start_message_index);
         if result.is_ok() {
@@ -391,7 +395,7 @@ impl Agent {
         let start_unknown_spend = self.session.unknown_spend_totals();
         self.fire_turn_start_hook("chat");
         let title_event_tx = event_tx.clone();
-        let result = self.run_turn_streaming_mpsc(event_tx).await;
+        let result = self.run_reserved_turn_streaming_mpsc(lease, event_tx).await;
         self.acknowledge_requested_checkpoint();
         self.fire_turn_end_hook(
             &result,
@@ -451,7 +455,7 @@ impl Agent {
         let start_unknown_spend = self.session.unknown_spend_totals();
         self.fire_turn_start_hook("failover");
         let title_event_tx = event_tx.clone();
-        let result = self.run_turn_streaming_mpsc(event_tx).await;
+        let result = self.run_reserved_turn_streaming_mpsc(lease, event_tx).await;
         self.acknowledge_requested_checkpoint();
         self.fire_turn_end_hook(
             &result,
@@ -648,7 +652,7 @@ impl Agent {
         let blocks = forwarded.unwrap_or_else(|| {
             images
                 .into_iter()
-                .map(|(media_type, data)| ContentBlock::Image { media_type, data })
+                .map(|(media_type, data)| ContentBlock::attachment(media_type, data))
                 .chain([ContentBlock::Text {
                     text,
                     cache_control: None,
@@ -1072,10 +1076,10 @@ impl Agent {
         let title_event_tx = event_tx.clone();
         let result = match boundary {
             Some(unstarted) => {
-                self.run_turn_streaming_from_boundary(event_tx, unstarted)
+                self.run_turn_streaming_from_boundary(lease, event_tx, unstarted)
                     .await
             }
-            None => self.run_turn_streaming_mpsc(event_tx).await,
+            None => self.run_reserved_turn_streaming_mpsc(lease, event_tx).await,
         };
         self.acknowledge_requested_checkpoint();
         self.fire_turn_end_hook(

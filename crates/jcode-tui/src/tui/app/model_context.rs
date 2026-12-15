@@ -12,7 +12,8 @@ impl App {
     ) -> bool {
         // Never compete with the automatic countdown switcher. A migration
         // lease block is not a provider failure: switching model cannot help.
-        if self.pending_provider_failover.is_some()
+        if crate::network_retry::hosted_turn_stop(error).is_some()
+            || self.pending_provider_failover.is_some()
             || self.automatic_failover_stopped
             || self.pending_automatic_failover_route.is_some()
             || self.pending_automatic_failover_request_id.is_some()
@@ -373,34 +374,13 @@ use super::*;
 /// helps; hopping to the strongest Anthropic route often does.
 const GUARDRAIL_REROUTE_MODEL: &str = "claude-opus-4-8";
 
+#[cfg(test)]
 fn remap_restored_image_markers(input: &str, image_indices: &[Option<usize>]) -> String {
-    let mut output = String::with_capacity(input.len());
-    let mut copied = 0;
-    for (start, _) in input.match_indices("[image ") {
-        let number_start = start + "[image ".len();
-        let digits = input[number_start..]
-            .bytes()
-            .take_while(u8::is_ascii_digit)
-            .count();
-        let end = number_start + digits;
-        if digits == 0 || input.as_bytes().get(end) != Some(&b']') {
-            continue;
-        }
-        let number = &input[number_start..end];
-        let Ok(number) = number.parse::<usize>() else {
-            continue;
-        };
-        if let Some(index) = number
-            .checked_sub(1)
-            .and_then(|index| image_indices.get(index).copied().flatten())
-        {
-            output.push_str(&input[copied..start]);
-            output.push_str(&format!("[image {index}]"));
-            copied = end + 1;
-        }
-    }
-    output.push_str(&input[copied..]);
-    output
+    crate::tui::attachment::remap(input, |kind, index| {
+        (kind == "image")
+            .then(|| image_indices.get(index).copied().flatten())
+            .flatten()
+    })
 }
 
 #[cfg(test)]
@@ -871,8 +851,15 @@ impl App {
 
     pub(super) fn handle_turn_error(&mut self, error: impl Into<String>) {
         let error = error.into();
-        self.refresh_openai_usage_after_quota_error(&error);
         self.last_stream_error = Some(error.clone());
+        if let Some(stop) = crate::network_retry::hosted_turn_stop(&error) {
+            self.push_display_message(DisplayMessage::error(Self::compact_provider_failure(
+                &error,
+            )));
+            self.stop_hosted_resend(Some(stop), &error);
+            return;
+        }
+        self.refresh_openai_usage_after_quota_error(&error);
 
         if let Some(prompt) = crate::provider::parse_failover_prompt_message(&error) {
             self.handle_provider_failover_prompt(prompt);

@@ -22,6 +22,7 @@ pub mod desktop_control;
 mod edit_stats;
 mod events;
 mod memory_activity;
+pub mod inline_html;
 pub use edit_stats::{
     SessionEditStats, enrich_sessions_from_edit_stats, enrich_sessions_from_local_edit_stats,
     record_session_edit,

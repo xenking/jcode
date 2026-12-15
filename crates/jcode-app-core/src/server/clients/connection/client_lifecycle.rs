@@ -111,6 +111,7 @@ macro_rules! dispatch_queued_prompt {
                 &$conn.client_connection_id,
                 $interrupted_only,
                 $conn.supports_server_failover,
+                crate::tool::inline_html::advertised($conn.connection_client_name.as_deref()),
             ))
             .await
     }};
@@ -150,6 +151,7 @@ mod subscribe_context;
 use subscribe_context::*;
 
 struct ProcessingMessage {
+    inline_html: bool,
     attachment_data: Option<jcode_session_types::MessageAttachments>,
     jarvis_voice: bool,
     resume_cache_pause: bool,

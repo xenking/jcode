@@ -30,6 +30,9 @@ impl App {
     /// Keep the actionable cause visible without dumping nested transport errors
     /// or repeated request/configuration advice into the transcript.
     pub(in super::super) fn compact_provider_failure(reason: &str) -> String {
+        if super::fallback_recovery::hosted_result_unconfirmed(reason) {
+            return "Could not confirm the hosted turn’s result. It may still be running or already finished. Check the session before resending. Jcode did not resend your prompt.".into();
+        }
         let reason = reason.split_whitespace().collect::<Vec<_>>().join(" ");
         let compact = reason.find('{').and_then(|start| {
             let mut values = serde_json::Deserializer::from_str(&reason[start..])
@@ -70,27 +73,8 @@ impl App {
         self.invalidate_model_picker_cache();
         let active_model = self.provider.model();
         self.update_context_limit_for_model(&active_model, None);
+        self.session.record_model_switch(self.provider.as_ref(), model_request);
         let mut route = self.session.route();
-        route.provider_key =
-            crate::provider::MultiProvider::session_provider_key_after_model_switch(
-                model_request,
-                self.provider.name(),
-                self.session.provider_key(),
-            );
-        if let Some(label) = self.provider.oauth_account_label() {
-            let method = if self.provider.name().eq_ignore_ascii_case("openai") {
-                "openai-oauth"
-            } else {
-                "claude-oauth"
-            };
-            route.route_api_method = Some(format!("{method}@{label}"));
-        } else if route
-            .route_api_method
-            .as_deref()
-            .is_some_and(|method| jcode_provider_core::oauth_account_label(method).is_some())
-        {
-            route.route_api_method = None;
-        }
         route.model = Some(active_model.clone());
         self.session.apply_route(route);
         if let Err(error) = self.session.save() {
@@ -317,7 +301,10 @@ impl App {
             // The composer may already have attachment slots. Remap markers
             // in the recovered prompt once, so swaps and collisions cannot
             // associate its text with a different image.
-            self.input = remap_restored_image_markers(&restored, &image_indices);
+            self.input = crate::tui::attachment::remap(&restored, |kind, index| {
+                let slot = image_indices.get(index).copied().flatten()?;
+                (crate::tui::attachment::kind(&self.pending_images[slot - 1].0) == kind).then_some(slot)
+            });
             self.cursor_pos = self.input.len();
         } else if !restored.is_empty() && self.input != restored {
             // Do not turn a partially typed command or prompt into a different
@@ -327,10 +314,10 @@ impl App {
             )));
         }
         // Attachment synchronization intentionally drops payloads without a
-        // marker. Keep recovered images attached even for image-only prompts
+        // marker. Keep recovered media attached even for attachment-only prompts
         // or when a newer draft was already present.
         for index in image_indices.into_iter().flatten() {
-            let marker = format!("[image {index}]");
+            let marker = crate::tui::attachment::marker(&self.pending_images[index - 1].0, index);
             if !self.input.contains(&marker) {
                 if !self.input.is_empty() && !self.input.ends_with(char::is_whitespace) {
                     self.input.push(' ');
@@ -925,8 +912,8 @@ impl App {
                         self.session.provider_key(),
                     );
                 route.model = Some(active_model.clone());
-                route.route_api_method = Some(offer.selection.api_method.clone());
                 self.session.apply_route(route);
+                self.session.pin_route(offer.selection.api_method.clone());
                 if let Err(error) = self.session.save() {
                     self.push_display_message(DisplayMessage::error(format!(
                 "Model switched for this session, but the saved route could not be persisted: {error}"

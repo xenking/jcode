@@ -30,9 +30,11 @@ pub(crate) use dm_summary::render_agent_dm_run;
 mod git_diff;
 #[path = "ui_messages/cards/todo_header.rs"]
 mod todo_header;
+#[path = "ui_messages_todo_summary.rs"]
+mod todo_summary;
 use crate::message::{
     ParsedBackgroundTaskNotification, ParsedBackgroundTaskProgressNotification,
-    parse_background_task_notification_markdown,
+    hosted_swarm_wait_outcome, parse_background_task_notification_markdown,
     parse_background_task_progress_notification_markdown, strip_ansi_escape_sequences,
 };
 use cache_support::{centered_wrap_width, left_pad_lines_for_centered_mode};
@@ -464,8 +466,16 @@ pub(super) fn needs_message_separator(msg: &DisplayMessage) -> bool {
 }
 
 pub(crate) fn is_routine_swarm_await_result(msg: &DisplayMessage) -> bool {
-    if !matches!(msg.effective_role(), "system" | "background_task" | "swarm") {
+    let role = msg.effective_role();
+    if !matches!(role, "system" | "background_task" | "swarm") {
         return false;
+    }
+    // Hosted workers report their own outcomes separately. A satisfied wait
+    // only acknowledges the watch, not the success of the underlying work.
+    if role == "background_task"
+        && let Some(outcome) = hosted_swarm_wait_outcome(&msg.content)
+    {
+        return outcome == "satisfied";
     }
     let summary = if msg
         .content

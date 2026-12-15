@@ -90,6 +90,7 @@ pub(super) fn start_global_child(
         JcodeClient::connect(ConnectOptions {
             supports_user_response: false,
             supports_applets: false,
+            supports_inline_html: false,
             socket_path: Some(parent.inner.socket_path.clone()),
             client_name: format!("{}/global-events", parent.inner.client_name),
             request_timeout: parent.inner.request_timeout,

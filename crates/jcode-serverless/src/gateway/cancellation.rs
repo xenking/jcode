@@ -1,5 +1,6 @@
 //! Turn-token cancellation, separate from transport connection lifetime.
 use super::*;
+use std::collections::BTreeMap;
 use tokio::sync::watch;
 
 type Key = (String, String, String);
@@ -21,6 +22,9 @@ pub(super) struct ActiveTurn {
 /// single request/response turn POST is still open.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LiveTurnProgress {
+    /// An optional display hint, independent of assistant output and replay safety.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub silent_video_preview: bool,
     /// Prompt tokens (including cache reads/writes) of the current model request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_tokens: Option<u64>,
@@ -36,6 +40,10 @@ pub struct LiveTurnProgress {
     /// stays for older clients; clients that see `events` render from them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<LiveTurnEvent>,
+    /// Replaceable display state, not replayable events. Never accumulate an
+    /// entire todo card per second or mistake a worker update for model output.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub worker_live: BTreeMap<String, jcode_protocol::SwarmLiveStatus>,
     /// Bumped on every update so clients can skip unchanged snapshots.
     #[serde(default)]
     pub seq: u64,
@@ -43,6 +51,35 @@ pub struct LiveTurnProgress {
     /// next safe injection point. Never serialized back to clients.
     #[serde(skip)]
     pub inbox: Vec<InterleaveRequest>,
+    /// Only negotiated clients can deserialize new event variants.
+    #[serde(skip)]
+    pub recovery_events: bool,
+    /// SSE control only. A progress/result lookup is read-only and must never
+    /// authorize a credential exchange, even after a stream disconnect.
+    #[serde(skip)]
+    pub vault_sync_requested: bool,
+    /// A durable worker assignment or an admitted handoff can predate any
+    /// model output on the current SSE connection.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub committed: bool,
+}
+
+impl LiveTurnProgress {
+    /// Status and todo snapshots may arrive before inference even starts.
+    pub fn observed_work(&self) -> bool {
+        self.committed
+            || !self.text.is_empty()
+            || self.input_tokens.is_some_and(|n| n > 0)
+            || self.output_tokens.is_some_and(|n| n > 0)
+            || self.events.iter().any(|event| {
+                !matches!(
+                    event,
+                    LiveTurnEvent::Todos { .. }
+                        | LiveTurnEvent::Retrying { .. }
+                        | LiveTurnEvent::RetryRollback { .. }
+                )
+            })
+    }
 }
 
 /// A message the user sent while a remote turn is running, to be injected at
@@ -64,6 +101,15 @@ const MAX_PENDING_INTERLEAVES: usize = 32;
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum LiveTurnEvent {
+    Retrying {
+        attempt: u32,
+        max: u32,
+        delay_ms: u64,
+    },
+    RetryRollback {
+        attempt: u32,
+        max: u32,
+    },
     Text {
         text: String,
     },
@@ -111,6 +157,45 @@ const MAX_LIVE_TOOL_OUTPUT: usize = 64 * 1024;
 
 tokio::task_local! { static LIVE_PROGRESS: Arc<StdMutex<LiveTurnProgress>>; }
 
+/// Outside a gateway turn the task-local is intentionally unbound.
+fn current_progress() -> Option<Arc<StdMutex<LiveTurnProgress>>> {
+    LIVE_PROGRESS.try_with(Arc::clone).ok()
+}
+
+/// Spawned workers do not inherit task locals. They can request a sync from
+/// their own coordinator, but must not keep its stream alive or write to it.
+#[derive(Clone, Default)]
+pub struct LiveVaultSync(std::sync::Weak<StdMutex<LiveTurnProgress>>);
+
+impl LiveVaultSync {
+    pub fn capture() -> Self {
+        Self(LIVE_PROGRESS.try_with(Arc::downgrade).unwrap_or_default())
+    }
+
+    pub fn worker_dispatched(&self) {
+        if let Some(progress) = self.0.upgrade() {
+            let mut p = progress.lock().unwrap_or_else(|e| e.into_inner());
+            p.committed = true;
+            p.seq += 1;
+        }
+    }
+
+    pub fn request(&self) -> bool {
+        let Some(progress) = self.0.upgrade() else {
+            return false;
+        };
+        let mut p = progress.lock().unwrap_or_else(|e| e.into_inner());
+        if !p.observed_work() {
+            return false;
+        }
+        if !p.vault_sync_requested {
+            p.vault_sync_requested = true;
+            p.seq += 1;
+        }
+        true
+    }
+}
+
 /// Run a turn executor with live progress reporting bound to `progress`.
 pub(super) async fn with_live_progress<T>(
     progress: Arc<StdMutex<LiveTurnProgress>>,
@@ -127,10 +212,36 @@ pub fn report_live_usage(input_tokens: Option<u64>, output_tokens: Option<u64>) 
     }
 }
 
+/// Relay only the known video notice, never arbitrary provider diagnostics.
+pub fn live_video_preview_reporter() -> Option<impl Fn() + Send + Sync + 'static> {
+    let progress = LIVE_PROGRESS.try_with(Arc::clone).ok()?;
+    Some(move || {
+        let mut p = progress.lock().unwrap_or_else(|e| e.into_inner());
+        if !p.silent_video_preview {
+            p.silent_video_preview = true;
+            p.seq += 1;
+        }
+    })
+}
+
+/// Bind the coordinator's worker telemetry to this turn only. Spawned workers
+/// must never write their tokens or text to the coordinator's own counters.
+pub fn live_worker_reporter()
+-> Option<impl Fn(BTreeMap<String, jcode_protocol::SwarmLiveStatus>) + Send + Sync + 'static> {
+    let progress = current_progress()?;
+    Some(move |workers| {
+        let mut p = progress.lock().unwrap_or_else(|e| e.into_inner());
+        if p.worker_live != workers {
+            p.worker_live = workers;
+            p.seq += 1;
+        }
+    })
+}
+
 /// Capture the current turn's live progress sink so streams polled on other
 /// tasks can still report. `None` outside a gateway turn.
 pub fn live_usage_reporter() -> Option<impl Fn(Option<u64>, Option<u64>) + Send + Sync + 'static> {
-    let progress = LIVE_PROGRESS.try_with(Arc::clone).ok()?;
+    let progress = current_progress()?;
     Some(
         move |input_tokens: Option<u64>, output_tokens: Option<u64>| {
             let mut p = progress.lock().unwrap_or_else(|e| e.into_inner());
@@ -146,7 +257,7 @@ pub fn live_usage_reporter() -> Option<impl Fn(Option<u64>, Option<u64>) + Send 
 /// Capture a sink that appends streamed assistant text to the current turn's
 /// live progress. `None` outside a gateway turn.
 pub fn live_text_reporter() -> Option<impl Fn(&str) + Send + Sync + 'static> {
-    let progress = LIVE_PROGRESS.try_with(Arc::clone).ok()?;
+    let progress = current_progress()?;
     Some(move |delta: &str| {
         if delta.is_empty() {
             return;
@@ -159,7 +270,7 @@ pub fn live_text_reporter() -> Option<impl Fn(&str) + Send + Sync + 'static> {
 /// Capture a sink that appends display events to the current turn's live
 /// progress. `None` outside a gateway turn.
 pub fn live_event_reporter() -> Option<impl Fn(LiveTurnEvent) + Send + Sync + 'static> {
-    let progress = LIVE_PROGRESS.try_with(Arc::clone).ok()?;
+    let progress = current_progress()?;
     Some(move |mut event: LiveTurnEvent| {
         if let LiveTurnEvent::ToolDone { output, .. } = &mut event
             && output.len() > MAX_LIVE_TOOL_OUTPUT
@@ -172,6 +283,14 @@ pub fn live_event_reporter() -> Option<impl Fn(LiveTurnEvent) + Send + Sync + 's
             output.push_str("\n… [output truncated for live display]");
         }
         let mut p = progress.lock().unwrap_or_else(|e| e.into_inner());
+        if !p.recovery_events
+            && matches!(
+                event,
+                LiveTurnEvent::Retrying { .. } | LiveTurnEvent::RetryRollback { .. }
+            )
+        {
+            return;
+        }
         p.events.push(event);
         p.seq += 1;
     })
@@ -181,7 +300,7 @@ pub fn live_event_reporter() -> Option<impl Fn(LiveTurnEvent) + Send + Sync + 's
 /// outside a gateway turn.
 pub fn live_interleave_taker() -> Option<impl Fn() -> Vec<InterleaveRequest> + Send + Sync + 'static>
 {
-    let progress = LIVE_PROGRESS.try_with(Arc::clone).ok()?;
+    let progress = current_progress()?;
     Some(move || std::mem::take(&mut progress.lock().unwrap_or_else(|e| e.into_inner()).inbox))
 }
 
@@ -292,12 +411,17 @@ impl TurnCancellations {
             .map(|(_, (_, p))| Arc::clone(p))?;
         let p = progress.lock().unwrap_or_else(|e| e.into_inner());
         Some(LiveTurnProgress {
+            silent_video_preview: p.silent_video_preview,
             text: p.text.clone(),
             events: p.events.clone(),
+            worker_live: p.worker_live.clone(),
             input_tokens: p.input_tokens,
             output_tokens: p.output_tokens,
             seq: p.seq,
             inbox: Vec::new(),
+            recovery_events: p.recovery_events,
+            vault_sync_requested: false,
+            committed: p.committed,
         })
     }
 
@@ -563,6 +687,84 @@ mod tests {
         assert!(taken.1.is_empty());
         drop(active);
         assert!(!registry.interleave("a", "s", "t", request("late")));
+    }
+
+    #[tokio::test]
+    async fn video_preview_is_optional_not_replay_or_assistant_progress() {
+        let p = Arc::new(StdMutex::new(LiveTurnProgress::default()));
+        let old = serde_json::to_value(&*p.lock().unwrap()).unwrap();
+        assert!(old.get("silent_video_preview").is_none());
+        assert!(
+            !serde_json::from_value::<LiveTurnProgress>(old)
+                .unwrap()
+                .silent_video_preview
+        );
+        with_live_progress(p.clone(), async {
+            let report = live_video_preview_reporter().unwrap();
+            report();
+            report();
+        })
+        .await;
+        let p = p.lock().unwrap();
+        assert!(p.silent_video_preview && !p.observed_work());
+        assert_eq!(p.seq, 1);
+        assert!(p.text.is_empty() && p.events.is_empty());
+    }
+
+    #[tokio::test]
+    async fn retry_events_require_negotiation_and_are_not_tool_progress() {
+        for enabled in [false, true] {
+            let p = Arc::new(StdMutex::new(LiveTurnProgress {
+                recovery_events: enabled,
+                ..Default::default()
+            }));
+            with_live_progress(p.clone(), async {
+                let report = live_event_reporter().unwrap();
+                report(LiveTurnEvent::Retrying {
+                    attempt: 2,
+                    max: 3,
+                    delay_ms: 1250,
+                });
+                report(LiveTurnEvent::RetryRollback { attempt: 2, max: 3 });
+                assert!(!p.lock().unwrap().observed_work());
+                report(LiveTurnEvent::Text {
+                    text: "done".into(),
+                });
+            })
+            .await;
+            let p = p.lock().unwrap();
+            assert_eq!(p.events.len(), if enabled { 3 } else { 1 });
+            assert_eq!(p.seq as usize, p.events.len());
+            assert!(p.observed_work());
+        }
+    }
+
+    #[tokio::test]
+    async fn detached_worker_can_only_signal_its_original_live_turn() {
+        let root = Arc::new(StdMutex::new(LiveTurnProgress::default()));
+        let other = Arc::new(StdMutex::new(LiveTurnProgress::default()));
+        let signal = with_live_progress(root.clone(), async { LiveVaultSync::capture() }).await;
+        assert!(!signal.request());
+        let worker = signal.clone();
+        tokio::spawn(with_live_progress(other.clone(), async move {
+            worker.worker_dispatched();
+            assert!(worker.request());
+            assert!(worker.request());
+        }))
+        .await
+        .unwrap();
+        let p = root.lock().unwrap().clone();
+        assert!(p.observed_work() && p.vault_sync_requested);
+        assert_eq!(p.seq, 2);
+        assert!(
+            serde_json::to_value(p)
+                .unwrap()
+                .get("vault_sync_requested")
+                .is_none()
+        );
+        assert_eq!(*other.lock().unwrap(), LiveTurnProgress::default());
+        drop(root);
+        assert!(!signal.request());
     }
 
     #[tokio::test]

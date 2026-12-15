@@ -28,6 +28,13 @@ pub fn openai_model_efforts(model: &str, advertised: Option<&[String]>) -> Vec<&
     efforts
 }
 
+/// New-user preference for native OpenAI routes. Never force an unavailable level.
+pub fn preferred_openai_effort(levels: &[&str]) -> Option<&'static str> {
+    ["persistent", "low"]
+        .into_iter()
+        .find(|e| levels.contains(e))
+}
+
 fn add_openai_persistent(model: &str, efforts: &mut Vec<&'static str>) {
     if supports_openai_persistent(model) && !efforts.contains(&"persistent") {
         let index = efforts
@@ -74,6 +81,10 @@ pub fn default_reasoning_effort(
     // (https://api-docs.deepseek.com/guides/thinking_mode).
     if provider.contains("deepseek") || model.contains("deepseek") {
         return Some("high");
+    }
+
+    if !provider.contains("openai-compatible") && supports_openai_persistent(bare_model) {
+        return Some("persistent");
     }
 
     // Platform-API-only GPT Pro models only accept `high`.
@@ -224,6 +235,7 @@ pub fn canonical_reasoning_effort(value: &str) -> Option<&'static str> {
         "high" => Some("high"),
         "xhigh" => Some("xhigh"),
         "max" => Some("max"),
+        "persistent" => Some("persistent"),
         _ => None,
     }
 }
@@ -275,6 +287,7 @@ const EFFORT_GLYPHS: &[(&str, &str)] = &[
     ("high", "✶"),
     ("xhigh", "✷"),
     ("max", "✹"),
+    ("persistent", "◷"),
 ];
 
 /// Compact glyph for a reasoning level, or `None` for swarm modes and values
@@ -377,6 +390,10 @@ mod tests {
 
     #[test]
     fn default_effort_reports_documented_provider_defaults() {
+        assert_eq!(
+            default_reasoning_effort(Some("openai"), Some("openai:gpt-6.3-astra-20261201")),
+            Some("persistent")
+        );
         assert_eq!(
             default_reasoning_effort(Some("OpenCode Go"), Some("opencode-go:deepseek-v4.1-flash")),
             Some("high"),
@@ -547,6 +564,12 @@ mod tests {
 
 #[test]
 fn persistent_effort_after_max() {
+    assert_eq!(preferred_openai_effort(&["high"]), None);
+    assert_eq!(preferred_openai_effort(&["low", "max"]), Some("low"));
+    assert_eq!(
+        preferred_openai_effort(&["low", "persistent"]),
+        Some("persistent")
+    );
     let levels = inferred_reasoning_efforts(Some("openai"), Some("gpt-6.3-astra"));
     assert_eq!(
         levels,

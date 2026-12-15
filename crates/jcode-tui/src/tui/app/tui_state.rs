@@ -5,6 +5,8 @@ use super::*;
 use snapshot_policy::reusable_context_snapshot;
 #[path = "tui_state_widget_usage.rs"]
 mod widget_usage;
+#[cfg(test)]
+use super::quota_projection::{remote_oauth_widget_usage, remote_oauth_widget_usage_for_route};
 
 use crate::tui::TuiState as _;
 use std::cell::RefCell;
@@ -173,6 +175,16 @@ impl crate::tui::TuiState for App {
         self.pinned_todos_payload_ref()
     }
 
+    fn has_live_todo_worker(&self) -> bool {
+        self.live_todo_worker_session.as_deref().is_some_and(|id| {
+            Some(id)
+                == self
+                    .active_client_session_id()
+                    .or(self.resume_session_id.as_deref())
+                && (self.pinned_todos_payload.is_some() || self.latest_todo_card_index().is_some())
+        })
+    }
+
     fn pinned_todos_expanded(&self) -> bool {
         self.pinned_todos_expanded
     }
@@ -236,10 +248,18 @@ impl crate::tui::TuiState for App {
     }
 
     fn input_image_attached(&self, number: usize) -> bool {
+        self.input_has_attachment("image", number)
+    }
+
+    fn input_has_attachment(&self, kind: &str, number: usize) -> bool {
         number
             .checked_sub(1)
             .and_then(|index| self.pending_images.get(index))
-            .is_some_and(|(media_type, data)| !media_type.is_empty() && !data.is_empty())
+            .is_some_and(|(media_type, data)| {
+                !media_type.is_empty()
+                    && !data.is_empty()
+                    && crate::tui::attachment::kind(media_type) == kind
+            })
     }
 
     fn cursor_pos(&self) -> usize {
@@ -887,7 +907,7 @@ impl crate::tui::TuiState for App {
                                 + encrypted_content.as_ref().map(String::len).unwrap_or(0)
                                 + status.as_ref().map(String::len).unwrap_or(0);
                         }
-                        ContentBlock::Image { data, .. } => {
+                        ContentBlock::Image { data, .. } | ContentBlock::Video { data, .. } => {
                             user_chars += data.len();
                         }
                         ContentBlock::OpenAICompaction { encrypted_content } => {

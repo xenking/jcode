@@ -1,5 +1,6 @@
 use super::SessionAgents;
 use super::spawn_policy::is_inherit_sentinel;
+use crate::agent::Agent;
 use crate::session::Session;
 
 /// Compare canonicalized model IDs for mismatch diagnostics.
@@ -57,6 +58,7 @@ pub(super) struct CoordinatorSpawnIdentity {
     pub model: Option<String>,
     pub provider_key: Option<String>,
     pub route_api_method: Option<String>,
+    pub allow_account_failover: bool,
     pub is_canary: bool,
 }
 
@@ -68,6 +70,19 @@ pub(in crate::server) struct SwarmSpawnSelection {
     pub model: Option<String>,
     pub provider_key: Option<String>,
     pub route_api_method: Option<String>,
+    pub allow_account_failover: bool,
+}
+
+impl SwarmSpawnSelection {
+    pub(in crate::server) fn apply_to(self, session: &mut Session) {
+        session.apply_route(crate::session::Route {
+            model: self.model,
+            provider_key: self.provider_key,
+            route_api_method: self.route_api_method,
+            ..session.route()
+        });
+        session.allow_account_failover = self.allow_account_failover;
+    }
 }
 
 /// Resolve the coordinator's model/auth identity without blocking on its agent
@@ -89,6 +104,7 @@ pub(super) async fn resolve_coordinator_spawn_identity(
             model: Some(agent_guard.provider_model()),
             provider_key: agent_guard.session_provider_key(),
             route_api_method: agent_guard.session_route_api_method(),
+            allow_account_failover: Agent::read_session(&agent_guard, |session| session.allow_account_failover),
             is_canary: agent_guard.is_canary(),
         };
     }
@@ -101,6 +117,7 @@ pub(super) async fn resolve_coordinator_spawn_identity(
                 model: session.model().map(str::to_owned),
                 provider_key: session.provider_key().map(str::to_owned),
                 route_api_method: session.route_api_method().map(str::to_owned),
+                allow_account_failover: session.allow_account_failover,
                 is_canary: session.is_canary(),
             };
             crate::logging::info(&format!(
@@ -153,6 +170,7 @@ pub(super) fn explicit_route_for_configured_model(model: &str) -> Option<SwarmSp
         model: Some(bare.to_string()),
         provider_key: Some(route_id.to_string()),
         route_api_method: Some(route_id.to_string()),
+        allow_account_failover: false,
     })
 }
 
@@ -175,19 +193,13 @@ pub(super) fn selection_for_concrete_model(
     // when it targets the same model; otherwise the route would point at
     // the wrong provider/auth mode.
     if coordinator.model.as_deref() == Some(model.as_str()) {
-        SwarmSpawnSelection {
-            model: Some(model.clone()),
-            provider_key: coordinator
-                .provider_key
-                .clone()
-                .or_else(|| provider_key_for_spawn_model(Some(&model), None)),
-            route_api_method: coordinator.route_api_method.clone(),
-        }
+        inherit_coordinator_selection(coordinator)
     } else {
         SwarmSpawnSelection {
             provider_key: provider_key_for_spawn_model(Some(&model), None),
             model: Some(model),
             route_api_method: None,
+            allow_account_failover: false,
         }
     }
 }
@@ -251,6 +263,7 @@ fn inherit_coordinator_selection(coordinator: &CoordinatorSpawnIdentity) -> Swar
             .clone()
             .or_else(|| provider_key_for_spawn_model(coordinator.model.as_deref(), None)),
         route_api_method: coordinator.route_api_method.clone(),
+        allow_account_failover: coordinator.allow_account_failover,
     }
 }
 

@@ -44,6 +44,9 @@ impl GateSink for EventSink<'_> {
 }
 
 pub(super) fn error_wants_failover(error: &str) -> bool {
+    if crate::network_retry::hosted_turn_stop(error).is_some() {
+        return false;
+    }
     if crate::provider::parse_failover_prompt_message(error).is_some() {
         return true;
     }

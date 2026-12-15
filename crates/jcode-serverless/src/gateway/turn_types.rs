@@ -7,14 +7,32 @@ pub struct TurnRoute {
     pub api_method: Option<String>,
 }
 
-#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+/// Fixed voice policies only. No client-supplied schemas, service URLs or audio.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JarvisMode {
+    SpokenReplies,
+    AlwaysOn,
+    AlwaysOnWithCue,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct TurnContext {
+    /// Only the submitting client can service a speech request, for this turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jarvis: Option<JarvisMode>,
+    /// Client permits the user-confirmed feedback tool. Old clients default off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub feedback_enabled: bool,
     /// Ephemeral handle on the submitting worker, never a vault credential.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inference_binding: Option<String>,
     /// Agent-native providers expect user messages, not a second tool loop.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub worker_owns_loop: bool,
+    /// SDKs may execute tools without owning the entire agent loop.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub worker_handles_tools: bool,
     /// Session-local worker affinity and telemetry. Never an authorization token.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub submitting_client_env: Option<String>,
@@ -24,6 +42,9 @@ pub struct TurnContext {
     /// pool. Explicit/manual routes and old clients remain exact by default.
     #[serde(default)]
     pub allow_account_failover: bool,
+    /// Client policy, independent of permission to change account or model.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub retry_recoverable_rate_limits: bool,
     /// Per-session requested effort, applied by the native tenant provider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,

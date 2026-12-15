@@ -69,7 +69,7 @@ mod edit;
 #[path = "fs/edit_stats.rs"]
 mod edit_stats;
 #[path = "devtools/feedback.rs"]
-mod feedback;
+pub(crate) mod feedback;
 #[path = "fs/file_commit.rs"]
 mod file_commit;
 #[path = "fs/file_diff.rs"]
@@ -103,6 +103,7 @@ pub mod env;
 pub mod git_push_hook;
 #[path = "ui/hook_approval.rs"]
 mod hook_approval;
+pub(crate) mod inline_html;
 #[path = "mcp/mcp.rs"]
 pub mod mcp;
 #[path = "ui/mcp_approval.rs"]
@@ -956,6 +957,8 @@ impl Registry {
         }
         let tool: Arc<dyn Tool> = if is_custom {
             Arc::new(sdk::CallbackTool(resolved_name.into()))
+        } else if resolved_name == inline_html::NAME && inline_html::enabled(&ctx.session_id) {
+            Arc::new(inline_html::InlineHtml)
         } else {
             match tools.get(resolved_name) {
                 Some(tool) => tool.clone(),
@@ -1187,7 +1190,9 @@ impl Registry {
                 fields.push(("elapsed_ms".to_string(), latency_ms.to_string()));
                 fields.push(("error".to_string(), crate::util::format_error_chain(&error)));
                 crate::logging::event_warn("TOOL_LIFECYCLE", fields);
-                if gate_context.is_empty() && approval_note.is_none() {
+                if (gate_context.is_empty() && approval_note.is_none())
+                    || error.is::<remote_exec::UnknownToolOutcome>()
+                {
                     return Err(error);
                 }
                 let mut message = format!("{error:#}");

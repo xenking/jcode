@@ -20,8 +20,11 @@ mod oauth;
 mod persistence;
 #[cfg(test)]
 mod persistence_tests;
+#[cfg(test)]
+mod reorder_tests;
 mod routing;
 use routing::{VaultImport, VaultState};
+pub(crate) use routing::{validate_routes, validate_upload};
 
 pub const GRANT_HEADER: &str = "x-jcode-tenant-grant";
 pub const PROVIDER_HEADER: &str = "x-jcode-provider";
@@ -72,6 +75,11 @@ impl TenantGrantSigner {
 
     /// Verify a grant token and return `(tenant_key, provider)`.
     pub fn verify(&self, token: &str) -> Result<(String, String)> {
+        self.verify_with_expiry(token)
+            .map(|(tenant, provider, _)| (tenant, provider))
+    }
+
+    pub(crate) fn verify_with_expiry(&self, token: &str) -> Result<(String, String, u64)> {
         let Some((payload, sig)) = token.rsplit_once('.') else {
             bail!("malformed tenant grant");
         };
@@ -90,24 +98,49 @@ impl TenantGrantSigner {
         if now_unix_s() > exp {
             bail!("tenant grant expired");
         }
-        Ok((tenant.to_string(), provider.to_string()))
+        Ok((tenant.to_string(), provider.to_string(), exp))
     }
 }
 
-// One async refresh lock per tenant and slot, so concurrent requests renew a credential once.
-type RefreshLocks = HashMap<(String, String), Arc<tokio::sync::Mutex<()>>>;
+#[derive(Default)]
+struct TenantLocks {
+    // The caller can disconnect during a one-use refresh. The proxy must keep
+    // imports out until its own durable commit, not just until the socket closes.
+    snapshot: tokio::sync::RwLock<()>,
+    slots: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+}
+
+impl TenantLocks {
+    fn slot(&self, slot: &str) -> Arc<tokio::sync::Mutex<()>> {
+        self.slots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(slot.to_owned())
+            .or_default()
+            .clone()
+    }
+}
 
 /// Secret vault held exclusively inside the Auth Proxy process.
 #[derive(Default, Clone)]
 pub struct TenantSecretVault {
     state: Arc<RwLock<VaultState>>,
-    refresh_locks: Arc<std::sync::Mutex<RefreshLocks>>,
+    locks: Arc<std::sync::Mutex<HashMap<String, Arc<TenantLocks>>>>,
     persistence: Option<Arc<persistence::VaultFile>>,
 }
 
 impl TenantSecretVault {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    fn tenant_locks(&self, tenant: &str) -> Arc<TenantLocks> {
+        self.locks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(tenant.to_owned())
+            .or_default()
+            .clone()
     }
 
     pub fn insert(&self, tenant_id: &TenantId, provider: &str, secret: SecretString) {
@@ -320,10 +353,9 @@ async fn handle_connection(
         let Ok(tenant_id) = TenantId::remote(tenant_key) else {
             return write_error(&mut client, "403 Forbidden", "invalid tenant id").await;
         };
-        let Ok(count) = vault.import(&tenant_id, creds) else {
+        let Ok((count, providers)) = vault.import_snapshot(&tenant_id, creds).await else {
             return write_error(&mut client, "400 Bad Request", "invalid routing snapshot").await;
         };
-        let providers = vault.providers_for(tenant_id.as_key());
         let resp_body = serde_json::json!({
             "imported": count,
             "providers": providers,
@@ -428,19 +460,15 @@ async fn handle_connection(
     {
         return write_error(&mut client, "403 Forbidden", "provider mismatch").await;
     }
-    if vault
-        .refresh_if_needed(&tenant_key, &provider)
-        .await
-        .is_err()
-    {
+    let Ok(secret) = vault.refreshed_secret(&tenant_key, &provider).await else {
         return write_error(
             &mut client,
             "503 Service Unavailable",
             "credential renewal unavailable",
         )
         .await;
-    }
-    let Some(secret) = vault.get(&tenant_key, &provider) else {
+    };
+    let Some(secret) = secret else {
         return write_error(&mut client, "403 Forbidden", "no credential for tenant").await;
     };
 

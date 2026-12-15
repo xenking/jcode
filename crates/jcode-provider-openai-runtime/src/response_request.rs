@@ -4,14 +4,7 @@ impl OpenAIProvider {
     /// The API effort the user configuration selects for `model`, before the
     /// cache-preserving timeline may hold it at an older baseline.
     pub(super) fn desired_api_reasoning_effort(&self, model: &str) -> Option<String> {
-        let reasoning_effort = self
-            .reasoning_effort
-            .read()
-            .map(|guard| guard.clone())
-            .unwrap_or_else(|poisoned| poisoned.into_inner().clone())
-            // No explicit user effort: fall back to the model's jcode-side
-            // default (e.g. `low` for GPT-5.6 Sol).
-            .or_else(|| Self::default_reasoning_effort_for_model(model));
+        let reasoning_effort = self.effective_effort_for_model(model);
         // Map the `swarm` sentinel (and any future aliases) to the real effort
         // value the API understands.
         self.api_reasoning_effort(reasoning_effort.as_deref())
@@ -54,9 +47,7 @@ impl OpenAIProvider {
             .and_then(|reasoning| reasoning.get("effort"))
             .and_then(Value::as_str)
             .map(str::to_owned);
-        let persistent = request
-            .pointer("/reasoning/experimental/persistent")
-            .is_some();
+        let persistent = persistent_reasoning::enabled(request);
         let compaction_blocked = persistent
             || request.get("context_management").is_some()
             || request
@@ -84,12 +75,23 @@ impl OpenAIProvider {
         plan
     }
 
-    // Codex Persistent removes the fixed effort cap and supplies a client-side
-    // time budget. Tool results are user-role messages, not new turns.
-    pub(super) fn apply_codex_budget(request: &mut Value, messages: &[ChatMessage]) {
-        if request["reasoning"]["effort"] != "disabled" {
+    // Only Persistent can use a client budget. Codex sends disabled and a
+    // compacted API switch sends max. Explicit Max must not get a deadline.
+    pub(super) fn apply_client_budget(
+        request: &mut Value,
+        messages: &[ChatMessage],
+        requested: Option<&str>,
+    ) {
+        if requested != Some("persistent")
+            || messages.is_empty()
+            || !matches!(
+                request["reasoning"]["effort"].as_str(),
+                Some("disabled" | "max")
+            )
+        {
             return;
         }
+        // A tool result is a user-role message, not a new turn.
         let start = messages
             .iter()
             .rev()
@@ -117,9 +119,9 @@ impl OpenAIProvider {
 
     /// Shared request settings keep speculative warmup and foreground generation
     /// identical even when reasoning, tools, cache policy, or service tier change.
-    pub(super) async fn response_request<'a>(
+    pub(super) async fn response_request(
         &self,
-        input: impl Into<std::borrow::Cow<'a, [Value]>>,
+        messages: &[ChatMessage],
         tools: &[ToolDefinition],
         system: &str,
     ) -> Result<(Value, Option<String>)> {
@@ -128,7 +130,7 @@ impl OpenAIProvider {
         let (tier, route) = self.request_speed_tier(&model_id, &credentials)?;
         let request = self.response_request_with_tier(
             &model_id,
-            input,
+            messages,
             tools,
             system,
             Self::is_chatgpt_mode(&credentials),
@@ -138,10 +140,10 @@ impl OpenAIProvider {
     }
 
     #[cfg(test)]
-    pub(super) fn response_request_for_model<'a>(
+    pub(super) fn response_request_for_model(
         &self,
         model_id: &str,
-        input: impl Into<std::borrow::Cow<'a, [Value]>>,
+        messages: &[ChatMessage],
         tools: &[ToolDefinition],
         system: &str,
         is_chatgpt_mode: bool,
@@ -149,7 +151,7 @@ impl OpenAIProvider {
         let tier = self.effective_service_tier(model_id);
         self.response_request_with_tier(
             model_id,
-            input,
+            messages,
             tools,
             system,
             is_chatgpt_mode,
@@ -157,10 +159,10 @@ impl OpenAIProvider {
         )
     }
 
-    pub(super) fn response_request_with_tier<'a>(
+    pub(super) fn response_request_with_tier(
         &self,
         model_id: &str,
-        input: impl Into<std::borrow::Cow<'a, [Value]>>,
+        messages: &[ChatMessage],
         tools: &[ToolDefinition],
         system: &str,
         is_chatgpt_mode: bool,
@@ -168,12 +170,20 @@ impl OpenAIProvider {
     ) -> Value {
         let hosted_tools =
             native_web_search::hosted_tools_for_request(model_id, is_chatgpt_mode, tools);
+        let api_reasoning_effort = self.desired_api_reasoning_effort(model_id);
+        let input = Self::response_input(
+            messages,
+            tools,
+            hosted_tools.is_empty(),
+            !is_chatgpt_mode
+                && persistent_reasoning::supported(model_id, api_reasoning_effort.as_deref()),
+            !is_chatgpt_web_model(model_id) && model_supports_additional_tools(model_id),
+        );
         let tools = native_web_search::without_local_websearch(tools, &hosted_tools);
         let mut api_tools = build_tools(&tools);
         api_tools.extend(hosted_tools);
-        let api_reasoning_effort = self.desired_api_reasoning_effort(model_id);
         let native_compaction_threshold = self.native_compaction_threshold_for_model(model_id);
-        Self::build_response_request(
+        let mut request = Self::build_response_request(
             model_id,
             system.to_string(),
             input,
@@ -185,7 +195,28 @@ impl OpenAIProvider {
             Some(&self.cache_routing_key()),
             self.prompt_cache_retention.as_deref(),
             native_compaction_threshold,
-        )
+        );
+        Self::apply_client_budget(&mut request, messages, api_reasoning_effort.as_deref());
+        request
+    }
+
+    pub(super) fn response_input(
+        messages: &[ChatMessage],
+        tools: &[ToolDefinition],
+        downgrade_search: bool,
+        persistent: bool,
+        deferred_tools: bool,
+    ) -> Vec<Value> {
+        let mut input = jcode_base::provider::openai_request::build_responses_input_for_route(
+            messages, persistent, true,
+        );
+        if deferred_tools {
+            insert_additional_tools(&mut input, messages, tools);
+        }
+        if downgrade_search {
+            native_web_search::downgrade_web_search_calls(&mut input);
+        }
+        input
     }
 
     #[expect(
@@ -206,12 +237,7 @@ impl OpenAIProvider {
         native_compaction_threshold: Option<usize>,
     ) -> Value {
         let mut tools = api_tools.to_vec();
-        let persistent = reasoning_effort == Some("persistent")
-            && jcode_provider_core::reasoning::supports_openai_persistent(model_id);
-        if persistent && !is_chatgpt_mode {
-            tools.retain(|t| t["type"] != "function" || t["name"] != "clock");
-            tools.push(serde_json::json!({"type":"clock"}));
-        }
+        let persistent = persistent_reasoning::supported(model_id, reasoning_effort);
         // The hosted `image_generation` tool is only available to general
         // ChatGPT/GPT models on the Responses backend. Codex models
         // (`*-codex*`) reject unknown hosted tools, so don't attach it for them.
@@ -239,6 +265,18 @@ impl OpenAIProvider {
             String::new()
         } else {
             instructions
+        };
+        // Persistent is a Jcode mode, never a wire effort, even during model switches.
+        let reasoning = if persistent && is_chatgpt_mode {
+            // Codex ModelInfo::resolve_reasoning_effort maps Persistent to
+            // "disabled". The ChatGPT gateway rejects a hosted clock.
+            Some(openai_stream_runtime::reasoning_payload("disabled"))
+        } else if persistent {
+            persistent_reasoning::configure(input.to_mut(), &mut tools)
+        } else {
+            reasoning_effort
+                .filter(|e| *e != "persistent")
+                .map(openai_stream_runtime::reasoning_payload)
         };
         // Move the input and tool arrays directly into the envelope. json!
         // would serialize owned Values and clone the entire history.
@@ -273,17 +311,8 @@ impl OpenAIProvider {
             request["max_output_tokens"] = serde_json::json!(max_output_tokens);
         }
 
-        // Persistent is a Jcode mode, never a wire effort, even during model switches.
-        if persistent && is_chatgpt_mode {
-            // Codex ModelInfo::resolve_reasoning_effort maps Persistent to
-            // "disabled". The ChatGPT gateway rejects a hosted clock.
-            request["reasoning"] = openai_stream_runtime::reasoning_payload("disabled");
-        } else if persistent {
-            request["reasoning"] = serde_json::json!({
-                "experimental": {"persistent": {"deadline": "24h"}}
-            });
-        } else if let Some(effort) = reasoning_effort.filter(|e| *e != "persistent") {
-            request["reasoning"] = openai_stream_runtime::reasoning_payload(effort);
+        if let Some(reasoning) = reasoning {
+            request["reasoning"] = reasoning;
         }
 
         // The provider filters against the actual request model before building.

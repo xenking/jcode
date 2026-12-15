@@ -571,9 +571,7 @@ impl App {
                             // fallback picks know which credential path the
                             // active route uses (remote sessions have no other
                             // route bookkeeping).
-                            let mut route = self.session.route();
-                            route.route_api_method = Some(route_selection.api_method.clone());
-                            self.session.apply_route(route);
+                            self.session.pin_route(route_selection.api_method.clone());
                             self.pending_route_selection = Some(route_selection);
                             self.pending_model_switch = Some(spec);
                             // In remote mode `self.provider` is a local
@@ -602,9 +600,8 @@ impl App {
                                         self.session.provider_key(),
                                     );
                                     route.model = Some(active_model.clone());
-                                    route.route_api_method =
-                                        Some(route_selection.api_method.clone());
                                     self.session.apply_route(route);
+                                    self.session.pin_route(route_selection.api_method.clone());
                                     let _ = self.session.save();
                                     crate::logging::event_info(
                                         "model_picker_select_applied",

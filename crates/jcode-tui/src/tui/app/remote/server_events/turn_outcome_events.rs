@@ -15,6 +15,7 @@ pub(super) fn handle_error_event(
         unreachable!("dispatched by variant")
     };
     let pin_stopped = message.starts_with(jcode_session_types::routing::ROUTE_PIN_STOPPED_PREFIX);
+    let hosted_stop = crate::network_retry::hosted_turn_stop(&message);
     if app.pending_agent_model_request_id == Some(id) {
         app.pending_agent_model_request_id = None;
         app.push_display_message(DisplayMessage::error(format!(
@@ -27,6 +28,7 @@ pub(super) fn handle_error_event(
     // or awaiting acknowledgement. It belongs to the failed route, not
     // a new turn: do not print it again or replace the held payload.
     if !pin_stopped
+        && hosted_stop.is_none()
         && (app.pending_provider_failover.is_some()
             || app.automatic_failover_stopped
             || app.pending_automatic_failover_route.is_some()
@@ -37,7 +39,9 @@ pub(super) fn handle_error_event(
     {
         return false;
     }
-    app.refresh_openai_usage_after_quota_error(&message);
+    if hosted_stop.is_none() {
+        app.refresh_openai_usage_after_quota_error(&message);
+    }
     // The server rejects a Message request with this error while its
     // previous turn is still running. This typically happens when a
     // reload/reconnect raced the turn-end dispatch: the history
@@ -106,10 +110,11 @@ pub(super) fn handle_error_event(
     // The serverless client already attempted a vault refresh once.
     let missing_login = message.contains("selected account is missing from the cloud vault")
         || message.contains("No AI provider account is signed in on this machine");
-    let rejected = (!is_failover_prompt && !uncertain)
+    let rejected = (!is_failover_prompt && !uncertain && hosted_stop.is_none())
         .then(|| super::event_dispatch::hosted_route_rejection(&message))
         .flatten();
     let reset_duration = if pin_stopped
+        || hosted_stop.is_some()
         || uncertain
         || cancelled
         || missing_login
@@ -213,7 +218,11 @@ pub(super) fn handle_error_event(
         app.pause_exhausted_auto_resume(message, "Paused: pinned route unavailable");
         return false;
     }
-    if uncertain || cancelled || missing_login {
+    if hosted_stop.is_some() || missing_login {
+        app.stop_hosted_resend(hosted_stop, &message);
+        return false;
+    }
+    if uncertain || cancelled {
         app.restore_terminal_remote_retry_input();
         app.clear_pending_remote_retry();
         crate::tui::app::commands::disable_auto_poke(app);
@@ -566,6 +575,7 @@ pub(super) fn handle_done_event(
         if !auto_poked {
             app.clear_visible_turn_started();
             if app.queued_messages.is_empty() {
+                app.maybe_offer_experience_feedback();
                 app.maybe_notify_turn_complete(turn_duration_secs);
             }
         }

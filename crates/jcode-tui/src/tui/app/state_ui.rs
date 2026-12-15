@@ -24,15 +24,17 @@ fn reload_field<T: serde::de::DeserializeOwned + Default>(
     }
 }
 
+#[derive(Default)]
 pub(super) struct RestoredReloadInput {
     pub input: String,
-    pub stashed_input: Option<StashedInput>,
+    pub stashed_input: Option<input::ComposerDraft>,
     pub cursor: usize,
     pub pending_images: Vec<(String, String)>,
     pub submit_on_restore: bool,
     pub queued_messages: Vec<String>,
     pub queued_images: Vec<(String, String)>,
     pub queued_commands: Vec<String>,
+    pub queued_command_attachments: Vec<Vec<(String, String)>>,
     pub hidden_queued_system_messages: Vec<String>,
     pub startup_status_notice: Option<String>,
     pub startup_display_message: Option<(String, String)>,
@@ -322,7 +324,7 @@ impl App {
         };
 
         if let Ok(value) = serde_json::from_str::<serde_json::Value>(&data) {
-            let stashed_input = match reload_field::<Option<StashedInput>>(&value, "stashed_input")
+            let stashed_input = match reload_field::<Option<input::ComposerDraft>>(&value, "stashed_input")
             {
                 Ok(stashed) => stashed,
                 Err(error) => {
@@ -379,16 +381,38 @@ impl App {
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
-            let queued_commands = value
-                .get("queued_commands")
-                .and_then(|v| v.as_array())
-                .map(|items| {
-                    items
-                        .iter()
-                        .filter_map(|item| item.as_str().map(|s| s.to_string()))
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
+            let mut queued_commands = Vec::new();
+            let mut queued_command_attachments = Vec::new();
+            if let Some(commands) = value.get("queued_commands").and_then(|v| v.as_array()) {
+                let payloads = match value.get("queued_command_attachments") {
+                    None => None,
+                    Some(serde_json::Value::Array(slots)) => Some(slots),
+                    Some(_) => {
+                        crate::logging::warn("Invalid queued command attachment list");
+                        None
+                    }
+                };
+                // Pair by original slot so a malformed command cannot shift
+                // its attachments onto the next valid command.
+                for (index, command) in commands.iter().enumerate() {
+                    let Some(text) = command.as_str() else {
+                        continue;
+                    };
+                    let attachments = match payloads.and_then(|items| items.get(index)) {
+                        None => Vec::new(), // Legacy snapshots have no attachment slots.
+                        Some(items) => {
+                            serde::Deserialize::deserialize(items).unwrap_or_else(|error| {
+                                crate::logging::warn(&format!(
+                                    "Cannot restore attachments for queued command {index}: {error}"
+                                ));
+                                Vec::new()
+                            })
+                        }
+                    };
+                    queued_commands.push(text.to_owned());
+                    queued_command_attachments.push(attachments);
+                }
+            }
             let hidden_queued_system_messages = value
                 .get("hidden_queued_system_messages")
                 .and_then(|v| v.as_array())
@@ -549,6 +573,7 @@ impl App {
                     }
                 },
                 queued_commands,
+                queued_command_attachments,
                 hidden_queued_system_messages,
                 startup_status_notice,
                 startup_display_message,
@@ -597,30 +622,7 @@ impl App {
             input: input.to_string(),
             stashed_input: None,
             cursor,
-            pending_images: Vec::new(),
-            submit_on_restore: false,
-            queued_messages: Vec::new(),
-            queued_images: Vec::new(),
-            queued_commands: Vec::new(),
-            hidden_queued_system_messages: Vec::new(),
-            startup_status_notice: None,
-            startup_display_message: None,
-            interleave_message: None,
-            pending_soft_interrupts: Vec::new(),
-            pending_soft_interrupt_resend: None,
-            uncertain_queue_prompts: Vec::new(),
-            rate_limit_pending_message: None,
-            rate_limit_reset: None,
-            observe_mode_enabled: false,
-            observe_page_markdown: String::new(),
-            observe_page_updated_at_ms: 0,
-            split_view_enabled: false,
-            todos_view_enabled: false,
-            todo_confidence_spike_challenged: false,
-            last_todo_ownership_fingerprint: None,
-            final_response_todo_fingerprint: None,
-            last_auto_poke_fingerprint: None,
-            auto_poke_attempts: 0,
+            ..Default::default()
         })
     }
 

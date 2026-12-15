@@ -58,7 +58,7 @@ pub(super) async fn stream_response(
     }
 
     let connect_start = std::time::Instant::now();
-    let stream_idle_timeout = jcode_base::provider::stream_idle_timeout();
+    let stream_idle_timeout = direct_transport.stream_idle_timeout();
     // Build request with appropriate auth headers
     let url = if direct_transport.tenant {
         direct_transport.api_url.as_str()
@@ -298,8 +298,9 @@ pub(super) async fn stream_response(
                 {
                     anyhow::bail!("Retryable stream error: {}", message);
                 }
-                if tx.send(Ok(stream_event)).await.is_err() {
-                    return Ok(sse_state.served_speed); // Receiver dropped
+                let failed = matches!(stream_event, StreamEvent::Error { .. });
+                if tx.send(Ok(stream_event)).await.is_err() || failed {
+                    return Ok(sse_state.served_speed);
                 }
             }
         }

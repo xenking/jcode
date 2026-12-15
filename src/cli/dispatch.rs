@@ -436,6 +436,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
         Some(Command::Run {
             effort,
             message,
+            video,
             json,
             ndjson,
             output_last_message,
@@ -448,6 +449,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                 commands::RunPersistence::from_args(args.resume.as_deref(), ephemeral),
                 effort.as_deref(),
                 message,
+                &video,
                 commands::RunOutput {
                     format: if json {
                         commands::RunFormat::Json
@@ -1224,12 +1226,13 @@ use server_lifecycle::{
     ServerLifetime, serve_subcommand_args, server_is_running_at,
     should_detect_cli_bootstrap_credentials, wait_for_reloading_server,
 };
-pub(crate) use server_lifecycle::{
-    maybe_prompt_server_bootstrap_login, server_is_running, spawn_owned_server, spawn_server,
-    wait_for_resuming_server,
-};
+pub(crate) use server_lifecycle::spawn_owned_server;
 use server_lifecycle::{
-    run_server_keepalive, spawn_server_with_executable, wait_for_existing_reload_server,
+    await_serverless_startup, run_server_keepalive, spawn_server_with_executable,
+    wait_for_existing_reload_server,
+};
+pub(crate) use server_lifecycle::{
+    maybe_prompt_server_bootstrap_login, server_is_running, spawn_server, wait_for_resuming_server,
 };
 #[cfg(all(test, unix))]
 use server_lifecycle::{spawn_lock_path, try_acquire_spawn_lock};
@@ -1283,12 +1286,4 @@ async fn prepare_api_daemon(
     tokio::time::timeout(std::time::Duration::from_secs(30), spawn_local)
         .await
         .context("api --stdio: timed out starting the jcode server")?
-}
-
-async fn await_serverless_startup(
-    startup: impl std::future::Future<Output = Result<()>>,
-) -> Result<()> {
-    tokio::time::timeout(std::time::Duration::from_secs(30), startup)
-        .await
-        .context("serverless: timed out preparing the gateway runtime")?
 }

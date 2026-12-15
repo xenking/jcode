@@ -1,6 +1,7 @@
 //! Composer, status, and notification rendering.
 
 use super::*;
+use unicode_width::UnicodeWidthStr;
 
 pub(crate) fn format_last_response_age(elapsed: std::time::Duration) -> Option<String> {
     let secs = elapsed.as_secs();
@@ -489,7 +490,7 @@ pub(in super::super) fn draw_input(
         prompt_char,
         caret_color,
         prompt_len,
-        &|number| app.input_image_attached(number),
+        &|kind, number| app.input_has_attachment(kind, number),
         voice_ghost(voice_preview.as_ref()),
     );
 
@@ -504,7 +505,16 @@ pub(in super::super) fn draw_input(
     } else if let Some((hint, color)) = composer_text_hint(app) {
         hint_shown = true;
         hint_line = Some(hint.trim().to_string());
-        lines.push(Line::from(Span::styled(hint, Style::default().fg(color))));
+        let line = if !app.centered_mode()
+            && pending_prompt_count(app) > 0
+            && area.width.saturating_sub(hint.trim().width() as u16 + 2) >= 12
+        {
+            Line::from(Span::styled(hint.trim(), Style::default().fg(color)))
+                .alignment(Alignment::Right)
+        } else {
+            Line::from(Span::styled(hint, Style::default().fg(color)))
+        };
+        lines.push(line);
     }
 
     if let Some(capture) = debug_capture {

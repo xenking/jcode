@@ -155,8 +155,8 @@ Because the disk image persists per account, workspace persistence becomes
 "reattach the image", not "restore a snapshot or re-clone". Snapshots to EBS
 or S3 are backups and the path for moving an account between hosts.
 
-Long-term target: the sandbox is Framekernel (`~/rust-kernel`,
-github.com/1jehuang/framekernel), a Rust kernel running directly on AWS
+Long-term target: the sandbox is [Frame Kernel](https://github.com/1jehuang/framekernel),
+a Rust kernel running directly on AWS
 `.metal` hosts with tenants isolated by the kernel instead of per-tenant VMs.
 It gives ~0-5 MB idle RAM per tenant, one shared page cache, and CoW
 snapshots for freeze/thaw. It is not production ready (P0 isolation not
@@ -248,6 +248,26 @@ Only the coordinator can spawn, stop and wait. List, status and direct messages
 are room-local. Cross-room targeting, model overrides and nested spawn are not
 supported. Todo lanes use the normal worker link and mirror.
 
+While a coordinator turn is attached, the gateway checks `owner: "worker"`
+lanes on attachment, todo updates (including `codemode` and worker mirrors)
+and worker exit. The local and hosted servers share the same dependency and
+ownership rules. Ready lanes queue at the tenant limit and are checked again
+when capacity becomes available. A manual `spawn` is not required. Assignment
+is saved at launch, not on the first worker edit. A finished agent is not a
+substitute for completing its tasks. Previously assigned lanes are not replayed.
+
+Live todo snapshots include the room's worker statuses even when no todo text
+changes. The client treats these as transient telemetry, not as durable task
+progress. Ownership alone is not evidence that a worker is running.
+
+While workers run, the gateway samples their current phase, elapsed time and
+reported token counts once per second. Tool changes also refresh the row.
+`worker_live` replaces the previous sample rather than appending to the turn's
+event history. It carries no worker text, reasoning or raw tool arguments.
+The daemon and TUI use the same status row as local workers. Older gateways,
+daemons or clients fall back to `Running` or the current tool intent. Reconnect
+with updated components to get the detailed row.
+
 Membership, results, pending waits and offline coordinator notices live under
 `<tenant>/swarms/`. A room lease prevents concurrent generations writing the
 same journal. During an upgrade, a new turn waits for workers on the previous
@@ -258,6 +278,76 @@ workspace operations. Active agents receive queue notifications. An offline
 coordinator receives queued notices on its next turn, not an unsolicited billable
 model call. Stopping a worker cancels its agent future, not already dispatched
 external side effects.
+
+### Native inference retries
+
+For vault-backed OpenAI and Anthropic calls, the gateway retries transient
+transport and upstream service failures on the same account before exposing
+model output. It makes up to three attempts per inference request, using the
+local providers' backoff and bounded `Retry-After` hints. Stop cancels the wait.
+Authentication renewal and quota failover remain separate routing decisions.
+
+An automatically selected account stays eligible for same-provider failover
+when you resume or split a session, or spawn a worker. Choosing a specific
+account with `/model` pins that account, even if it was already selected.
+Changing only the model keeps the current account policy.
+
+Older sessions saved the account name without recording how it was chosen.
+They stay pinned until you run `/model auto-account` in that session. This
+keeps the current model and named OAuth login, and lets the gateway try other
+eligible accounts if quota runs out. It does not enroll accounts or override
+`provider.same_provider_account_failover = false`.
+
+Only the failed inference is retried. Earlier tool rounds are not rerun, and
+the gateway does not replay a stream after exposing text or tool calls. If the
+runtime reports `hosted inference retries exhausted`, the client pauses rather
+than resubmitting the whole turn. Check any completed tools before resending.
+
+### Signing in while a native turn is running (`vault.live_routes.v1`)
+
+An upload replaces the account snapshot for the whole tenant. After checking
+the credential revision, the gateway reserves the provider and account key
+used by the turn, including the source that authorizes automatic failover.
+Workers share those reservations. A second sign-in that would remove or
+duplicate one of these identities gets **409 before import**. Sync the active
+logins or wait for their turns to finish, then retry **sign-in**, not the prompt.
+Read-only grant renewal and same-identity updates in place still work.
+For legacy credentials without stable identities, writes wait until the turn
+finishes. No credential is copied into a reservation or merged back after logout.
+
+Malformed routing or OAuth metadata returns **400 before import**, not a
+retryable upstream error. A sign-in that uploads logins needs confirmation
+from the proxy of the imported count and every submitted slot. A failed or
+unconfirmed write returns **502 without a grant**. The gateway never repeats
+the write. If confirmation was lost, check the saved login state first.
+
+The auth proxy tracks the original upload separately from a subsequently
+rotated OAuth login. On reorder, it carries the rotation to the new slot only
+when both snapshots uniquely identify the same provider and account for that
+tenant and both original token fingerprints match. A new login replaces the
+old one. Imports wait for that tenant's in-progress renewals to commit even
+if the requesting gateway disconnects. This requires the updated standalone
+auth proxy, not just a gateway roll.
+
+During a mixed rollout, `vault.live_oauth.v1` on the gateway means it checks
+the **private proxy's** `oauth_reorder_v1` flag before moving an in-use OAuth
+login. An older proxy can only preserve a renewal in the same slot. The gateway
+therefore returns **409 before import** for such a move, or **503 before
+import** if it cannot establish the previous mapping. This also covers pending
+handoffs. It never changes the requested primary account to make a swap work.
+
+If a client sends only the access credential for an active OAuth login, even
+an in-place upload could discard its renewal. The gateway returns **409 before
+import** unless the proxy's authenticated `oauth_slots_v1` list shows that the
+previous slot had no renewal data. Older proxies cannot confirm this. Sync the
+complete login or wait for the turn to finish. API keys and read-only grant
+renewals do not require OAuth metadata.
+
+Gateway generations must share the tenant volume and support advisory file
+locks. A one-use handoff carries the reservations until admission or expiry.
+Turns already running on pre-capability gateways do not acquire reservations
+retroactively. This guard does not override quota, policy or revocation, and
+does not make an unknown tool outcome safe to replay.
 
 ### Worker-backed model inference
 
@@ -282,19 +372,44 @@ Updated clients automatically negotiate handoff for worker-backed turns. At the
 end of a complete tool round, a draining gateway saves the typed session in its
 tenant directory and returns a one-use receipt instead of a partial answer.
 The client reconnects the same execution environment and posts the same turn
-ID, request and grant to `/v1/sessions/<id>/resume`. The gateway verifies the
-receipt and original request under an exclusive per-session file lock. It
-restores the tool results without adding another user message. The final leg
-commits the transcript; provider usage is summed across legs. Session hours
-are metered on each generation for its actual work.
+ID, byte-identical request body and grant to `/v1/sessions/<id>/resume`. The
+gateway checks the receipt and original body digest under an exclusive
+per-session file lock. It runs the saved request, not a reinterpretation of
+the client's options by the new generation. Legacy receipts can omit the
+feedback and rate-limit retry opt-ins. Those options stay off if the original
+gateway did not record them. The gateway restores the tool results without
+adding another user message. The final leg commits the transcript and sums
+provider usage across legs. Each generation meters its own session hours.
 
 This requires shared storage supporting exclusive file locks and atomic rename.
 Older clients and servers drain naturally. A model stream or tool in progress
 is not interrupted. A switched workspace, active swarm, pending wait, live
-background task or queued interrupt defers migration. If the client disconnects
-or a continuation fails, do not retry the original prompt automatically. Receipts
-expire after two minutes. An accepted continuation is not crash-replayed from
-the original prompt. This is planned migration, not exactly-once crash recovery.
+background task or queued interrupt defers migration. A turn also stays on its
+current generation if the client grant no longer covers the two-minute
+reconnection window, even if the gateway can still run inference. If the client
+disconnects or a continuation fails, do not retry the original prompt
+automatically. Receipts expire after two minutes. An accepted continuation is
+not crash-replayed from the original prompt. This is planned migration, not
+exactly-once crash recovery.
+
+## Recovering a disconnected turn stream
+
+`X-Jcode-Turn-Result: v1` on a streaming response permits read-only recovery
+on transport failure, early EOF, or 60 seconds without a complete line (the
+gateway normally sends a heartbeat every 15 seconds). The client uses the
+original grant to GET `/v1/sessions/<session>/turns/<turn>/result`. While
+offline it waits for connectivity without spending the online retry budget.
+It also rechecks the gateway every 20 seconds in case public probes are
+blocked. Stop interrupts the wait.
+
+A 202 carries cumulative live progress. If the original execution connection
+closed, the client can reconnect the same device for subsequent tools, but
+only with the original session, workspace generation, gateway and grant. It
+never redispatches a tool whose outcome is unknown.
+A 200 returns the latest committed answer and served account only
+when the session and turn IDs match. A missing or superseded result, an
+expired grant, or an unsupported gateway leaves the outcome unknown. This
+lookup never resubmits the prompt or authorizes handoff.
 
 ## Rolling a production gateway
 
@@ -354,11 +469,13 @@ process environment and never logs headers or tenant status bodies.
 
 The candidate starts with `JCODE_SERVERLESS_RECOVER_INFLIGHT=off` to prevent
 duplicate turns. Checks cover the loopback listener and PID, recovery setting,
-zero resumed turns, retained capabilities plus `handoff.v1`, anonymous admin
-denial and authenticated revision. Only **new TCP connections** switch.
-After verifying the active redirect, the tool sends an authenticated empty
-`POST /v1/admin/drain` to the old port if it advertises `handoff.v1` and
-checks the route again. It never restarts the previous gateway. Install the
+zero resumed turns, retained capabilities plus `handoff.v1` and
+`handoff.guarded.v1`, anonymous admin denial and authenticated revision.
+Only **new TCP connections** switch. Install the updated roll tool before the
+first guarded upgrade. After verifying the active redirect, the tool sends an
+authenticated empty `POST /v1/admin/drain` only if the old gateway also
+advertises both capabilities. Older gateways finish their existing turns in
+place. The tool rechecks the route and never restarts the old gateway. Install the
 updated retirement script alongside it so the retirement timer shares the
 cutover lock and skips a rollout in progress.
 

@@ -23,7 +23,7 @@ impl EnvSlot {
     fn online(&self) -> bool {
         self.client
             .as_ref()
-            .is_some_and(|c| !c.stopped.load(Ordering::Acquire) && !c.frames.is_closed())
+            .is_some_and(|c| c.alive.load(Ordering::Acquire) && !c.frames.is_closed())
     }
 }
 
@@ -402,13 +402,15 @@ pub(super) async fn swarm_client(child: &str) -> Result<(Arc<Client>, Option<Pat
     }
 }
 
-pub(super) fn inference_client(session_id: &str, client_env: &str) -> Option<Arc<Client>> {
+pub(super) fn inference_client(session_id: &str, client_env: &str) -> Result<Option<Arc<Client>>> {
     let envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
-    envs.get(session_id)?
-        .envs
-        .values()
-        .filter(|slot| slot.online())
+    let mut matching = envs.get(session_id)
+        .into_iter()
+        .flat_map(|entry| entry.envs.values())
+        .filter(|slot| slot.online() && slot.config.command.is_empty())
         .filter_map(|slot| slot.client.as_ref())
-        .find(|client| client.client_env.as_deref() == Some(client_env))
-        .cloned()
+        .filter(|client| client.client_env.as_deref() == Some(client_env));
+    let client = matching.next().cloned();
+    anyhow::ensure!(matching.next().is_none(), "ambiguous submitting worker");
+    Ok(client)
 }

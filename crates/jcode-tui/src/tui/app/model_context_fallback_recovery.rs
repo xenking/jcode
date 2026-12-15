@@ -2,9 +2,59 @@
 
 use super::*;
 
-impl App {}
+// Older daemons append transport details, including private session URLs.
+// Match only result transport failures, not uncertain tool receipts.
+pub(super) fn hosted_result_unconfirmed(reason: &str) -> bool {
+    let lower = reason.to_ascii_lowercase();
+    !lower.contains("tool outcome unknown")
+        && lower
+            .split_once(crate::network_retry::HostedTurnStop::Unknown.marker())
+            .is_some_and(|(_, detail)| {
+                let detail = detail.trim_start();
+                detail.starts_with("could not verify original turn result")
+                    || detail.starts_with("turn stream interrupted")
+                    || detail.starts_with("turn stream ended without a result")
+            })
+}
 
-impl App {}
+impl App {
+    /// A terminal receipt outranks any quota or connection error in its detail.
+    /// A missing vault login also stops resubmission, without a turn receipt.
+    pub(in super::super) fn stop_hosted_resend(
+        &mut self,
+        stop: Option<crate::network_retry::HostedTurnStop>,
+        cause: &str,
+    ) {
+        use crate::network_retry::HostedTurnStop::*;
+        self.cancel_pending_provider_failover("Automatic resend stopped");
+        self.clear_pending_fallback_offer();
+        self.restore_terminal_remote_retry_input();
+        self.clear_pending_remote_retry();
+        self.stop_timed_loop();
+        self.overnight_auto_poke = None;
+        if matches!(stop, Some(RetryBudget | CommittedWork)) {
+            // End this dispatch, not the user's preference for future turns.
+            crate::tui::app::commands::clear_queued_poke_messages(self);
+        } else {
+            crate::tui::app::commands::disable_auto_poke(self);
+        }
+        let notice = match stop {
+            Some(CommittedWork) => {
+                "The turn made progress. Check completed tools before continuing. The original prompt was not resent."
+            }
+            Some(RetryBudget) => {
+                "The runtime retried the provider. Check completed tools before resending the turn."
+            }
+            // The compact error already includes the resend warning.
+            Some(Unknown) if hosted_result_unconfirmed(cause) => return,
+            Some(Unknown) => {
+                "The action may still be running or may have completed. Check the session and verify its effects before resending. Nothing was retried automatically."
+            }
+            Some(Cancelled) | None => return,
+        };
+        self.push_display_message(DisplayMessage::system(notice.to_string()));
+    }
+}
 
 impl App {
     /// Attempt automatic compaction and retry when context limit is exceeded.

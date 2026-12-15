@@ -297,6 +297,7 @@ pub fn build_compaction_conversation_text(
                 | ContentBlock::ToolReference { .. }
                 | ContentBlock::Unknown => {}
                 ContentBlock::Image { .. } => conversation_text.push_str("[Image]\n"),
+                ContentBlock::Video { .. } => conversation_text.push_str("[Video]\n"),
                 ContentBlock::OpenAICompaction { .. } => {
                     conversation_text.push_str("[OpenAI native compaction]\n")
                 }
@@ -475,6 +476,9 @@ pub fn content_estimator(family: TokenFamily, content: &[ContentBlock]) -> Estim
             // compactions.
             ContentBlock::Image { media_type, data } => {
                 estimator.fixed_tokens(image_token_cost(media_type, data));
+            }
+            ContentBlock::Video { .. } => {
+                estimator.fixed_tokens(IMAGE_TOKEN_COST);
             }
             ContentBlock::OpenAICompaction { .. } => {
                 estimator.fixed_tokens(OPENAI_COMPACTION_TOKEN_COST);

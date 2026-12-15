@@ -1,6 +1,15 @@
 use super::*;
 use crate::server::client_writer::send_client_event_best_effort;
 
+// A client request ID is not a turn identity: clients can reuse it after cancel.
+pub(super) type ProcessingCompletion = (
+    u64,
+    Result<()>,
+    Option<String>,
+    tokio::task::Id,
+    Option<crate::agent::TurnPublicationPin>,
+);
+
 /// Retire finished turns before interpreting a request against client-local state.
 /// The task publishes completion before its terminal event, and never waits on
 /// this actor. Joining it also closes the cross-thread gap between those sends:
@@ -206,6 +215,7 @@ pub(super) async fn start_next_queued_prompt(
     connection_id: &str,
     interrupted_only: bool,
     server_failover: bool,
+    inline_html: bool,
 ) {
     if *state.client_is_processing || crate::turn_cancel_registry::has_active_turn(session_id) {
         return;
@@ -287,6 +297,7 @@ pub(super) async fn start_next_queued_prompt(
     const QUEUED_TURN_REQUEST_ID: u64 = 0;
     start_processing_message(
         ProcessingMessage {
+            inline_html,
             jarvis_voice: false,
             resume_cache_pause: false,
             attachment_data: None,
@@ -382,6 +393,7 @@ pub(super) async fn start_processing_message(
 ) {
     let ProcessingMessage {
         attachment_data,
+        inline_html,
         jarvis_voice,
         resume_cache_pause,
         id,
@@ -643,6 +655,8 @@ pub(super) async fn start_processing_message(
         let outcome = std::panic::AssertUnwindSafe(futures::future::Abortable::new(
             crate::hooks::with_client_terminal_env(
                 client_terminal_env,
+                crate::tool::inline_html::ISSUER.scope(
+                    inline_html.then(|| push_session_id.clone()),
                 super::super::turn_failover::process_reserved_message_with_server_failover(
                     agent,
                     &turn_lease,
@@ -654,6 +668,7 @@ pub(super) async fn start_processing_message(
                     jarvis_voice.then_some(crate::session::StoredDisplayRole::JarvisUser),
                     queued_client_id,
                     attachment_data,
+                    ),
                 ),
             ),
             force_registration,

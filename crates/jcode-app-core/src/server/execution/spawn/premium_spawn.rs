@@ -76,6 +76,7 @@ impl PreparedSwarmWorker {
                 &model,
                 provider_key.as_deref(),
                 route_api_method.as_deref(),
+                selection.allow_account_failover,
             );
             if let Err(error) = &restore
                 && (provider_key.is_some()

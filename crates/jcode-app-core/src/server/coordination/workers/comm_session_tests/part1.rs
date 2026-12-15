@@ -242,9 +242,7 @@ fn prepare_visible_spawn_session_persists_startup_before_launch() {
 
     let (session_id, launched) = prepare_visible_spawn_session(
         Some(worktree.path().to_str().expect("utf8 worktree path")),
-        None,
-        None,
-        None,
+        &Default::default(),
         None,
         None,
         false,
@@ -290,9 +288,7 @@ fn prepare_visible_spawn_session_cleans_startup_when_launch_not_started() {
 
     let (session_id, launched) = prepare_visible_spawn_session(
         Some(worktree.path().to_str().expect("utf8 worktree path")),
-        None,
-        None,
-        None,
+        &Default::default(),
         None,
         None,
         false,
@@ -335,9 +331,7 @@ fn prepare_visible_spawn_session_cleans_session_when_launch_errors() {
 
     let error = prepare_visible_spawn_session(
         Some(worktree.path().to_str().expect("utf8 worktree path")),
-        None,
-        None,
-        None,
+        &Default::default(),
         None,
         None,
         false,
@@ -372,9 +366,7 @@ fn prepare_visible_spawn_session_persists_and_launches_provider_key_for_openrout
     let worktree = tempfile::TempDir::new().expect("temp worktree");
     let (session_id, launched) = prepare_visible_spawn_session(
         Some(worktree.path().to_str().expect("utf8 worktree path")),
-        Some("openai/gpt-5.4@OpenAI"),
-        None,
-        None,
+        &crate::server::spawn_model_selection::SwarmSpawnSelection { model: Some("openai/gpt-5.4@OpenAI".into()), ..Default::default() },
         None,
         None,
         false,
@@ -408,9 +400,7 @@ fn visible_selfdev_spawn_inherits_session_model_overrides_before_launch() {
     parent.save_prepared().unwrap();
     let (id, launched) = prepare_visible_spawn_session(
         Some(home.path().to_str().unwrap()),
-        None,
-        None,
-        None,
+        &Default::default(),
         None,
         None,
         true,
@@ -455,9 +445,7 @@ fn prepare_visible_spawn_session_persists_requested_effort() {
     let worktree = tempfile::TempDir::new().expect("temp worktree");
     let (session_id, launched) = prepare_visible_spawn_session(
         Some(worktree.path().to_str().expect("utf8 worktree path")),
-        Some("gpt-5.5"),
-        None,
-        None,
+        &crate::server::spawn_model_selection::SwarmSpawnSelection { model: Some("gpt-5.5".into()), ..Default::default() },
         Some("low"),
         None,
         false,
@@ -488,9 +476,7 @@ fn prepare_visible_spawn_session_prefers_parent_provider_key_over_model_guess() 
     let worktree = tempfile::TempDir::new().expect("temp worktree");
     let (session_id, launched) = prepare_visible_spawn_session(
         Some(worktree.path().to_str().expect("utf8 worktree path")),
-        Some("gpt-5.4"),
-        Some("ollama"),
-        None,
+        &crate::server::spawn_model_selection::SwarmSpawnSelection { model: Some("gpt-5.4".into()), provider_key: Some("ollama".into()), ..Default::default() },
         None,
         None,
         false,
@@ -508,6 +494,47 @@ fn prepare_visible_spawn_session_prefers_parent_provider_key_over_model_guess() 
     assert_eq!(session.provider_key(), Some("ollama"));
 
     crate::env::remove_var("JCODE_HOME");
+}
+
+
+fn coordinator_identity(
+    model: Option<&str>,
+    provider_key: Option<&str>,
+    route_api_method: Option<&str>,
+) -> CoordinatorSpawnIdentity {
+    CoordinatorSpawnIdentity {
+        model: model.map(str::to_string),
+        provider_key: provider_key.map(str::to_string),
+        route_api_method: route_api_method.map(str::to_string),
+        allow_account_failover: false,
+        is_canary: false,
+    }
+}
+
+#[test]
+fn inherited_serverless_policy_reaches_visible_worker_but_not_override() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let mut parent = coordinator_identity(
+        Some("gpt-future"),
+        Some("serverless"),
+        Some("openai-oauth@a"),
+    );
+    parent.allow_account_failover = true;
+    let selection = resolve_swarm_spawn_selection(None, None, &parent);
+    let (id, _) =
+        prepare_visible_spawn_session(None, &selection, None, None, false, None, |_, _, _, _| Ok(true))
+            .unwrap();
+    let saved = crate::session::Session::load_startup_stub(&id).unwrap();
+    assert!(saved.allow_account_failover);
+    assert_eq!(saved.route_api_method(), parent.route_api_method.as_deref());
+    for request in [
+        "openai-api:gpt-future",
+        "openai-oauth@a:gpt-future",
+        "gpt-other",
+    ] {
+        let manual = resolve_swarm_spawn_selection(Some(request.into()), None, &parent);
+        assert!(!manual.allow_account_failover);
+    }
 }
 
 #[test]
@@ -840,6 +867,7 @@ async fn coordinator_identity_falls_back_to_persisted_session_when_agent_busy() 
         route_api_method: Some("claude-api".to_string()),
         ..session.route()
     });
+    session.allow_account_failover = true;
     session
         .save_prepared()
         .expect("persist coordinator session");
@@ -859,6 +887,7 @@ async fn coordinator_identity_falls_back_to_persisted_session_when_agent_busy() 
     assert_eq!(identity.model.as_deref(), Some("claude-opus-4-6"));
     assert_eq!(identity.provider_key.as_deref(), Some("claude-api"));
     assert_eq!(identity.route_api_method.as_deref(), Some("claude-api"));
+    assert!(identity.allow_account_failover);
 
     crate::env::remove_var("JCODE_HOME");
 }

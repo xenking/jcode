@@ -653,6 +653,42 @@ async fn ordinary_session_registers_followups_without_client_opt_in() {
 }
 
 #[tokio::test]
+async fn legacy_related_directions_do_not_dispatch_a_review_across_daemon_reload() {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
+    crate::env::set_var("JCODE_HOME", home.path());
+    crate::config::Config::invalidate_cache();
+    let provider = RecordingProvider::default();
+    let mut agent = Agent::new_with_initial_working_dir(
+        Arc::new(provider.clone()),
+        crate::tool::Registry::empty(),
+        home.path().to_str(),
+    );
+    let session = agent.session_id().to_owned();
+    let mut s = open_snapshot();
+    s.todos[0].status = "completed".into();
+    s.plan.future_work.push(todo::FutureDirection {
+        name: "Confirm target readback".into(),
+        relevance: todo::IntentRelevance::Related,
+        promoted_in: None,
+    });
+    todo::save_todos(&session, &s.todos).unwrap();
+    todo::save_plan(&session, &s.plan).unwrap();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    initialize_remote_session(&session, true).unwrap();
+    run_followups(&mut agent, tx.clone()).await.unwrap();
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+    // A changed assessment resets the final-response latch, but must not
+    // turn a historical direction into a fresh model request.
+    s.plan.title = Some("Updated".into());
+    todo::save_plan(&session, &s.plan).unwrap();
+    initialize_remote_session(&session, true).unwrap();
+    run_followups(&mut agent, tx).await.unwrap();
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
 async fn undelivered_goal_continues_once_after_last_attempt_finishes() {
     let _lock = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();

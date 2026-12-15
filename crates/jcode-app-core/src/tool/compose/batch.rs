@@ -15,6 +15,7 @@ mod input;
 use input::BatchInput;
 #[cfg(test)]
 use input::normalize_batch_input;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const MAX_PARALLEL: usize = 10;
 
@@ -193,6 +194,9 @@ impl Tool for BatchTool {
         }
         let group = &tokio::sync::RwLock::new(());
         let ledger = &CallLedger::live(&ctx.session_id, &ctx.tool_call_id);
+        // Drain calls already in flight, but do not start a new one after a
+        // sibling has lost its receipt. FuturesUnordered polls lazily.
+        let stopped = AtomicBool::new(false);
         let mut stream: futures::stream::FuturesUnordered<_> = subcalls
             .iter()
             .map(|(i, tool_name, parameters)| {
@@ -204,7 +208,11 @@ impl Tool for BatchTool {
                 let prepared = approvals.remove(&i);
                 let tool_name = tool_name.clone();
                 let sub_ctx = ctx.for_subcall(format!("batch-{}-{}", i + 1, tool_name.clone()));
+                let stopped = &stopped;
                 async move {
+                    if stopped.load(Ordering::Acquire) {
+                        return (i, tool_name, Err(anyhow::anyhow!("Skipped: a previous subcall lost its worker receipt")));
+                    }
                     let started = Instant::now();
                     ledger.dispatched(
                         i,
@@ -226,6 +234,12 @@ impl Tool for BatchTool {
                         )
                         .await;
                     ledger.finished(i, started.elapsed().as_millis() as u64, parameters, &result);
+                    if result
+                        .as_ref()
+                        .is_err_and(|e| e.is::<super::remote_exec::UnknownToolOutcome>())
+                    {
+                        stopped.store(true, Ordering::Release);
+                    }
                     (i, tool_name, result)
                 }
             })
@@ -261,6 +275,7 @@ impl Tool for BatchTool {
         let mut success_count = 0;
         let mut error_count = 0;
         let mut failed_tools = Vec::new();
+        let mut uncertain = Vec::new();
 
         for (i, tool_name, result) in results {
             output.push_str(&format!("--- [{}] {} ---\n", i + 1, tool_name));
@@ -275,6 +290,9 @@ impl Tool for BatchTool {
                 }
                 Err(e) => {
                     error_count += 1;
+                    if e.is::<super::remote_exec::UnknownToolOutcome>() {
+                        uncertain.push(format!("{} ({tool_name})", i + 1));
+                    }
                     failed_tools.push(tool_name.clone());
                     output.push_str(&format!("Error: {}", e));
                 }
@@ -300,10 +318,18 @@ impl Tool for BatchTool {
 
         let mut result = ToolOutput::new(output);
         result.images = images;
-        Ok(codemode_ledger::attach(
-            result,
-            ledger.summary(CodemodeStatus::Success),
-        ))
+        let result = codemode_ledger::attach(result, ledger.summary(if uncertain.is_empty() {
+            CodemodeStatus::Success
+        } else {
+            CodemodeStatus::Error
+        }));
+        if !uncertain.is_empty() {
+            return Err(super::remote_exec::UnknownToolOutcome::new(format!(
+                "Missing batch receipts for {}. Successful subcalls: {success_count}. Do not repeat the batch.",
+                uncertain.join(", ")
+            )).with_partial(result).into());
+        }
+        Ok(result)
     }
 }
 

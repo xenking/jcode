@@ -78,6 +78,7 @@ impl Agent {
             *lap = Instant::now();
         };
         let tool_selection = crate::config::config().tools.selection();
+        session.initialize_provider(provider.as_ref());
         if let Some(working_dir) = working_dir {
             session.apply_workspace(crate::session::Workspace {
                 working_dir: Some(working_dir.to_string()),

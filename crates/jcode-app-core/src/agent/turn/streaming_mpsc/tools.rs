@@ -3,6 +3,8 @@
 //! record the results before the next provider request.
 
 use super::*;
+use crate::agent::interrupts::{PostToolInterruptOutcome, SwarmNudge};
+use crate::agent::response_recovery::MalformedToolCallInfo;
 use crate::agent::InterruptSignal;
 use crate::agent::tool_handoff::{self, reload_interrupted_tool_result, wait_for_tool_handoff};
 use crate::message::ToolDefinition;
@@ -20,6 +22,7 @@ pub(super) enum ToolRoundEnd {
 /// Everything one tool round needs from the streaming turn that produced it.
 pub(super) struct StreamedToolRound<'a> {
     pub(super) event_tx: &'a BatchingSender,
+    pub(super) swarm_nudge: &'a SwarmNudge,
     pub(super) tool_calls: &'a [ToolCall],
     pub(super) sdk_tool_results: &'a mut HashMap<String, (String, bool)>,
     pub(super) assistant_message_id: &'a Option<String>,
@@ -45,6 +48,7 @@ impl Agent {
     pub(super) async fn run_boundary_tools(
         &mut self,
         unstarted: &[String],
+        swarm_nudge: &SwarmNudge,
         event_tx: &crate::stream_batching::BatchingSender,
         turn_cancel_guard: &crate::turn_cancel_registry::ActiveTurnGuard,
         consecutive_malformed_tool_rounds: &mut u32,
@@ -53,6 +57,7 @@ impl Agent {
         let tools = self.tool_definitions().await;
         self.run_streamed_tool_round(StreamedToolRound {
             event_tx,
+            swarm_nudge,
             tool_calls: &tool_calls,
             sdk_tool_results: &mut HashMap::new(),
             assistant_message_id: &Some(assistant_message_id),
@@ -148,6 +153,7 @@ impl Agent {
     ) -> Result<ToolRoundEnd> {
         let StreamedToolRound {
             event_tx,
+            swarm_nudge,
             tool_calls,
             sdk_tool_results,
             assistant_message_id,
@@ -297,11 +303,7 @@ impl Agent {
             executed_valid_call = true;
             self.validate_tool_allowed(&tc.name)?;
 
-            let is_native_tool = JCODE_NATIVE_TOOLS.contains(&tc.name.as_str());
-
             if let Some((sdk_content, sdk_is_error)) = sdk_tool_results.remove(&tc.id) {
-                // For native tools, ignore SDK errors and execute locally
-                if !(is_native_tool && sdk_is_error) {
                     let sdk_content = cap_sdk_tool_content_for_history(&tc.name, sdk_content);
                     self.add_message(
                         Role::User,
@@ -316,8 +318,6 @@ impl Agent {
                     // NOTE: No injection here - wait for Point D after all tools
 
                     continue;
-                }
-                // Fall through to local execution for native tools with SDK errors
             }
 
             let ctx = ToolContext {
@@ -354,6 +354,9 @@ impl Agent {
             let bash_handoff_for_tool = bash_handoff.clone();
             let sole_rollout_wait = tc.name == crate::tool::rollout_wait::NAME && tool_count == 1;
             let awaits_owner = crate::tool::applet::awaits_owner_input(&tc.name, &tc.input);
+            let wait_for_receipt = tool_handoff::requires_receipt(self.session.id(), &tc.name);
+            let inline_html_issuer = (tc.name == crate::tool::inline_html::NAME
+                && crate::tool::inline_html::enabled(self.session.id())).then(|| self.session.id().to_owned());
             if sole_rollout_wait || awaits_owner {
                 self.persist_session_now()?;
             }
@@ -365,13 +368,13 @@ impl Agent {
                         crate::runtime_activity::spawn_session(self.session.id(), async move {
                             let execution = crate::tool::mcp_approval::PREPARED.scope(
                                 std::cell::RefCell::new(prepared),
-                                tool_handoff::run_tool(
+                                crate::tool::inline_html::ISSUER.scope(inline_html_issuer, tool_handoff::run_tool(
                                     registry_clone,
                                     tool_name_for_spawn,
                                     tool_input_for_spawn,
                                     ctx,
                                     bash_handoff_for_tool,
-                                ),
+                                )),
                             );
                             if sole_rollout_wait {
                                 crate::tool::rollout_wait::SOLE_CALL
@@ -401,7 +404,7 @@ impl Agent {
 
             // All tools share the same default foreground budget, including
             // tools without their own background execution support.
-            let bg_signal = if awaits_owner {
+            let bg_signal = if awaits_owner || wait_for_receipt {
                 InterruptSignal::new()
             } else {
                 self.background_tool_signal.clone()
@@ -565,9 +568,9 @@ impl Agent {
                         }
                         tool_results_dirty = true;
                     }
-                    Err(e) => {
+                    Err(mut e) => {
                         let codemode = crate::tool::codemode_ledger::error_summary(&e);
-                        let error_msg = format!("Error: {}", e);
+                        let (error_msg, blocks) = tool_error_result(&tc.id, &mut e);
                         let _ = event_tx.send(ServerEvent::ToolDone {
                             codemode: codemode.clone(),
                             ask: None,
@@ -579,11 +582,7 @@ impl Agent {
                         });
 
                         self.add_tool_result(
-                            vec![ContentBlock::ToolResult {
-                                tool_use_id: tc.id.clone(),
-                                content: error_msg,
-                                is_error: Some(true),
-                            }],
+                            blocks,
                             tool_elapsed.as_millis() as u64,
                             codemode,
                             None,
@@ -598,6 +597,10 @@ impl Agent {
                                 &tc.name,
                                 &tc.input,
                             );
+                        }
+                        if e.is::<crate::tool::remote_exec::UnknownToolOutcome>() {
+                            self.checkpoint_stopped_tools()?;
+                            return Err(e);
                         }
                         tool_results_dirty = true;
                     }
@@ -802,7 +805,7 @@ impl Agent {
         // This is the safest point for non-urgent injection since all tool_results
         // have been added and the conversation is in a valid state.
         if let PostToolInterruptOutcome::SoftInterrupt { injected, point } =
-            self.take_post_tool_soft_interrupt()
+            self.take_post_tool_soft_interrupt(swarm_nudge, tools)
         {
             for event in Self::build_soft_interrupt_events(injected, point, None) {
                 let _ = event_tx.send(event);

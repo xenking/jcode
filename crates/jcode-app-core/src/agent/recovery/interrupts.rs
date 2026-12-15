@@ -1,12 +1,59 @@
 use super::Agent;
 use crate::logging;
-use crate::message::{ContentBlock, Role};
+use crate::message::{ContentBlock, Role, ToolDefinition};
 use crate::protocol::ServerEvent;
 use crate::session::StoredDisplayRole;
 use jcode_agent_runtime::{
     InterruptSignal, SoftInterruptMessage, SoftInterruptQueue, SoftInterruptSource,
 };
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+
+/// Bound by the runtime that owns the roster. None means this is not a
+/// swarm-capable root or its live worker count is temporarily unavailable.
+type ActiveWorkers = Box<dyn Fn() -> Option<usize> + Send + Sync>;
+
+/// Per reservation, not per provider request or per session. A route retry
+/// keeps the same timer, but idle time between user turns never counts.
+pub(crate) struct SwarmNudge {
+    started: tokio::time::Instant,
+    active_workers: OnceLock<ActiveWorkers>,
+    sent: AtomicBool,
+}
+
+impl Default for SwarmNudge {
+    fn default() -> Self {
+        Self {
+            started: tokio::time::Instant::now(),
+            active_workers: OnceLock::new(),
+            sent: AtomicBool::new(false),
+        }
+    }
+}
+
+impl SwarmNudge {
+    pub(crate) fn watch(&self, count: impl Fn() -> Option<usize> + Send + Sync + 'static) {
+        self.active_workers.get_or_init(|| Box::new(count));
+    }
+
+    fn take_if_due(&self, session_id: &str, tools: &[ToolDefinition]) -> bool {
+        if self.sent.load(Ordering::Relaxed)
+            || self.started.elapsed() < Duration::from_secs(5 * 60)
+            || !tools.iter().any(|tool| tool.name == "swarm")
+        {
+            return false;
+        }
+        let active = match self.active_workers.get() {
+            Some(count) => count(),
+            None if crate::server_spawn::on_demand_server_spawner_registered() => {
+                crate::server::standalone_active_workers(session_id)
+            }
+            None => None,
+        };
+        active.is_some_and(|n| n < 2) && !self.sent.swap(true, Ordering::Relaxed)
+    }
+}
 
 fn frozen_snapshot_memory_profile(
     (tool_count, tool_bytes): (usize, usize),
@@ -245,6 +292,15 @@ impl Agent {
             drop(queue);
             crate::incoming_message::bind(self.session_id(), &self.soft_interrupt_queue);
             crate::incoming_message::notify_if_user(self.session_id(), source);
+            if matches!(
+                source,
+                SoftInterruptSource::User | SoftInterruptSource::JarvisUser
+            ) {
+                crate::wait_registry::notify_user_input(self.session_id());
+                if source == SoftInterruptSource::JarvisUser {
+                    crate::incoming_message::notify(self.session_id());
+                }
+            }
         } else {
             logging::warn(&format!(
                 "AGENT_SOFT_INTERRUPT_QUEUE_PUSH_FAILED session={} source={:?} urgent={} content_bytes={} content_chars={} image_count={} reason=queue_lock_poisoned",
@@ -558,7 +614,7 @@ impl Agent {
                 let blocks = forwarded.unwrap_or_else(|| {
                     let mut blocks: Vec<ContentBlock> = std::mem::take(images)
                         .into_iter()
-                        .map(|(media_type, data)| ContentBlock::Image { media_type, data })
+                        .map(|(media_type, data)| ContentBlock::attachment(media_type, data))
                         .collect();
                     if !content.is_empty() {
                         blocks.push(ContentBlock::Text {
@@ -772,6 +828,8 @@ impl Agent {
         injected
     }
 
+    /// Record a message a remote agent loop injected mid-turn, as if the
+    /// local loop had injected it, and return the client notification.
     pub(super) fn record_relayed_soft_interrupt(
         &mut self,
         content: String,
@@ -783,18 +841,26 @@ impl Agent {
             content.len(),
             client_ids.len()
         ));
+        // Gateway interleaves do not carry display roles. Keep this synthetic
+        // notice out of user prompt history, even on clients without a renderer.
+        let source =
+            if client_ids.is_empty() && content == crate::todo::SWARM_PARALLELISM_NUDGE_MESSAGE {
+                SoftInterruptSource::System
+            } else {
+                SoftInterruptSource::User
+            };
         self.add_message_with_display_role(
             Role::User,
             vec![ContentBlock::Text {
                 text: content.clone(),
                 cache_control: None,
             }],
-            soft_interrupt_session_display_role(SoftInterruptSource::User),
+            soft_interrupt_session_display_role(source),
         );
         self.persist_session_best_effort("relayed soft interrupt");
         ServerEvent::SoftInterruptInjected {
             content,
-            display_role: soft_interrupt_protocol_display_role(SoftInterruptSource::User),
+            display_role: soft_interrupt_protocol_display_role(source),
             point: "remote".to_string(),
             tools_skipped: None,
             client_ids,
@@ -838,8 +904,31 @@ impl Agent {
         );
     }
 
-    pub(super) fn take_post_tool_soft_interrupt(&mut self) -> PostToolInterruptOutcome {
+    pub(super) fn maybe_queue_swarm_nudge(
+        &self,
+        swarm_nudge: &SwarmNudge,
+        tools: &[ToolDefinition],
+    ) {
+        if self.session.parent_id().is_none()
+            && !self.is_graceful_shutdown()
+            && swarm_nudge.take_if_due(self.session_id(), tools)
+        {
+            self.queue_soft_interrupt(
+                crate::todo::SWARM_PARALLELISM_NUDGE_MESSAGE.to_owned(),
+                Vec::new(),
+                false,
+                SoftInterruptSource::System,
+            );
+        }
+    }
+
+    pub(super) fn take_post_tool_soft_interrupt(
+        &mut self,
+        swarm_nudge: &SwarmNudge,
+        tools: &[ToolDefinition],
+    ) -> PostToolInterruptOutcome {
         self.maybe_queue_todo_adoption_nudge();
+        self.maybe_queue_swarm_nudge(swarm_nudge, tools);
         let injected = self.inject_soft_interrupts();
         if !injected.is_empty() {
             PostToolInterruptOutcome::SoftInterrupt {

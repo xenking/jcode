@@ -839,28 +839,35 @@ impl BackgroundTaskManager {
                 .publish_started(&status_path_clone, &initial_status)
                 .await;
             let _ = published_tx.send(());
-            let tool_result = (&mut handle.0).await;
+            let tool_result = (&mut handle.0).await.unwrap_or_else(|_| {
+                Err(jcode_tool_types::UnknownToolOutcome::new(
+                    "Background task stopped before returning a result.",
+                )
+                .into())
+            });
             let duration_secs = started_at.elapsed().as_secs_f64();
 
             let (status, exit_code, error, output_text) = match tool_result {
-                Ok(Ok(output)) => (
+                Ok(output) => (
                     BackgroundTaskStatus::Completed,
                     Some(0),
                     None,
                     output.output,
                 ),
-                Ok(Err(e)) => (
-                    BackgroundTaskStatus::Failed,
-                    None,
-                    Some(e.to_string()),
-                    e.to_string(),
-                ),
-                Err(e) => (
-                    BackgroundTaskStatus::Failed,
-                    None,
-                    Some(e.to_string()),
-                    format!("Task panicked: {}", e),
-                ),
+                Err(error) => {
+                    // Keep the marker at the front, even through outer contexts.
+                    let reason = match error.downcast_ref::<jcode_tool_types::UnknownToolOutcome>()
+                    {
+                        Some(unknown) => unknown.to_string(),
+                        None => error.to_string(),
+                    };
+                    (
+                        BackgroundTaskStatus::Failed,
+                        None,
+                        Some(reason.clone()),
+                        reason,
+                    )
+                }
             };
 
             if claim_for_task.swap(true, Ordering::Relaxed) {
@@ -870,8 +877,13 @@ impl BackgroundTaskManager {
                     status: Some(status),
                 });
             }
-            if let Ok(mut file) = File::create(&output_path_clone).await {
-                let _ = file.write_all(output_text.as_bytes()).await;
+            let write_output = async {
+                let mut file = File::create(&output_path_clone).await?;
+                file.write_all(output_text.as_bytes()).await?;
+                file.flush().await
+            };
+            if let Err(error) = write_output.await {
+                crate::logging::warn(&format!("Cannot persist adopted task output: {error}"));
             }
 
             let status_guard = manager.progress_updates.lock().await;
@@ -907,6 +919,12 @@ impl BackgroundTaskManager {
                 stall_wake_seconds: None,
                 execution_timeout_ms: None,
             };
+            // The task ID acknowledges admission, not the eventual workspace
+            // effect. Notify the user but never start another autonomous turn.
+            if final_status.outcome_unknown() {
+                final_status.wake = false;
+            }
+            let wake_flag = final_status.wake;
             push_task_event(
                 &mut final_status,
                 terminal_event_record(status.clone(), exit_code, error.as_deref()),
@@ -1081,6 +1099,7 @@ impl BackgroundTaskManager {
         let Some(mut status) = self.read_status_file(&status_path).await else {
             return Ok(None);
         };
+        let wake = wake && !status.outcome_unknown();
         status.notify = notify;
         status.wake = wake;
         let event_status = status.status.clone();

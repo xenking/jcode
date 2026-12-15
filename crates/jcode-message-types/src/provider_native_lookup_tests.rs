@@ -67,6 +67,7 @@ fn frozen_lookup_oracle_malformed_duplicates_and_order() {
                 }
                 let mut items = ProviderNativeItems::default();
                 items.push_anthropic_thinking(0, "thinking".into(), "signature".into());
+                items.push_openai_reasoning(0, "same".into(), vec![], None, None);
                 items.items.extend(raw.map(|(provider, item)| {
                     (
                         0,

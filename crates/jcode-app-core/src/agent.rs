@@ -106,10 +106,11 @@ pub(crate) use turn_ownership::{
 };
 #[path = "agent/turn/turn_streaming_mpsc.rs"]
 mod turn_streaming_mpsc;
+pub use tools::tool_error_result;
+pub use turn_streaming_mpsc::take_relayed_round;
 pub(crate) use streaming::UncheckpointedNativeTool;
 #[path = "agent/session/utils.rs"]
 mod utils;
-
 use self::streaming::{send_stream_keepalive_mpsc, stream_keepalive_ticker};
 use self::tools::{
     cap_sdk_tool_content_for_history, label_session_images, print_tool_summary,
@@ -139,13 +140,15 @@ use std::sync::{Arc, LazyLock, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
-use interrupts::{NoToolCallOutcome, PostToolInterruptOutcome};
+use interrupts::NoToolCallOutcome;
+#[cfg(test)]
+use interrupts::PostToolInterruptOutcome;
 pub use jcode_agent_runtime::{
     BackgroundToolSignal, GracefulShutdownSignal, InterruptSignal, SoftInterruptMessage,
     SoftInterruptQueue, SoftInterruptSource, StreamError,
 };
 
-const JCODE_NATIVE_TOOLS: &[&str] = &["selfdev", "desktop_selfdev", "desktop", "communicate"];
+pub const JCODE_NATIVE_TOOLS: &[&str] = &["selfdev", "desktop_selfdev", "desktop", "communicate"];
 static JCODE_REPO_SOURCE_STATE: LazyLock<(Option<String>, Option<bool>)> = LazyLock::new(|| {
     crate::build::get_repo_dir()
         .map(|repo_dir| {
@@ -529,6 +532,8 @@ pub struct Agent {
     setting_cause: Option<SettingCause>,
     /// Whether the Jarvis default reasoning effort (`none`) has already been applied to this session.
     jarvis_default_effort_applied: bool,
+    /// Per-turn gateway policy. Never stored in the conversation or given to children.
+    pub(crate) hosted_jarvis: Option<jcode_serverless::gateway::JarvisMode>,
     /// One logical runtime session, independent of the process-global legacy
     /// telemetry slot and of any TUI clients viewing this agent.
     concurrency_session: Option<crate::telemetry::ConcurrencySession>,
@@ -589,13 +594,10 @@ impl Agent {
     }
 
     fn should_track_client_cache(&self) -> bool {
-        match jcode_env::var("JCODE_TRACK_CLIENT_CACHE") {
-            Ok(value) => {
-                let value = value.trim();
-                !value.is_empty() && value != "0" && !value.eq_ignore_ascii_case("false")
-            }
-            Err(_) => false,
-        }
+        jcode_env::var("JCODE_TRACK_CLIENT_CACHE").is_ok_and(|value| {
+            let value = value.trim();
+            !value.is_empty() && value != "0" && !value.eq_ignore_ascii_case("false")
+        })
     }
 
     fn build_base(
@@ -671,6 +673,7 @@ impl Agent {
             setting_log: setting_log::SettingLog::default(),
             setting_cause: None,
             jarvis_default_effort_applied: false,
+            hosted_jarvis: None,
             concurrency_session: None,
         };
         let t = Instant::now();

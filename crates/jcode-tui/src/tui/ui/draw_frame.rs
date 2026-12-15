@@ -1,4 +1,5 @@
 use super::*;
+use unicode_width::UnicodeWidthStr;
 
 pub(super) fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
     let secondary = secondary_render_active();
@@ -299,12 +300,13 @@ pub(super) fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
 
     // Calculate pending messages (queued + interleave) for numbering and layout
     let pending_count = input_ui::pending_prompt_count(app);
-    let queued_max_rows = if app.server_queued_prompts().is_empty() && !app.is_processing() {
-        1
+    let queue_hint = if pending_count > 0 && !app.centered_mode() {
+        input_ui::composer_text_hint(app)
+            .map(|(hint, _)| hint.trim().width().saturating_add(2) as u16)
+            .filter(|width| chat_area.width.saturating_sub(*width) >= 12)
     } else {
-        3
+        None
     };
-    let queued_height = pending_count.min(queued_max_rows) as u16;
 
     // Count user messages to show next prompt number
     let next_prompt = input_ui::next_input_prompt_number(app);
@@ -323,6 +325,9 @@ pub(super) fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
         .min(usize::from(chat_area.height.saturating_sub(6))) as u16;
     let inline_ui_gap_height: u16 = blocker_height.max(if inline_block_height > 0 { 1 } else { 0 });
     let input_height = base_input_height + hint_line_height;
+    let queued_height = pending_count
+        .saturating_sub(usize::from(queue_hint.is_some()))
+        .min(usize::from(chat_area.height.saturating_sub(input_height))) as u16;
 
     if let Some(ref mut capture) = debug_capture {
         capture.step("prepare_messages");
@@ -557,8 +562,7 @@ pub(super) fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
         notification_area,
         inline_area,
         blocker_area,
-        queued_area,
-        input_area,
+        composer_area,
         overscroll_area,
         donut_area,
     ] = Layout::default()
@@ -570,12 +574,22 @@ pub(super) fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
             Constraint::Length(notification_height),
             Constraint::Length(inline_block_height),
             Constraint::Length(inline_ui_gap_height),
-            Constraint::Length(queued_height),
-            Constraint::Length(input_height),
+            Constraint::Length(queued_height.saturating_add(input_height)),
             Constraint::Length(overscroll_height),
             Constraint::Length(donut_height),
         ])
         .areas(chat_area);
+    let queued_height = queued_height.min(composer_area.height.saturating_sub(input_height));
+    let input_area = Rect {
+        y: composer_area.y.saturating_add(queued_height),
+        height: composer_area.height.saturating_sub(queued_height),
+        ..composer_area
+    };
+    let shared_hint_row = queue_hint.is_some() && input_area.height > hint_line_height;
+    let queued_area = Rect {
+        height: queued_height + u16::from(shared_hint_row),
+        ..composer_area
+    };
     record_status_area(status_area);
 
     if let Some(ref mut capture) = debug_capture {
@@ -591,7 +605,7 @@ pub(super) fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
                 use_packed,
                 estimated_content_height: content_height as usize,
                 messages_area: Some(messages_area.into()),
-                queued_area: (queued_height > 0).then(|| queued_area.into()),
+                queued_area: (queued_area.height > 0).then(|| queued_area.into()),
                 status_area: Some(status_area.into()),
                 input_area: Some(input_area.into()),
                 input_lines_raw: app.input().lines().count().max(1),
@@ -748,12 +762,6 @@ pub(super) fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
         });
     }
     let chrome_start = Instant::now();
-    if queued_height > 0 {
-        if let Some(ref mut capture) = debug_capture {
-            capture.step("draw_queued");
-        }
-        input_ui::draw_queued(frame, app, queued_area, user_count + 1);
-    }
     if suggestion_height > 0 {
         input_ui::draw_skill_suggestion(frame, app, suggestion_area);
     }
@@ -778,6 +786,19 @@ pub(super) fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
 
     let _input_cursor =
         input_ui::draw_input(frame, app, input_area, next_prompt, &mut debug_capture);
+    if queued_area.height > 0 {
+        if let Some(ref mut capture) = debug_capture {
+            capture.step("draw_queued");
+        }
+        input_ui::draw_queued_aligned(
+            frame,
+            app,
+            queued_area,
+            user_count + 1,
+            Alignment::Left,
+            if shared_hint_row { queue_hint.unwrap_or(0) } else { 0 },
+        );
+    }
 
     if overscroll_height > 0 {
         input_ui::draw_overscroll_status(frame, app, overscroll_area);

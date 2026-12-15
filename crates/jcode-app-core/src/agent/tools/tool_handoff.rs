@@ -41,6 +41,14 @@ pub(super) fn handoff_budget(
 /// moved to the background. A `codemode` or `batch` call that may ask from
 /// inside gets a foreground grace instead of a few seconds. A handoff ends
 /// the live turn which owns the prompt.
+pub(super) fn requires_receipt(session: &str, name: &str) -> bool {
+    let name = Registry::resolve_tool_name_for_session(session, name);
+    name == "batch"
+        || (name == "codemode" && crate::tool::remote_exec::reserved_worker_scope(session))
+        || crate::tool::sdk::custom(session, name)
+        || crate::tool::remote_exec::routes(name, session)
+}
+
 pub(crate) async fn foreground_limit(
     registry: &Registry,
     name: &str,
@@ -48,7 +56,7 @@ pub(crate) async fn foreground_limit(
     session_id: &str,
     foreground: Duration,
 ) -> Option<Duration> {
-    if registry.awaits_human(name, input, session_id).await {
+    if requires_receipt(session_id, name) || registry.awaits_human(name, input, session_id).await {
         return None;
     }
     if registry
@@ -138,11 +146,16 @@ pub(crate) async fn execute_with_background_budget(
         foreground_limit(&registry, &name, &input, &session_id, budget).await
     };
     let display_name = handoff_display_name(&input);
+    let run = crate::tool::inline_html::for_call(
+        &session_id,
+        &name,
+        run_tool(registry, tool_name, input, tool_ctx, bash_handoff_for_tool),
+    );
     let work = crate::runtime_activity::spawn_session(&session_id, async move {
         crate::tool::mcp_approval::PREPARED
             .scope(
                 std::cell::RefCell::new(prepared),
-                run_tool(registry, tool_name, input, tool_ctx, bash_handoff_for_tool),
+                run,
             )
             .await
     })
@@ -190,13 +203,15 @@ async fn wait_for_started_tool(
         }
     };
     tokio::pin!(shutdown_requested);
-    tokio::select! {
+    let incoming = crate::incoming_message::watch(&ctx.session_id);
+    let can_handoff = handoff.is_some() && name != "bg";
+    let reason = tokio::select! {
         biased;
         _ = &mut shutdown_requested => {
             // Give the tool a bounded chance to stop itself and report, then
             // abandon the wait. Aborting the task drops the tool future, which
             // runs its own cleanup (bash kills the process group).
-            match tokio::time::timeout(CANCEL_TOOL_GRACE, &mut work).await {
+            return match tokio::time::timeout(CANCEL_TOOL_GRACE, &mut work).await {
                 Ok(joined) => joined.map_err(|e| anyhow::anyhow!("Tool task panicked: {}", e))?,
                 Err(_) => {
                     if crate::turn_cancel_registry::cancellation_stops_running_work(&ctx.session_id) {
@@ -204,30 +219,29 @@ async fn wait_for_started_tool(
                     }
                     Ok(interrupted_tool_output(&name))
                 }
-            }
+            };
         }
-        result = &mut work => result.map_err(|e| anyhow::anyhow!("Tool task panicked: {}", e))?,
+        result = &mut work => return result.map_err(|e| anyhow::anyhow!("Tool task panicked: {}", e))?,
+        _ = incoming.arrived(), if can_handoff && bash_handoff.is_none() => {
+            "to respond to the user message".to_owned()
+        }
         _ = wait_for_automatic_handoff(handoff, bash_handoff.as_ref()) => {
-            if let Some(handoff) = &bash_handoff {
-                handoff.request.fire();
-                return match tokio::time::timeout(CANCEL_TOOL_GRACE, &mut work).await {
-                    Ok(result) => result.map_err(|error| anyhow::anyhow!("Tool task panicked: {error}"))?,
-                    Err(_) => {
-                        work.abort();
-                        anyhow::bail!("Bash did not acknowledge background handoff")
-                    }
-                };
-            }
-            Ok(crate::tool::ToolOutput::new(adopt_tool_call(
-                &name,
-                display_name,
-                &ctx.session_id,
-                &ctx.tool_call_id,
-                &automatic_handoff_reason(handoff.unwrap_or_default()),
-                work,
-            ).await).with_metadata(serde_json::json!({"background": true})))
+            automatic_handoff_reason(handoff.unwrap_or_default())
         }
+    };
+    if let Some(handoff) = &bash_handoff {
+        handoff.request.fire();
+        return match tokio::time::timeout(CANCEL_TOOL_GRACE, &mut work).await {
+            Ok(result) => result.map_err(|error| anyhow::anyhow!("Tool task panicked: {error}"))?,
+            Err(_) => {
+                work.abort();
+                anyhow::bail!("Bash did not acknowledge background handoff")
+            }
+        };
     }
+    Ok(crate::tool::ToolOutput::new(adopt_tool_call(
+        &name, display_name, &ctx.session_id, &ctx.tool_call_id, &reason, work,
+    ).await).with_metadata(serde_json::json!({"background": true})))
 }
 
 pub(super) async fn adopt_tool_call(

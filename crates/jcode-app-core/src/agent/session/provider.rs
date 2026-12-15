@@ -517,6 +517,12 @@ impl Agent {
     }
 
     pub(super) fn record_failed_account_route(&mut self, error: &str) {
+        if crate::tool::remote_exec::reserved_worker_scope(self.session.id())
+            || self.provider.owns_agent_loop()
+            || crate::network_retry::hosted_turn_stop(error).is_some()
+        {
+            return;
+        }
         self.sync_bound_account_route();
         if !jcode_provider_core::classify_failover_error_message(error)
             .should_mark_provider_unavailable()
@@ -554,6 +560,9 @@ impl Agent {
     }
 
     pub(super) fn record_model_turn_usage(&mut self, turn_id: &str) {
+        if crate::tool::remote_exec::reserved_worker_scope(self.session.id()) {
+            return;
+        }
         self.sync_bound_account_route();
         if self.session.is_debug() {
             return;
@@ -867,6 +876,10 @@ impl Agent {
         }
     }
 
+    pub(crate) fn enable_account_failover(&mut self) -> Result<()> {
+        self.session.enable_account_failover(self.provider.as_ref())
+    }
+
     pub fn set_model(&mut self, model: &str) -> Result<()> {
         self.set_model_from_provider_state_event(
             model,
@@ -927,9 +940,9 @@ impl Agent {
         self.session.apply_route(crate::session::Route {
             model: Some(self.provider_model()),
             provider_key: Some(selection.runtime_key.stable_id()),
-            route_api_method: Some(selection.api_method.clone()),
             ..self.session.route()
         });
+        self.session.pin_route(selection.api_method.clone());
         self.clamp_worker_effort_after_model_switch(previous_effort)?;
         let event = crate::provider::ProviderStateEvent::selected_model(source, resolved_model);
         self.provider_runtime_state.apply(event);
@@ -961,6 +974,11 @@ impl Agent {
         let resolved_model = self.provider.model();
         let route = Self::resolved_model_route(self.provider.as_ref(), model, self.session.route());
         self.session.apply_route(route);
+        if self.provider.name() == "serverless" {
+            self.session.record_model_switch(self.provider.as_ref(), model);
+        } else {
+            self.session.allow_account_failover = false;
+        }
         self.clamp_worker_effort_after_model_switch(previous_effort)?;
         let event = crate::provider::ProviderStateEvent::selected_model(source, resolved_model);
         self.provider_runtime_state.apply(event);

@@ -76,9 +76,8 @@ async fn client_terminal_env_for_session(
 
 fn create_visible_spawn_session(
     working_dir: Option<&str>,
-    model_override: Option<&str>,
+    selection: &SwarmSpawnSelection,
     provider_key_override: Option<&str>,
-    route_api_method_override: Option<&str>,
     effort_override: Option<&str>,
     prepared: Option<&super::premium_spawn::PreparedSwarmWorker>,
     selfdev_requested: bool,
@@ -107,27 +106,15 @@ fn create_visible_spawn_session(
         ..session.workspace()
     });
     session.pin_granted_modes()?;
-    if let Some(model) = model_override {
-        session.apply_route(crate::session::Route {
-            model: Some(model.to_string()),
-            ..session.route()
-        });
-    }
-    if let Some(provider_key) = provider_key_override {
-        session.apply_route(crate::session::Route {
-            provider_key: Some(provider_key.to_string()),
-            ..session.route()
-        });
-    }
-    if let Some(route_api_method) = route_api_method_override
+    let mut selection = selection.clone();
+    selection.provider_key = provider_key_override.map(str::to_string);
+    selection.route_api_method = selection
+        .route_api_method
+        .as_deref()
         .map(str::trim)
         .filter(|route| !route.is_empty())
-    {
-        session.apply_route(crate::session::Route {
-            route_api_method: Some(route_api_method.to_string()),
-            ..session.route()
-        });
-    }
+        .map(str::to_string);
+    selection.apply_to(&mut session);
     if let Some(effort) = effort_override.map(str::trim).filter(|e| !e.is_empty()) {
         session.apply_limits(crate::session::Limits {
             reasoning_effort: Some(effort.to_string()),
@@ -179,6 +166,7 @@ fn spawn_visible_session_window_with_context(
 }
 
 use super::spawn_model_selection;
+pub(super) use spawn_model_selection::SwarmSpawnSelection;
 #[cfg(test)]
 use spawn_model_selection::CoordinatorSpawnIdentity;
 use spawn_model_selection::{
@@ -267,12 +255,9 @@ fn cleanup_prepared_visible_spawn_session(session_id: &str) {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn prepare_visible_spawn_session<F>(
     working_dir: Option<&str>,
-    model_override: Option<&str>,
-    provider_key_override: Option<&str>,
-    route_api_method_override: Option<&str>,
+    selection: &SwarmSpawnSelection,
     effort_override: Option<&str>,
     prepared: Option<&super::premium_spawn::PreparedSwarmWorker>,
     selfdev_requested: bool,
@@ -282,12 +267,14 @@ fn prepare_visible_spawn_session<F>(
 where
     F: FnOnce(&str, &std::path::Path, bool, Option<&str>) -> anyhow::Result<bool>,
 {
-    let provider_key = provider_key_for_spawn_model(model_override, provider_key_override);
+    let provider_key = provider_key_for_spawn_model(
+        selection.model.as_deref(),
+        selection.provider_key.as_deref(),
+    );
     let (new_session_id, cwd) = create_visible_spawn_session(
         working_dir,
-        model_override,
+        selection,
         provider_key.as_deref(),
-        route_api_method_override,
         effort_override,
         prepared,
         selfdev_requested,
@@ -695,9 +682,12 @@ pub(super) async fn spawn_swarm_agent(
         SwarmSpawnMode::Headless | SwarmSpawnMode::Inline => None,
         SwarmSpawnMode::Visible | SwarmSpawnMode::Auto => Some(prepare_visible_spawn_session(
             resolved_working_dir.as_deref(),
-            Some(&prepared.model),
-            prepared.provider_key.as_deref(),
-            prepared.route_api_method.as_deref(),
+            &SwarmSpawnSelection {
+                model: Some(prepared.model.clone()),
+                provider_key: prepared.provider_key.clone(),
+                route_api_method: prepared.route_api_method.clone(),
+                allow_account_failover: prepared.provider.automatic_account_failover(),
+            },
             prepared.effort.as_deref(),
             Some(&prepared),
             coordinator_is_canary,

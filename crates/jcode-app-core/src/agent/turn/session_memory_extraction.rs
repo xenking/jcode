@@ -58,6 +58,9 @@ impl Agent {
                     ContentBlock::Image { .. } => {
                         transcript.push_str("[Image]\n");
                     }
+                    ContentBlock::Video { .. } => {
+                        transcript.push_str("[Video]\n");
+                    }
                     ContentBlock::OpenAICompaction { .. } => {
                         transcript.push_str("[OpenAI native compaction]\n");
                     }

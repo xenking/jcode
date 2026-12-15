@@ -18,6 +18,16 @@ class ForkCiTests(unittest.TestCase):
     def test_tracked_workflow(self):
         self.assertEqual(check_fork_ci(WORKFLOW), [])
 
+    def test_remote_release_helper_is_preflight_only(self):
+        script = Path(__file__).with_name("remote_release.py")
+        for action in ("request-ci", "publish"):
+            with self.subTest(action=action):
+                result = subprocess.run(
+                    ["python3", str(script), action], capture_output=True, text=True
+                )
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("invalid choice", result.stderr)
+
     def test_rejects_optional_job_running_on_pr_or_push(self):
         workflow = WORKFLOW.replace(f"if: {MANUAL_CONDITION}", "if: true")
         self.assertIn("ci-prune: CI job windows-build-test must run only on fork manual dispatch",

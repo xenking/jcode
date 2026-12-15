@@ -161,6 +161,9 @@ pub enum ApiRequest {
         /// Explicit applet renderer capability. Absent retains legacy behavior.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         supports_applets: Option<bool>,
+        /// Opt in only when this client can sandbox inline_html previews.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        supports_inline_html: bool,
         /// Accept tool_output_delta prefixes before a final tool_done.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         supports_tool_output_delta: bool,
@@ -255,7 +258,7 @@ pub enum ApiRequest {
         /// Hidden recovery/context instruction, not a user transcript message.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         system_reminder: Option<String>,
-        /// (media_type, base64_data) pairs.
+        /// Images and videos as `(MIME type, standard base64)` pairs, without data URL prefixes.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         images: Vec<(String, String)>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -321,7 +324,7 @@ pub enum ApiRequest {
     SoftInterrupt {
         session_id: String,
         content: String,
-        /// (media_type, base64_data) pairs.
+        /// Images and videos as `(MIME type, standard base64)` pairs, without data URL prefixes.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         images: Vec<(String, String)>,
         #[serde(default)]

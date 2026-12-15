@@ -8,8 +8,7 @@ use jcode_serverless::gateway::TurnContext;
 /// Check on every native turn, including after a runtime downgrade/reconnect.
 pub(super) async fn require_context_support(
     gateway_url: &str,
-    exact_route: bool,
-    turn_controls: bool,
+    context: Option<&TurnContext>,
     worker_inference: bool,
 ) -> Result<()> {
     let url = format!("{}/health", gateway_url.trim_end_matches('/'));
@@ -20,6 +19,14 @@ pub(super) async fn require_context_support(
         .await?
         .error_for_status()?;
     let health: serde_json::Value = response.json().await?;
+    check_context_support(&health, context, worker_inference)
+}
+
+fn check_context_support(
+    health: &serde_json::Value,
+    context: Option<&TurnContext>,
+    worker_inference: bool,
+) -> Result<()> {
     let mut required = vec![
         jcode_serverless::gateway::CAP_TURN_CONTEXT_V1,
         jcode_serverless::gateway::CAP_TURN_CANCEL_V1,
@@ -27,11 +34,26 @@ pub(super) async fn require_context_support(
     if worker_inference {
         required.push(jcode_serverless::gateway::CAP_WORKER_INFERENCE_V1);
     }
-    if exact_route {
+    if context.is_some_and(|c| c.jarvis.is_some()) {
+        required.push(jcode_serverless::gateway::CAP_JARVIS_V1);
+    }
+    if context.is_some_and(|c| c.worker_handles_tools && !c.worker_owns_loop) {
+        required.push(jcode_serverless::gateway::CAP_WORKER_CALLBACKS_V1);
+    }
+    if context.is_some_and(|c| c.route.is_some()) {
         required.push(jcode_serverless::gateway::CAP_EXACT_ROUTE_V1);
     }
-    if turn_controls {
+    if context.is_some_and(|c| c.allow_account_failover || c.reasoning_effort.is_some()) {
         required.push(jcode_serverless::gateway::CAP_TURN_CONTROLS_V1);
+    }
+    if let Some(c) = context
+        && c.current_message.iter().chain(&c.history).any(|message| {
+            message["content"]
+                .as_array()
+                .is_some_and(|parts| parts.iter().any(|part| part["type"] == "video"))
+        })
+    {
+        required.push(jcode_serverless::gateway::CAP_VIDEO_INPUT_V1);
     }
     for required in required {
         ensure!(
@@ -70,11 +92,15 @@ pub fn prepare_turn(messages: &[Message], system: &str) -> Result<(String, TurnC
     Ok((
         prompt,
         TurnContext {
+            jarvis: None,
             worker_owns_loop: false,
+            worker_handles_tools: false,
             inference_binding: None,
+            feedback_enabled: false,
             submitting_client_env: None,
             route: None,
             allow_account_failover: false,
+            retry_recoverable_rate_limits: false,
             reasoning_effort: None,
             history: history
                 .iter()
@@ -116,6 +142,54 @@ mod tests {
     }
 
     #[test]
+    fn jarvis_requires_a_capable_gateway_only_for_voice_turns() {
+        use jcode_serverless::gateway::{
+            CAP_JARVIS_V1, CAP_TURN_CANCEL_V1, CAP_TURN_CONTEXT_V1, JarvisMode,
+        };
+        let health = serde_json::json!({"capabilities":[CAP_TURN_CONTEXT_V1, CAP_TURN_CANCEL_V1]});
+        let (_, mut context) = prepare_turn(&[Message::user("hello")], "").unwrap();
+        assert!(
+            serde_json::to_value(&context)
+                .unwrap()
+                .get("jarvis")
+                .is_none()
+        );
+        check_context_support(&health, Some(&context), false).unwrap();
+        context.jarvis = Some(JarvisMode::SpokenReplies);
+        assert!(
+            check_context_support(&health, Some(&context), false)
+                .unwrap_err()
+                .to_string()
+                .contains(CAP_JARVIS_V1)
+        );
+    }
+
+    #[test]
+    fn video_requires_capability_for_current_and_historical_clips_only() {
+        use jcode_serverless::gateway::{
+            CAP_TURN_CANCEL_V1, CAP_TURN_CONTEXT_V1, CAP_VIDEO_INPUT_V1,
+        };
+        let health = serde_json::json!({"capabilities":[CAP_TURN_CONTEXT_V1, CAP_TURN_CANCEL_V1]});
+        let msg = Message::user_with_images("watch", vec![("video/mp4".into(), "clip".into())]);
+        let (_, mut context) = prepare_turn(&[msg], "").unwrap();
+        assert!(
+            check_context_support(&health, Some(&context), false)
+                .unwrap_err()
+                .to_string()
+                .contains(CAP_VIDEO_INPUT_V1)
+        );
+        context
+            .history
+            .push(context.current_message.take().unwrap());
+        context.current_message = Some(serde_json::to_value(Message::user("next")).unwrap());
+        assert!(check_context_support(&health, Some(&context), false).is_err());
+        let upgraded = serde_json::json!({"capabilities":[CAP_TURN_CONTEXT_V1, CAP_TURN_CANCEL_V1, CAP_VIDEO_INPUT_V1]});
+        check_context_support(&upgraded, Some(&context), false).unwrap();
+        context.history.clear();
+        check_context_support(&health, Some(&context), false).unwrap();
+    }
+
+    #[test]
     fn image_only_input_is_preserved() {
         let messages: Vec<Message> = serde_json::from_value(serde_json::json!([
             {"role":"user", "content":[{"type":"image", "media_type":"image/png", "data":"image"}]}
@@ -133,6 +207,19 @@ mod tests {
 
     #[tokio::test]
     async fn provider_complete_forwards_native_context() {
+        let _lock = crate::storage::lock_test_env();
+        for (automatic, enabled) in [(false, true), (true, true), (true, false)] {
+            let _setting = jcode_env::EnvVarGuard::set(
+                "JCODE_SAME_PROVIDER_ACCOUNT_FAILOVER",
+                enabled.to_string(),
+            );
+            for feedback in [false, true] {
+                check_native_context(automatic, enabled, feedback).await;
+            }
+        }
+    }
+
+    async fn check_native_context(automatic: bool, enabled: bool, feedback: bool) {
         use crate::provider::Provider;
         use futures::StreamExt;
         use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -158,6 +245,11 @@ mod tests {
             {"role":"user", "content":[{"type":"text", "text":"second prompt"}, {"type":"image", "media_type":"image/png", "data":"current-image"}]}
         ])).unwrap();
         let mut expected_context = prepare_turn(&messages, "native system").unwrap().1;
+        expected_context.allow_account_failover = automatic && enabled;
+        expected_context.feedback_enabled = feedback;
+        expected_context.retry_recoverable_rate_limits = crate::config::config()
+            .provider
+            .anthropic_retry_recoverable_rate_limits;
         expected_context.reasoning_effort = Some("high".into());
         expected_context.route = Some(jcode_serverless::gateway::TurnRoute {
             model: "claude-opus-5-5".into(),
@@ -166,6 +258,10 @@ mod tests {
         let mut expected = serde_json::to_value(expected_context).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let gateway = format!("http://{}", listener.local_addr().unwrap());
+        let _gateway_setting = jcode_env::EnvVarGuard::set(
+            super::super::SERVERLESS_URL_ENV,
+            if feedback { gateway.clone() } else { String::new() },
+        );
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             let mut worker = BufReader::new(stream);
@@ -222,9 +318,15 @@ mod tests {
                 std::env::current_dir().unwrap(),
             ),
         };
-        provider
-            .set_model("claude-oauth@claude-otter:claude-opus-5-5")
-            .unwrap();
+        crate::provider::restore_session_model(
+            &provider,
+            "claude-opus-5-5",
+            Some("serverless"),
+            Some("claude-oauth@claude-otter"),
+            automatic,
+        )
+        .unwrap();
+        assert_eq!(provider.automatic_account_failover(), automatic);
         provider.set_session_id("native-session");
         provider.set_reasoning_effort("high").unwrap();
         let mut stream = provider
@@ -244,20 +346,25 @@ mod tests {
 
     #[tokio::test]
     async fn native_turn_refuses_gateway_without_context_capability_before_inference() {
-        assert_missing_capability(false, false).await;
+        assert_missing_capability(false, false, false).await;
     }
 
     #[tokio::test]
     async fn saved_account_refuses_gateway_without_exact_route_capability_before_inference() {
-        assert_missing_capability(true, false).await;
+        assert_missing_capability(true, false, false).await;
     }
 
     #[tokio::test]
     async fn requested_effort_refuses_gateway_without_turn_controls_before_inference() {
-        assert_missing_capability(false, true).await;
+        assert_missing_capability(false, true, false).await;
     }
 
-    async fn assert_missing_capability(exact_route: bool, turn_controls: bool) {
+    #[tokio::test]
+    async fn sdk_turn_requires_native_callback_support_before_inference() {
+        assert_missing_capability(false, false, true).await;
+    }
+
+    async fn assert_missing_capability(exact_route: bool, turn_controls: bool, sdk: bool) {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let gateway = format!("http://{}", listener.local_addr().unwrap());
@@ -274,7 +381,9 @@ mod tests {
                     break;
                 }
             }
-            let body = if exact_route || turn_controls {
+            let body = if sdk {
+                r#"{"capabilities":["turns.v1","turn_context.v1","turns.cancel.v1","worker_inference.v1"]}"#
+            } else if exact_route || turn_controls {
                 r#"{"capabilities":["turns.v1","turn_context.v1","turns.cancel.v1"]}"#
             } else {
                 r#"{"capabilities":["turns.v1"]}"#
@@ -291,13 +400,17 @@ mod tests {
             &gateway,
             "native-session",
             "grant",
-            "anthropic",
+            if sdk { "worker" } else { "anthropic" },
             "prompt",
             Some(TurnContext {
+                jarvis: None,
                 worker_owns_loop: false,
+                worker_handles_tools: sdk,
                 inference_binding: None,
+                feedback_enabled: false,
                 submitting_client_env: None,
                 allow_account_failover: false,
+                retry_recoverable_rate_limits: false,
                 reasoning_effort: turn_controls.then(|| "high".into()),
                 route: exact_route.then(|| jcode_serverless::gateway::TurnRoute {
                     model: "claude-opus-5-5".into(),
@@ -310,7 +423,9 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert!(error.to_string().contains(if turn_controls {
+        assert!(error.to_string().contains(if sdk {
+            "worker_callbacks.v1"
+        } else if turn_controls {
             "turn_controls.v1"
         } else if exact_route {
             "exact_route.v1"

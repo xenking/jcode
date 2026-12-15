@@ -117,7 +117,8 @@ impl App {
         // Persist to cross-session prompt history (no-op for slash/shell
         // commands, secret-intercept inputs, and oversized pastes).
         self.record_prompt_history(&raw_input);
-        let mut input = self.expand_paste_placeholders(&raw_input);
+        let expanded = self.expand_paste_placeholders(&raw_input);
+        let mut input = self.compact_attachment_markers(expanded);
         if let Some(notice) = input_exceeds_submit_limit(&input) {
             self.input = raw_input;
             self.cursor_pos = self.input.len();
@@ -256,7 +257,7 @@ impl App {
         // while editing, but sent turns should show the actual pasted content.
         // Remember the typed prompt so we can restore it to the input box if this
         // turn fails (e.g. "token refresh needed"), instead of dropping it.
-        self.last_submitted_input = Some(raw_input.clone());
+        self.last_submitted_input = Some(self.compact_attachment_markers(raw_input));
         self.restored_failed_input = None;
         self.automatic_failover_targets.clear();
         self.automatic_failover_stopped = false;
@@ -279,12 +280,12 @@ impl App {
         });
         // Send expanded content (with actual pasted text) to model
         let images = self.take_pending_image_payloads();
-        if !images.is_empty() {
+        if images.iter().any(|(mime, _)| mime.starts_with("image/")) {
             self.invalidate_side_pane_images_signature();
         }
         if !images.is_empty() {
             crate::logging::info(&format!(
-                "Submitting with {} image(s): {}",
+                "Submitting with {} attachment(s): {}",
                 images.len(),
                 images
                     .iter()
@@ -297,27 +298,10 @@ impl App {
             &input,
             self.provider.reasoning_effort().as_deref(),
         );
-        if images.is_empty() {
-            self.add_provider_message(Message::user(&model_input));
-            self.session.add_message(
-                Role::User,
-                vec![ContentBlock::Text {
-                    text: model_input.clone(),
-                    cache_control: None,
-                }],
-            );
-        } else {
-            self.add_provider_message(Message::user_with_images(&model_input, images.clone()));
-            let mut blocks: Vec<ContentBlock> = images
-                .into_iter()
-                .map(|(media_type, data)| ContentBlock::Image { media_type, data })
-                .collect();
-            blocks.push(ContentBlock::Text {
-                text: model_input.clone(),
-                cache_control: None,
-            });
-            self.session.add_message(Role::User, blocks);
-        }
+        let message = Message::user_with_images(&model_input, images);
+        self.session
+            .add_message(Role::User, message.content.clone());
+        self.add_provider_message(message);
         let reminder = merge_turn_reminders(
             mission_turn_reminder(self.session.id()),
             self.take_cloud_recovery_reminder(),
@@ -410,7 +394,7 @@ impl App {
                 let message =
                     Message::user_with_images(&combined, std::mem::take(&mut self.queued_images));
                 self.session
-                    .add_message(Role::User, message.content.to_vec());
+                    .add_message(Role::User, message.content.clone());
                 self.add_provider_message(message);
             }
             self.append_turn_system_reminder(turn_reminder);

@@ -24,6 +24,7 @@ pub(crate) fn effort_display_label_with_root<'a>(effort: &'a str, root: Option<&
         "swarm" => swarm_label!("Swarm", "parallel agents"),
         "max" => "Max",
         "xhigh" => "xHigh",
+        "persistent" => "Persistent (up to 24h)",
         "high" => "High",
         "medium" => "Medium",
         "low" => "Low",

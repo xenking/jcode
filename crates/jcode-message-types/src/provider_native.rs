@@ -16,6 +16,19 @@ use serde_json::Value;
 pub const PROVIDER_NATIVE_ANTHROPIC: &str = "anthropic";
 /// Provider tag used for OpenAI Responses API hosted tool items.
 pub const PROVIDER_NATIVE_OPENAI: &str = "openai";
+/// History-only marker for the phase of the preceding assistant text. Never
+/// send this marker itself as a Responses input item.
+pub const OPENAI_MESSAGE_PHASE: &str = "message_phase";
+
+/// Only these completed outputs carry Persistent timing state. They do not
+/// request a local tool invocation and have no external side effects.
+pub fn is_openai_timing_item(item: &Value) -> bool {
+    matches!(
+        item["type"].as_str(),
+        Some("reasoning_deadline" | "current_time_reminder" | "clock_call" | "clock_call_output")
+    )
+}
+
 /// Display name for provider-native web search calls.
 pub const PROVIDER_NATIVE_WEB_SEARCH_TOOL: &str = "web_search";
 
@@ -340,6 +353,27 @@ impl ProviderNativeItems {
             .iter()
             .map(|(_, block)| block)
             .filter(|block| matches!(block, crate::ContentBlock::AnthropicThinking { .. }))
+    }
+
+    /// Reasoning can occur on either side of a hosted clock call. Appending
+    /// all reasoning at the end instead changes the stateless replay order.
+    pub fn push_openai_reasoning(
+        &mut self,
+        text_len: usize,
+        id: String,
+        summary: Vec<String>,
+        encrypted_content: Option<String>,
+        status: Option<String>,
+    ) {
+        self.items.push((
+            text_len,
+            crate::ContentBlock::OpenAIReasoning {
+                id,
+                summary,
+                encrypted_content,
+                status,
+            },
+        ));
     }
 
     pub fn is_empty(&self) -> bool {

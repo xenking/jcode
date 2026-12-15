@@ -2,11 +2,6 @@ use super::*;
 use crate::tui::connection_type_icon;
 
 impl App {
-    /// Create an App instance for remote mode (connecting to server)
-    pub fn new_for_remote(resume_session: Option<String>) -> Self {
-        Self::new_for_remote_with_options(resume_session, false)
-    }
-
     /// Mark that a server was just spawned - run_remote will retry initial connection
     /// instead of failing fatally, allowing the TUI to show while the server starts.
     pub fn set_server_spawning(&mut self) {
@@ -46,6 +41,7 @@ impl App {
         app.queued_messages.clear();
         app.queued_images.clear();
         app.queued_commands.clear();
+        app.queued_command_attachments.clear();
         app.hidden_queued_system_messages.clear();
         app.status_notice = None;
         // Historical replay must never show today's on-disk todo state.
@@ -420,6 +416,7 @@ impl App {
                     &model,
                     self.session.provider_key(),
                     self.session.route_api_method(),
+                    self.session.allow_account_failover,
                 ) {
                     Err(e) => {
                         self.push_display_message(DisplayMessage {
@@ -434,6 +431,8 @@ impl App {
                         });
                     }
                     Ok(restore) => {
+                        self.session.allow_account_failover =
+                            self.provider.automatic_account_failover();
                         if let Some(healed) = restore.healed_route {
                             self.session.apply_route(crate::session::Route {
                                 provider_key: healed.provider_key,

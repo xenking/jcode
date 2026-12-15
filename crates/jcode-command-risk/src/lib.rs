@@ -77,7 +77,7 @@ mod unchecked_mktemp;
 mod vars;
 mod word_ops;
 
-pub use gate::{GateOutcome, Justification, gate};
+pub use gate::{GateOutcome, Justification, gate, gate_with_reflection};
 pub use grammar::in_closed_grammar;
 pub use paths::{ProtectedPaths, is_catastrophic_target};
 pub use push_policy::GitPushPolicy;

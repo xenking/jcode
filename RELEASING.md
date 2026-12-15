@@ -2,6 +2,8 @@
 
 For fork builds, see [Fork updates](docs/FORK_UPDATES.md). The upstream release runbook below also covers infrastructure not used by the fork.
 
+Run `python3 scripts/remote_release.py preflight` to check a fork release candidate locally. Request manual CI on the exact commit in `xenking/jcode`, then use `scripts/quick-release.sh`. Preflight neither dispatches CI nor publishes tags.
+
 Official releases have two gates: **successful CI for the exact tagged commit** and **a complete platform asset set before publication**. Local preparation can save build time, but it does not bypass either gate. `.github/workflows/release.yml` owns final publication.
 
 ## Linux self-dev prereleases

@@ -59,6 +59,7 @@ pub(super) fn tool_output_side_pane_images(
     output
         .images
         .iter()
+        .filter(|img| !img.media_type.starts_with("video/"))
         .map(|img| jcode_session_types::RenderedImage {
             session_image: None,
             history_message_index: None,
@@ -129,6 +130,28 @@ pub(crate) fn tool_output_references(output: &ToolOutput) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Build the same failed receipt for blocking, streaming and inline turns.
+/// Keep completed batch siblings in the transcript, not in the outer error
+/// that may travel back through a provider or be written to diagnostic logs.
+pub fn tool_error_result(id: &str, error: &mut anyhow::Error) -> (String, Vec<ContentBlock>) {
+    let message = format!("Error: {error}");
+    let output = if let Some(mut partial) = error
+        .downcast_mut::<crate::tool::remote_exec::UnknownToolOutcome>()
+        .and_then(|e| e.take_partial())
+    {
+        partial.output = format!("{message}\n\n{}", partial.output);
+        cap_tool_output_for_history("partial result", partial)
+    } else {
+        ToolOutput::new(message)
+    };
+    let text = output.output.clone();
+    let mut blocks = tool_output_to_content_blocks(id.into(), output);
+    if let Some(ContentBlock::ToolResult { is_error, .. }) = blocks.first_mut() {
+        *is_error = Some(true);
+    }
+    (text, blocks)
+}
+
 pub(super) fn tool_output_to_content_blocks(
     tool_use_id: String,
     output: ToolOutput,
@@ -140,8 +163,10 @@ pub(super) fn tool_output_to_content_blocks(
         is_error: None,
     }];
     for img in output.images {
-        // Every tool result passes through here, so MCP and browser
-        // screenshots are bounded like the built-in ones.
+        if img.media_type.starts_with("video/") {
+            blocks.push(ContentBlock::attachment(img.media_type, img.data));
+            continue;
+        }
         let (media_type, data) =
             crate::image_normalize::fit_base64_image_for_model(img.media_type, img.data);
         blocks.push(ContentBlock::Image { media_type, data });
@@ -285,6 +310,19 @@ mod tests {
 #[cfg(test)]
 mod image_anchor_tests {
     use super::*;
+
+    #[test]
+    fn video_tool_results_reach_the_model_but_not_the_image_pane() {
+        let output = ToolOutput::new("Video: screen.mp4").with_image("video/mp4", "bytes");
+        assert!(
+            tool_output_side_pane_images("call", "read", &serde_json::Value::Null, &output)
+                .is_empty()
+        );
+        let blocks = tool_output_to_content_blocks("call".into(), output);
+        assert!(
+            matches!(&blocks[..], [ContentBlock::ToolResult { .. }, ContentBlock::Video { data, .. }] if data == "bytes")
+        );
+    }
 
     #[test]
     fn live_batch_images_anchor_to_parent_and_have_no_history_boundary() {

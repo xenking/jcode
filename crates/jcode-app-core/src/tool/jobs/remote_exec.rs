@@ -77,6 +77,10 @@ const ROUTED: &[&str] = &["bash", "read", "write", "edit", "apply_patch", "agent
 /// Longest foreground command the worker runs before `bash` promotes it into
 /// the worker's own background manager, where the runtime cannot follow.
 const BACKGROUND_COMMAND_TIMEOUT_MS: u64 = 600_000;
+/// Include delivery time in both the caller's deadline and the reverse worker's
+/// grace period for returning already accepted calls on a retiring connection.
+const TOOL_REPLY_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_millis(BACKGROUND_COMMAND_TIMEOUT_MS + 30_000);
 
 /// Set in the worker process so it executes locally instead of re-routing.
 static WORKER_MODE: AtomicBool = AtomicBool::new(false);
@@ -129,6 +133,22 @@ enum Frame {
         messages: Vec<crate::message::Message>,
         tools: Vec<crate::message::ToolDefinition>,
         system: String,
+        /// The worker acknowledges support by using InferCallback, never a
+        /// generic event that a legacy runtime might execute without a reply.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        callback_v1: Option<inference::Mode>,
+    },
+    InferCallback {
+        id: u64,
+        request_id: String,
+        tool_name: String,
+        input: Value,
+    },
+    InferReceipt {
+        id: u64,
+        request_id: String,
+        content: String,
+        is_error: bool,
     },
     InferEvent {
         id: u64,
@@ -152,7 +172,6 @@ enum Frame {
     RunHook {
         id: u64,
         command: String,
-        #[serde(default)]
         stdin_json: String,
         working_dir: Option<PathBuf>,
         timeout_ms: u64,
@@ -168,7 +187,6 @@ enum Frame {
     },
     Result {
         id: u64,
-        #[serde(default)]
         output: String,
         #[serde(default)]
         title: Option<String>,
@@ -234,7 +252,7 @@ use environments::{env_hint, notify_changed};
 
 #[path = "remote_exec/policy.rs"]
 mod policy;
-pub(super) use policy::scoped as reserved_worker_scope;
+pub(crate) use policy::scoped as reserved_worker_scope;
 
 #[path = "remote_exec/dispatch.rs"]
 mod dispatch;
@@ -255,235 +273,28 @@ pub fn has_remote_worker(session_id: &str) -> bool {
         || !matches!(session_worker_config(session_id), Target::Local)
 }
 
-type Pending = Arc<StdMutex<HashMap<u64, oneshot::Sender<Result<ToolOutput>>>>>;
-type PendingEnv = Arc<StdMutex<HashMap<u64, oneshot::Sender<Result<WorkerEnvInfo>>>>>;
-type PendingHook = Arc<StdMutex<HashMap<u64, oneshot::Sender<Result<RemoteHookOutcome>>>>>;
-
+#[path = "remote_exec/transport.rs"]
+mod transport;
+use transport::{Client, spawn_client_io};
 #[path = "remote_exec/inference.rs"]
 mod inference;
-pub(crate) use inference::infer;
+pub(crate) use inference::{Callbacks, infer};
+#[path = "remote_exec/video.rs"]
+mod video;
+pub(crate) use video::RemoteVideoReader;
+#[path = "remote_exec/speech.rs"]
+mod speech;
+pub(crate) use speech::register_speech;
 
-struct Client {
-    inference: inference::PendingStreams,
-    announced_name: Option<String>,
-    client_env: Option<String>,
-    frames: mpsc::UnboundedSender<Frame>,
-    pending: Pending,
-    stopped: Arc<AtomicBool>,
-    pending_env: PendingEnv,
-    pending_hook: PendingHook,
-    command: String,
+/// Model context and attachments belong to the submitting reverse worker.
+fn submitting_worker(session_id: &str, client_env: &str) -> Result<Option<Arc<Client>>> {
+    environments::inference_client(session_id, client_env)
 }
 
 type ClientPool = tokio::sync::Mutex<HashMap<Option<String>, Arc<Client>>>;
 static CLIENTS: std::sync::LazyLock<ClientPool> =
     std::sync::LazyLock::new(|| tokio::sync::Mutex::new(HashMap::new()));
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
-
-fn fail_all(pending: &Pending, pending_env: &PendingEnv, pending_hook: &PendingHook, reason: &str) {
-    let mut pending = pending.lock().unwrap_or_else(|e| e.into_inner());
-    for (_, tx) in pending.drain() {
-        if tx.send(Err(anyhow::anyhow!("{reason}"))).is_err() {
-            crate::logging::debug("Execution worker failure receiver already dropped");
-        }
-    }
-    let mut pending_env = pending_env.lock().unwrap_or_else(|e| e.into_inner());
-    for (_, tx) in pending_env.drain() {
-        if tx.send(Err(anyhow::anyhow!("{reason}"))).is_err() {
-            crate::logging::debug("Remote event receiver disconnected before delivery");
-        }
-    }
-    let mut pending_hook = pending_hook.lock().unwrap_or_else(|e| e.into_inner());
-    for (_, tx) in pending_hook.drain() {
-        if tx.send(Err(anyhow::anyhow!("{reason}"))).is_err() {
-            crate::logging::debug("Remote event receiver disconnected before delivery");
-        }
-    }
-}
-
-fn spawn_client_io<R, W>(
-    reader: R,
-    mut writer: W,
-    child: Option<tokio::process::Child>,
-    command: String,
-    announced_name: Option<String>,
-    client_env: Option<String>,
-) -> (Arc<Client>, tokio::sync::oneshot::Receiver<()>)
-where
-    R: AsyncRead + Unpin + Send + 'static,
-    W: AsyncWrite + Unpin + Send + 'static,
-{
-    let inference = inference::PendingStreams::default();
-    let pending: Pending = Arc::default();
-    let pending_env: PendingEnv = Arc::default();
-    let pending_hook: PendingHook = Arc::default();
-    let (frames, mut outgoing) = mpsc::unbounded_channel::<Frame>();
-
-    let stopped = Arc::new(AtomicBool::new(false));
-    let writer_stopped = Arc::clone(&stopped);
-    let writer_pending = Arc::clone(&pending);
-    let writer_env = Arc::clone(&pending_env);
-    let writer_hook = Arc::clone(&pending_hook);
-    let (reader_done, mut reader_finished) = oneshot::channel::<()>();
-    let writer_streams = inference.clone();
-    let (writer_done, mut writer_finished) = oneshot::channel::<()>();
-    // The writer owns the child. Either failed pipe shuts down both directions.
-    tokio::spawn(async move {
-        let _child = child;
-        let outcome = async {
-            while let Some(frame) = outgoing.recv().await {
-                let mut line = serde_json::to_string(&frame)?;
-                line.push('\n');
-                writer.write_all(line.as_bytes()).await?;
-                writer.flush().await?;
-            }
-            Ok(())
-        };
-        let outcome: Result<()> = tokio::select! {
-            _ = &mut reader_finished => Ok(()),
-            outcome = outcome => outcome,
-        };
-        if let Err(error) = outcome {
-            crate::logging::warn(&format!("execution worker writer failed: {error:#}"));
-        }
-        outgoing.close();
-        writer_stopped.store(true, Ordering::Release);
-        writer_streams.disconnect();
-        notify_changed();
-        fail_all(
-            &writer_pending,
-            &writer_env,
-            &writer_hook,
-            "execution worker writer stopped",
-        );
-        drop(writer_done);
-    });
-
-    let reader_pending = Arc::clone(&pending);
-    let reader_stopped = Arc::clone(&stopped);
-    let reader_env = Arc::clone(&pending_env);
-    let reader_hook = Arc::clone(&pending_hook);
-    let (eof, disconnected) = oneshot::channel();
-    let streams = inference.clone();
-    tokio::spawn(async move {
-        let mut lines = BufReader::new(reader).lines();
-        loop {
-            let line = match tokio::select! {
-                _ = &mut writer_finished => break,
-                line = lines.next_line() => line,
-            } {
-                Ok(Some(line)) => line,
-                Ok(None) => break,
-                Err(error) => {
-                    crate::logging::warn(&format!("execution worker reader failed: {error}"));
-                    break;
-                }
-            };
-            match serde_json::from_str::<Frame>(&line) {
-                Ok(Frame::InferEvent { id, event }) => streams.event(id, *event),
-                Ok(Frame::InferEnd { id, error }) => streams.end(id, error),
-                Ok(Frame::Result {
-                    id,
-                    output,
-                    title,
-                    metadata,
-                    images,
-                    error,
-                }) => {
-                    let tx = reader_pending
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .remove(&id);
-                    if let Some(tx) = tx
-                        && tx
-                            .send(match error {
-                                Some(error) => Err(anyhow::anyhow!("{error}")),
-                                None => Ok(ToolOutput {
-                                    output,
-                                    title,
-                                    metadata,
-                                    images: images
-                                        .into_iter()
-                                        .map(|image| ToolImage {
-                                            media_type: image.media_type,
-                                            data: image.data,
-                                            label: image.label,
-                                        })
-                                        .collect(),
-                                    structured: None,
-                                }),
-                            })
-                            .is_err()
-                    {
-                        crate::logging::debug(&format!(
-                            "Execution result receiver dropped for call {id}"
-                        ));
-                    }
-                }
-                Ok(Frame::EnvInfo { id, info }) => {
-                    if let Some(tx) = reader_env
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .remove(&id)
-                        && tx.send(Ok(info)).is_err()
-                    {
-                        crate::logging::debug("Remote event receiver disconnected before delivery");
-                    }
-                }
-                Ok(Frame::HookResult { id, outcome }) => {
-                    if let Some(tx) = reader_hook
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .remove(&id)
-                        && tx.send(Ok(outcome)).is_err()
-                    {
-                        crate::logging::debug("Remote event receiver disconnected before delivery");
-                    }
-                }
-                Ok(Frame::OutputChunk { id, stream, data }) => {
-                    crate::logging::debug(&format!(
-                        "Execution worker chunk call={id} stream={stream} bytes={}",
-                        data.len()
-                    ));
-                }
-                Ok(_) => {
-                    crate::logging::warn("execution worker sent an unexpected frame");
-                    break;
-                }
-                Err(error) => {
-                    crate::logging::warn(&format!("execution worker sent invalid JSON: {error}"));
-                    break;
-                }
-            }
-        }
-        reader_stopped.store(true, Ordering::Release);
-        streams.disconnect();
-        notify_changed();
-        fail_all(
-            &reader_pending,
-            &reader_env,
-            &reader_hook,
-            "execution worker disconnected",
-        );
-        drop(reader_done);
-        drop(eof);
-    });
-
-    (
-        Arc::new(Client {
-            inference,
-            announced_name,
-            client_env,
-            frames,
-            pending,
-            stopped,
-            command,
-            pending_env,
-            pending_hook,
-        }),
-        disconnected,
-    )
-}
 
 /// Observe the live dedicated client in the dispatch pool, without starting a
 /// worker or turning an anonymous slot's display label into a machine name.
@@ -505,7 +316,7 @@ pub(crate) async fn selected_worker_usage(
             .lock()
             .await
             .get(&Some(session_id.to_owned()))
-            .filter(|c| !c.stopped.load(Ordering::Acquire) && !c.frames.is_closed())
+            .filter(|c| c.alive.load(Ordering::Acquire) && !c.frames.is_closed())
             .cloned()
     };
     let Some(client) = client else {
@@ -571,7 +382,7 @@ async fn client_for_once(session_id: &str) -> Result<(Arc<Client>, Option<PathBu
         Target::Invalid(error) => return Err(error),
     };
     if let Some(client) = pool.get(&pool_key)
-        && !client.stopped.load(Ordering::Acquire)
+        && client.alive.load(Ordering::Acquire)
         && client.command == config.command
         && !client.frames.is_closed()
     {
@@ -598,36 +409,6 @@ async fn client_for_once(session_id: &str) -> Result<(Arc<Client>, Option<PathBu
     let (client, _) = spawn_client_io(stdout, stdin, Some(child), command, None, None);
     pool.insert(pool_key, Arc::clone(&client));
     Ok((client, config.working_dir))
-}
-
-/// Tells the worker to stop a call whose runtime future was dropped, for
-/// example when the user interrupts a turn.
-struct CancelOnDrop {
-    client: Arc<Client>,
-    id: u64,
-    armed: bool,
-}
-impl Drop for CancelOnDrop {
-    fn drop(&mut self) {
-        if self.armed {
-            self.client
-                .pending
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&self.id);
-            if self
-                .client
-                .frames
-                .send(Frame::Cancel { id: self.id })
-                .is_err()
-            {
-                crate::logging::debug(&format!(
-                    "Execution worker disconnected before cancel {}",
-                    self.id
-                ));
-            }
-        }
-    }
 }
 
 /// Run one routed tool call in the execution environment.
@@ -770,77 +551,74 @@ async fn call_transport(
 ) -> Result<ToolOutput> {
     let (client, configured_dir) = client_for(&ctx.session_id).await?;
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    let (tx, rx) = oneshot::channel();
-    client
-        .pending
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(id, tx);
-    let mut guard = CancelOnDrop {
-        client: Arc::clone(&client),
+    let mut request = client.submit(Frame::Call {
         id,
-        armed: true,
-    };
-    let working_dir = configured_dir.or_else(|| ctx.working_dir.clone());
-    client
-        .frames
-        .send(Frame::Call {
-            id,
-            name: name.into(),
-            input,
-            session_id: ctx.session_id.clone(),
-            message_id: ctx.message_id.clone(),
-            tool_call_id: ctx.tool_call_id.clone(),
-            working_dir,
-            read_only_checkout: super::session_policy::read_only_checkout(&ctx.session_id),
-            supervised_bash,
-        })
-        .map_err(|_| {
-            anyhow::anyhow!(
-                "execution worker disconnected.{}",
-                env_hint(&ctx.session_id)
-            )
-        })?;
-    let result = rx.await.map_err(|_| {
-        anyhow::anyhow!(
-            "execution worker disconnected.{}",
-            env_hint(&ctx.session_id)
-        )
+        name: name.into(),
+        input,
+        session_id: ctx.session_id.clone(),
+        message_id: ctx.message_id.clone(),
+        tool_call_id: ctx.tool_call_id.clone(),
+        working_dir: configured_dir.or_else(|| ctx.working_dir.clone()),
+        read_only_checkout: super::session_policy::read_only_checkout(&ctx.session_id),
+        supervised_bash,
     })?;
-    guard.armed = false;
-    result.map_err(|e| {
-        let text = e.to_string();
-        if text.contains("execution worker disconnected") {
-            anyhow::anyhow!("{text}.{}", env_hint(&ctx.session_id))
-        } else {
-            e
-        }
+    // A submitted call may already have changed the workspace. Neither a
+    // disconnect nor a late reply authorizes the next inference to repeat it.
+    let frame = request.recv(TOOL_REPLY_TIMEOUT).await.map_err(|err| {
+        anyhow::Error::new(UnknownToolOutcome::new(format!(
+            "{err}.{}",
+            env_hint(&ctx.session_id)
+        )))
+    })?;
+    let Frame::Result {
+        output,
+        title,
+        metadata,
+        images,
+        error,
+        ..
+    } = frame
+    else {
+        return Err(UnknownToolOutcome::new("wrong tool result kind").into());
+    };
+    if let Some(error) = error {
+        return Err(anyhow::Error::msg(error));
+    }
+    Ok(ToolOutput {
+        output,
+        title,
+        metadata,
+        images: images
+            .into_iter()
+            .map(|image| ToolImage {
+                media_type: image.media_type,
+                data: image.data,
+                label: image.label,
+            })
+            .collect(),
+        structured: None,
     })
 }
+
+// Keep the original public path for runtime and TUI callers.
+pub use jcode_tool_types::UnknownToolOutcome;
 
 /// Probe the remote execution environment's OS, arch, hostname, cwd, and git branch.
 pub async fn probe_env(session_id: &str, working_dir: Option<PathBuf>) -> Result<WorkerEnvInfo> {
     let (client, configured_dir) = client_for(session_id).await?;
-    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    let (tx, rx) = oneshot::channel();
-    client
-        .pending_env
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(id, tx);
-    client
-        .frames
-        .send(Frame::ProbeEnv {
-            id,
-            working_dir: configured_dir.or(working_dir),
-        })
-        .map_err(|_| anyhow::anyhow!("execution worker disconnected"))?;
-    rx.await
-        .map_err(|_| anyhow::anyhow!("execution worker disconnected"))?
+    let mut request = client.submit(Frame::ProbeEnv {
+        id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+        working_dir: configured_dir.or(working_dir),
+    })?;
+    let Frame::EnvInfo { info, .. } = request.recv(std::time::Duration::from_secs(15)).await?
+    else {
+        anyhow::bail!("wrong worker environment response");
+    };
+    Ok(info)
 }
 
-/// Run a shell hook command inside the session's remote execution environment
-/// so untrusted hook scripts never execute in a shared multi-tenant runtime.
+/// Keep hooks in the execution environment. Bound both process execution and
+/// delivery so an older worker that silently ignores the request cannot hang.
 pub async fn run_hook(
     session_id: &str,
     command: &str,
@@ -849,33 +627,39 @@ pub async fn run_hook(
     timeout_ms: u64,
 ) -> Result<RemoteHookOutcome> {
     let (client, configured_dir) = client_for(session_id).await?;
-    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    let (tx, rx) = oneshot::channel();
-    client
-        .pending_hook
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(id, tx);
-    client
-        .frames
-        .send(Frame::RunHook {
-            id,
-            command: command.into(),
-            stdin_json: stdin_json.into(),
-            working_dir: configured_dir.or(working_dir),
-            timeout_ms,
-        })
-        .map_err(|_| anyhow::anyhow!("execution worker disconnected"))?;
-    rx.await
-        .map_err(|_| anyhow::anyhow!("execution worker disconnected"))?
+    let timeout_ms = timeout_ms.clamp(100, BACKGROUND_COMMAND_TIMEOUT_MS);
+    let mut request = client.submit(Frame::RunHook {
+        id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+        command: command.into(),
+        stdin_json: stdin_json.into(),
+        working_dir: configured_dir.or(working_dir),
+        timeout_ms,
+    })?;
+    let limit = std::time::Duration::from_millis(timeout_ms + 5_000);
+    let Frame::HookResult { outcome, .. } = request
+        .recv(limit)
+        .await
+        .context("remote hook outcome unknown")?
+    else {
+        anyhow::bail!("wrong worker hook response");
+    };
+    Ok(outcome)
 }
 
 #[path = "remote_exec/worker.rs"]
 mod worker;
+#[path = "remote_exec/worker_callbacks.rs"]
+mod worker_callbacks;
+#[cfg(test)]
+use worker::*;
+pub(crate) use worker::{WorkerLifecycle, connect_worker_to_gateway_controlled};
 pub use worker::{
     connect_worker_to_gateway, connect_worker_to_gateway_ready, run_worker, run_worker_stdio,
 };
 
+#[cfg(test)]
+#[path = "remote_exec/delivery_tests.rs"]
+mod delivery_tests;
 #[cfg(test)]
 #[path = "remote_exec/tests.rs"]
 mod tests;

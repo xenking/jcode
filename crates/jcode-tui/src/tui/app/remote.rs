@@ -301,7 +301,7 @@ async fn apply_terminal_event<B: Backend>(
             input_attribution.scroll_delta = mouse_scroll_delta(&mouse);
             if !matches!(mouse.kind, MouseEventKind::Moved) {
                 app.note_client_interaction();
-                handle_mouse_event(app, mouse);
+                app.handle_mouse_event(mouse);
                 needs_redraw = true;
                 needs_redraw |= dispatch_compacted_history_load(app, remote).await;
             }
@@ -606,7 +606,7 @@ where
         Some(Ok(Event::Mouse(mouse))) => {
             if !matches!(mouse.kind, MouseEventKind::Moved) {
                 app.note_client_interaction();
-                handle_mouse_event(app, mouse);
+                app.handle_mouse_event(mouse);
                 needs_redraw = true;
             }
         }
@@ -903,6 +903,7 @@ pub(super) fn handle_disconnect(
     app.status = ProcessingStatus::Idle;
     app.stream_message_ended = false;
     app.clear_visible_turn_started();
+    app.disconnect_todo_workers();
     state.disconnect_start = Some(Instant::now());
     state.reconnect_attempts = state.reconnect_attempts.max(1);
     state.reload_recovery_attempted = false;
@@ -1055,26 +1056,6 @@ async fn recover_stuck_remote_history(app: &mut App, remote: &mut RemoteConnecti
     true
 }
 
-/// Record (once per distinct reason) why the restored startup auto-submit is
-/// being deferred. This makes "headed-spawn prompt seen but never sent" cases
-/// debuggable without spamming a log line on every event-loop tick.
-fn note_startup_submit_deferred(app: &mut App, reason: &'static str) {
-    if !app.submit_input_on_startup {
-        // Nothing pending; clear any stale reason so the next deferral logs.
-        app.startup_submit_deferred_reason = None;
-        return;
-    }
-    if app.startup_submit_deferred_reason == Some(reason) {
-        return;
-    }
-    app.startup_submit_deferred_reason = Some(reason);
-    crate::logging::info(&format!(
-        "Startup auto-submit deferred: {reason} (input_chars={}, pending_images={})",
-        app.input.chars().count(),
-        app.pending_images.len(),
-    ));
-}
-
 /// Fire a pending server reload (newer binary on disk, or a server/client
 /// runtime-identity mismatch that the History handler intentionally deferred).
 ///
@@ -1116,26 +1097,6 @@ async fn dispatch_pending_server_reload(app: &mut App, remote: &mut RemoteConnec
             "ℹ Newer server binary detected. Auto-reload is disabled by `display.auto_server_reload = false`. Use `/reload` manually when you're ready.".to_string(),
         ));
         app.set_status_notice("Server update available - manual /reload recommended");
-    }
-}
-
-/// Run the oldest command queued with Ctrl+Enter through the same path as a
-/// plain Enter, so it behaves exactly as if the user typed it now. One per
-/// call: if it starts a turn, the rest wait for that turn to end.
-async fn run_next_queued_remote_command(app: &mut App, remote: &mut RemoteConnection) {
-    if app.queued_commands.is_empty() {
-        return;
-    }
-    let command = app.queued_commands.remove(0);
-    crate::logging::info(&format!("Running queued command: {}", command));
-    let draft = input::swap_in_queued_command(app, command.clone());
-    let result = key_handling::submit_remote_enter_input(app, remote).await;
-    input::restore_composer_draft(app, draft);
-    if let Err(error) = result {
-        app.push_display_message(DisplayMessage::error(format!(
-            "Queued command {} failed: {}",
-            command, error
-        )));
     }
 }
 
@@ -1303,12 +1264,38 @@ pub(super) async fn detect_and_cancel_stall(app: &mut App, remote: &mut RemoteCo
     }
 }
 
-fn handle_mouse_event(app: &mut App, mouse: MouseEvent) {
-    app.handle_mouse_event(mouse);
-}
-
-async fn handle_debug_command(app: &mut App, cmd: &str, remote: &mut RemoteConnection) -> String {
+pub(super) async fn handle_debug_command(
+    app: &mut App,
+    cmd: &str,
+    remote: &mut RemoteConnection,
+) -> String {
     let cmd = cmd.trim();
+    if let Some(session) = cmd.strip_prefix("jarvis:on:") {
+        // Check the target at dispatch, not before sending a synthetic Enter.
+        // A reconnect can switch sessions or restore a draft in between.
+        if session.is_empty()
+            || app.remote_session_id.as_deref() != Some(session)
+            || !remote.has_loaded_history()
+        {
+            return "ERR: Jarvis requires the specified connected session".into();
+        }
+        if app.is_processing
+            || app.pending_turn
+            || app.pending_queued_dispatch
+            || app.current_message_id.is_some()
+            || remote.local_tools_request.is_some()
+        {
+            return "ERR: session busy".into();
+        }
+        app.handle_jarvis_command("/jarvis on", Some(remote.jarvis_tools_configured));
+        if !crate::tui::jarvis::enabled() {
+            return "ERR: cannot enable Jarvis speech".into();
+        }
+        if let Err(error) = app.prepare_local_tools(remote).await {
+            return format!("ERR: {error}");
+        }
+        return "OK: requested spoken replies".into();
+    }
     if cmd.starts_with("message:") {
         let msg = cmd.strip_prefix("message:").unwrap_or("");
         app.input = msg.to_string();
@@ -1345,6 +1332,10 @@ async fn handle_debug_command(app: &mut App, cmd: &str, remote: &mut RemoteConne
             "scroll_offset": app.scroll_offset,
             "queued_messages": app.queued_messages.len(),
             "provider_session_id": app.provider_session_id,
+            "jarvis_enabled": crate::tui::jarvis::enabled(),
+            "jarvis_ready": crate::tui::jarvis::enabled() && remote.jarvis_tools_configured,
+            "jarvis_always_on": crate::tui::jarvis::always_on(),
+            "jarvis_screen": crate::tui::jarvis::screen_enabled(),
             "provider_name": app.remote_provider_name,
             "model": app.remote_provider_model.as_deref().unwrap_or(app.provider.name()),
             "connection_type": app.connection_type,

@@ -20,6 +20,7 @@ impl Agent {
             provider_key: self.provider_key_for_new_session(),
             ..new_session.route()
         });
+        new_session.capture_route(self.provider.as_ref());
         // A cleared conversation keeps the kind of agent it was and where it ran.
         new_session.inherit_from(
             &self.session,

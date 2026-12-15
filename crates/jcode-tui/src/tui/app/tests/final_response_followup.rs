@@ -294,3 +294,70 @@ fn final_response_followup_does_not_reuse_an_interrupted_answer() {
         );
     });
 }
+
+#[test]
+fn hosted_invite_is_display_only_and_requires_a_configured_gateway() {
+    use crate::protocol::ServerEvent;
+    with_temp_jcode_home(|| {
+        let _env = EnvRestoreGuard::capture(["JCODE_SERVERLESS_RUNTIME", "JCODE_SERVERLESS_URL"]);
+        crate::env::set_var("JCODE_SERVERLESS_RUNTIME", "serverless");
+        let path = crate::storage::jcode_dir()
+            .unwrap()
+            .join("feedback-preview");
+        std::fs::write(&path, "").unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        for (prompt, gateway) in [
+            (3, None),
+            (3, Some("file:///dev/null")),
+            (2, Some("http://127.0.0.1:1")),
+            (4, Some("http://127.0.0.1:1")),
+            (3, Some("http://127.0.0.1:1")),
+        ] {
+            if let Some(gateway) = gateway {
+                crate::env::set_var("JCODE_SERVERLESS_URL", gateway);
+            } else {
+                crate::env::remove_var("JCODE_SERVERLESS_URL");
+            }
+            let mut app = completed_response_test_app();
+            app.auto_poke_incomplete_todos = false;
+            app.remote_session_id = Some("preview-session".into());
+            app.display_user_message_count = prompt;
+            let _guard = rt.enter();
+            let mut remote = crate::tui::backend::RemoteConnection::dummy();
+            app.handle_server_event(
+                ServerEvent::TextDelta {
+                    text: "Done.".into(),
+                },
+                &mut remote,
+            );
+            app.handle_server_event(
+                ServerEvent::MessageEnd {
+                    stop_reason: Some("end_turn".into()),
+                },
+                &mut remote,
+            );
+            finish_response_test_turn(&mut app, &mut remote);
+            let invited = prompt == 3 && gateway == Some("http://127.0.0.1:1");
+            if invited {
+                rt.block_on(async {
+                    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                        while !app.poll_experience_feedback() {
+                            tokio::task::yield_now().await;
+                        }
+                    })
+                    .await
+                    .expect("configured gateway allows the local synthetic preview");
+                });
+            }
+            assert_eq!(
+                app.display_messages().iter().any(|message| {
+                    message.role == "system"
+                        && message.content.contains("How are you liking Jcode?")
+                }),
+                invited
+            );
+            assert!(app.queued_messages.is_empty());
+            assert_eq!(std::fs::read_to_string(&path).unwrap().is_empty(), !invited);
+        }
+    });
+}

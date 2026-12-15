@@ -139,6 +139,28 @@ impl SwarmState {
     }
 }
 
+/// Visible workers can have no session parent. Use the same ownership edge
+/// as spawn authorization, not the coordinator label or the whole workspace.
+pub(super) fn active_workers_for_root(
+    members: &HashMap<String, SwarmMember>,
+    session_id: &str,
+) -> Option<usize> {
+    let root = members.get(session_id)?;
+    if !root.swarm_enabled || root.swarm_id.is_none() || root.report_back_to_session_id.is_some() {
+        return None;
+    }
+    Some(
+        members
+            .values()
+            .filter(|member| {
+                member.swarm_id == root.swarm_id
+                    && member.report_back_to_session_id.as_deref() == Some(session_id)
+                    && matches!(member.status.as_str(), "running" | "streaming" | "thinking")
+            })
+            .count(),
+    )
+}
+
 /// Information about a session in a swarm
 #[derive(Clone, Debug)]
 pub struct SwarmMember {
@@ -574,6 +596,19 @@ impl TurnEventChannel {
     ) -> Self {
         let (tx, mut rx) = mpsc::unbounded_channel::<ServerEvent>();
         let (close, mut closed) = tokio::sync::oneshot::channel();
+        // Read the live roster only at an eligible tool boundary. A busy
+        // roster defers the check rather than holding up the turn.
+        lease.swarm_nudge.watch({
+            let members = Arc::clone(&members);
+            let session_id = session_id.clone();
+            move || {
+                // A busy roster is unknown, not an idle swarm. Retry at the next boundary.
+                let Ok(members) = members.try_read() else {
+                    return None;
+                };
+                active_workers_for_root(&members, &session_id)
+            }
+        });
         let publication = lease.publication_pin();
         let identity = lease.identity().clone();
         let task = tokio::spawn(async move {

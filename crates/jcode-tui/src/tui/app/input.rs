@@ -3,7 +3,8 @@
 #[path = "input_dropped_files.rs"]
 mod dropped_files;
 mod pinned_skill;
-use dropped_files::{dropped_image_files, format_dropped_path};
+use crate::tui::attachment;
+use dropped_files::DroppedFiles;
 
 #[path = "input_submission_limits.rs"]
 mod submission_limits;
@@ -18,7 +19,7 @@ mod key_dispatch;
 mod shell_commands;
 
 use super::{
-    App, ContentBlock, DisplayMessage, Message, ProcessingStatus, Role, SendAction, commands,
+    App, DisplayMessage, Message, ProcessingStatus, Role, SendAction, commands,
     ctrl_bracket_fallback_to_esc, is_context_limit_error, is_request_payload_too_large_error,
     remote,
 };
@@ -42,6 +43,8 @@ mod drop_tests;
 /// Streaming reasoning region, split out to keep this file under the
 /// code-size budget. See the module docs for the byte-offset invariant.
 mod reasoning_region;
+#[cfg(test)]
+mod video_tests;
 
 const INPUT_SHELL_MAX_OUTPUT_LEN: usize = 30_000;
 
@@ -73,6 +76,24 @@ pub(super) struct PreparedInput {
     pub expanded: String,
     pub images: Vec<(String, String)>,
     pub pasted_contents: Vec<String>,
+}
+
+impl PreparedInput {
+    /// The composer keeps sparse slots for undo, but a failed submission only
+    /// has the compact payload list. Restore the matching wire text if a slot
+    /// moved, otherwise preserve the original spelling and slash commands.
+    pub(super) fn recovery_text(&self) -> &str {
+        if self.raw_input != self.expanded
+            && self.images.iter().enumerate().any(|(i, (mime, _))| {
+                let marker = attachment::marker(mime, i + 1);
+                !self.raw_input.contains(&marker) && self.expanded.contains(&marker)
+            })
+        {
+            &self.expanded
+        } else {
+            &self.raw_input
+        }
+    }
 }
 
 // Roughly 500k English words at ~6 bytes/word including spaces. This is still
@@ -113,7 +134,6 @@ pub(in crate::tui::app) mod newline;
 mod paste_guard;
 #[cfg(test)]
 pub(in crate::tui::app) use paste_guard::expire_for_test as paste_guard_expire_for_test;
-use paste_guard::load_dropped_image;
 #[cfg(test)]
 pub(crate) use paste_guard::tiny_png_bytes_for_test;
 
@@ -140,7 +160,11 @@ impl App {
                 true
             }
             ClipboardPasteContent::Text(text) => {
-                handle_text_paste(self, text);
+                if let Some(drop) = DroppedFiles::parse(&text, self.pending_images.len()) {
+                    drop.insert(self);
+                } else {
+                    handle_text_paste(self, text);
+                }
                 true
             }
             ClipboardPasteContent::Empty => {
@@ -408,10 +432,7 @@ pub(super) fn handle_text_input(app: &mut App, text: &str) -> bool {
     }
 
     insert_input_text_with_undo(app, text, true);
-    // A key stream may still be receiving the rest of a multi-file drop. Do not
-    // strip quoting from a verified non-image prefix until submission, otherwise
-    // later paths make its now-unquoted spaces ambiguous.
-    attach_dropped_images(app);
+    dropped_files::promote_paths(app, false);
     true
 }
 
@@ -656,18 +677,45 @@ pub(super) fn queue_message(app: &mut App) {
 }
 
 pub(super) fn stage_queued_input(app: &mut App, prepared: PreparedInput) {
-    let mut text = prepared.expanded;
-    offset_image_markers(&mut text, prepared.images.len(), app.queued_images.len());
+    stage_queued_payload(app, prepared.expanded, prepared.images);
+}
+
+pub(super) fn stage_queued_payload(app: &mut App, mut text: String, images: Vec<(String, String)>) {
+    offset_image_markers(&mut text, images.len(), app.queued_images.len());
     app.queued_messages.push(text);
-    app.queued_images.extend(prepared.images);
+    app.queued_images.extend(images);
 }
 
 pub(super) fn offset_image_markers(text: &mut String, count: usize, offset: usize) {
-    if offset > 0 {
-        for i in (1..=count).rev() {
-            *text = text.replace(&format!("[image {i}]"), &format!("[image {}]", offset + i));
+    if offset > 0 && count > 0 {
+        *text = attachment::remap(text, |_, index| (index < count).then(|| offset + index + 1));
+    }
+}
+
+pub(super) fn prepend_queued_payload(
+    app: &mut App,
+    text: String,
+    mut images: Vec<(String, String)>,
+) {
+    for queued in &mut app.queued_messages {
+        offset_image_markers(queued, app.queued_images.len(), images.len());
+    }
+    app.queued_messages.insert(0, text);
+    images.append(&mut app.queued_images);
+    app.queued_images = images;
+}
+
+/// Gather all unsent prompts in dispatch order, sharing the same numbering
+/// when recalling them into the composer or redirecting the current turn.
+fn gather_pending_prompts(app: &mut App) {
+    if let Some(msg) = app.interleave_message.take() {
+        let images = std::mem::take(&mut app.interleave_images);
+        if !msg.is_empty() {
+            prepend_queued_payload(app, msg, images);
         }
     }
+    let interrupts = std::mem::take(&mut app.pending_soft_interrupts);
+    app.requeue_soft_interrupts(interrupts);
 }
 
 /// True for composer text that runs as a client command rather than a prompt:
@@ -681,57 +729,99 @@ fn is_queueable_command_input(input: &str) -> bool {
 /// command and run it as a real command once the turn ends, instead of
 /// running it now. Returns true when the command was queued.
 pub(super) fn try_queue_command(app: &mut App) -> bool {
+    promote_dropped_images(app);
     if !app.is_processing() || !is_queueable_command_input(&app.input) {
         return false;
     }
-    let raw_input = std::mem::take(&mut app.input);
-    let expanded = expand_paste_placeholders(app, &raw_input);
-    app.pasted_contents.clear();
-    app.cursor_pos = 0;
-    app.clear_input_undo_history();
+    let prepared = take_prepared_input(app);
     app.reset_tab_completion();
     // Close any picker preview the command text opened (e.g. `/model`).
     app.sync_model_picker_preview_from_input();
-    let command = expanded.trim().to_string();
+    let command = prepared.expanded.trim().to_string();
     app.set_status_notice(format!("Queued {} to run after this turn", command));
     app.queued_commands.push(command);
+    app.queued_command_attachments.push(prepared.images);
     true
 }
 
-/// The composer state a queued command temporarily displaces while it runs.
+/// Keep draft text, undo history and attachment slots together. In particular,
+/// submitting another prompt must never consume a stashed draft's videos.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub(super) struct ComposerDraft {
-    input: String,
+    #[serde(rename = "text")]
+    pub(super) input: String,
+    #[serde(rename = "cursor")]
     cursor_pos: usize,
+    #[serde(rename = "images")]
     pending_images: Vec<(String, String)>,
+    detached_images: std::collections::HashMap<usize, (String, String)>,
+    #[serde(rename = "pastes")]
     pasted_contents: Vec<String>,
+    undo: Vec<(String, usize)>,
+}
+
+impl ComposerDraft {
+    pub(super) fn swap(&mut self, app: &mut App) {
+        use std::mem::swap;
+        swap(&mut self.input, &mut app.input);
+        swap(&mut self.cursor_pos, &mut app.cursor_pos);
+        swap(&mut self.pending_images, &mut app.pending_images);
+        swap(&mut self.detached_images, &mut app.detached_images);
+        swap(&mut self.pasted_contents, &mut app.pasted_contents);
+        swap(&mut self.undo, &mut app.input_undo_stack);
+        app.input_typing_undo = None;
+        app.cursor_pos = app.cursor_pos.min(app.input.len());
+    }
+
+    pub(super) fn payload_bytes(&self) -> usize {
+        self.input.capacity()
+            + self
+                .pasted_contents
+                .iter()
+                .map(String::capacity)
+                .sum::<usize>()
+            + self
+                .pending_images
+                .iter()
+                .chain(self.detached_images.values())
+                .map(|(mime, data)| mime.capacity() + data.capacity())
+                .sum::<usize>()
+            + self
+                .undo
+                .iter()
+                .map(|(text, _)| text.capacity())
+                .sum::<usize>()
+    }
 }
 
 /// Put `command` in the composer so the normal Enter path can run it,
 /// returning whatever the user was drafting so it can be restored afterwards.
 pub(super) fn swap_in_queued_command(app: &mut App, command: String) -> ComposerDraft {
     app.set_status_notice(format!("Running queued {}", command));
-    let draft = ComposerDraft {
-        input: std::mem::replace(&mut app.input, command),
-        cursor_pos: app.cursor_pos,
-        pending_images: std::mem::take(&mut app.pending_images),
-        pasted_contents: std::mem::take(&mut app.pasted_contents),
+    let mut draft = ComposerDraft {
+        cursor_pos: command.len(),
+        input: command,
+        pending_images: if app.queued_command_attachments.is_empty() {
+            Vec::new()
+        } else {
+            app.queued_command_attachments.remove(0)
+        },
+        ..Default::default()
     };
-    app.cursor_pos = app.input.len();
+    draft.swap(app);
     draft
 }
 
 /// Restore the user's draft after a queued command ran. A command that left
 /// its own text in the composer (e.g. one that pre-fills input) wins; the
 /// draft then goes to prompt history so Up recalls it instead of losing it.
-pub(super) fn restore_composer_draft(app: &mut App, draft: ComposerDraft) {
+pub(super) fn restore_composer_draft(app: &mut App, mut draft: ComposerDraft) {
     if draft.input.is_empty() && draft.pending_images.is_empty() {
         return;
     }
     if app.input.is_empty() {
-        app.input = draft.input;
-        app.cursor_pos = draft.cursor_pos.min(app.input.len());
-        app.pending_images = draft.pending_images;
-        app.pasted_contents = draft.pasted_contents;
+        draft.swap(app);
         app.sync_model_picker_preview_from_input();
     } else {
         let expanded = expand_paste_placeholders_with(&draft.pasted_contents, &draft.input);
@@ -775,18 +865,7 @@ pub(super) fn retrieve_pending_message_for_edit(app: &mut App) -> bool {
     let mut parts: Vec<String> = Vec::new();
     let mut had_pending = false;
 
-    if !app.pending_soft_interrupts.is_empty() {
-        parts.extend(std::mem::take(&mut app.pending_soft_interrupts));
-        app.pending_soft_interrupt_requests.clear();
-        had_pending = true;
-    }
-    if let Some(msg) = app.interleave_message.take()
-        && !msg.is_empty()
-    {
-        app.pending_images.append(&mut app.interleave_images);
-        parts.push(msg);
-        had_pending = true;
-    }
+    gather_pending_prompts(app);
     if !app.queued_messages.is_empty() {
         for mut text in std::mem::take(&mut app.queued_messages) {
             offset_image_markers(&mut text, app.queued_images.len(), app.pending_images.len());
@@ -808,9 +887,13 @@ pub(super) fn retrieve_pending_message_for_edit(app: &mut App) -> bool {
             count,
             if count == 1 { "" } else { "s" }
         ));
-    } else if let Some(command) = app.queued_commands.pop() {
+    } else if let Some(mut command) = app.queued_commands.pop() {
         // Commands are recalled one at a time (newest first): joining several
         // would turn them into a single malformed command.
+        if let Some(images) = app.queued_command_attachments.pop() {
+            offset_image_markers(&mut command, images.len(), app.pending_images.len());
+            app.pending_images.extend(images);
+        }
         app.input = command;
         app.cursor_pos = app.input.len();
         app.sync_model_picker_preview_from_input();
@@ -898,7 +981,7 @@ pub(super) fn route_prompt_to_new_session_local(app: &mut App) -> bool {
 
     app.route_next_prompt_to_new_session = false;
     let prepared = take_prepared_input(app);
-    let restored_raw = prepared.raw_input.clone();
+    let restored_raw = prepared.recovery_text().to_owned();
     let restored_images = prepared.images.clone();
     match commands::launch_prompt_in_new_session_local(app, prepared.expanded, prepared.images) {
         Ok(_) => true,
@@ -1273,9 +1356,13 @@ pub(crate) use key_shortcuts::*;
 
 pub(super) fn take_prepared_input(app: &mut App) -> PreparedInput {
     promote_dropped_images(app);
+    take_promoted_input(app)
+}
+
+pub(super) fn take_promoted_input(app: &mut App) -> PreparedInput {
     let raw_input = std::mem::take(&mut app.input);
     app.record_prompt_history(&raw_input);
-    let expanded = expand_paste_placeholders(app, &raw_input);
+    let expanded = app.compact_attachment_markers(expand_paste_placeholders(app, &raw_input));
     let pasted_contents = std::mem::take(&mut app.pasted_contents);
     let images = app.take_pending_image_payloads();
     app.cursor_pos = 0;
@@ -1302,7 +1389,7 @@ pub(super) fn stage_local_interleave(
 fn attach_image(app: &mut App, media_type: String, base64_data: String) {
     let size_kb = base64_data.len() / 1024;
     app.pending_images.push((media_type.clone(), base64_data));
-    let placeholder = format!("[image {}]", app.pending_images.len());
+    let placeholder = attachment::marker(&media_type, app.pending_images.len());
     app.remember_input_undo_state();
     app.input.insert_str(app.cursor_pos, &placeholder);
     app.cursor_pos += placeholder.len();
@@ -1312,20 +1399,21 @@ fn attach_image(app: &mut App, media_type: String, base64_data: String) {
 
 impl App {
     /// Removing an attachment marker detaches its payload. Keep empty slots so
-    /// surviving image numbers remain stable and restored text cannot silently
-    /// refer to a different image.
+    /// surviving attachment numbers remain stable and restored text cannot
+    /// silently refer to a different payload.
     pub(super) fn sync_input_image_attachments(&mut self) {
-        let mut removed = 0;
+        let mut removed = Vec::new();
         if self.pending_images.is_empty() {
             self.detached_images.clear();
         }
         for (index, slot) in self.pending_images.iter_mut().enumerate() {
-            let marked = self.input.contains(&format!("[image {}]", index + 1));
+            let mime = &self.detached_images.get(&index).unwrap_or(slot).0;
+            let marked = self.input.contains(&attachment::marker(mime, index + 1));
             if !slot.1.is_empty() && !marked {
                 // Keep the payload: Esc and Ctrl+U promise "Ctrl+Z to restore",
-                // and a restored marker must still carry its image.
+                // and a restored marker must still carry its attachment.
+                removed.push(slot.0.clone());
                 self.detached_images.insert(index, std::mem::take(slot));
-                removed += 1;
             } else if slot.1.is_empty()
                 && marked
                 && let Some(payload) = self.detached_images.remove(&index)
@@ -1333,17 +1421,42 @@ impl App {
                 *slot = payload;
             }
         }
-        if removed > 0 {
+        if !removed.is_empty() {
+            let removed = attachment::summary(removed.iter().map(String::as_str), 0);
             let remaining = self
                 .pending_images
                 .iter()
                 .filter(|(_, data)| !data.is_empty())
                 .count();
-            self.set_status_notice(format!(
-                "Detached {removed} image{} · {remaining} attached",
-                if removed == 1 { "" } else { "s" }
-            ));
+            self.set_status_notice(format!("Detached {removed} · {remaining} attached"));
         }
+    }
+
+    /// Editing leaves holes for undo. The outgoing payload list does not, so
+    /// align the wire prompt (and later queue offsets) with the compact list.
+    fn compact_attachment_markers(&self, text: String) -> String {
+        if self
+            .pending_images
+            .iter()
+            .all(|(mime, data)| !mime.is_empty() && !data.is_empty())
+        {
+            return text;
+        }
+        let mut number = 0;
+        let slots = self
+            .pending_images
+            .iter()
+            .map(|(mime, data)| {
+                (!mime.is_empty() && !data.is_empty()).then(|| {
+                    number += 1;
+                    (attachment::kind(mime), number)
+                })
+            })
+            .collect::<Vec<_>>();
+        attachment::remap(&text, |kind, index| {
+            let (expected, n) = slots.get(index).copied().flatten()?;
+            (expected == kind).then_some(n)
+        })
     }
 
     pub(super) fn take_pending_image_payloads(&mut self) -> Vec<(String, String)> {

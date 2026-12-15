@@ -20,6 +20,7 @@ use std::time::Duration;
 mod cancellation;
 pub mod conversation;
 mod credential_lifecycle;
+use credential_lifecycle::reupload_local_vault;
 mod exact_route;
 mod routing_capability;
 mod routing_catalog;
@@ -117,11 +118,14 @@ pub async fn bootstrap_serverless_tui_env(
     let provider = inference::bootstrap_provider(&norm, &creds);
     // Worker-backed inference never uploads credentials, even on renewal.
     if provider == "worker" {
-        conversation::require_context_support(gateway_url, false, false, true).await?;
+        conversation::require_context_support(gateway_url, None, true).await?;
         let ex = exchange_grant(gateway_url, &account_token, provider, HashMap::new()).await?;
         install_grant(gateway_url, &ex, &[]);
         return Ok(ex);
     }
+    // An empty *routed* snapshot is a logout in AuthProxy. A launch without
+    // credentials must not revoke other sessions' logins for this tenant.
+    anyhow::ensure!(!creds.is_empty(), "{NO_LOCAL_PROVIDER_ACCOUNT}");
     jcode_serverless::gateway::validate_byok_snapshot(&creds)?;
     let routing = routing_manifest::collect(&creds, &vault_keys, &api_slots);
     let fingerprint =
@@ -286,6 +290,39 @@ pub struct ServerlessGatewayProvider {
     interrupts: std::sync::Mutex<Option<jcode_agent_runtime::SoftInterruptQueue>>,
 }
 
+fn configured_feedback_gateway() -> Option<String> {
+    optional_serverless_env(SERVERLESS_URL_ENV)
+        .map(|url| url.trim().trim_end_matches('/').to_owned())
+        .filter(|url| !url.is_empty())
+}
+
+fn feedback_gateway_matches(active: &str, configured: Option<&str>) -> bool {
+    configured.is_some_and(|url| active.trim().trim_end_matches('/') == url)
+}
+
+pub async fn claim_feedback_invitation(session: &str) -> Result<bool> {
+    let Some(url) = configured_feedback_gateway() else {
+        return Ok(false);
+    };
+    anyhow::ensure!(
+        jcode_serverless::gateway::valid_session_id(session),
+        "Invalid feedback request"
+    );
+    let lifecycle = credential_lifecycle::GrantLifecycle::new(
+        url.clone(),
+        jcode_env::var(SERVERLESS_GRANT_ENV)?,
+        jcode_env::var(SERVERLESS_PROVIDER_ENV)?,
+        jcode_env::var(SERVERLESS_TENANT_ENV)?,
+    );
+    let request = build_client(&url, None)?
+        .post(format!("{url}/v1/feedback/invite/{session}"))
+        .timeout(Duration::from_secs(10))
+        .header(GRANT_HEADER, lifecycle.grant().await?);
+    let response = request.send().await?.error_for_status()?;
+    anyhow::ensure!(response.status().is_success(), "Feedback gateway redirected the invitation");
+    Ok(response.json().await?)
+}
+
 impl ServerlessGatewayProvider {
     pub fn from_env() -> Result<Self> {
         let gateway_url = jcode_env::var(SERVERLESS_URL_ENV)
@@ -384,6 +421,18 @@ impl ServerlessGatewayProvider {
 
 #[async_trait::async_trait]
 impl crate::provider::Provider for ServerlessGatewayProvider {
+    fn supports_video_input(&self) -> bool {
+        if let Some(local) = &self.inference {
+            return local.supports_video_input();
+        }
+        let selection = self.selection.lock().unwrap_or_else(|e| e.into_inner());
+        selection.provider == "openai"
+            && selection
+                .route
+                .as_ref()
+                .is_none_or(|route| crate::message::video::astra(&route.model))
+    }
+
     /// A login added or replaced a local account: push the new snapshot to the
     /// cloud vault now so the next turn does not hit a stale vault.
     fn on_auth_changed(&self) {
@@ -394,12 +443,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             return;
         };
         let gateway_url = self.gateway_url.clone();
-        let provider = self
-            .selection
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .provider
-            .clone();
+        let provider = self.lock_selection().provider.clone();
         handle.spawn(async move {
             if let Err(error) = reupload_local_vault(&gateway_url, &provider, None).await {
                 crate::logging::warn(&format!(
@@ -417,14 +461,22 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         _resume_session_id: Option<&str>,
     ) -> Result<crate::provider::EventStream> {
         use crate::message::StreamEvent;
-        let selection = self
-            .selection
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
+        let selection = self.lock_selection().clone();
         let (prompt, mut context) = conversation::prepare_turn(messages, _system)?;
+        context.feedback_enabled = feedback_gateway_matches(
+            &self.gateway_url,
+            configured_feedback_gateway().as_deref(),
+        );
+        let effective_effort = self.inference.as_ref().map_or_else(
+            || selection.effective_effort(),
+            |local| local.reasoning_effort(),
+        );
         context.submitting_client_env = Some(self.execution.client_env.to_string());
         context.worker_owns_loop = self.inference.as_ref().is_some_and(|p| p.owns_agent_loop());
+        context.worker_handles_tools = self
+            .inference
+            .as_ref()
+            .is_some_and(|p| p.handles_tools_internally());
         context.route = match &self.inference {
             Some(local) => Some(jcode_serverless::gateway::TurnRoute {
                 model: local.model(),
@@ -432,8 +484,16 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             }),
             None => selection.route,
         };
-        context.allow_account_failover = selection.allow_account_failover;
-        context.reasoning_effort = selection.reasoning_effort;
+        context.allow_account_failover = selection.allow_account_failover
+            && crate::config::Config::load()
+                .provider
+                .same_provider_account_failover;
+        context.retry_recoverable_rate_limits = selection.provider == "openai"
+            || (selection.provider == "anthropic"
+                && crate::config::config()
+                    .provider
+                    .anthropic_retry_recoverable_rate_limits);
+        context.reasoning_effort = effective_effort;
         let grant = match &self.grant_lifecycle {
             Some(lifecycle) => lifecycle.grant().await?,
             None => self.grant.clone(),
@@ -445,6 +505,9 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         let sid = execution
             .ensure_ready_for_turn(&self.gateway_url, &grant)
             .await?;
+        context.jarvis = crate::tool::sdk::config(&sid)
+            .as_ref()
+            .and_then(crate::jarvis_voice::mode);
         let binding = self
             .inference
             .as_ref()
@@ -471,16 +534,10 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             let local_session = sid.clone();
             let forward = tokio::spawn(async move {
                 while let Some(p) = progress_rx.recv().await {
-                    let Progress::Snapshot(p) = p else {
-                        // Ordered behind all snapshots from the previous stream.
-                        *streamed_fwd.lock().unwrap_or_else(|e| e.into_inner()) =
-                            LiveRelay::default();
-                        continue;
-                    };
                     let events = streamed_fwd
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
-                        .advance(&p, &local_session);
+                        .progress(p, &local_session);
                     for event in events {
                         if let (Some(fwd), StreamEvent::SoftInterruptRelayed { content, .. }) =
                             (&interleaves_fwd, &event)
@@ -490,18 +547,6 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                         if forward_tx.send(Ok(event)).is_err() {
                             return;
                         }
-                    }
-                    if p.input_tokens.is_none() && p.output_tokens.is_none() {
-                        continue;
-                    }
-                    let event = StreamEvent::TokenUsage {
-                        input_tokens: p.input_tokens,
-                        output_tokens: p.output_tokens,
-                        cache_read_input_tokens: None,
-                        cache_creation_input_tokens: None,
-                    };
-                    if forward_tx.send(Ok(event)).is_err() {
-                        return;
                     }
                 }
             });
@@ -538,7 +583,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                         crate::logging::warn(
                             "serverless: selected account missing from vault; checking local accounts",
                         );
-                        reupload_local_vault(&gateway_url, &selection.provider, Some(&context))
+                        reupload_local_vault(&gateway_url, &selection.provider, Some((&context, &grant)))
                             .await
                             .map_err(|reupload| {
                                 if reupload.to_string() == NO_LOCAL_PROVIDER_ACCOUNT || is_missing_vault_account(&reupload) {
@@ -650,7 +695,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             .strip_prefix("https://")
             .or_else(|| self.gateway_url.strip_prefix("http://"))
             .unwrap_or(&self.gateway_url);
-        let selection = self.selection.lock().unwrap_or_else(|e| e.into_inner());
+        let selection = self.lock_selection();
         selection
             .route
             .as_ref()
@@ -662,7 +707,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         if let Some(local) = &self.inference {
             return local.set_model(model);
         }
-        let mut selection = self.selection.lock().unwrap_or_else(|e| e.into_inner());
+        let mut selection = self.lock_selection();
         let next = selection.select(model, &self.gateway_url)?;
         if selection.provider != next.provider
             || selection.route != next.route
@@ -681,10 +726,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         if let Some(local) = &self.inference {
             return local.oauth_account_label();
         }
-        self.selection
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .account_label()
+        self.lock_selection().account_label()
     }
 
     fn serving_account_key(&self) -> Option<String> {
@@ -715,23 +757,35 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         if let Some(local) = &self.inference {
             return local.active_route_api_method();
         }
-        self.selection
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+        self.lock_selection()
             .route
             .as_ref()
             .and_then(|route| route.api_method.clone())
+    }
+
+    fn automatic_account_failover(&self) -> bool {
+        self.inference.is_none() && self.lock_selection().allow_account_failover
+    }
+
+    fn set_account_failover_for(&self, model: &str, method: &str, enabled: bool) -> bool {
+        if self.inference.is_some() {
+            return false;
+        }
+        let mut selected = self.lock_selection();
+        if !selected.route.as_ref().is_some_and(|route| {
+            route.model == model && route.api_method.as_deref() == Some(method)
+        }) {
+            return false;
+        }
+        selected.allow_account_failover = enabled;
+        true
     }
 
     fn reasoning_effort(&self) -> Option<String> {
         if let Some(local) = &self.inference {
             return local.reasoning_effort();
         }
-        self.selection
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .reasoning_effort
-            .clone()
+        self.lock_selection().effective_effort()
     }
 
     fn set_reasoning_effort(&self, effort: &str) -> Result<()> {
@@ -739,7 +793,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             return local.set_reasoning_effort(effort);
         }
         let normalized = effort.trim().to_ascii_lowercase();
-        let mut selection = self.selection.lock().unwrap_or_else(|e| e.into_inner());
+        let mut selection = self.lock_selection();
         let levels = selection.available_efforts();
         anyhow::ensure!(
             levels.contains(&normalized.as_str()),
@@ -754,20 +808,14 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         if let Some(local) = &self.inference {
             return local.available_efforts();
         }
-        self.selection
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .available_efforts()
+        self.lock_selection().available_efforts()
     }
 
     fn active_explicit_credential(&self) -> Option<jcode_provider_core::ResolvedCredential> {
         if let Some(local) = &self.inference {
             return local.active_explicit_credential();
         }
-        self.selection
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .explicit_credential()
+        self.lock_selection().explicit_credential()
     }
 
     fn active_resolved_credential(&self) -> Option<jcode_provider_core::ResolvedCredential> {
@@ -832,12 +880,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             grant: self.grant.clone(),
             inference: self.inference.as_ref().map(|p| p.fork()),
             grant_lifecycle: self.grant_lifecycle.clone(),
-            selection: std::sync::Mutex::new(
-                self.selection
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone(),
-            ),
+            selection: std::sync::Mutex::new(self.lock_selection().clone()),
             served_account: Default::default(),
             interrupts: Default::default(),
             execution: self.execution.fork(),
@@ -845,123 +888,8 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
     }
 }
 
-/// Turns gateway live progress into local stream events, rendering the remote
-/// agent loop (text, reasoning, tool calls, tool results) like a local turn.
-#[derive(Default)]
-struct LiveRelay {
-    /// Text forwarded from the legacy `text` field, before any event arrived.
-    legacy_text: String,
-    /// Live events already handled.
-    events_seen: usize,
-    /// Text received through events, including text already shown via `legacy_text`.
-    event_text_len: usize,
-    /// Assistant text shown since the last tool call. The gateway's final
-    /// reply is the last assistant message, so it must extend this segment.
-    segment: String,
-    /// Whether any text was shown at all.
-    shown_any: bool,
-}
-
-impl LiveRelay {
-    fn advance(
-        &mut self,
-        p: &jcode_serverless::gateway::LiveTurnProgress,
-        local_session: &str,
-    ) -> Vec<crate::message::StreamEvent> {
-        use crate::message::StreamEvent;
-        use jcode_serverless::gateway::LiveTurnEvent as L;
-        let mut out = Vec::new();
-        if self.events_seen == 0 && p.events.is_empty() {
-            // Older gateway: only cumulative text is available.
-            if p.text.len() > self.legacy_text.len()
-                && p.text.starts_with(self.legacy_text.as_str())
-                && p.text.is_char_boundary(self.legacy_text.len())
-            {
-                let delta = p.text[self.legacy_text.len()..].to_string();
-                self.legacy_text.push_str(&delta);
-                self.push_text(delta, &mut out);
-            }
-            return out;
-        }
-        for event in p.events.iter().skip(self.events_seen) {
-            self.events_seen += 1;
-            match event.clone() {
-                L::Text { text } => {
-                    // Drop the part already shown through the legacy field.
-                    let start = self.event_text_len;
-                    self.event_text_len += text.len();
-                    let skip = self.legacy_text.len().saturating_sub(start).min(text.len());
-                    if let Some(delta) = text.get(skip..)
-                        && !delta.is_empty()
-                    {
-                        self.push_text(delta.to_string(), &mut out);
-                    }
-                }
-                L::Reasoning { text } => out.push(StreamEvent::ThinkingDelta(text)),
-                L::ReasoningDone { duration_secs } => out.push(StreamEvent::ThinkingDone {
-                    duration_secs: duration_secs.unwrap_or_default(),
-                }),
-                L::ToolStart { id, name } => {
-                    self.segment.clear();
-                    out.push(StreamEvent::ToolUseStart { id, name });
-                }
-                L::ToolInput {
-                    id: Some(id),
-                    delta,
-                } => out.push(StreamEvent::ToolInputDeltaFor { id, delta }),
-                L::ToolInput { id: None, delta } => out.push(StreamEvent::ToolInputDelta(delta)),
-                L::ToolExec { id } => out.push(StreamEvent::ToolUseEndFor { id }),
-                L::ToolDone {
-                    id,
-                    output,
-                    is_error,
-                } => out.push(StreamEvent::ToolResult {
-                    tool_use_id: id,
-                    content: output,
-                    is_error,
-                }),
-                L::Todos { payload } => {
-                    if let Err(error) = crate::serverless_todos::apply(local_session, &payload) {
-                        crate::logging::warn(&format!("Cannot mirror gateway todos: {error}"));
-                    }
-                }
-                L::Interleaved {
-                    content,
-                    client_ids,
-                } => {
-                    self.segment.clear();
-                    out.push(StreamEvent::SoftInterruptRelayed {
-                        content,
-                        client_ids,
-                    });
-                }
-            }
-        }
-        out
-    }
-
-    fn push_text(&mut self, delta: String, out: &mut Vec<crate::message::StreamEvent>) {
-        self.segment.push_str(&delta);
-        self.shown_any = true;
-        out.push(crate::message::StreamEvent::TextDelta(delta));
-    }
-
-    /// The part of the final reply not yet shown live.
-    fn final_rest(&mut self, reply: String) -> String {
-        if !self.shown_any {
-            return reply;
-        }
-        if let Some(rest) = reply.strip_prefix(self.segment.as_str()) {
-            return rest.to_string();
-        }
-        if self.segment.trim() == reply.trim() {
-            return String::new();
-        }
-        // The final reply diverged from the live text (e.g. a retry); append
-        // it rather than lose content.
-        format!("\n\n{reply}")
-    }
-}
+mod live_relay;
+use live_relay::LiveRelay;
 
 fn is_raw_ip_https(url: &str) -> bool {
     let Some(rest) = url.strip_prefix("https://") else {
@@ -977,14 +905,14 @@ fn build_http_client(gateway_url: &str) -> Result<reqwest::Client> {
 }
 
 fn build_client(gateway_url: &str, deadline: Option<Duration>) -> Result<reqwest::Client> {
-    let mut builder = reqwest::Client::builder().connect_timeout(Duration::from_secs(30));
+    let mut builder = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::none());
     if let Some(deadline) = deadline {
         builder = builder.timeout(deadline);
     } else {
         // Never redirect a grant or replay a turn POST behind the caller's back.
-        builder = builder
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never());
+        builder = builder.retry(reqwest::retry::never());
     }
     if is_raw_ip_https(gateway_url) {
         builder = builder.danger_accept_invalid_certs(true);
@@ -1518,36 +1446,6 @@ fn is_missing_vault_account(error: &anyhow::Error) -> bool {
     error.to_string().starts_with(MISSING_VAULT_ACCOUNT)
 }
 
-/// Upload this machine's current signed-in accounts as the tenant's vault
-/// snapshot, the same exchange `jcode --serverless` performs at launch.
-async fn reupload_local_vault(
-    gateway_url: &str,
-    provider: &str,
-    repair: Option<&jcode_serverless::gateway::TurnContext>,
-) -> Result<()> {
-    let account_token = crate::subscription_catalog::configured_api_key()
-        .context("Local account sign-in required to re-upload credentials")?;
-    refresh_local_oauth_accounts().await;
-    let (creds, vault_keys, api_slots) = collect_local_byok_upload();
-    anyhow::ensure!(!creds.is_empty(), "{NO_LOCAL_PROVIDER_ACCOUNT}");
-    let routing = routing_manifest::collect(&creds, &vault_keys, &api_slots);
-    if let Some(context) = repair {
-        let present = match context.route.as_ref() {
-            Some(route) => {
-                crate::serverless_runtime::snapshot_contains_route(provider, route, &routing)
-            }
-            None => creds.contains_key(provider),
-        };
-        anyhow::ensure!(
-            present,
-            "{MISSING_VAULT_ACCOUNT} Your message was received, but that login is unavailable locally. Use /login or choose another account with /model before sending again."
-        );
-    }
-    exchange_grant_with_routing(gateway_url, &account_token, provider, creds, Some(routing))
-        .await?;
-    Ok(())
-}
-
 /// Like [`send_turn_with_context`], also returning the vault account key the
 /// gateway reports as having served the turn.
 async fn send_turn_detailed(
@@ -1573,69 +1471,154 @@ async fn send_turn_detailed(
 async fn read_turn_events(
     resp: reqwest::Response,
     progress: Option<&ProgressSender>,
+    observed: &mut bool,
+    sync_vault: impl std::future::Future<Output = ()>,
+    can_lookup: bool,
 ) -> Result<(reqwest::StatusCode, String)> {
-    use futures::StreamExt;
-    let mut body = resp.bytes_stream();
-    let mut buf: Vec<u8> = Vec::new();
+    use futures::TryStreamExt;
+    use futures::io::{AsyncBufReadExt, BufReader};
+
+    #[derive(serde::Deserialize)]
+    #[serde(tag = "type", rename_all = "snake_case")]
+    enum Event {
+        Progress {
+            text: Option<String>,
+            #[serde(default)]
+            vault_sync_requested: bool,
+            #[serde(default)]
+            silent_video_preview: bool,
+            #[serde(default)]
+            committed: bool,
+            #[serde(default)]
+            events: Vec<serde_json::Value>,
+            worker_live:
+                Option<std::collections::BTreeMap<String, crate::protocol::SwarmLiveStatus>>,
+            input_tokens: Option<u64>,
+            output_tokens: Option<u64>,
+        },
+        End {
+            status: String,
+            body: String,
+        },
+        #[serde(other)]
+        Unknown,
+    }
+
+    // One data line per gateway frame. Wait for a complete blank-line
+    // delimiter (LF or CRLF) before trusting an end event or handoff token.
+    let body = resp
+        .bytes_stream()
+        .map_err(io::Error::other)
+        .into_async_read();
+    let mut reader = BufReader::new(body);
+    let mut buffer = String::new();
+    let mut pending = None;
+    let mut sync_vault = Some(sync_vault);
     let mut live = jcode_serverless::gateway::LiveTurnProgress::default();
-    while let Some(chunk) = body.next().await {
-        let chunk = chunk.context("hosted turn outcome unknown: turn stream interrupted")?;
-        buf.extend_from_slice(&chunk);
-        while let Some(end) = buf.windows(2).position(|w| w == b"\n\n") {
-            let frame: Vec<u8> = buf.drain(..end + 2).collect();
-            let frame = String::from_utf8_lossy(&frame);
-            for line in frame.lines() {
-                let Some(data) = line.strip_prefix("data:") else {
-                    continue;
-                };
-                let Ok(event) = serde_json::from_str::<serde_json::Value>(data.trim_start()) else {
-                    continue;
-                };
-                match event["type"].as_str() {
-                    Some("progress") => {
-                        if let Some(text) = event["text"].as_str() {
-                            live.text.push_str(text);
-                        }
-                        if let Some(events) = event.get("events") {
-                            // Skip unknown kinds from newer gateways, keep the rest.
-                            for item in events.as_array().into_iter().flatten() {
-                                if let Ok(item) = serde_json::from_value(item.clone()) {
-                                    live.events.push(item);
-                                }
-                            }
-                        }
-                        if let Some(n) = event["input_tokens"].as_u64() {
-                            live.input_tokens = Some(n);
-                        }
-                        if let Some(n) = event["output_tokens"].as_u64() {
-                            live.output_tokens = Some(n);
-                        }
-                        live.seq += 1;
-                        if let Some(progress) = progress {
-                            let _ = progress.send(Progress::Snapshot(live.clone()));
-                        }
+    loop {
+        buffer.clear();
+        // The gateway sends a heartbeat every 15s even during long tools.
+        // A lost route can leave TCP open without delivering EOF or an error.
+        let read = reader.read_line(&mut buffer);
+        if can_lookup {
+            tokio::time::timeout(Duration::from_secs(60), read)
+                .await
+                .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))
+        } else {
+            read.await
+        }
+        .context("hosted turn outcome unknown: turn stream interrupted")?;
+        // A close-delimited response can end mid-JSON without an I/O error.
+        // Never parse a partial last line as an event or a terminal delimiter.
+        let Some(line) = buffer.strip_suffix('\n') else {
+            break;
+        };
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        if let Some(data) = line.strip_prefix("data:") {
+            anyhow::ensure!(
+                pending.is_none(),
+                "hosted turn outcome unknown: ambiguous turn event"
+            );
+            pending = Some(
+                serde_json::from_str::<Event>(data)
+                    .context("hosted turn outcome unknown: malformed turn event")?,
+            );
+        }
+        if !line.is_empty() {
+            continue;
+        }
+        match pending.take() {
+            Some(Event::Progress {
+                text,
+                vault_sync_requested,
+                silent_video_preview,
+                committed,
+                events,
+                worker_live,
+                input_tokens,
+                output_tokens,
+            }) => {
+                live.committed |= committed;
+                live.silent_video_preview |= silent_video_preview;
+                if let Some(workers) = worker_live {
+                    live.worker_live = workers;
+                }
+                if let Some(text) = text {
+                    live.text.push_str(&text);
+                }
+                // A new or malformed display event may represent work the
+                // client cannot render. It is not permission to resubmit.
+                for item in events {
+                    match serde_json::from_value(item) {
+                        Ok(event) => live.events.push(event),
+                        Err(_) => *observed = true,
                     }
-                    Some("end") => {
-                        let status = event["status"]
-                            .as_str()
-                            .and_then(|s| s.split_whitespace().next())
-                            .and_then(|code| code.parse::<u16>().ok())
-                            .and_then(|code| reqwest::StatusCode::from_u16(code).ok())
-                            .unwrap_or(reqwest::StatusCode::BAD_GATEWAY);
-                        let body = event["body"].as_str().unwrap_or_default().to_string();
-                        return Ok((status, body));
-                    }
-                    _ => {}
+                }
+                live.input_tokens = input_tokens.or(live.input_tokens);
+                live.output_tokens = output_tokens.or(live.output_tokens);
+                live.seq += 1;
+                *observed = *observed || live.observed_work();
+                if let Some(progress) = progress {
+                    let _ = progress.send(Progress::Snapshot(live.clone()));
+                }
+                // Only the live, fully delimited SSE frame can request sync.
+                // Receipts, polled progress, end events and tool text cannot.
+                if vault_sync_requested
+                    && *observed
+                    && let Some(sync) = sync_vault.take()
+                {
+                    sync.await;
                 }
             }
+            Some(Event::End { status, body }) => {
+                let code = status
+                    .split_once(' ')
+                    .map_or(status.as_str(), |(code, _)| code);
+                let code = reqwest::StatusCode::from_bytes(code.as_bytes())
+                    .context("hosted turn outcome unknown: malformed turn status")?;
+                anyhow::ensure!(
+                    (status == code.as_str() || status == code.to_string())
+                        && !body.trim().is_empty(),
+                    "hosted turn outcome unknown: malformed terminal event"
+                );
+                return Ok((code, body));
+            }
+            Some(Event::Unknown) => *observed = true,
+            None => {}
         }
     }
-    anyhow::bail!("hosted turn outcome unknown: turn stream ended without a result")
+    Err(io::Error::from(io::ErrorKind::UnexpectedEof))
+        .context("hosted turn outcome unknown: turn stream ended without a result")
 }
 
 /// Interpret a finished turn's HTTP status and body.
 fn turn_outcome(status: reqwest::StatusCode, body: String) -> Result<TurnOutcome> {
     if !status.is_success() {
+        // Do not let a nested usage notice, consent payload or legacy BYOK
+        // status turn a terminal receipt into a retry or a vault mutation.
+        if crate::network_retry::hosted_turn_stop(&body).is_some() {
+            anyhow::bail!("turn failed ({status}): {}", body.trim());
+        }
         if let Some(prompt) = routing_consent::from_response(&body) {
             anyhow::bail!("{}", prompt.to_error_message());
         }
@@ -1671,6 +1654,19 @@ fn turn_outcome(status: reqwest::StatusCode, body: String) -> Result<TurnOutcome
         }
         if let Some(notice) = notice {
             anyhow::bail!("{notice}");
+        }
+        // An intermediary 5xx or a failure to save a completed response is
+        // not a pre-connect failure. Never start another whole turn for it.
+        if status.is_server_error()
+            && (status != reqwest::StatusCode::BAD_GATEWAY
+                || !body
+                    .trim()
+                    .starts_with("turn execution or persistence failed: "))
+        {
+            anyhow::bail!(
+                "hosted turn outcome unknown: turn failed ({status}): {}",
+                body.trim()
+            );
         }
         anyhow::bail!("turn failed ({status}): {}", body.trim());
     }
@@ -1785,6 +1781,7 @@ async fn poll_turn_progress(
     grant: &str,
     turn_id: &str,
     progress: &ProgressSender,
+    observed: &mut bool,
 ) {
     let url = format!(
         "{}/v1/sessions/{session_id}/turns/{turn_id}/progress",
@@ -1811,6 +1808,7 @@ async fn poll_turn_progress(
         };
         match snapshot {
             Some(snapshot) => {
+                *observed = *observed || snapshot.observed_work();
                 misses = 0;
                 if snapshot.seq != last_seq {
                     last_seq = snapshot.seq;
@@ -1845,6 +1843,12 @@ fn effective_turn_failure_status(status: reqwest::StatusCode, body: &str) -> req
     else {
         return status;
     };
+    if let Some(code) = jcode_provider_core::transport::native_http_status(detail)
+        && let Ok(code) = reqwest::StatusCode::from_u16(code)
+        && code.is_client_error()
+    {
+        return code;
+    }
     let Some((_, upstream)) = detail.split_once(" BYOK error (") else {
         return status;
     };

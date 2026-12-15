@@ -56,6 +56,7 @@ async fn text_framing_keeps_order_across_active_attachments_and_journal_replay()
 
     start_processing_message(
         ProcessingMessage {
+            inline_html: false,
             attachment_data: None,
             queued_client_id: None,
             jarvis_voice: false,

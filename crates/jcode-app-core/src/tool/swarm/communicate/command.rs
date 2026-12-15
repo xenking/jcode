@@ -55,6 +55,8 @@ pub(super) struct CommunicateInput {
     #[serde(default)]
     pub(super) prompt: Option<String>,
     #[serde(default)]
+    tasks: Vec<String>,
+    #[serde(default)]
     pub(super) limit: Option<usize>,
     #[serde(default)]
     pub(super) task_id: Option<String>,
@@ -164,6 +166,7 @@ pub(super) struct SpawnLane {
     pub(super) label: String,
     pub(super) prompt: Option<String>,
     pub(super) phase: Option<u32>,
+    pub(super) tasks: Vec<String>,
     pub(super) working_dir: Option<String>,
     pub(super) spawn_mode: Option<String>,
     pub(super) model: Option<String>,
@@ -327,28 +330,7 @@ impl SpawnLane {
         // phase). When it does not exist it is created with one todo
         // named after the label, with the prompt as its details. The
         // worker's own todo list is that lane and syncs only it.
-        let todos = crate::todo::load_todos(session_id)?;
-        let title =
-            super::derive_swarm_task_label(&self.label).unwrap_or_else(|| self.label.clone());
-        let (updated, lane_id) = crate::todo::stages::ensure_spawn_lane(
-            &todos,
-            &self.label,
-            self.phase,
-            &title,
-            self.prompt.as_deref(),
-            &{
-                let mut n = todos.len() + 1;
-                while todos.iter().any(|t| t.id == format!("lane-{n}")) {
-                    n += 1;
-                }
-                format!("lane-{n}")
-            },
-        );
-        if updated != todos {
-            crate::todo::save_todos(session_id, &updated)?;
-        }
-        let seeded_count = crate::todo::stages::lane_todos_for_worker(&updated, &lane_id).len();
-        Ok((lane_id, seeded_count))
+        super::prepare_spawn_lane(session_id, &self.label, self.phase, self.prompt.as_deref(), &self.tasks)
     }
 }
 
@@ -599,6 +581,7 @@ impl CommunicateInput {
                     prompt: self.spawn_initial_message(),
                     label,
                     phase: self.phase,
+                    tasks: std::mem::take(&mut self.tasks),
                     working_dir: self.working_dir.take(),
                     spawn_mode: self.spawn_mode.take(),
                     model: self.model.take(),

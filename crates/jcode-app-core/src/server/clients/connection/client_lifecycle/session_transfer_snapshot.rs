@@ -78,13 +78,12 @@ fn snapshot_child_session(
     // The parent agent keeps ownership of any in-flight request; tell the
     // forked agent so it treats the next prompt as fresh work instead of
     // continuing (and duplicating) the parent's current turn.
-    child.append_fork_notice(parent_session_id, parent.display_name());
     if side_question {
+        child.append_fork_notice(parent_session_id, parent.display_name());
         child.inherit_from(&parent, Inherit::LIMITS);
         child.save_new_side_question()?;
     } else {
-        child.save()?;
-        copy_fork_todo_state(parent_session_id, child.id())?;
+        child.save_fork(parent_session_id, parent.display_name())?;
     }
 
     crate::session_env::inherit_session_env(parent_session_id, child.id());

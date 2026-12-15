@@ -123,6 +123,9 @@ fn model_caps_choose_supported_rung_and_leave_other_routes_unrestricted() {
     agents
         .swarm_effort_caps
         .insert("openai:gpt-6.1-sol".into(), "xhigh".into());
+    agents
+        .swarm_effort_caps
+        .insert("openai:gpt-6.3-astra".into(), "xhigh".into());
     let levels = ["low", "medium", "high", "xhigh", "max"];
     let resolve = |provider, model, request, available: &[&str]| {
         capped_worker_effort(&agents, Some(provider), provider, model, request, available).unwrap()
@@ -139,4 +142,10 @@ fn model_caps_choose_supported_rung_and_leave_other_routes_unrestricted() {
     );
     assert_eq!(resolve("openrouter", "gpt-6.1-sol", "max", &levels), "max");
     assert_eq!(resolve("openai", "other", "max", &levels), "max");
+    let astra = jcode_provider_core::reasoning::openai_model_efforts("gpt-6.3-astra", None);
+    assert_eq!(
+        resolve("openai", "gpt-6.3-astra", "persistent", &astra),
+        "xhigh"
+    );
+    assert_eq!(resolve("openai", "gpt-6.3-astra", "high", &astra), "high");
 }

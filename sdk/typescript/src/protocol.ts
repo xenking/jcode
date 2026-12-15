@@ -625,8 +625,11 @@ export interface RenderedImage {
   session_image?: SessionImageRef;
 }
 
-/** Base64 image attachment: [mediaType, base64Data]. */
-export type ImageAttachment = [string, string];
+/** Image or video bytes encoded with standard base64, without a data URL prefix. */
+export type MediaAttachment = [mediaType: string, base64Data: string];
+
+/** Original name retained for compatibility. */
+export type ImageAttachment = MediaAttachment;
 
 export type Attachment =
   | { type: "file"; name: string; mime: string; size: number; data: string; path?: never }
@@ -768,7 +771,7 @@ export type ApiRequest =
   | { req: "list_draft_models" }
   | { req: "watch_background_tasks"; session_id: string; task_id?: string }
   | { req: "cancel_background_task"; session_id: string; task_id: string }
-  | { req: "hello"; min_version: number; max_version: number; client: string; supports_user_response?: boolean; supports_applets?: boolean; supports_tool_output_delta?: boolean }
+  | { req: "hello"; min_version: number; max_version: number; client: string; supports_user_response?: boolean; supports_applets?: boolean; supports_inline_html?: boolean; supports_tool_output_delta?: boolean }
   | { req: "list_project_directories"; directory: string }
   | { req: "list_sessions"; include_archived?: boolean; limit?: number }
   | { req: "archive_session"; session_id: string }
@@ -790,7 +793,7 @@ export type ApiRequest =
       req: "send_message";
       session_id: string;
       content: string;
-      images?: ImageAttachment[];
+      images?: MediaAttachment[];
       attachments?: Attachment[];
       no_reply?: boolean;
       resume_cache_pause?: boolean;
@@ -804,7 +807,7 @@ export type ApiRequest =
       req: "soft_interrupt";
       session_id: string;
       content: string;
-      images?: ImageAttachment[];
+      images?: MediaAttachment[];
       urgent?: boolean;
       /** Opaque id echoed in `soft_interrupt_injected` and accepted by a filtered cancel. */
       client_id?: string;
@@ -1500,6 +1503,7 @@ export const KNOWN_EVENT_KINDS = [
   "routing_gate",
   "routing_gate_closed",
   "routing_status",
+  "route_pin_status",
   "routing_view",
   "account_usage",
   "usage_stats",

@@ -18,42 +18,8 @@ pub(in super::super) fn handle_paste(app: &mut App, text: String) {
     // text pastes were misidentified as images when the clipboard also had image data
     // (common on Wayland where apps advertise multiple MIME types). Image pasting is
     // handled by explicit clipboard shortcuts instead (Ctrl+V/Alt+V/Cmd+V smart-paste).
-    if let Some(paths) = parse_dropped_paths(&text) {
-        let item_count = paths.len();
-        let mut image_count = 0;
-        let mut file_count = 0;
-
-        for (index, path) in paths.into_iter().enumerate() {
-            if index > 0 {
-                insert_input_text(app, " ");
-            }
-
-            if let Some((media_type, data)) = load_dropped_image(&path) {
-                attach_image(
-                    app,
-                    media_type,
-                    base64::engine::general_purpose::STANDARD.encode(data),
-                );
-                image_count += 1;
-            } else {
-                insert_input_text(app, &format_dropped_path(&path, item_count > 1));
-                file_count += 1;
-            }
-        }
-
-        let notice = match (image_count, file_count) {
-            (images, 0) => format!(
-                "Dropped {images} image{}",
-                if images == 1 { "" } else { "s" }
-            ),
-            (0, files) => format!("Dropped {files} file{}", if files == 1 { "" } else { "s" }),
-            (images, files) => format!(
-                "Dropped {images} image{} and {files} file{}",
-                if images == 1 { "" } else { "s" },
-                if files == 1 { "" } else { "s" }
-            ),
-        };
-        app.set_status_notice(notice);
+    if let Some(drop) = DroppedFiles::parse(&text, app.pending_images.len()) {
+        drop.insert(app);
     } else if let Some(url) = super::super::extract_image_url(&text) {
         crate::logging::info(&format!("Downloading image from pasted URL: {}", url));
         app.set_status_notice("Downloading image...");
@@ -77,48 +43,9 @@ pub(in super::super) fn handle_paste(app: &mut App, text: String) {
 
 /// Terminal emulators normally send file drops as bracketed paste, but some send
 /// the path as ordinary key events. Prepare a complete path-only composer before
-/// command/skill routing: attach images, or resolve quoting for ordinary files.
+/// command/skill routing: attach images/videos or resolve quoting for ordinary files.
 pub(in super::super) fn promote_dropped_images(app: &mut App) -> bool {
-    if attach_dropped_images(app) {
-        return true;
-    }
-    let Some(paths) = parse_dropped_paths(&app.input) else {
-        return false;
-    };
-    let normalized = paths
-        .iter()
-        .map(|path| format_dropped_path(path, paths.len() > 1))
-        .collect::<Vec<_>>()
-        .join(" ");
-    if normalized == app.input {
-        return false;
-    }
-    app.remember_input_undo_state();
-    app.input = normalized;
-    app.cursor_pos = app.input.len();
-    app.reset_tab_completion();
-    true
-}
-
-pub(super) fn attach_dropped_images(app: &mut App) -> bool {
-    let Some(images) = dropped_image_files(&app.input) else {
-        return false;
-    };
-    let count = images.len();
-    app.input.clear();
-    app.cursor_pos = 0;
-    for (media_type, data) in images {
-        attach_image(
-            app,
-            media_type,
-            base64::engine::general_purpose::STANDARD.encode(data),
-        );
-    }
-    app.set_status_notice(format!(
-        "Dropped {count} image{}",
-        if count == 1 { "" } else { "s" }
-    ));
-    true
+    dropped_files::promote_paths(app, true)
 }
 
 pub(in super::super) fn parse_dropped_paths(text: &str) -> Option<Vec<PathBuf>> {
@@ -361,6 +288,8 @@ pub(super) fn preferred_wayland_text_type(types: &str) -> Option<&'static str> {
         Some("TEXT")
     } else if has_type("STRING") {
         Some("STRING")
+    } else if has_type("text/uri-list") {
+        Some("text/uri-list")
     } else {
         None
     }

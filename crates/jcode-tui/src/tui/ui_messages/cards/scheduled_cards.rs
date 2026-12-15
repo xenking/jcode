@@ -424,6 +424,9 @@ pub(crate) fn render_background_task_message(
     if is_swarm_await_started(msg) {
         return Vec::new();
     }
+    if let Some(outcome) = hosted_swarm_wait_outcome(&msg.content) {
+        return render_compact_swarm_await(outcome, width);
+    }
     let await_state = jcode_tui_messages::parse_collapsible_swarm_content(&msg.content);
     let await_content = await_state.map_or(msg.content.as_str(), |state| state.body);
     if await_content
@@ -431,11 +434,9 @@ pub(crate) fn render_background_task_message(
         .starts_with("🐝 **Swarm await finished**")
     {
         let mut lines = render_compact_swarm_await(
-            "🐝 Swarm await",
             &compact_swarm_await_summary(await_content),
             width,
-        )
-        .unwrap_or_default();
+        );
         if let Some(line) = lines.first_mut() {
             line.spans.push(Span::styled(
                 format!(

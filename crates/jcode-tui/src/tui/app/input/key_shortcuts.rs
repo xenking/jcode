@@ -503,17 +503,19 @@ pub(in super::super) fn handle_global_control_shortcuts(
             } else if !app.input.is_empty() {
                 // First Ctrl+C: clear the input box
                 app.input.clear();
-                let detached = app
-                    .pending_images
-                    .iter()
-                    .filter(|(_, data)| !data.is_empty())
-                    .count();
+                let detached = attachment::summary(
+                    app.pending_images
+                        .iter()
+                        .filter(|(_, data)| !data.is_empty())
+                        .map(|(mime, _)| mime.as_str()),
+                    0,
+                );
                 app.pending_images.clear();
+                app.detached_images.clear();
                 app.cursor_pos = 0;
-                if detached > 0 {
+                if !detached.is_empty() {
                     app.set_status_notice(format!(
-                        "Input cleared · Detached {detached} image{} · 0 attached. Press Ctrl+C again to quit",
-                        if detached == 1 { "" } else { "s" }
+                        "Input cleared · Detached {detached} · 0 attached. Press Ctrl+C again to quit"
                     ));
                 } else {
                     app.set_status_notice("Input cleared. Press Ctrl+C again to quit");
@@ -657,19 +659,7 @@ pub(in super::super) fn handle_basic_key(app: &mut App, code: KeyCode) -> bool {
                 // path) and leave auto-poke alone, since this is a redirect,
                 // not "stop everything".
                 app.cancel_requested = true;
-                let mut followups = std::mem::take(&mut app.pending_soft_interrupts);
-                app.pending_soft_interrupt_requests.clear();
-                if let Some(interleave) = app.interleave_message.take()
-                    && !interleave.trim().is_empty()
-                {
-                    followups.push(interleave);
-                    // Queued follow-ups are text-only, so carry staged images
-                    // back to the composer instead of dropping them silently.
-                    app.pending_images.append(&mut app.interleave_images);
-                }
-                app.interleave_images.clear();
-                followups.append(&mut app.queued_messages);
-                app.queued_messages = followups;
+                gather_pending_prompts(app);
                 app.set_status_notice("Interrupting... sending your next prompt");
             } else if app.is_processing {
                 let disabled_auto_poke = app.auto_poke_incomplete_todos

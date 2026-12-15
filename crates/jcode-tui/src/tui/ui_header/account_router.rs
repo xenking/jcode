@@ -2,12 +2,16 @@
 use super::*;
 #[path = "account_router_inventory.rs"]
 mod inventory;
+#[path = "account_router_limits.rs"]
+pub(in crate::tui) mod limits;
 pub(super) use inventory::fit_account_row;
 use inventory::inventory_lines;
 use inventory::load_inventory;
-#[cfg(test)]
-use inventory::remaining_bars;
 use inventory::remote_inventory_lines;
+#[cfg(test)]
+pub(crate) use inventory::set_test_logins;
+#[cfg(test)]
+use inventory::{inline_account_row, priority_row, remaining_bars};
 
 use crate::auth::account_pool::{AccountPool, OAuthLogin, account_key};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -16,16 +20,20 @@ use std::time::{Duration, Instant};
 
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 
-pub(super) fn generation() -> u64 {
+pub(in crate::tui::ui) fn generation() -> u64 {
+    if crate::tui::is_ssh_remote() {
+        return 0;
+    }
     let _ = cached_inventory();
     GENERATION.load(Ordering::Acquire)
 }
 
-#[derive(Default, PartialEq, Eq)]
+#[derive(Default, PartialEq)]
 struct Inventory {
     logins: Vec<OAuthLogin>,
     pool: AccountPool,
     expired: Vec<(&'static str, String)>,
+    startup_limits: Vec<(&'static str, crate::usage::AccountUsageSnapshot)>,
     /// Antigravity quota pools from the persisted model catalog, read on the
     /// inventory worker so rendering never touches disk.
     antigravity: Option<AntigravityQuota>,
@@ -61,39 +69,6 @@ impl InventoryCache {
 
 #[cfg(test)]
 static TEST_INVENTORY: Mutex<Option<Arc<Inventory>>> = Mutex::new(None);
-
-/// Test-only fixture: render the router from these `(provider, label, email)`
-/// logins, in priority order, instead of the saved auth files.
-#[cfg(test)]
-pub(crate) fn set_test_logins(logins: &[(&'static str, &str, &str)]) {
-    let inventory = Inventory {
-        logins: logins
-            .iter()
-            .map(|(provider, label, email)| OAuthLogin {
-                provider,
-                label: (*label).into(),
-                email: Some((*email).into()),
-                active: true,
-            })
-            .collect(),
-        pool: AccountPool {
-            members: logins
-                .iter()
-                .map(|(provider, label, _)| account_key(provider, Some(label)))
-                .collect(),
-            priorities: logins
-                .iter()
-                .zip(1..)
-                .map(|((provider, label, _), priority)| {
-                    (account_key(provider, Some(label)), priority)
-                })
-                .collect(),
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    *TEST_INVENTORY.lock().unwrap() = Some(Arc::new(inventory));
-}
 
 fn cached_inventory() -> Arc<Inventory> {
     #[cfg(test)]
@@ -217,50 +192,6 @@ pub(super) fn remote_lines(
         provider_name,
         selected_label,
     ))
-}
-
-const QUOTA_SEPARATOR: &str = "  ";
-
-fn inline_account_row(mut identity: Line<'static>, quotas: Vec<Line<'static>>) -> Line<'static> {
-    if quotas.is_empty() {
-        return identity;
-    }
-    // Keep status/error and banked-reset telemetry after the quotas, so fitting
-    // cannot sacrifice a model window just to retain a countdown.
-    let suffix = identity.spans.split_off(3);
-    for quota in quotas {
-        identity.spans.push(Span::styled(
-            QUOTA_SEPARATOR,
-            Style::default().fg(dim_color()),
-        ));
-        identity.spans.extend(quota.spans);
-    }
-    identity.spans.extend(suffix);
-    identity
-}
-
-fn priority_row(mut row: Line<'static>, priority: u32, tiers: &[u32]) -> Line<'static> {
-    let rank = tiers.binary_search(&priority).unwrap_or(0);
-    let dimming = if tiers.len() < 2 {
-        0
-    } else {
-        rank * 40 / (tiers.len() - 1)
-    };
-    // Only decorate the identity span. Arrows, status dots and the info widget's
-    // usage-limit bars retain their established glyphs and colors.
-    if let Some(identity) = row.spans.get_mut(2)
-        && dimming > 0
-        && let Some(base) = identity.style.fg
-    {
-        let (r, g, b) = match base {
-            Color::Rgb(r, g, b) => (r, g, b),
-            Color::Indexed(index) => jcode_tui_style::indexed_to_rgb(index),
-            _ => return row,
-        };
-        let scale = |value: u8| (usize::from(value) * (100 - dimming) / 100) as u8;
-        identity.style = identity.style.fg(Color::Rgb(scale(r), scale(g), scale(b)));
-    }
-    row
 }
 
 // Quotas already use the daemon mirror for connected local clients. Resets must
@@ -482,6 +413,8 @@ mod tests {
             primary_label: Some("5-hour".into()),
             five_hour_ratio: Some(0.15),
             secondary_label: None,
+            five_hour_resets_at: None,
+            seven_day_resets_at: None,
             seven_day_ratio: None,
             resets_at: None,
             error: None,
@@ -507,6 +440,8 @@ mod tests {
             primary_label: Some("5-hour".into()),
             five_hour_ratio: Some(0.15),
             secondary_label: Some("7-day".into()),
+            five_hour_resets_at: None,
+            seven_day_resets_at: None,
             seven_day_ratio: Some(0.42),
             additional_windows: vec![crate::protocol::AccountUsageWindow {
                 label: "Fable 7d".into(),
@@ -557,6 +492,8 @@ mod tests {
             primary_label: Some("session".into()),
             five_hour_ratio: Some(0.15),
             secondary_label: Some("7-day".into()),
+            five_hour_resets_at: None,
+            seven_day_resets_at: None,
             seven_day_ratio: Some(0.42),
             additional_windows: vec![
                 crate::protocol::AccountUsageWindow {
@@ -671,6 +608,7 @@ mod tests {
                 ..Default::default()
             },
             expired: vec![("openai", "old".into())],
+            startup_limits: Vec::new(),
             antigravity: None,
         }
     }
@@ -714,6 +652,7 @@ mod tests {
                 logins: original.logins.clone(),
                 pool: original.pool.clone(),
                 expired: original.expired.clone(),
+                startup_limits: original.startup_limits.clone(),
                 antigravity: original.antigravity.clone(),
             };
             legacy_copies += usize::from(legacy.logins.as_ptr() != original.logins.as_ptr());
@@ -938,6 +877,8 @@ mod tests {
             primary_label: Some("5h".into()),
             five_hour_ratio: Some(0.48),
             secondary_label: None,
+            five_hour_resets_at: None,
+            seven_day_resets_at: None,
             seven_day_ratio: None,
             resets_at: None,
             error: None,
@@ -982,6 +923,8 @@ mod tests {
             primary_label: Some("5h".into()),
             five_hour_ratio: Some(0.48),
             secondary_label: None,
+            five_hour_resets_at: None,
+            seven_day_resets_at: None,
             seven_day_ratio: None,
             resets_at: None,
             error: None,
@@ -1114,6 +1057,8 @@ mod tests {
             primary_label: None,
             five_hour_ratio: None,
             secondary_label: None,
+            five_hour_resets_at: None,
+            seven_day_resets_at: None,
             seven_day_ratio: None,
             resets_at: None,
             error: None,
@@ -1231,6 +1176,8 @@ mod tests {
             primary_label: None,
             five_hour_ratio: None,
             secondary_label: Some("7-day window".into()),
+            five_hour_resets_at: None,
+            seven_day_resets_at: None,
             seven_day_ratio: Some(0.0),
             resets_at: None,
             error: None,
@@ -1262,6 +1209,8 @@ mod tests {
             primary_label: Some("5h".into()),
             five_hour_ratio: Some(0.48),
             secondary_label: None,
+            five_hour_resets_at: None,
+            seven_day_resets_at: None,
             seven_day_ratio: None,
             resets_at: None,
             error: None,

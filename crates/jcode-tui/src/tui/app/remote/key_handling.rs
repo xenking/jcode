@@ -4,8 +4,7 @@ mod update;
 use rewind::*;
 #[path = "key_handling_runtime_commands.rs"]
 mod runtime_commands;
-use runtime_commands::apply_remote_effort_direction;
-use runtime_commands::ssh_runtime_command;
+use runtime_commands::{apply_remote_effort_direction, ssh_runtime_command};
 
 use super::*;
 use crate::tui::app as app_mod;
@@ -24,8 +23,7 @@ pub(in crate::tui::app) use update::{
 
 #[path = "key_handling/speed_commands.rs"]
 mod speed_commands;
-#[allow(unused_imports)]
-pub(crate) use speed_commands::*;
+use speed_commands::{apply_remote_speed_direction, request_remote_service_tier};
 
 mod account_picker;
 
@@ -49,6 +47,17 @@ pub(in crate::tui::app) use skill_suggestion::SkillAdviceView;
 #[cfg(test)]
 #[path = "key_handling/recovery_queue_guard_tests.rs"]
 mod recovery_queue_guard_tests;
+
+/// The composer can hot-reload independently of its daemon. Catch a stale
+/// connection before dispatching a turn, queueing or steering with a clip.
+fn take_remote_draft(app: &mut App, remote: &RemoteConnection) -> Option<input::PreparedInput> {
+    input::promote_dropped_images(app);
+    if let Some(reason) = remote.video_send_error(&app.pending_images) {
+        app.push_display_message(DisplayMessage::error(reason));
+        return None;
+    }
+    Some(input::take_promoted_input(app))
+}
 
 /// Everything a plain Enter does with the composer contents in a remote
 /// session: slash commands, shell commands, and prompts. Shared by the key
@@ -75,7 +84,9 @@ pub(in crate::tui::app) async fn submit_remote_enter_input(
             );
             return Ok(());
         }
-        let prepared = input::take_prepared_input(app);
+        let Some(prepared) = take_remote_draft(app, remote) else {
+            return Ok(());
+        };
         return submit_prepared_remote_enter_input(app, remote, prepared).await;
     }
     Ok(())
@@ -103,7 +114,7 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
             // the regular handoff guard cannot see these attachments anymore.
             super::input_dispatch::restore_prepared_remote_input(app, prepared);
             app.push_display_message(DisplayMessage::error(
-                "Cloud handoff not queued: attached images would be lost. Send or save them, then retry. Nothing was removed.",
+                "Cloud handoff not queued: attachments would be lost. Send or save them, then retry. Nothing was removed.",
             ));
             return Ok(());
         }
@@ -231,6 +242,11 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
             app.save_input_for_reload(&session_id);
             app.reload_requested = Some(session_id);
             app.should_quit = true;
+            return Ok(());
+        }
+        // Jarvis belongs to this terminal, even when the agent runs elsewhere.
+        if app.handle_jarvis_command(trimmed, Some(remote.jarvis_tools_configured)) {
+            app.prepare_local_tools(remote).await?;
             return Ok(());
         }
         if app_mod::commands_dispatch::handle_ssh_presentation_command(app, trimmed) {
@@ -1061,6 +1077,7 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
             app.queued_messages.clear();
             app.queued_images.clear();
             app.queued_commands.clear();
+            app.queued_command_attachments.clear();
             app.pasted_contents.clear();
             app.pending_images.clear();
             app.clear_inline_image_state();
@@ -1102,14 +1119,12 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
                 ));
                 return Ok(());
             }
-            // Attached images belong to the forked prompt, not the
-            // parent's next message.
-            let images = app.take_pending_image_payloads();
+            // Enter has already moved the attachments out of the composer.
             let prepared = input::PreparedInput {
                 pasted_contents: Vec::new(),
                 raw_input: prompt.to_string(),
                 expanded: prompt.to_string(),
-                images,
+                images: prepared.images,
             };
             route_prepared_input_to_new_remote_session(app, remote, prepared).await?;
             return Ok(());

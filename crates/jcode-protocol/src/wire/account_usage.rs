@@ -19,6 +19,10 @@ pub struct AccountUsageSnapshot {
     pub primary_label: Option<String>,
     pub five_hour_ratio: Option<f32>,
     pub secondary_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub five_hour_resets_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seven_day_resets_at: Option<String>,
     pub seven_day_ratio: Option<f32>,
     pub resets_at: Option<String>,
     pub error: Option<String>,

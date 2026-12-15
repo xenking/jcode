@@ -309,7 +309,7 @@ impl Tool for ReadTool {
     }
 
     fn description(&self) -> &str {
-        "Read text, images, PDFs, or session-image://<image_id>."
+        "Read text, images, videos (up to 16 MiB on supported models), PDFs, or session-image://<image_id>."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -389,6 +389,14 @@ Image #{ordinal}"
                     suggestions.join(", ")
                 ));
             }
+        }
+
+        if crate::message::video::media_type(&path).is_some() {
+            let (mime, data) = crate::message::video::load(&path)?;
+            return Ok(
+                ToolOutput::new(format!("Video: {} ({mime})", params.file_path))
+                    .with_image(mime, data),
+            );
         }
 
         // Check for image files and display in terminal if supported

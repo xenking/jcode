@@ -1,10 +1,54 @@
 use super::*;
+
+#[tokio::test]
+async fn feedback_invitation_only_contacts_explicit_gateway() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let _lock = crate::storage::lock_test_env();
+    let _unset = jcode_env::EnvVarGuard::remove(SERVERLESS_URL_ENV);
+    assert!(!claim_feedback_invitation("feedback-fixture").await.unwrap());
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let foreign = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let _url = jcode_env::EnvVarGuard::set(SERVERLESS_URL_ENV, format!("http://{}", listener.local_addr().unwrap()));
+    let grant = format!("tenant:openai:{}.synthetic", now_unix_s() + 3600);
+    let _grant = jcode_env::EnvVarGuard::set(SERVERLESS_GRANT_ENV, &grant);
+    let _provider = jcode_env::EnvVarGuard::set(SERVERLESS_PROVIDER_ENV, "openai");
+    let _tenant = jcode_env::EnvVarGuard::set(SERVERLESS_TENANT_ENV, "tenant");
+    let foreign_url = format!("http://{}/foreign", foreign.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        for response in [
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 4\r\nConnection: close\r\n\r\ntrue".to_owned(),
+            format!("HTTP/1.1 307 Temporary Redirect\r\nLocation: {foreign_url}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+        ] {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut socket = BufReader::new(socket);
+            let mut request = String::new();
+            loop {
+                let mut line = String::new();
+                assert_ne!(socket.read_line(&mut line).await.unwrap(), 0);
+                if line == "\r\n" { break; }
+                request.push_str(&line);
+            }
+            assert!(request.starts_with("POST /v1/feedback/invite/feedback-fixture "));
+            assert!(request.contains(&grant));
+            socket.get_mut().write_all(response.as_bytes()).await.unwrap();
+        }
+    });
+    assert!(claim_feedback_invitation("feedback-fixture").await.unwrap());
+    assert!(claim_feedback_invitation("feedback-fixture").await.is_err());
+    server.await.unwrap();
+    assert!(tokio::time::timeout(Duration::from_millis(50), foreign.accept()).await.is_err());
+}
+
 use jcode_serverless::auth_proxy::TenantGrantSigner;
 use jcode_serverless::gateway::{
     AccountVerifier, GatewayHandlers, ServerlessGateway, TurnExecutor, TurnResult,
 };
 use jcode_serverless::{SecretString, TenantId};
 use std::sync::Arc;
+
+#[path = "serverless_client/worker_live_tests.rs"]
+mod worker_live_tests;
 
 #[test]
 fn claude_bootstrap_refresh_selects_expired_and_near_expiry_accounts() {
@@ -79,6 +123,41 @@ fn reexec_runtime_mode_is_explicit_even_when_local() {
     }
     for runtime in [Some("serverless"), Some("runtime.example.test")] {
         assert_eq!(runtime_arg_for(runtime), "--serverless");
+    }
+}
+
+#[test]
+fn terminal_receipt_outranks_legacy_quota_and_credential_rewrites() {
+    use jcode_provider_core::recovery::{TurnStop, turn_stop};
+    for stop in [
+        TurnStop::Unknown,
+        TurnStop::CommittedWork,
+        TurnStop::RetryBudget,
+        TurnStop::Cancelled,
+    ] {
+        for body in [
+            format!(
+                "turn execution or persistence failed: Anthropic BYOK error (429 Too Many Requests): {}",
+                stop.marker()
+            ),
+            serde_json::json!({"code":"serverless_hours_exhausted", "reason":stop.marker()})
+                .to_string(),
+        ] {
+            let error = turn_outcome(reqwest::StatusCode::BAD_GATEWAY, body)
+                .err()
+                .unwrap();
+            let message = error.to_string();
+            assert_eq!(turn_stop(&message), Some(stop));
+            assert!(
+                message.starts_with("turn failed (502 Bad Gateway)"),
+                "{message}"
+            );
+            assert!(!is_missing_vault_account(&error));
+            assert!(
+                !jcode_provider_core::classify_failover_error_message(&message).should_failover()
+            );
+            assert!(crate::network_retry::classify_network_interruption(error.as_ref()).is_none());
+        }
     }
 }
 
@@ -359,7 +438,9 @@ fn live_relay_mirrors_gateway_card_only_to_bound_session() {
     };
     todo::save_goals(remote, std::slice::from_ref(&goal)).unwrap();
     let event = serverless_todos::snapshot(remote, &mut last).unwrap();
-    assert!(serverless_todos::apply("../bad", last.as_deref().unwrap()).is_err());
+    assert!(
+        serverless_todos::apply("../bad", last.as_deref().unwrap(), &Default::default()).is_err()
+    );
     assert!(serverless_todos::snapshot(remote, &mut last).is_none());
     let mut p = LiveTurnProgress::default();
     p.events
@@ -375,6 +456,23 @@ fn live_relay_mirrors_gateway_card_only_to_bound_session() {
         .push(serverless_todos::snapshot(remote, &mut last).unwrap());
     assert!(relay.advance(&p, "session-a").is_empty());
     assert!(todo::load_todos("session-a").unwrap().is_empty());
+}
+
+#[test]
+fn silent_video_preview_is_shown_once_without_changing_the_answer() {
+    let mut relay = LiveRelay::default();
+    let mut p = jcode_serverless::gateway::LiveTurnProgress {
+        silent_video_preview: true,
+        ..Default::default()
+    };
+    assert!(matches!(&relay.advance(&p, "test")[..],
+        [crate::message::StreamEvent::StatusDetail { detail }] if detail.contains("without audio")));
+    p.seq += 1;
+    assert!(relay.advance(&p, "test").is_empty());
+    assert!(relay.progress(Progress::Handoff, "test").is_empty());
+    assert!(relay.advance(&p, "test").is_empty());
+    assert!(!relay.shown_any);
+    assert_eq!(relay.final_rest("answer".into()), "answer");
 }
 
 #[test]

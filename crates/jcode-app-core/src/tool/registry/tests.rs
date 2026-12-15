@@ -160,19 +160,6 @@ async fn antigravity_is_not_a_model_callable_tool() {
 }
 
 #[tokio::test]
-async fn maintainer_feedback_tool_is_registered() {
-    let provider: Arc<dyn Provider> = Arc::new(MockProvider);
-    let registry = Registry::new(provider).await;
-    assert!(
-        registry
-            .tool_names()
-            .await
-            .iter()
-            .any(|name| name == "maintainer_feedback")
-    );
-}
-
-#[tokio::test]
 async fn test_tool_definitions_are_sorted() {
     // Create registry with mock provider
     let provider: Arc<dyn Provider> = Arc::new(MockProvider);

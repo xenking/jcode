@@ -408,6 +408,7 @@ impl JcodeClient {
                 ensure_runtime: false,
                 supports_user_response: false,
                 supports_applets: false,
+                supports_inline_html: false,
             },
         )
     }

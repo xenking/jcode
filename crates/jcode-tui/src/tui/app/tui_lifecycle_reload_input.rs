@@ -79,6 +79,7 @@ impl App {
         self.queued_images = restored.queued_images;
         self.queued_commands = restored.queued_commands;
         self.uncertain_queue_prompts = restored.uncertain_queue_prompts;
+        self.queued_command_attachments = restored.queued_command_attachments;
         if self.has_queued_followups() {
             if self.is_remote {
                 // Do not synthesize a processing turn for restored remote follow-ups.

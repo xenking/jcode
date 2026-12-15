@@ -122,9 +122,7 @@ impl ExactRoute {
             .iter()
             .filter(eligible)
             .filter(|route| primary.is_none_or(|primary| std::ptr::eq(*route, primary)));
-        let route = routes.next().ok_or_else(|| {
-            anyhow::anyhow!("selected serverless account is not in the uploaded vault")
-        })?;
+        let route = routes.next().ok_or(VaultRouteError::Missing)?;
         anyhow::ensure!(
             routes.next().is_none()
                 && !route.slot.is_empty()
@@ -149,12 +147,11 @@ impl ExactRoute {
                 && route
                     .exhausted_until_unix_ms
                     .is_none_or(|until| until > now);
-            let reason = if exhausted {
-                "usage quota exhausted"
+            return Err(if exhausted {
+                VaultRouteError::Exhausted
             } else {
-                "cooling down"
-            };
-            anyhow::bail!("exact route account unavailable: {reason}");
+                VaultRouteError::CoolingDown
+            }.into());
         }
         Ok(route)
     }

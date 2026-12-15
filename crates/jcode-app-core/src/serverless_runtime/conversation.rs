@@ -6,6 +6,7 @@ use crate::session::{Session, StoredMessage};
 use anyhow::{Context, Result, ensure};
 use jcode_serverless::TenantContext;
 use jcode_serverless::gateway::{TurnContext, TurnRequest, TurnResult};
+use std::collections::BTreeMap;
 
 #[derive(Default, serde::Deserialize, serde::Serialize)]
 struct Conversation {
@@ -184,6 +185,7 @@ fn live_event(
     use crate::protocol::ServerEvent as E;
     use jcode_serverless::gateway::LiveTurnEvent as L;
     Some(match event {
+        E::RetryRollback { attempt, max } => L::RetryRollback { attempt, max },
         E::TextDelta { text } if !text.is_empty() => L::Text { text },
         E::ReasoningDelta { text } if !text.is_empty() => L::Reasoning { text },
         E::ReasoningDone { duration_secs } => L::ReasoningDone { duration_secs },
@@ -212,7 +214,10 @@ fn live_event(
     })
 }
 
-pub(super) async fn execute(agent: &mut Agent) -> Result<TurnResult> {
+pub(super) async fn execute(
+    agent: &mut Agent,
+    endpoint: Option<std::sync::Arc<super::swarm::Endpoint>>,
+) -> Result<TurnResult> {
     // Run the turn already assembled above. The ordinary capture API appends a
     // text-only user message and would duplicate/drop the native current input.
     let prior_message_ids: std::collections::HashSet<_> = agent
@@ -221,74 +226,98 @@ pub(super) async fn execute(agent: &mut Agent) -> Result<TurnResult> {
         .map(|message| message.id.clone())
         .collect();
     let lease = agent.claim_server_turn()?;
+    if let Some(root) = endpoint.clone() {
+        lease
+            .swarm_nudge
+            .watch(move || root.active_workers_for_root());
+    }
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     // Relay display events (text, reasoning, tools) to the live progress so the
     // submitting client renders the remote loop like a local turn.
     let report = jcode_serverless::gateway::live_event_reporter();
+    let preview = jcode_serverless::gateway::live_video_preview_reporter();
+    let report_workers = jcode_serverless::gateway::live_worker_reporter();
     let session_id = agent.session_id().to_owned();
     let mut changes = crate::bus::Bus::global().subscribe();
-    let mut drain = tokio::spawn(async move {
-        let Some(report) = report else {
+    let mut drain = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
+        let (Some(report), Some(report_workers)) = (report, report_workers) else {
             while rx.recv().await.is_some() {}
             return;
         };
         // Worker lane mirrors also publish here, even without a parent tool call.
         let mut last = None;
+        let sample_workers = || {
+            let workers = endpoint
+                .as_ref()
+                .map_or_else(BTreeMap::new, |e| e.live_statuses());
+            let active = !workers.is_empty();
+            report_workers(workers);
+            active
+        };
         let mut refresh = || {
-            if let Some(event) = crate::serverless_todos::snapshot(&session_id, &mut last) {
+            if let Some(event) = crate::serverless_todos::snapshot_with_workers(
+                &session_id,
+                &mut last,
+                endpoint
+                    .as_ref()
+                    .map_or_else(BTreeMap::new, |e| e.statuses()),
+            ) {
                 report(event);
             }
+            sample_workers()
         };
-        refresh();
+        let mut active = refresh();
+        // Worker counters replace the previous sample. Only card and tool
+        // changes append a Todos event, as required by older clients.
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        tick.reset();
         loop {
             tokio::select! {
+                _ = tick.tick(), if active => active = sample_workers(),
                 event = rx.recv() => {
                     let Some(event) = event else { break };
+                    if let crate::protocol::ServerEvent::StatusDetail { detail } = &event
+                        && detail == crate::message::video::PREVIEW
+                        && let Some(preview) = &preview
+                    {
+                        preview();
+                    }
                     if let Some(event) = live_event(event) { report(event); }
                 }
                 change = changes.recv() => match change {
-                    Ok(crate::bus::BusEvent::TodoStateStored(id)) if id == session_id => refresh(),
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => refresh(),
+                    Ok(crate::bus::BusEvent::TodoStateStored(id)) if id == session_id => active = refresh(),
+                    Ok(crate::bus::BusEvent::ToolUpdated(event))
+                        if endpoint.as_ref().is_some_and(|e| e.tool_activity(&event)) => active = refresh(),
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        if let Some(e) = &endpoint { e.clear_activity(); }
+                        active = refresh();
+                    }
                     _ => {}
                 }
             }
         }
         refresh();
-    });
+    }));
     // Move interleaves the client posts mid-turn into the agent's soft
     // interrupt queue so they land at the next safe point, as in a local turn.
-    let pump = jcode_serverless::gateway::live_interleave_taker().map(|take| {
+    // A cancelled gateway future drops its join handles without stopping
+    // their tasks. Keep the pump scoped to the turn instead of detaching it.
+    let mut pumps = tokio::task::JoinSet::new();
+    if let Some(take) = jcode_serverless::gateway::live_interleave_taker() {
         let queue = agent.soft_interrupt_queue();
-        tokio::spawn(async move {
+        let session_id = agent.session_id().to_owned();
+        pumps.spawn(async move {
             let mut tick = tokio::time::interval(std::time::Duration::from_millis(100));
             loop {
                 tick.tick().await;
-                let pending = take();
-                if pending.is_empty() {
-                    continue;
-                }
-                let mut queue = queue.lock().unwrap_or_else(|e| e.into_inner());
-                for request in pending {
-                    queue.push(jcode_agent_runtime::SoftInterruptMessage {
-                        content: request.content,
-                        images: request.images,
-                        urgent: false,
-                        source: jcode_agent_runtime::SoftInterruptSource::User,
-                        client_id: request.client_id,
-                        attachments: Vec::new(),
-                        system_reminder: None,
-                        active_skill: None,
-                        author: None,
-                        mode: jcode_agent_runtime::QueuedMessageMode::default(),
-                        editing_by: None,
-                    });
-                }
+                enqueue_interleaves(&session_id, &queue, take());
             }
-        })
-    });
+        });
+    }
     let result = agent.continue_turn_after_failover(&lease, None, tx).await;
-    if let Some(pump) = pump {
-        pump.abort();
+    if !pumps.is_empty() {
+        pumps.shutdown().await;
         // Interleaves that arrived after the last safe point were not
         // injected. The client restores and resends those as its next turn,
         // so drop them here rather than replay them twice.
@@ -331,11 +360,15 @@ pub(super) async fn execute(agent: &mut Agent) -> Result<TurnResult> {
         served_account: None,
         response,
         context: Some(TurnContext {
+            jarvis: None,
             worker_owns_loop: false,
+            worker_handles_tools: false,
             inference_binding: None,
+            feedback_enabled: false,
             submitting_client_env: None,
             route: None,
             allow_account_failover: false,
+            retry_recoverable_rate_limits: false,
             reasoning_effort: session.reasoning_effort().map(str::to_owned),
             history: messages
                 .iter()
@@ -345,6 +378,35 @@ pub(super) async fn execute(agent: &mut Agent) -> Result<TurnResult> {
             current_message: None,
         }),
     })
+}
+
+fn enqueue_interleaves(
+    session_id: &str,
+    queue: &jcode_agent_runtime::SoftInterruptQueue,
+    pending: Vec<jcode_serverless::gateway::InterleaveRequest>,
+) {
+    if pending.is_empty() {
+        return;
+    }
+    crate::incoming_message::bind(session_id, queue);
+    let mut queue = queue.lock().unwrap_or_else(|e| e.into_inner());
+    for request in pending {
+        queue.push(jcode_agent_runtime::SoftInterruptMessage {
+            content: request.content,
+            images: request.images,
+            urgent: false,
+            source: jcode_agent_runtime::SoftInterruptSource::User,
+            client_id: request.client_id,
+            attachments: Vec::new(),
+            system_reminder: None,
+            active_skill: None,
+            author: None,
+            mode: jcode_agent_runtime::QueuedMessageMode::default(),
+            editing_by: None,
+        });
+    }
+    drop(queue);
+    crate::incoming_message::notify(session_id);
 }
 
 #[cfg(test)]
@@ -358,6 +420,34 @@ mod tests {
 
     /// Each observed request: its messages and system prompt.
     type ObservedRequests = Vec<(Vec<Message>, String)>;
+
+    #[tokio::test]
+    async fn gateway_asap_wakes_live_wait_after_queueing() {
+        let session = "gateway-asap-wait";
+        let queue = jcode_agent_runtime::SoftInterruptQueue::default();
+        let watch = crate::incoming_message::watch(session);
+        let wake = watch.arrived();
+        tokio::pin!(wake);
+        enqueue_interleaves(session, &queue, vec![]);
+        assert!(futures::poll!(&mut wake).is_pending());
+        enqueue_interleaves(
+            session,
+            &queue,
+            vec![jcode_serverless::gateway::InterleaveRequest {
+                content: "change direction".into(),
+                images: vec![],
+                client_id: Some("asap-1".into()),
+            }],
+        );
+        assert!(futures::poll!(&mut wake).is_ready());
+        let pending = queue.lock().unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(
+            pending[0].source,
+            jcode_agent_runtime::SoftInterruptSource::User
+        );
+        assert_eq!(pending[0].client_id.as_deref(), Some("asap-1"));
+    }
 
     #[derive(Clone, Default)]
     struct ObservingProvider {
@@ -448,7 +538,7 @@ mod tests {
             }
             let registry = crate::serverless_runtime::serverless_registry(observed.clone()).await;
             let mut agent = Agent::new_with_session(observed.clone(), registry, session, None);
-            let result = execute(&mut agent).await.unwrap();
+            let result = execute(&mut agent, None).await.unwrap();
             assert_eq!(result.response, "native answer");
             let requests = observed.requests.lock().unwrap();
             assert_eq!(requests.len(), 2);
@@ -672,11 +762,15 @@ mod tests {
         restore(&ctx, "shared", &req, &mut session).unwrap();
         assert_eq!(session.message_count(), 3);
         req.context = Some(TurnContext {
+            jarvis: None,
             worker_owns_loop: false,
+            worker_handles_tools: false,
             inference_binding: None,
+            feedback_enabled: false,
             submitting_client_env: None,
             route: None,
             allow_account_failover: false,
+            retry_recoverable_rate_limits: false,
             reasoning_effort: None,
             history: Vec::new(),
             system: None,
@@ -713,11 +807,15 @@ mod tests {
             )
             .unwrap();
         req.context = Some(TurnContext {
+            jarvis: None,
             worker_owns_loop: false,
+            worker_handles_tools: false,
             inference_binding: None,
+            feedback_enabled: false,
             submitting_client_env: None,
             route: None,
             allow_account_failover: false,
+            retry_recoverable_rate_limits: false,
             reasoning_effort: None,
             history: baseline.as_array().unwrap().clone(),
             system: Some("current system".into()),

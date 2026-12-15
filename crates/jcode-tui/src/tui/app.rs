@@ -91,6 +91,7 @@ mod debug;
 mod debug_trace;
 mod dictation;
 mod event_wrappers;
+mod experience;
 mod handterm_native_scroll;
 pub(crate) mod helpers;
 mod hotkey_feedback;
@@ -361,7 +362,7 @@ struct FallbackResendPayload {
     retry_attempts: u8,
     /// Expanded message content that was sent to the server.
     content: String,
-    /// Inline image attachments that accompanied the message.
+    /// Image and video attachments that accompanied the message.
     images: Vec<(String, String)>,
     /// Whether the failed send was a system continuation (poke/reminder).
     is_system: bool,
@@ -870,6 +871,7 @@ pub struct App {
     display_messages: Vec<DisplayMessage>,
     display_messages_version: u64,
     display_user_message_count: usize,
+    experience: experience::Survey,
     display_edit_tool_message_count: usize,
     display_edit_line_counts: (usize, usize),
     terminal_title: RefCell<terminal_title::TerminalTitleState>,
@@ -912,6 +914,8 @@ pub struct App {
     /// Slash (`/...`) and shell (`!...`) commands queued with Ctrl+Enter while
     /// a turn was running. They run as real commands once the turn ends.
     queued_commands: Vec<String>,
+    // Each command runs as an independent prompt with its own marker indices.
+    queued_command_attachments: Vec<Vec<(String, String)>>,
     hidden_queued_system_messages: Vec<String>,
     // Upstream provider (e.g., which provider OpenRouter routed to)
     upstream_provider: Option<String>,
@@ -1153,9 +1157,9 @@ pub struct App {
     cloud_recovery: cloud_recovery::CloudRecovery,
     // Pasted content storage (displayed as placeholders, expanded on submit)
     pasted_contents: Vec<String>,
-    // Pending pasted images (media_type, base64_data) attached to next message
+    // Image/video attachments use the same (media_type, base64_data) wire list.
     pending_images: Vec<(String, String)>,
-    // Payloads of images whose `[image N]` marker left the composer, keyed by
+    // Payloads whose `[image N]` or `[video N]` marker left the composer, keyed by
     // slot index, so restoring the marker (Ctrl+Z after Esc) reattaches them.
     detached_images: std::collections::HashMap<usize, (String, String)>,
     // Expanded prompt history (Alt+E) backfill: (transcript rows when the last
@@ -1473,6 +1477,8 @@ pub struct App {
     /// periodic poll is needed. Learned from the snapshots themselves and
     /// cleared on reconnect, since the next server may be an older build.
     remote_todos_pushed: bool,
+    /// Session with an active hosted lane. Keep redraw scheduling O(1).
+    live_todo_worker_session: Option<String>,
     /// Hash of the todo payload rendered into the inline chat todo card, used
     /// to keep the card live-updating while it stays in the transcript.
     todo_card_rendered_hash: u64,
@@ -1660,7 +1666,7 @@ pub struct App {
     // Scroll bookmark: stashed scroll position for quick teleport back
     scroll_bookmark: Option<usize>,
     // Stashed input: saved via Ctrl+S for later retrieval
-    stashed_input: Option<StashedInput>,
+    stashed_input: Option<input::ComposerDraft>,
     // Undo history for in-progress input editing (Ctrl+Z)
     input_undo_stack: Vec<(String, usize)>,
     input_typing_undo: Option<(Instant, usize)>,
@@ -1700,11 +1706,12 @@ pub struct App {
     active_experimental_feature_notice: Option<String>,
     // Message to interleave during processing (set via Ctrl+Enter in queue mode)
     interleave_message: Option<String>,
-    // Image attachments associated with the staged interleave message.
+    // Attachments associated with the staged interleave message.
     interleave_images: Vec<(String, String)>,
     // Message sent as soft interrupt but not yet injected (shown in queue preview until injected)
     pending_soft_interrupts: Vec<String>,
-    pending_soft_interrupt_images: Vec<(String, Vec<(String, String)>)>,
+    // Key by request ID, since distinct videos can have identical marker text.
+    pending_soft_interrupt_images: Vec<(u64, Vec<(String, String)>)>,
     // Authoritative daemon-owned queue, displayed alongside legacy pending follow-ups.
     server_queued_prompts: Vec<crate::protocol::QueuedPrompt>,
     queued_prompt_edit_supported: bool,
@@ -1875,15 +1882,6 @@ pub struct App {
     /// Lazily-loaded persisted cross-session prompt history (oldest first,
     /// deduped). None until first use; see `prompt_history.rs`.
     persisted_prompt_history: Option<Vec<String>>,
-}
-
-#[derive(Default, serde::Serialize, serde::Deserialize)]
-struct StashedInput {
-    text: String,
-    cursor: usize,
-    pastes: Vec<String>,
-    images: Vec<(String, String)>,
-    undo: Vec<(String, usize)>,
 }
 
 #[path = "app/inert_runtime_provider.rs"]

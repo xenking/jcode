@@ -22,6 +22,7 @@ pub(in super::super) async fn handle_tick(app: &mut App, remote: &mut RemoteConn
     });
     let mut needs_redraw = crate::tui::periodic_redraw_required(app)
         | crate::tui::terminal_events::theme_redraw_pending();
+    needs_redraw |= app.poll_experience_feedback();
     needs_redraw |= app.poll_jarvis_speech_error();
     needs_redraw |= app.poll_jarvis_listening(remote).await;
     needs_redraw |= app.poll_pending_startup_transcript();
@@ -288,12 +289,14 @@ pub(in super::super) async fn handle_tick(app: &mut App, remote: &mut RemoteConn
         return needs_redraw;
     }
 
-    if !app.is_processing && !app.queued_commands.is_empty() {
+    let hold_queue = !app.is_processing && followups::hold_unsupported_video(app, remote);
+    if !app.is_processing && !hold_queue && !app.queued_commands.is_empty() {
         // Commands queued with Ctrl+Enter run before queued prompts. Hand them
         // to the follow-up dispatcher, which runs them one at a time.
         app.pending_queued_dispatch = true;
         needs_redraw = true;
     } else if !app.is_processing
+        && !hold_queue
         && !app.queued_messages.is_empty()
         && !app.reload_recovery_blocks_queue()
     {
@@ -435,7 +438,7 @@ pub(in super::super) async fn dispatch_due_remote_retry(
         );
         return false;
     }
-    let Some(pending) = app.rate_limit_pending_message.clone() else {
+    let Some(pending) = app.rate_limit_pending_message.as_ref() else {
         app.log_recovery_event(
             crate::logging::LogLevel::Warn,
             "RECOVERY_RETRY_DISARMED",
@@ -444,6 +447,11 @@ pub(in super::super) async fn dispatch_due_remote_retry(
         app.rate_limit_reset = None;
         return false;
     };
+    if let Some(reason) = remote.video_send_error(&pending.images) {
+        app.set_status_notice(reason);
+        return false;
+    }
+    let pending = pending.clone();
     app.rate_limit_reset = None;
     if matches!(app.status, ProcessingStatus::WaitingForNetwork { .. })
         && !crate::network_retry::is_probably_online().await

@@ -398,6 +398,12 @@ pub(super) async fn dispatch_swarm_worker_report(
     )
     .await
     {
+        jcode_base::swarm_traffic::record(
+            &event.worker_session_id,
+            &event.session_id,
+            true,
+            &event.notification,
+        );
         return;
     }
     if let Err(error) = accept_worker_report(
@@ -411,6 +417,12 @@ pub(super) async fn dispatch_swarm_worker_report(
     {
         crate::logging::warn(&format!("Could not deliver worker report: {error:#}"));
     }
+    jcode_base::swarm_traffic::record(
+        &event.worker_session_id,
+        &event.session_id,
+        true,
+        &event.notification,
+    );
 }
 
 pub(super) async fn dispatch_background_task_progress(

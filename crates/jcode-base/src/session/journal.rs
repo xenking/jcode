@@ -48,6 +48,8 @@ pub(super) struct SessionJournalMeta {
     /// from a new entry explicitly clearing the route to `None`.
     #[serde(default)]
     pub(super) route_api_method_present: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) allow_account_failover: bool,
     pub(super) model: Option<String>,
     #[serde(default)]
     pub(super) reasoning_effort: Option<String>,
@@ -177,6 +179,7 @@ impl Session {
             provider_key: self.provider_key.clone(),
             route_api_method: self.route_api_method.clone(),
             route_api_method_present: true,
+            allow_account_failover: self.allow_account_failover,
             model: self.model.clone(),
             reasoning_effort: self.reasoning_effort.clone(),
             speed_selection: self.speed_selection.clone(),
@@ -250,6 +253,7 @@ impl Session {
         self.provider_key = meta.provider_key;
         if meta.route_api_method_present {
             self.route_api_method = meta.route_api_method;
+            self.allow_account_failover = meta.allow_account_failover;
         }
         self.model = meta.model;
         self.normalize_placeholder_model();
@@ -314,6 +318,7 @@ pub(super) fn metadata_requires_snapshot(
         || prev.tool_allowlist != current.tool_allowlist
         || prev.provider_key != current.provider_key
         || prev.route_api_method != current.route_api_method
+        || prev.allow_account_failover != current.allow_account_failover
         || prev.reasoning_effort != current.reasoning_effort
         || prev.speed_selection != current.speed_selection
         || prev.worker_speed != current.worker_speed

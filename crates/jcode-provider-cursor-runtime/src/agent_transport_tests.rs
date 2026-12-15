@@ -1,34 +1,19 @@
 use super::*;
 
-#[test]
-fn reasoning_progress_extends_the_deadline_not_heartbeats() {
+#[tokio::test(start_paused = true)]
+async fn reasoning_progress_extends_the_deadline_not_heartbeats() {
     let start = Instant::now();
     let seconds = Duration::from_secs;
-    let mut deadline = ProgressDeadline::new("gemini-4-neon", start);
-    assert_eq!(
-        deadline.remaining(start + seconds(120), false, 0),
-        seconds(180)
-    );
-    deadline.mark_progress(start + seconds(250));
-    assert_eq!(
-        deadline.remaining(start + seconds(300), false, 0),
-        seconds(250)
-    );
-    assert!(deadline.remaining(start + seconds(550), false, 0).is_zero());
-    assert_eq!(
-        deadline.remaining(start + seconds(251), true, 0),
-        seconds(29)
-    );
-    assert_eq!(
-        deadline.remaining(start + seconds(251), true, 1),
-        seconds(299)
-    );
-    let non_reasoning = ProgressDeadline::new("other-model", start);
-    assert!(
-        non_reasoning
-            .remaining(start + seconds(120), false, 0)
-            .is_zero()
-    );
+    let mut turn = turn::Turn::for_model("gemini-4-neon");
+    assert_eq!(turn.deadline(), start + seconds(300));
+    tokio::time::advance(seconds(250)).await;
+    assert_eq!(turn.deadline(), start + seconds(300));
+    turn.last_progress = Instant::now();
+    assert_eq!(turn.deadline(), start + seconds(550));
+    turn.got_text = true;
+    assert_eq!(turn.deadline(), start + seconds(280));
+    let non_reasoning = turn::Turn::for_model("other-model");
+    assert_eq!(non_reasoning.deadline(), Instant::now() + seconds(120));
 }
 
 #[test]
@@ -155,6 +140,7 @@ fn run_request_encodes_base_id_and_fast_param() {
         &[],
         "req",
     )
+    .unwrap()
     .into_iter()
     .next()
     .unwrap();
@@ -194,6 +180,7 @@ fn user_message_carries_images_in_selected_context() {
         &[],
         "request-id",
     )
+    .unwrap()
     .remove(0);
     let (_, payload, _) = next_frame(&frame).unwrap().unwrap();
     let nested = |data: &'static [u8], field: u64| {
@@ -221,6 +208,7 @@ fn run_request_uses_current_model_metadata_shape() {
         &[],
         "request-id",
     )
+    .unwrap()
     .into_iter()
     .next()
     .unwrap();
@@ -359,7 +347,8 @@ fn frames_are_well_formed_connect_frames() {
         "/tmp",
         &[],
         "req",
-    );
+    )
+    .unwrap();
     assert!(!frames.is_empty());
     for frame in &frames {
         assert!(frame.len() >= 5);
@@ -382,7 +371,8 @@ fn frame0_contains_prompt_and_model() {
         "/tmp",
         &[],
         "req",
-    );
+    )
+    .unwrap();
     let frame0 = &frames[0];
     let hay = String::from_utf8_lossy(frame0);
     assert!(hay.contains("PROMPT_MARKER"));
@@ -404,7 +394,8 @@ fn frame0_advertises_mcp_tools() {
         "/tmp",
         &[tool],
         "req",
-    );
+    )
+    .unwrap();
     let frame0 = &frames[0];
     let hay = String::from_utf8_lossy(frame0);
     assert!(hay.contains("read_file"));

@@ -1422,6 +1422,107 @@ async fn sdk_custom_compile_remote_schema_survives_locked_refresh() {
     }
 }
 
+#[derive(Clone, Default)]
+struct FableGuardrailProvider {
+    calls: Arc<std::sync::Mutex<usize>>,
+    prompts_seen: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+#[async_trait]
+impl Provider for FableGuardrailProvider {
+    async fn complete(
+        &self,
+        messages: &[Message],
+        _tools: &[ToolDefinition],
+        _system: &str,
+        _resume_session_id: Option<&str>,
+    ) -> Result<EventStream> {
+        let call = {
+            let mut calls = self.calls.lock().unwrap();
+            *calls += 1;
+            *calls
+        };
+        if call > 1 {
+            let prompt = messages
+                .last()
+                .map(message_text)
+                .unwrap_or_default()
+                .to_string();
+            self.prompts_seen.lock().unwrap().push(prompt);
+        }
+
+        let (tx, rx) = tokio_mpsc::channel::<Result<StreamEvent>>(4);
+        tokio::spawn(async move {
+            if call <= 3 {
+                let _ = tx
+                    .send(Ok(StreamEvent::MessageEnd {
+                        stop_reason: Some("refusal".to_string()),
+                    }))
+                    .await;
+            } else {
+                let _ = tx
+                    .send(Ok(StreamEvent::TextDelta(
+                        "Reconsidered and completed safely".to_string(),
+                    )))
+                    .await;
+                let _ = tx
+                    .send(Ok(StreamEvent::MessageEnd {
+                        stop_reason: Some("end_turn".to_string()),
+                    }))
+                    .await;
+            }
+        });
+        Ok(Box::pin(ReceiverStream::new(rx)))
+    }
+
+    fn name(&self) -> &str {
+        "anthropic"
+    }
+
+    fn model(&self) -> String {
+        "claude-fable-5".to_string()
+    }
+
+    fn fork(&self) -> Arc<dyn Provider> {
+        Arc::new(self.clone())
+    }
+}
+
+#[tokio::test]
+async fn fable_guardrail_reconsideration_recovers_the_streaming_turn() {
+    let _guard = crate::storage::lock_test_env();
+    let fable = FableGuardrailProvider::default();
+    let calls = fable.calls.clone();
+    let prompts_seen = fable.prompts_seen.clone();
+    let provider: Arc<dyn Provider> = Arc::new(fable);
+    let registry = Registry::new(provider.clone()).await;
+    let mut agent = Agent::new(provider, registry);
+
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    agent
+        .run_once_streaming_mpsc("do this ordinary coding task", Vec::new(), None, tx)
+        .await
+        .expect("turn should recover from the guardrail");
+
+    let mut text = String::new();
+    while let Ok(event) = rx.try_recv() {
+        if let ServerEvent::TextDelta { text: delta } = event {
+            text.push_str(&delta);
+        }
+    }
+
+    assert_eq!(*calls.lock().unwrap(), 4);
+    let prompts = prompts_seen.lock().unwrap();
+    assert_eq!(prompts.len(), 3);
+    assert!(prompts[0].contains("concrete harmful action"));
+    assert!(prompts[1].contains("safe portions"));
+    assert!(prompts[2].contains("final, independent policy check"));
+    assert!(
+        text.contains("Reconsidered and completed safely"),
+        "{text:?}"
+    );
+}
+
 #[test]
 fn system_prompt_override_restores_and_does_not_leak_across_sessions() {
     let _lock = crate::storage::lock_test_env();
@@ -1763,3 +1864,24 @@ mod credential_route_tests;
 mod additional_working_directory_moves_preserve_first_active_session_origin;
 
 include!("agent_tests/retention_readiness.rs");
+
+#[path = "agent_tests/sdk_prompt_tests.rs"]
+mod sdk_prompt_tests;
+
+#[tokio::test]
+async fn inline_html_is_eager_only_for_issuing_client_even_with_locked_tools() {
+    use crate::tool::inline_html::{ISSUER, NAME};
+    let _guard = crate::storage::lock_test_env();
+    let mut agent = agent_with_fake_mcp_surface(crate::config::McpToolsMode::Auto, 0).await;
+    for (issuer, expected) in [
+        (None, false),
+        (Some(agent.session.id().to_owned()), true),
+        (None, false),
+        (Some("other-session".to_owned()), false),
+    ] {
+        let tools = ISSUER.scope(issuer, agent.tool_definitions()).await;
+        let previews: Vec<_> = tools.iter().filter(|t| t.name == NAME).collect();
+        assert_eq!(previews.len(), usize::from(expected));
+        assert!(previews.iter().all(|t| !t.defer_loading));
+    }
+}

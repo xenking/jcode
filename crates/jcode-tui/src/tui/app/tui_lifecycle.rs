@@ -239,18 +239,7 @@ impl App {
         let mcp_manager = Arc::new(RwLock::new(McpManager::with_config(
             crate::mcp::McpConfig::default(),
         )));
-        if session.model().is_none() {
-            session.apply_route(crate::session::Route {
-                model: Some(provider.model()),
-                ..session.route()
-            });
-        }
-        if session.provider_key().is_none() {
-            session.apply_route(crate::session::Route {
-                provider_key: crate::session::derive_session_provider_key(provider.name()),
-                ..session.route()
-            });
-        }
+        session.initialize_provider(provider.as_ref());
         let display = config().display.clone();
         let features = config().features.clone();
         let autoreview_enabled = session
@@ -306,6 +295,7 @@ impl App {
             display_messages: Vec::new(),
             display_messages_version: 0,
             display_user_message_count: 0,
+            experience: Default::default(),
             display_edit_tool_message_count: 0,
             display_edit_line_counts: (0, 0),
             terminal_title: RefCell::new(terminal_title::TerminalTitleState::default()),
@@ -329,6 +319,7 @@ impl App {
             queued_messages: Vec::new(),
             queued_images: Vec::new(),
             queued_commands: Vec::new(),
+            queued_command_attachments: Vec::new(),
             hidden_queued_system_messages: Vec::new(),
             upstream_provider: None,
             connection_type: None,
@@ -566,6 +557,7 @@ impl App {
             remote_todos_cache: Default::default(),
             remote_todos_requested_at: None,
             remote_todos_pushed: false,
+            live_todo_worker_session: None,
             todo_card_rendered_hash: 0,
             todo_completion_report: Default::default(),
             pinned_todos_payload: None,
@@ -765,14 +757,7 @@ impl App {
         let mcp_manager = Arc::new(RwLock::new(McpManager::new()));
         let mut session = Session::create(None, None);
         session.mark_active();
-        session.apply_route(crate::session::Route {
-            model: Some(provider.model()),
-            ..session.route()
-        });
-        session.apply_route(crate::session::Route {
-            provider_key: crate::session::derive_session_provider_key(provider.name()),
-            ..session.route()
-        });
+        session.initialize_provider(provider.as_ref());
         session.ensure_initial_session_context_message();
         let display = config().display.clone();
         let features = config().features.clone();
@@ -859,6 +844,7 @@ impl App {
             display_messages: Vec::new(),
             display_messages_version: 0,
             display_user_message_count: 0,
+            experience: Default::default(),
             display_edit_tool_message_count: 0,
             display_edit_line_counts: (0, 0),
             terminal_title: RefCell::new(terminal_title::TerminalTitleState::default()),
@@ -882,6 +868,7 @@ impl App {
             queued_messages: Vec::new(),
             queued_images: Vec::new(),
             queued_commands: Vec::new(),
+            queued_command_attachments: Vec::new(),
             hidden_queued_system_messages: Vec::new(),
             upstream_provider: None,
             connection_type: None,
@@ -1119,6 +1106,7 @@ impl App {
             remote_todos_cache: Default::default(),
             remote_todos_requested_at: None,
             remote_todos_pushed: false,
+            live_todo_worker_session: None,
             todo_card_rendered_hash: 0,
             todo_completion_report: Default::default(),
             pinned_todos_payload: None,

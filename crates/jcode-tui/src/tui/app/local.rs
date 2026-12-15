@@ -97,6 +97,7 @@ pub(super) fn handle_tick(app: &mut App) -> bool {
         | crate::tui::periodic_redraw_required(app)
         | crate::tui::terminal_events::theme_redraw_pending();
     needs_redraw |= app.retire_expired_status_notice();
+    needs_redraw |= app.poll_experience_feedback();
     needs_redraw |= app.flush_pending_resize_redraw();
     app.maybe_capture_runtime_memory_heartbeat();
     app.maybe_release_idle_heap();
@@ -697,6 +698,11 @@ pub(super) fn finish_turn(app: &mut App) {
     app.thinking_prefix_emitted = false;
     app.thinking_buffer.clear();
     app.note_runtime_memory_event_force("turn_completed", "local_turn_finished");
+    let stopped = app
+        .last_stream_error
+        .as_deref()
+        .and_then(crate::network_retry::hosted_turn_stop)
+        .is_some();
     let final_response =
         app.last_stream_error.is_none() && app.streaming.response_output.has_final_response();
     app.record_rex_turn_outcome(
@@ -706,10 +712,11 @@ pub(super) fn finish_turn(app: &mut App) {
             final_response.then_some(crate::tui::rex::TurnOutcome::Done)
         },
     );
-    let followup_scheduled = app.schedule_turn_end_followups_after_response(final_response);
+    let followup_scheduled = !stopped && app.schedule_turn_end_followups_after_response(final_response);
     if !followup_scheduled {
         app.clear_visible_turn_started();
         if !app.pending_queued_dispatch && app.queued_messages.is_empty() {
+            app.maybe_offer_experience_feedback();
             app.maybe_notify_turn_complete(turn_duration_secs);
         }
     }

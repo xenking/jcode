@@ -436,33 +436,8 @@ fn max_and_swarm_efforts_are_preserved_at_the_strongest_api_level() {
     assert_eq!(request["reasoning"]["summary"], serde_json::json!("auto"));
 }
 
-/// GPT-5.6 Sol is jcode's default OpenAI model and defaults to `low`
-/// reasoning effort when the user has not configured one. The default must
-/// surface in `reasoning_effort()` (status/UI), resolve per-model (other
-/// models keep their API-side default), and land in the request payload.
 #[test]
 fn gpt_5_6_sol_defaults_to_low_reasoning_effort() {
-    assert_eq!(
-        OpenAIProvider::default_reasoning_effort_for_model("gpt-5.6-sol").as_deref(),
-        Some("low"),
-    );
-    // Long-context and cased variants resolve through canonicalization.
-    assert_eq!(
-        OpenAIProvider::default_reasoning_effort_for_model("GPT-5.6-Sol").as_deref(),
-        Some("low"),
-    );
-    // Other models keep the model's own default (no forced effort).
-    assert_eq!(
-        OpenAIProvider::default_reasoning_effort_for_model("gpt-5.5"),
-        None
-    );
-    assert_eq!(
-        OpenAIProvider::default_reasoning_effort_for_model("gpt-5.6"),
-        None,
-        "the clean 5.6 release is not the Sol quality profile"
-    );
-
-    // With no stored effort, the surfaced status reflects the Sol default.
     let _guard = jcode_base::storage::lock_test_env();
     jcode_base::auth::codex::set_active_account_override(Some("sol-low-default-test".to_string()));
     jcode_base::provider::populate_account_models(vec!["gpt-5.6-sol".to_string()]);
@@ -478,12 +453,8 @@ fn gpt_5_6_sol_defaults_to_low_reasoning_effort() {
         .reasoning_effort
         .write()
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
-    assert_eq!(provider.reasoning_effort().as_deref(), Some("low"));
-
-    // An explicit user override still wins over the Sol default.
-    provider.set_reasoning_effort("high").unwrap();
-    assert_eq!(provider.reasoning_effort().as_deref(), Some("high"));
-    jcode_base::auth::codex::set_active_account_override(None);
+    let selected = provider.reasoning_effort();
+    assert_eq!(selected.as_deref(), Some("low"));
 
     // The default drives the request payload.
     let request = OpenAIProvider::build_response_request(
@@ -493,13 +464,17 @@ fn gpt_5_6_sol_defaults_to_low_reasoning_effort() {
         &[],
         false,
         Some(DEFAULT_MAX_OUTPUT_TOKENS),
-        OpenAIProvider::default_reasoning_effort_for_model("gpt-5.6-sol").as_deref(),
+        selected.as_deref(),
         None,
         None,
         None,
         None,
     );
     assert_eq!(request["reasoning"]["effort"], serde_json::json!("low"));
+
+    provider.set_reasoning_effort("high").unwrap();
+    assert_eq!(provider.reasoning_effort().as_deref(), Some("high"));
+    jcode_base::auth::codex::set_active_account_override(None);
 }
 
 #[test]
@@ -614,7 +589,7 @@ fn gpt_6_2_places_stable_instructions_before_conversation() {
 }
 
 #[tokio::test]
-async fn openai_62_default_omits_effort_without_allowing_explicit_none() {
+async fn openai_62_defaults_to_low_without_allowing_explicit_none() {
     let provider = OpenAIProvider::new_browser_only();
     for model in ["gpt-6.2-sol", "gpt-6.2-astra"] {
         *provider.model.write().await = model.into();
@@ -623,7 +598,7 @@ async fn openai_62_default_omits_effort_without_allowing_explicit_none() {
         provider.set_reasoning_effort("high").unwrap();
         assert_eq!(payload()["reasoning"]["effort"], "high");
         provider.set_reasoning_effort("").unwrap();
-        assert!(payload()["reasoning"].get("effort").is_none());
+        assert_eq!(payload()["reasoning"]["effort"], "low");
     }
 }
 
@@ -787,6 +762,64 @@ fn reasoning_effort_change_keeps_the_cacheable_prefix() {
 }
 
 #[test]
+fn persistent_compacted_api_failover_keeps_tool_results_and_client_deadline() {
+    let _guard = jcode_base::storage::lock_test_env();
+    let model = "gpt-6.3-astra";
+    let provider = OpenAIProvider::new(api_key_creds("sk-test-compacted"));
+    provider.set_model(model).unwrap();
+    provider.set_reasoning_effort("persistent").unwrap();
+    let mut prompt = user_text("keep going");
+    prompt.timestamp = Some("2026-12-15T01:00:00Z".parse().unwrap());
+    let mut history = vec![
+        ChatMessage {
+            role: Role::User,
+            content: vec![ContentBlock::OpenAICompaction {
+                encrypted_content: "opaque".into(),
+            }]
+            .into(),
+            timestamp: None,
+            tool_duration_ms: None,
+        },
+        assistant_tool_use("call_1", "read", serde_json::json!({})),
+        ChatMessage::tool_result("call_1", "already ran", false),
+        user_text("retry interrupted execution"),
+        prompt,
+    ];
+    let request = |history: &[ChatMessage]| {
+        provider.response_request_for_model(model, history, &[], "instructions", false)
+    };
+    let first = request(&history);
+    assert_eq!(first["reasoning"]["effort"], "max");
+    assert!(!persistent_reasoning::enabled(&first));
+    assert_eq!(first["tools"], serde_json::json!([]));
+    let input = first["input"].as_array().unwrap();
+    assert_eq!(input[1]["encrypted_content"], "opaque");
+    assert_eq!(function_call_outputs(input, "call_1"), ["already ran"]);
+    assert!(
+        !input
+            .iter()
+            .any(|item| item["type"] == "configuration_update")
+    );
+    assert!(
+        input[input.len() - 2]["content"]
+            .as_str()
+            .unwrap()
+            .contains("2026-12-16T01:00:00")
+    );
+    history.push(assistant_tool_use("call_2", "read", serde_json::json!({})));
+    history.push(ChatMessage::tool_result("call_2", "done", false));
+    let next = request(&history);
+    assert!(next["input"].as_array().unwrap().starts_with(input));
+    assert_eq!(provider.reasoning_effort().as_deref(), Some("persistent"));
+    provider.set_reasoning_effort("max").unwrap();
+    let explicit_max = request(&history);
+    assert_eq!(
+        &explicit_max["input"].as_array().unwrap()[1..],
+        build_responses_input(&history)
+    );
+}
+
+#[test]
 fn persistent_astra_requests_replace_effort_with_clock_and_deadline() {
     let _guard = jcode_base::storage::lock_test_env();
     let model = "gpt-6.3-astra";
@@ -798,10 +831,11 @@ fn persistent_astra_requests_replace_effort_with_clock_and_deadline() {
         expires_at: None,
     });
     provider.set_model(model).unwrap();
-    provider.set_reasoning_effort("persistent").unwrap();
+    // Clear any local test-runner override to simulate a fresh configuration.
+    provider.set_reasoning_effort("").unwrap();
+    assert_eq!(provider.reasoning_effort().as_deref(), Some("persistent"));
     for oauth in [false, true] {
-        let mut req = provider.response_request_for_model(model, &[], &[], "", oauth);
-        provider.apply_responses_effort(&[], &mut req, oauth);
+        let req = provider.response_request_for_model(model, &[], &[], "", oauth);
         if oauth {
             assert_eq!(req["reasoning"]["effort"], "disabled");
             assert!(req["reasoning"].get("experimental").is_none());
@@ -814,8 +848,10 @@ fn persistent_astra_requests_replace_effort_with_clock_and_deadline() {
             );
             let mut user = ChatMessage::user("start");
             user.timestamp = Some("2026-01-01T00:00:00Z".parse().unwrap());
+            let call = assistant_tool_use("call_time", "clock", serde_json::json!({}));
             let result = ChatMessage::tool_result("call_time", "noon", false);
-            OpenAIProvider::apply_codex_budget(&mut req, &[user, result]);
+            let req =
+                provider.response_request_for_model(model, &[user, call, result], &[], "", oauth);
             assert!(
                 req["input"][0]["content"]
                     .as_str()
@@ -848,6 +884,13 @@ fn persistent_astra_requests_replace_effort_with_clock_and_deadline() {
                 .any(|t| t["type"] == "clock")
         );
     }
+    provider.set_reasoning_effort("low").unwrap();
+    assert_eq!(provider.reasoning_effort().as_deref(), Some("low"));
+    let req = provider.response_request_for_model(model, &[], &[], "", false);
+    assert_eq!(req["reasoning"]["effort"], "low");
+    provider.set_reasoning_effort("").unwrap();
     provider.set_model("gpt-6-astra").unwrap();
+    assert_eq!(provider.reasoning_effort().as_deref(), Some("low"));
+    assert_eq!(provider.effective_effort_for_model("gpt-5-pro"), None);
     assert!(provider.set_reasoning_effort("persistent").is_err());
 }

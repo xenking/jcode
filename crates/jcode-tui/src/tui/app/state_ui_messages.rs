@@ -124,6 +124,9 @@ fn stored_message_visible_text(message: &crate::session::StoredMessage) -> Strin
             ContentBlock::Image { media_type, .. } => {
                 parts.push(format!("[image:{}]", media_type));
             }
+            ContentBlock::Video { media_type, .. } => {
+                parts.push(format!("[video:{media_type}]"));
+            }
             ContentBlock::OpenAICompaction { .. }
             | ContentBlock::ToolReference { .. }
             | ContentBlock::ProviderNative { .. }
@@ -150,8 +153,12 @@ impl App {
         {
             self.push_display_message(DisplayMessage::system(detail.clone()));
         }
-        let mut notices =
-            ["OpenAI reported server overload", "Persistent unavailable:"].into_iter();
+        let mut notices = [
+            "OpenAI reported server overload",
+            "Persistent unavailable:",
+            crate::message::video::PREVIEW,
+        ]
+        .into_iter();
         if let Some(prefix) = notices.find(|prefix| detail.starts_with(prefix))
             && !self
                 .display_messages

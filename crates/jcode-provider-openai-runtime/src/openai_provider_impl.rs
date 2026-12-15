@@ -1,6 +1,6 @@
 use super::openai_stream_cancellation::while_consumer_open;
 use super::openai_stream_runtime::{
-    recover_opaque_ws_rejection, stream_response, stream_response_websocket_persistent,
+    recover_opaque_ws_rejection, stream_response_explicit, stream_response_websocket_persistent,
     try_persistent_ws_continuation,
 };
 use super::*;
@@ -184,28 +184,14 @@ impl Provider for OpenAIProvider {
         }
         let selected_model = self.model();
         if is_chatgpt_web_model(&selected_model) {
+            let messages = jcode_base::message::video::for_provider(messages, self)?;
             return Arc::clone(&self.chatgpt_web)
-                .complete(messages, tools, system, &selected_model)
+                .complete(&messages, tools, system, &selected_model)
                 .await;
         }
 
         let transport_permit = Arc::clone(&RESPONSE_TRANSPORT_ADMISSION).read_owned().await;
-        let mut input = build_responses_input(messages);
-        if self.supports_deferred_tools() {
-            insert_additional_tools(&mut input, messages, tools);
-        }
-        {
-            // Stored hosted-search items are replayed only when this request
-            // also declares the hosted tool; otherwise send their summary.
-            let model_id = self.model_id().await;
-            let is_chatgpt_mode = Self::is_chatgpt_mode(&*self.credentials.read().await);
-            if native_web_search::hosted_tools_for_request(&model_id, is_chatgpt_mode, tools)
-                .is_empty()
-            {
-                native_web_search::downgrade_web_search_calls(&mut input);
-            }
-        }
-        let (mut request, premium_route) = self.response_request(input, tools, system).await?;
+        let (mut request, premium_route) = self.response_request(messages, tools, system).await?;
         let is_chatgpt_mode = Self::is_chatgpt_mode(&*self.credentials.read().await);
         let effort_plan = self.apply_responses_effort(messages, &mut request, is_chatgpt_mode);
         if let Some(update) = effort_plan.appended_update.as_ref() {
@@ -221,7 +207,7 @@ impl Provider for OpenAIProvider {
                 "Responses effort timeline rewrote the request prefix",
             );
         }
-        Self::apply_codex_budget(&mut request, messages);
+        let video = video::Turn::attach(&mut request, messages, is_chatgpt_mode, false)?;
         let request = Arc::new(request);
         let input = request["input"]
             .as_array()
@@ -246,12 +232,17 @@ impl Provider for OpenAIProvider {
 
         self.finish_pending_continuation_reset().await;
         let persistent_ws = Arc::clone(&self.persistent_ws);
-        let transport_mode_snapshot = self
-            .transport_mode
-            .try_read()
-            .map(|g| *g)
-            .unwrap_or(OpenAITransportMode::HTTPS)
-            .for_request(&request);
+        let transport_mode_snapshot = if video.is_some() {
+            // Native video uses stateless output replay. Never send unsampled
+            // Codex references or partial continuations to a warmed socket.
+            OpenAITransportMode::HTTPS
+        } else {
+            self.transport_mode
+                .try_read()
+                .map(|g| *g)
+                .unwrap_or(OpenAITransportMode::HTTPS)
+                .for_request(&request)
+        };
         let use_websocket_transport = match transport_mode_snapshot {
             OpenAITransportMode::HTTPS => false,
             OpenAITransportMode::WebSocket => true,
@@ -504,7 +495,17 @@ impl Provider for OpenAIProvider {
                         return;
                     };
                     drop(attempt_tx);
-                    let saw_output = attempt_guard.finish().await;
+                    let failure = match &continuation_result {
+                        PersistentWsResult::Failed(message) => Some(message.as_str()),
+                        PersistentWsResult::OpaqueWsRejection => Some("WebSocket request rejected"),
+                        PersistentWsResult::NotAvailable => {
+                            Some("WebSocket continuation unavailable")
+                        }
+                        PersistentWsResult::Success | PersistentWsResult::TerminalError => None,
+                    };
+                    let Some(saw_output) = attempt_guard.finish_checked(&tx, failure).await else {
+                        return;
+                    };
 
                     match continuation_result {
                         PersistentWsResult::OpaqueWsRejection => {
@@ -731,7 +732,7 @@ impl Provider for OpenAIProvider {
                         } else {
                             egress.retry_client()
                         };
-                        stream_response(
+                        stream_response_explicit(
                             attempt_client,
                             Arc::clone(&credentials),
                             account_label.clone(),
@@ -757,13 +758,17 @@ impl Provider for OpenAIProvider {
                             },
                             attempt_tx,
                             premium_route.as_deref(),
+                            None,
+                            video.as_ref(),
                         )
                         .await
                     };
-                    let saw_output = attempt_guard.finish().await;
-                    if tx.is_closed() {
+                    let failure = result.as_ref().err().map(OpenAIStreamFailure::detail);
+                    let Some(saw_output) =
+                        attempt_guard.finish_checked(&tx, failure.as_deref()).await
+                    else {
                         return;
-                    }
+                    };
 
                     match result {
                         Err(OpenAIStreamFailure::OpaqueWsRejection) => {
@@ -881,7 +886,10 @@ impl Provider for OpenAIProvider {
                             last_error = Some(error);
                             continue;
                         }
-                        Err(OpenAIStreamFailure::Other(error)) => {
+                        Err(
+                            OpenAIStreamFailure::Other(error)
+                            | OpenAIStreamFailure::TenantPlanRejected(error),
+                        ) => {
                             if jcode_base::egress::RequiredProxyUnavailable::from_error(&error)
                                 .is_some()
                             {
@@ -901,13 +909,12 @@ impl Provider for OpenAIProvider {
                                 let _ = tx.send(Err(proxy.into())).await;
                                 return;
                             }
-                            if is_retryable_error(&error_str)
+                            let hint = jcode_provider_core::retry_after::retry_after_from_error(&error);
+                            if is_retryable_error_with_hint(&error_str, hint)
                                 && !(fail_fast_limits
                                     && jcode_provider_core::is_exhausted_account_limit(
                                         &error_str,
-                                        jcode_provider_core::retry_after::retry_after_from_error(
-                                            &error,
-                                        ),
+                                        hint,
                                     ))
                                 && attempt + 1 < MAX_RETRIES
                             {
@@ -944,10 +951,7 @@ impl Provider for OpenAIProvider {
                                     "Transient error after {}ms, will retry: {}",
                                     elapsed_ms, error
                                 ));
-                                next_retry_delay =
-                                    jcode_provider_core::retry_after::retry_after_from_error(
-                                        &error,
-                                    );
+                                next_retry_delay = hint;
                                 last_error = Some(error);
                                 continue;
                             }
@@ -1069,6 +1073,10 @@ impl Provider for OpenAIProvider {
         !is_chatgpt_web_model(&self.model())
     }
 
+    fn supports_video_input(&self) -> bool {
+        !self.is_browser_only() && jcode_base::message::video::astra(&self.model())
+    }
+
     fn supports_deferred_tools(&self) -> bool {
         let model = self.model();
         !is_chatgpt_web_model(&model) && model_supports_additional_tools(&model)
@@ -1137,14 +1145,7 @@ impl Provider for OpenAIProvider {
     }
 
     fn reasoning_effort(&self) -> Option<String> {
-        self.reasoning_effort
-            .read()
-            .map(|guard| guard.clone())
-            .unwrap_or_else(|poisoned| poisoned.into_inner().clone())
-            // Surface the *effective* effort so the UI/status reflects the
-            // model default (e.g. `low` for GPT-5.6 Sol) when the user has
-            // not picked one explicitly.
-            .or_else(|| Self::default_reasoning_effort_for_model(&self.model()))
+        self.effective_effort_for_model(&self.model())
     }
 
     fn responses_effort_wire_plan(
@@ -1224,13 +1225,7 @@ impl Provider for OpenAIProvider {
     }
 
     fn available_efforts(&self) -> Vec<&'static str> {
-        let model = jcode_provider_core::model_id::canonical(&self.model());
-        let efforts = self
-            .model_reasoning_efforts
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let advertised = efforts.get(&model).map(Vec::as_slice);
-        jcode_provider_core::reasoning::openai_model_efforts(&model, advertised)
+        self.efforts_for_model(&self.model())
     }
 
     fn speed_options(&self, model: &str) -> Vec<jcode_provider_core::SpeedOption> {

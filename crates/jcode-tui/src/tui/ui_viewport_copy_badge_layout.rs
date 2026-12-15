@@ -1,5 +1,18 @@
 use super::*;
 
+pub(super) fn copy_badge_shortcut_width(key_label: &str) -> usize {
+    // Includes the single separator space rendered between the row content and
+    // the first badge.
+    UnicodeWidthStr::width(format!(" [{}⇧{key_label}]", copy_badge_alt_label()).as_str())
+}
+
+/// Display width reserved for the compact inline expand-edit badge (`[Alt⇧E] …`).
+/// The badge text differs between the collapsed (` expand`) and just-activated
+/// (` ✓ Expanded`) states, so callers pass the suffix that will actually render.
+pub(crate) fn expand_badge_reserved_width(badge_text: &str) -> usize {
+    UnicodeWidthStr::width(format!(" [{}⇧E]{badge_text}", copy_badge_alt_label()).as_str())
+}
+
 /// Choose the wrapped line that hosts an inline copy badge for a copy target
 /// spanning `block_start..block_end`.
 ///

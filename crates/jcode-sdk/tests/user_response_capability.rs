@@ -24,6 +24,8 @@ fn user_response_capability_is_sent_only_when_client_opts_in() {
     assert!(!SshConnectOptions::new("test-host").supports_user_response);
     assert!(!ConnectOptions::default().supports_applets);
     assert!(!SshConnectOptions::new("test-host").supports_applets);
+    assert!(!ConnectOptions::default().supports_inline_html);
+    assert!(!SshConnectOptions::new("test-host").supports_inline_html);
     for enabled in [false, true] {
         let (ours, theirs) = UnixStream::pair().unwrap();
         let server = std::thread::spawn(move || {
@@ -33,6 +35,7 @@ fn user_response_capability_is_sent_only_when_client_opts_in() {
             let ApiRequest::Hello {
                 supports_user_response,
                 supports_applets,
+                supports_inline_html,
                 ..
             } = frame.request
             else {
@@ -40,6 +43,7 @@ fn user_response_capability_is_sent_only_when_client_opts_in() {
             };
             assert_eq!(supports_user_response, enabled);
             assert_eq!(supports_applets, Some(!enabled));
+            assert_eq!(supports_inline_html, !enabled);
             write_frame(
                 &mut writer,
                 &ServerFrame::reply(
@@ -59,6 +63,7 @@ fn user_response_capability_is_sent_only_when_client_opts_in() {
             ConnectOptions {
                 supports_user_response: enabled,
                 supports_applets: !enabled,
+                supports_inline_html: !enabled,
                 ensure_runtime: false,
                 request_timeout: Some(Duration::from_secs(5)),
                 ..Default::default()

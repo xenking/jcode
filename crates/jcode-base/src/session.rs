@@ -16,6 +16,7 @@ use std::path::Path;
 pub use streaming::StreamingGuard;
 pub use window_closures::{clear_window_closed, recent_window_closures, record_window_closed};
 
+mod account_route;
 mod worker_model_approval;
 pub use worker_model_approval::WorkerModelApproval;
 
@@ -181,6 +182,10 @@ pub struct Session {
     /// "openai-compatible:nvidia-nim", "openai-api").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     route_api_method: Option<String>,
+    /// This relay route is an automatic pool source, not a manual account pin.
+    /// A label alone (including in older snapshots) never grants permission.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_account_failover: bool,
     /// Provider reasoning/thinking effort for this session (e.g., OpenAI low|medium|high|xhigh).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reasoning_effort: Option<String>,
@@ -361,6 +366,8 @@ struct SessionStartupStub {
     #[serde(default)]
     route_api_method: Option<String>,
     #[serde(default)]
+    allow_account_failover: bool,
+    #[serde(default)]
     reasoning_effort: Option<String>,
     #[serde(default)]
     speed_selection: Option<StoredSpeedSelection>,
@@ -538,6 +545,7 @@ impl Session {
         session.provider_key = stub.provider_key;
         session.model = stub.model;
         session.route_api_method = stub.route_api_method;
+        session.allow_account_failover = stub.allow_account_failover;
         session.reasoning_effort = stub.reasoning_effort;
         session.speed_selection = stub.speed_selection;
         session.worker_speed = stub.worker_speed;
@@ -599,6 +607,7 @@ impl Session {
         session.provider_key = snapshot.provider_key;
         session.model = snapshot.model;
         session.route_api_method = snapshot.route_api_method;
+        session.allow_account_failover = snapshot.allow_account_failover;
         session.reasoning_effort = snapshot.reasoning_effort;
         session.speed_selection = snapshot.speed_selection;
         session.worker_speed = snapshot.worker_speed;
@@ -1033,6 +1042,7 @@ impl Session {
             provider_key: None,
             model: None,
             route_api_method: None,
+            allow_account_failover: false,
             reasoning_effort: None,
             speed_selection: None,
             worker_speed: None,
@@ -1201,6 +1211,13 @@ impl Session {
             .as_deref()
             .or_else(|| extract_session_name(&self.id))
             .unwrap_or(&self.id)
+    }
+
+    /// Finish every user fork with both the inherited transcript and its independent plan.
+    pub fn save_fork(&mut self, parent_id: &str, parent_name: &str) -> anyhow::Result<()> {
+        self.append_fork_notice(parent_id, parent_name);
+        self.save()?;
+        crate::todo::copy_fork_todo_state(parent_id, &self.id)
     }
 
     /// Mark this session as a canary tester

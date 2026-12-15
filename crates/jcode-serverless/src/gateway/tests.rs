@@ -141,6 +141,18 @@ async fn gateway_isolates_tenant_sessions_and_rejects_unauthenticated() {
     let grant_a = signer.issue(&TenantId::remote("tenant-a").unwrap(), "gateway", 60);
     let grant_b = signer.issue(&TenantId::remote("tenant-b").unwrap(), "gateway", 60);
 
+    let invite = "/v1/feedback/invite/s1";
+    assert!(
+        http_call(gw.addr(), "POST", invite, None, "")
+            .await
+            .contains("401 Unauthorized")
+    );
+    assert!(
+        http_call(gw.addr(), "POST", invite, Some(grant_a.expose()), "")
+            .await
+            .ends_with("false")
+    );
+
     // A transcript upload must not be able to forge a gateway checkpoint.
     for id in ["s1.checkpoint", "s1%2echeckpoint"] {
         let forged = http_call(
@@ -636,6 +648,27 @@ async fn jcode_account_exchange_imports_byok_credentials_into_auth_proxy_and_run
     assert_eq!(policy["routing"]["routes"][0]["auto_switch"], false);
     assert_eq!(policy["routing"]["failover_enabled"], false);
 
+    let empty = http_call(
+        gw.addr(), "POST", "/v1/auth/exchange", None,
+        r#"{"account_token":"jcode-acct-alice","provider":"anthropic","credentials":{},"routing":{"version":1,"failover_enabled":true,"routes":[]}}"#,
+    ).await;
+    assert!(empty.starts_with("HTTP/1.1 400 Bad Request"));
+    let renewal = http_call(
+        gw.addr(),
+        "POST",
+        "/v1/auth/exchange",
+        None,
+        r#"{"account_token":"jcode-acct-alice","provider":"anthropic","credentials":{}}"#,
+    )
+    .await;
+    assert!(renewal.starts_with("HTTP/1.1 200 OK"));
+    let unchanged = http_call(proxy.addr(), "GET", "/v1/vault/routing", Some(grant), "").await;
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(unchanged.split_once("\r\n\r\n").unwrap().1)
+            .unwrap(),
+        policy
+    );
+
     // Legacy clients defaulted to Anthropic even with only Gemini slots.
     // Reject during bootstrap without replacing Alice's working vault.
     let unsupported = http_call(
@@ -687,6 +720,8 @@ async fn gateway_recovers_inflight_checkpoints_on_boot_and_handles_event_driven_
         prompt: "finish refactor".to_string(),
         provider: "anthropic".to_string(),
         in_flight: true,
+        pending_turn_id: Some("original-turn".into()),
+        pending_dispatch: Some(uuid::Uuid::new_v4().to_string()),
         updated_at_unix_s: now_unix_s(),
     };
     ctx.store()

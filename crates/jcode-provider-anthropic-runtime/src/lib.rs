@@ -22,6 +22,7 @@ mod tenant_tests;
 mod fast_mode;
 mod reasoning_request;
 mod service_tiers;
+mod tenant;
 mod usage_recording;
 
 #[cfg(test)]
@@ -112,6 +113,8 @@ struct DirectTransportConfig {
     #[cfg(any(test, feature = "test-support"))]
     oauth_api_url: Option<String>,
     tenant: bool,
+    /// An explicit set_model pins even a previously automatic tenant route.
+    tenant_model_fallback: Arc<AtomicBool>,
     headers: std::result::Result<HeaderMap, String>,
     auth_mode: String,
     auth_header: String,
@@ -126,6 +129,7 @@ impl DirectTransportConfig {
             #[cfg(any(test, feature = "test-support"))]
             oauth_api_url: None,
             tenant: false,
+            tenant_model_fallback: Arc::default(),
             headers: configured_direct_headers().map_err(|err| format!("{err:#}")),
             auth_mode: direct_auth_mode(),
             auth_header: jcode_env::var("JCODE_ANTHROPIC_AUTH_HEADER")
@@ -431,8 +435,7 @@ const DEFAULT_MODEL: &str = jcode_provider_core::DEFAULT_CLAUDE_MODEL;
 /// API version header
 const API_VERSION: &str = "2023-06-01";
 
-/// Maximum number of retries for transient errors
-const MAX_RETRIES: u32 = 3;
+use jcode_provider_core::transport::{MAX_ATTEMPTS as MAX_RETRIES, RETRY_BASE_DELAY_MS};
 
 /// Attempt budget for pure transport faults (connection reset, DNS failure,
 /// HTTP/2 stream error). A Wi-Fi roam or DHCP renewal takes several seconds to
@@ -443,9 +446,6 @@ const TRANSPORT_MAX_RETRIES: u32 = 6;
 /// Extended transport retries stop once this much time has passed since the
 /// first failure, so slow per-attempt timeouts cannot stall a turn for minutes.
 const TRANSPORT_RETRY_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
-
-/// Base delay for exponential backoff (in milliseconds)
-const RETRY_BASE_DELAY_MS: u64 = 1000;
 
 /// Cached OAuth credentials
 #[derive(Clone)]
@@ -575,53 +575,6 @@ impl AnthropicProvider {
             AnthropicCredentialMode::ApiKey
         };
         self.set_credential_mode(mode)
-    }
-
-    /// Build a native Messages transport without consulting local credentials.
-    /// OAuth lifecycle is exclusively owned by the caller's auth proxy.
-    pub fn new_tenant(
-        spec: jcode_base::provider::external::TenantNativeProviderSpec,
-    ) -> Result<Self> {
-        spec.validate()?;
-        let endpoint = spec.endpoint.clone();
-        Ok(Self {
-            client: Client::new(),
-            model: Arc::new(std::sync::RwLock::new(spec.model.clone())),
-            reasoning_effort: Arc::new(std::sync::RwLock::new(None)),
-            service_tier: Arc::new(std::sync::RwLock::new(None)),
-            fast: fast_mode::FastState::default(),
-            credentials: Arc::new(RwLock::new(None)),
-            credential_mode: Arc::new(RwLock::new(if spec.oauth {
-                AnthropicCredentialMode::OAuth
-            } else {
-                AnthropicCredentialMode::ApiKey
-            })),
-            oauth_account: std::sync::RwLock::new(None),
-            request_credential: Arc::new(AtomicU8::new(0)),
-            max_tokens_override: None,
-            oauth_session_id: Uuid::new_v4().to_string(),
-            oauth_preflight_done: Arc::new(AtomicBool::new(true)),
-            direct_transport: DirectTransportConfig {
-                #[cfg(test)]
-                api_fixture_url: None,
-                api_url: endpoint.clone().unwrap_or_else(|| {
-                    if spec.oauth {
-                        API_URL_OAUTH.to_owned()
-                    } else {
-                        API_URL.to_owned()
-                    }
-                }),
-                #[cfg(any(test, feature = "test-support"))]
-                oauth_api_url: endpoint,
-                tenant: true,
-                headers: Ok(HeaderMap::new()),
-                auth_mode: "header".to_owned(),
-                auth_header: "x-api-key".to_owned(),
-            },
-            profile_api_key: None,
-            profile_models: None,
-            tenant: Some(spec),
-        })
     }
 
     fn request_metadata(&self) -> ApiMetadata {
@@ -942,7 +895,7 @@ impl AnthropicProvider {
         show_thinking: bool,
     ) -> (Option<ApiThinking>, Option<ApiOutputConfig>, Option<f32>) {
         let effort = self
-            .stored_reasoning_effort()
+            .request_reasoning_effort()
             .or_else(|| Self::default_reasoning_effort_for_model(model));
         let resolved = effort.as_deref().map(|effort| {
             jcode_base::prompt::swarm_root_reasoning_effort(effort).unwrap_or(effort)
@@ -1602,7 +1555,7 @@ impl Provider for AnthropicProvider {
             tools,
         );
         let tools = native_web_search::without_local_websearch(tools, &server_tools);
-        let cache_ttl_1h = is_cache_ttl_1h();
+        let cache_ttl_1h = self.request_cache_ttl_1h();
         let api_tools = jcode_provider_anthropic::format_tools(&tools, is_oauth, cache_ttl_1h);
         let (thinking, output_config, temperature) =
             self.build_reasoning_request_parts(&model, is_oauth);
@@ -1842,6 +1795,9 @@ impl Provider for AnthropicProvider {
         if self.model() != model {
             self.fast.select(None);
         }
+        self.direct_transport
+            .tenant_model_fallback
+            .store(false, Ordering::Release);
         *self
             .model
             .write()
@@ -2073,7 +2029,14 @@ impl Provider for AnthropicProvider {
             oauth_preflight_done: Arc::new(AtomicBool::new(
                 self.oauth_preflight_done.load(Ordering::Relaxed),
             )),
-            direct_transport: self.direct_transport.clone(),
+            direct_transport: DirectTransportConfig {
+                tenant_model_fallback: Arc::new(AtomicBool::new(
+                    self.direct_transport
+                        .tenant_model_fallback
+                        .load(Ordering::Acquire),
+                )),
+                ..self.direct_transport.clone()
+            },
             profile_api_key: self.profile_api_key.clone(),
             profile_models: self.profile_models.clone(),
         })
@@ -2131,7 +2094,7 @@ impl Provider for AnthropicProvider {
             tools,
         );
         let tools = native_web_search::without_local_websearch(tools, &server_tools);
-        let cache_ttl_1h = is_cache_ttl_1h();
+        let cache_ttl_1h = self.request_cache_ttl_1h();
         let api_tools = jcode_provider_anthropic::format_tools(&tools, is_oauth, cache_ttl_1h);
         let (thinking, output_config, temperature) =
             self.build_reasoning_request_parts(&model, is_oauth);

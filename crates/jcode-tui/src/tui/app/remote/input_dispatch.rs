@@ -216,7 +216,7 @@ pub(in crate::tui::app) fn restore_prepared_remote_input(
         prepared.raw_input.len(),
         prepared.images.len()
     ));
-    app.input = prepared.raw_input;
+    app.input = prepared.recovery_text().to_owned();
     app.cursor_pos = app.input.len();
     app.pending_images = prepared.images;
     app.pasted_contents = prepared.pasted_contents;
@@ -328,7 +328,7 @@ async fn submit_prepared_input(
     app.clear_pending_fallback_offer();
     // Remember the typed prompt so we can restore it to the input box if this turn
     // fails (e.g. "token refresh needed"), instead of dropping it.
-    app.last_submitted_input = Some(prepared.raw_input.clone());
+    app.last_submitted_input = Some(prepared.recovery_text().to_owned());
     app.automatic_failover_targets.clear();
     app.automatic_failover_stopped = false;
     let echo_index = app.display_messages().len();
@@ -369,7 +369,7 @@ async fn submit_prepared_input(
         app.restore_failover_payload(super::super::FallbackResendPayload {
             content: prepared.expanded,
             images: prepared.images,
-            raw_input: Some(prepared.raw_input),
+            raw_input: app.last_submitted_input.clone(),
             is_system: false,
             system_reminder: None,
             auto_retry: false,
@@ -535,13 +535,12 @@ pub(in crate::tui::app) fn stage_turn_for_remote_tick_loop(app: &mut App, input:
     if !app.is_remote {
         return false;
     }
+    let images = app.take_pending_image_payloads();
     if app.is_processing && !app.queue_mode {
-        let images = app.take_pending_image_payloads();
         input::stage_local_interleave(app, input.to_string(), images);
         return true;
     }
-    app.queued_messages.push(input.to_string());
-    app.pending_images.clear();
+    input::stage_queued_payload(app, input.to_string(), images);
     true
 }
 

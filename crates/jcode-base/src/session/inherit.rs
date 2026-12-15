@@ -108,6 +108,7 @@ impl Session {
         }
         if axes.contains(Inherit::ROUTE_API_METHOD) {
             self.route_api_method = parent.route_api_method.clone();
+            self.allow_account_failover = parent.allow_account_failover;
         }
         if axes.contains(Inherit::REASONING_EFFORT) {
             self.reasoning_effort = parent.reasoning_effort.clone();

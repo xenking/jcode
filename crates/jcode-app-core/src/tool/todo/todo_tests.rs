@@ -487,9 +487,9 @@ fn model_facing_descriptions_stay_compact() {
         schema.to_string().len()
     );
     // Item-field guidance is written once, on add. Other routes are open.
-    assert!(bytes < 2_600, "todo descriptions grew to {bytes} bytes");
+    assert!(bytes < 2_800, "todo descriptions grew to {bytes} bytes");
     assert!(
-        schema.to_string().len() < 6_680,
+        schema.to_string().len() < 7_150,
         "todo schema grew to {} bytes",
         schema.to_string().len()
     );
@@ -575,7 +575,8 @@ fn schema_advertises_intent_and_todos() {
         .get("properties")
         .and_then(|v| v.as_object())
         .expect("todo schema should have properties");
-    assert_eq!(props.len(), 7);
+    assert_eq!(props.len(), 8);
+    assert!(props.contains_key("future_work"));
     assert!(props.contains_key("intent"));
     assert!(props.contains_key("phases"));
     assert!(!props.contains_key("todos"));
@@ -1041,6 +1042,7 @@ fn goal(group: Option<&str>, state: crate::todo::FeedbackLoopState) -> TodoGoal 
 /// tests observe only closed feedback loop behavior.
 fn aligned_plan() -> TodoPlan {
     TodoPlan {
+        future_work: vec![],
         title: None,
         user_intention: Some("understood".to_string()),
         understands_user_intent: Some(crate::todo::IntentUnderstanding::Clear),
@@ -1253,6 +1255,7 @@ fn merge_goals_retains_unmentioned_goals() {
 #[test]
 fn merge_plan_retains_stored_intent_when_update_omits_fields() {
     let stored = TodoPlan {
+        future_work: vec![],
         title: None,
         user_intention: Some("make search feel instant".to_string()),
         understands_user_intent: Some(crate::todo::IntentUnderstanding::Partial),

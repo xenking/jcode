@@ -117,10 +117,7 @@ pub(super) async fn recover_opaque_ws_rejection(
             result = &mut recovery, if !finished => {
                 if let Err(error) = result {
                     failed = true;
-                    failure_detail = Some(match error {
-                        OpenAIStreamFailure::Other(error) | OpenAIStreamFailure::FallbackToHttps(error) => format!("{error:#}"),
-                        OpenAIStreamFailure::OpaqueWsRejection => "invalid_request_error: Invalid request".into(),
-                    });
+                    failure_detail = Some(format!("{:#}", error.into_error()));
                 }
                 finished = true;
             }
@@ -133,7 +130,7 @@ pub(super) async fn recover_opaque_ws_rejection(
                 },
                 Some(Err(error)) => {
                     failed = true;
-                    failure_detail = Some(error.to_string());
+                    failure_detail = Some(format!("{error:#}"));
                     break;
                 },
                 Some(event) => { if tx.send(event).await.is_err() { return; } }
@@ -142,9 +139,8 @@ pub(super) async fn recover_opaque_ws_rejection(
         }
     }
     jcode_base::logging::info(&format!(
-        "OpenAI opaque websocket HTTPS recovery finished: success={} failure={}",
-        !failed,
-        failure_detail.as_deref().unwrap_or("none")
+        "OpenAI opaque websocket HTTPS recovery finished: success={}",
+        !failed
     ));
     if failed {
         emit_status_detail(tx, "opaque websocket rejection: HTTPS recovery failed").await;
@@ -440,13 +436,6 @@ fn routing_header_log_fields(headers: &reqwest::header::HeaderMap) -> Vec<(&'sta
 #[path = "openai_stream_http.rs"]
 mod http;
 pub(super) use http::{stream_response, stream_response_explicit};
-
-pub(super) fn is_ws_upgrade_required(err: &WsError) -> bool {
-    match err {
-        WsError::Http(response) => response.status() == WEBSOCKET_UPGRADE_REQUIRED_ERROR,
-        _ => false,
-    }
-}
 
 /// Result of trying to continue on a persistent WebSocket connection
 pub(super) enum PersistentWsResult {
@@ -1319,7 +1308,9 @@ async fn continue_persistent_ws_locked(
                     logged_first_server_event = true;
                 }
                 if classification.is_fallback_notice(&text) {
-                    return PersistentWsResult::Failed("server requested fallback".to_string());
+                    let failure =
+                        OpenAIStreamFailure::websocket_control(&text, "server requested fallback");
+                    return PersistentWsResult::Failed(failure.detail());
                 }
 
                 let mut made_api_activity = if saw_api_activity {
@@ -1376,11 +1367,7 @@ async fn continue_persistent_ws_locked(
                         saw_response_completed = true;
                     }
                     if let StreamEvent::Error { ref message, .. } = event {
-                        let lower = message.to_lowercase();
-                        if is_retryable_error(&lower)
-                            || lower.contains("previous_response_not_found")
-                            || lower.contains("no tool output found for function call")
-                        {
+                        if OpenAIStreamFailure::permits_continuation_replay(message) {
                             return PersistentWsResult::Failed(format!(
                                 "stream error: {}",
                                 message
@@ -1401,11 +1388,7 @@ async fn continue_persistent_ws_locked(
                 while let Some(mut event) = pending.pop_front() {
                     bind_requested_service_tier(&mut event, &requested_tier);
                     if let StreamEvent::Error { ref message, .. } = event {
-                        let lower = message.to_lowercase();
-                        if is_retryable_error(&lower)
-                            || lower.contains("previous_response_not_found")
-                            || lower.contains("no tool output found for function call")
-                        {
+                        if OpenAIStreamFailure::permits_continuation_replay(message) {
                             return PersistentWsResult::Failed(format!(
                                 "stream error: {}",
                                 message
@@ -1451,11 +1434,14 @@ async fn continue_persistent_ws_locked(
                 }
                 state.last_activity_at = Instant::now();
             }
-            Ok(WsMessage::Close(_)) => {
+            Ok(WsMessage::Close(frame)) => {
                 if saw_response_completed {
                     break;
                 }
-                return PersistentWsResult::Failed("server closed connection".to_string());
+                let reason = frame.as_ref().map_or("", |frame| frame.reason.as_ref());
+                let failure =
+                    OpenAIStreamFailure::websocket_control(reason, "server closed connection");
+                return PersistentWsResult::Failed(failure.detail());
             }
             Ok(WsMessage::Pong(_)) | Ok(_) => {}
             Err(e) => {
@@ -1747,17 +1733,7 @@ async fn stream_response_websocket_authenticated(
             );
             (stream, response)
         }
-        Err(err) if is_ws_upgrade_required(&err) => {
-            return Err(OpenAIStreamFailure::FallbackToHttps(anyhow::anyhow!(
-                "Falling back from websockets to HTTPS transport"
-            )));
-        }
-        Err(err) => {
-            return Err(OpenAIStreamFailure::FallbackToHttps(anyhow::anyhow!(
-                "Failed to connect websocket stream: {}",
-                err
-            )));
-        }
+        Err(err) => return Err(OpenAIStreamFailure::websocket_connect(err)),
     };
 
     capture_turn_state(
@@ -1904,10 +1880,10 @@ async fn stream_response_websocket_authenticated(
                         logged_first_server_event = true;
                     }
                     if classification.is_fallback_notice(&text) {
-                        return Err(OpenAIStreamFailure::FallbackToHttps(anyhow::anyhow!(
-                            "{} reported by websocket stream",
-                            WEBSOCKET_FALLBACK_NOTICE
-                        )));
+                        return Err(OpenAIStreamFailure::websocket_control(
+                            &text,
+                            WEBSOCKET_FALLBACK_NOTICE,
+                        ));
                     }
 
                     if let Some(value) = classification.value() {
@@ -2059,13 +2035,15 @@ async fn stream_response_websocket_authenticated(
                     .await
                     .map_err(|err| OpenAIStreamFailure::Other(anyhow::anyhow!(err)))?;
                 }
-                WsMessage::Close(_) => {
+                WsMessage::Close(frame) => {
                     if saw_response_completed {
                         break;
                     }
-                    return Err(OpenAIStreamFailure::FallbackToHttps(anyhow::anyhow!(
-                        "WebSocket stream closed before response.completed"
-                    )));
+                    let reason = frame.as_ref().map_or("", |frame| frame.reason.as_ref());
+                    return Err(OpenAIStreamFailure::websocket_control(
+                        reason,
+                        "WebSocket stream closed before response.completed",
+                    ));
                 }
                 WsMessage::Binary(_) => {
                     return Err(OpenAIStreamFailure::Other(anyhow::anyhow!(
@@ -2157,7 +2135,7 @@ async fn stream_response_websocket_authenticated(
 #[path = "openai_stream_runtime_model_errors.rs"]
 mod model_errors;
 use model_errors::*;
-pub(super) use model_errors::{is_openai_transport_error, is_retryable_error};
+pub(super) use model_errors::{is_openai_transport_error, is_retryable_error, is_retryable_error_with_hint};
 #[cfg(test)]
 #[path = "openai_stream_runtime/stream_runtime_tests.rs"]
 mod stream_runtime_tests;

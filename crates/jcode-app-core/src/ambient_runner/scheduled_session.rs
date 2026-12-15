@@ -27,6 +27,7 @@ pub(super) fn scheduled_child_session(
                     | Inherit::DEBUG_FLAG
                     | Inherit::REPLAY,
             );
+            child.inherit_provider_route(&parent);
             child.apply_route(crate::session::Route {
                 model: parent
                     .effective_agent_model("ambient", crate::config::Config::load().ambient.model)

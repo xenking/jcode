@@ -37,19 +37,19 @@ fn sdk_system_prompt_append_is_session_local_static_and_cleared() {
         other.build_system_prompt_split(None).static_part,
         other_baseline
     );
-    assert!(agent.session.system_prompt.is_none());
+    assert!(agent.session.system_prompt().is_none());
     assert!(
         !serde_json::to_string(&agent.session)
             .unwrap()
             .contains(suffix)
     );
-    agent.session.system_prompt = Some("Explicit override".into());
+    agent.session.set_system_prompt(Some("Explicit override".into()));
     let split = agent.build_system_prompt_split(Some("do not add memory to override"));
     assert_eq!(split.static_part, format!("Explicit override\n\n{suffix}"));
     assert!(split.dynamic_part.is_empty());
-    agent.session.system_prompt = Some(String::new());
+    agent.session.set_system_prompt(Some(String::new()));
     assert_eq!(agent.build_system_prompt_split(None).static_part, suffix);
-    agent.session.system_prompt = None;
+    agent.session.set_system_prompt(None);
     crate::tool::sdk::configure(&id, "prompt-agent-owner", Default::default(), tx.clone()).unwrap();
     assert_eq!(
         agent.build_system_prompt_split(None).static_part,

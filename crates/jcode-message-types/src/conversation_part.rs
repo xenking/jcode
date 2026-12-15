@@ -16,6 +16,7 @@ pub enum ConversationPart {
     UserMessages,
     /// Injected `<system-reminder>` context that is not a user turn.
     Reminders,
+    /// Inline media, including video. The wire name remains `images`.
     Images,
     /// Provider-native items replayed verbatim (for example search calls).
     ProviderNative,
@@ -57,7 +58,7 @@ pub fn conversation_part(
     injected_reminder: bool,
 ) -> ConversationPart {
     match block {
-        ContentBlock::Image { .. } => ConversationPart::Images,
+        ContentBlock::Image { .. } | ContentBlock::Video { .. } => ConversationPart::Images,
         ContentBlock::ToolResult { .. } | ContentBlock::ToolReference { .. } => {
             ConversationPart::ToolResults
         }

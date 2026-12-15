@@ -134,6 +134,9 @@ impl Agent {
                     ContentBlock::Image { .. } => {
                         transcript.push_str("[Image]\n");
                     }
+                    ContentBlock::Video { .. } => {
+                        transcript.push_str("[Video]\n");
+                    }
                     ContentBlock::OpenAICompaction { .. } => {
                         transcript.push_str("[OpenAI native compaction]\n");
                     }
@@ -289,6 +292,9 @@ impl Agent {
                 model: Some(self.provider_model()),
                 ..self.session.route()
             });
+            if self.session.route_api_method().is_none() {
+                self.session.capture_route(self.provider.as_ref());
+            }
             return;
         };
         match crate::provider::restore_session_model(
@@ -296,8 +302,10 @@ impl Agent {
             &model,
             self.session.provider_key(),
             self.session.route_api_method(),
+            self.session.allow_account_failover,
         ) {
             Ok(restore) => {
+                self.session.allow_account_failover = self.provider.automatic_account_failover();
                 if let Some(healed) = restore.healed_route {
                     logging::warn(&format!(
                         "Session {} route healed: '{}' -> '{}' (provider_key {:?} -> {:?})",
@@ -361,9 +369,9 @@ impl Agent {
             self.session.apply_route(crate::session::Route {
                 model: Some(self.provider_model()),
                 provider_key: Some("openrouter".to_string()),
-                route_api_method: Some("openrouter".to_string()),
                 ..self.session.route()
             });
+            self.session.pin_route("openrouter".to_string());
         }
     }
 

@@ -29,7 +29,7 @@ fn prompt_stash_survives_reload_handoff() {
     assert_eq!(restarted.cursor_pos, 5);
     assert_eq!(restarted.pasted_contents, ["large paste"]);
     assert_eq!(
-        restarted.stashed_input.as_ref().unwrap().text,
+        restarted.stashed_input.as_ref().unwrap().input,
         "current draft"
     );
     assert_eq!(
@@ -73,6 +73,8 @@ fn prompt_stash_preserves_pastes_and_images() {
     assert_eq!(app.pending_images, [("image/png".into(), "data".into())]);
     assert_eq!(app.queued_messages, ["other prompt"]);
 }
+#[cfg(unix)]
+mod jarvis_command;
 mod tool_duration;
 include!("tests/streaming_hash.rs");
 include!("tests/provider_env.rs");
@@ -689,26 +691,6 @@ fn kv_cache_notice_explicit_loss_matrix() {
                 "route={route} read={read:?}: {notices:?}"
             );
         }
-    }
-}
-
-#[test]
-fn kv_cache_first_fill_without_baseline_is_not_a_miss() {
-    for read in [None, Some(0), Some(5_000)] {
-        let mut app = create_test_app();
-        app.streaming.streaming_input_tokens = 10_000;
-        app.streaming.streaming_cache_read_tokens = read;
-        assert!(record_reported_test_cache_usage(&mut app));
-        assert!(!record_reported_test_cache_usage(&mut app));
-        let count = app
-            .display_messages()
-            .iter()
-            .filter(|message| {
-                message.content.contains("KV cache miss")
-                    || message.content.contains("KV cache cold")
-            })
-            .count();
-        assert_eq!(count, 0);
     }
 }
 

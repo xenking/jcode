@@ -258,6 +258,7 @@ impl Agent {
                         };
                         md.push_str(&format!("**{}:**\n```\n{}\n```\n\n", label, display));
                     }
+                    ContentBlock::Video { .. } => md.push_str("[Video]\n\n"),
                     ContentBlock::Image { .. } => {
                         md.push_str("[Image]\n\n");
                     }

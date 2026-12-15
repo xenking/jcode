@@ -7,15 +7,17 @@ pub(super) async fn run_one_shot(
     persistence: commands::RunPersistence<'_>,
     effort: Option<&str>,
     input: Option<String>,
+    videos: &[std::path::PathBuf],
     output: commands::RunOutput<'_>,
 ) -> Result<()> {
     let message = commands::RunInput::from(input).read()?;
+    let prompt = commands::RunPrompt::load(message, videos)?;
     register_on_demand_server_spawner_for_run(
         provider,
         model.map(str::to_owned),
         provider_profile.map(str::to_owned),
     );
-    commands::run_single_message_command(&provider, model, persistence, effort, &message, output)
+    commands::run_single_message_command(&provider, model, persistence, effort, prompt, output)
         .await
 }
 
