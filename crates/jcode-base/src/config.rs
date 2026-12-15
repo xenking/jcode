@@ -3,7 +3,6 @@
 //! Config is loaded from `~/.jcode/config.toml` (or `$JCODE_HOME/config.toml`)
 //! Environment variables override config file settings.
 
-use self::config_file::account_pool_default_route;
 pub use jcode_config_types::{
     AdvisorConfig, AgentProfileConfig, AgentsConfig, AmbientConfig, ApiKeyModelCost,
     ApiKeyProfileConfig, AuthConfig, AutoJudgeConfig, AutoResetTrigger, AutoReviewConfig,
@@ -416,11 +415,11 @@ pub fn config() -> &'static Config {
             // Reconcile only a changed default in the same home, so unrelated
             // reloads never undo a deliberate pool ordering change.
             if cache.fingerprint.path == fingerprint.path {
-                let route = account_pool_default_route(
+                let route = config_file::account_pool_default_route(
                     next.provider.default_model.as_deref(),
                     next.provider.default_provider.as_deref(),
                 );
-                let previous = account_pool_default_route(
+                let previous = config_file::account_pool_default_route(
                     cache.config.provider.default_model.as_deref(),
                     cache.config.provider.default_provider.as_deref(),
                 );
