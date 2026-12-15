@@ -93,11 +93,9 @@ mod catalog_activity;
 use catalog_activity::format_auth_catalog_refresh_complete;
 
 #[path = "provider_control/pending_model_switch.rs"]
-mod pending_model_switch;
-pub(super) use pending_model_switch::handle_cancel_pending_model_change;
-#[cfg(test)]
-use pending_model_switch::has_pending_model_switch;
-use pending_model_switch::{defer_model_switch, lock_unless_turn_running};
+mod model_switch_dispatch;
+use crate::agent::pending_model_switch;
+use model_switch_dispatch::{defer_model_switch, lock_unless_turn_running};
 
 #[path = "provider_control/refresh_auth.rs"]
 mod refresh_auth;
@@ -183,10 +181,12 @@ pub(super) async fn handle_cycle_model(
     id: u64,
     direction: i8,
     turn_running: bool,
+    session_id: &str,
     agent: &Arc<Mutex<Agent>>,
     client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
 ) {
     if let Some(mut agent_guard) = lock_unless_turn_running(agent, turn_running).await {
+        pending_model_switch::supersede(session_id, id);
         apply_cycle_model(id, direction, &mut agent_guard, client_event_tx);
     } else {
         defer_model_switch(
@@ -198,6 +198,7 @@ pub(super) async fn handle_cycle_model(
                 "previous model"
             }
             .to_string(),
+            session_id,
             agent,
             client_event_tx,
             move |agent_guard, client_event_tx| {
@@ -462,16 +463,19 @@ pub(super) async fn handle_set_model(
     id: u64,
     model: String,
     turn_running: bool,
+    session_id: &str,
     agent: &Arc<Mutex<Agent>>,
     client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
 ) {
     if let Some(mut agent_guard) = lock_unless_turn_running(agent, turn_running).await {
+        pending_model_switch::supersede(session_id, id);
         apply_set_model(id, model, &mut agent_guard, client_event_tx);
     } else {
         defer_model_switch(
             "set_model",
             id,
             model.clone(),
+            session_id,
             agent,
             client_event_tx,
             move |agent_guard, client_event_tx| {
@@ -486,10 +490,12 @@ pub(super) async fn handle_set_route(
     selection: crate::provider::RouteSelection,
     automatic_failover: bool,
     turn_running: bool,
+    session_id: &str,
     agent: &Arc<Mutex<Agent>>,
     client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
 ) {
     if let Some(mut agent_guard) = lock_unless_turn_running(agent, turn_running).await {
+        pending_model_switch::supersede(session_id, id);
         apply_set_route(
             id,
             selection,
@@ -501,7 +507,8 @@ pub(super) async fn handle_set_route(
         defer_model_switch(
             "set_route",
             id,
-            selection.model.clone(),
+            selection.routed_model_spec(),
+            session_id,
             agent,
             client_event_tx,
             move |agent_guard, client_event_tx| {

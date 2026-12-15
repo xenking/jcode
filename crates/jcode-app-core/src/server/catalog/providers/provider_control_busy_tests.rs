@@ -652,7 +652,7 @@ async fn automatic_failover_revalidates_after_waiting_for_agent_lock() {
     let lock = agent.lock().await;
     timeout(
         Duration::from_millis(100),
-        handle_set_route(29, selection, true, true, &agent, &tx),
+        handle_set_route(29, selection, true, true, lock.session_id(), &agent, &tx),
     )
     .await
     .expect("route request must not block on the agent lock");
@@ -745,6 +745,7 @@ async fn set_model_does_not_wait_for_busy_agent_lock() {
             8,
             "test-model-b".to_string(),
             true,
+            busy_agent_lock.session_id(),
             &agent,
             &client_event_tx,
         ),
@@ -759,14 +760,14 @@ async fn set_model_does_not_wait_for_busy_agent_lock() {
         Ok(ServerEvent::ModelChangePending { id: 8, model }) if model == "test-model-b"
     ));
     assert_eq!(provider.model(), "test-model-a");
-    assert!(has_pending_model_switch(&agent));
+    assert!(pending_model_switch::target(busy_agent_lock.session_id()).is_some());
 
     drop(busy_agent_lock);
 
     let event = timeout(Duration::from_secs(1), client_event_rx.recv())
         .await
         .expect("deferred model change should finish after agent is idle");
-    assert!(!has_pending_model_switch(&agent));
+    assert!(pending_model_switch::target("session_busy_set_model").is_none());
     assert_eq!(provider.model(), "test-model-b");
     assert_eq!(agent.lock().await.compaction_token_budget().await, 32_000);
     assert!(matches!(
@@ -786,16 +787,17 @@ async fn cancelled_pending_model_change_never_applies() {
     let _guard = crate::storage::lock_test_env();
     let _runtime = IsolatedRuntimeDir::new();
 
-    let (provider, agent, tx, mut rx) = test_agent("session_cancel_pending_model").await;
+    let session_id = "session_cancel_pending_model";
+    let (provider, agent, tx, mut rx) = test_agent(session_id).await;
     let busy_agent_lock = agent.lock().await;
 
-    handle_set_model(21, "test-model-b".to_string(), true, &agent, &tx).await;
+    handle_set_model(21, "test-model-b".into(), true, session_id, &agent, &tx).await;
     assert!(matches!(
         rx.try_recv(),
         Ok(ServerEvent::ModelChangePending { id: 21, .. })
     ));
 
-    handle_cancel_pending_model_change(22, &agent, &tx);
+    pending_model_switch::cancel(session_id, 22, &tx);
     assert!(matches!(
         rx.try_recv(),
         Ok(ServerEvent::ModelChangeCancelled {
@@ -804,7 +806,7 @@ async fn cancelled_pending_model_change_never_applies() {
             model: Some(model),
         }) if model == "test-model-b"
     ));
-    assert!(!has_pending_model_switch(&agent));
+    assert!(pending_model_switch::target(session_id).is_none());
 
     drop(busy_agent_lock);
     // Let the queued task run and see it was withdrawn.
@@ -814,7 +816,7 @@ async fn cancelled_pending_model_change_never_applies() {
     assert!(rx.try_recv().is_err(), "a withdrawn switch stays silent");
 
     // Nothing waiting: the answer says so.
-    handle_cancel_pending_model_change(23, &agent, &tx);
+    pending_model_switch::cancel(session_id, 23, &tx);
     assert!(matches!(
         rx.try_recv(),
         Ok(ServerEvent::ModelChangeCancelled {
@@ -833,8 +835,9 @@ async fn newer_pending_model_change_replaces_the_older_one() {
     let (provider, agent, tx, mut rx) = test_agent("session_replace_pending_model").await;
     let busy_agent_lock = agent.lock().await;
 
-    handle_set_model(31, "test-model-b".to_string(), true, &agent, &tx).await;
-    handle_set_model(32, "test-model-a".to_string(), true, &agent, &tx).await;
+    let session_id = busy_agent_lock.session_id();
+    handle_set_model(31, "test-model-b".into(), true, session_id, &agent, &tx).await;
+    handle_set_model(32, "test-model-a".into(), true, session_id, &agent, &tx).await;
     assert!(matches!(
         rx.try_recv(),
         Ok(ServerEvent::ModelChangePending { id: 31, .. })

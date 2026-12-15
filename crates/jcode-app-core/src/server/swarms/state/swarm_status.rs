@@ -177,7 +177,8 @@ pub(super) async fn broadcast_provider_change(
     let swarm_id = {
         let mut members = swarm_members.write().await;
         members.get_mut(session_id).and_then(|member| {
-            let pending = crate::agent::worker_control::pending_model(session_id);
+            let pending = crate::agent::pending_model_switch::target(session_id)
+                .or_else(|| crate::agent::worker_control::pending_model(session_id));
             let pending_changed = member.runtime.pending_model != pending;
             member.runtime.pending_model = pending;
             if member.refresh_runtime_model() || pending_changed {

@@ -19,6 +19,7 @@ impl ClientConnection {
                     id,
                     direction,
                     turn_running,
+                    &self.client_session_id,
                     &self.agent,
                     &self.client_event_tx,
                 )
@@ -32,10 +33,22 @@ impl ClientConnection {
             }
             Request::SetModel { id, model } => {
                 let turn_running = self.turn_running();
-                handle_set_model(id, model, turn_running, &self.agent, &self.client_event_tx).await;
+                handle_set_model(
+                    id,
+                    model,
+                    turn_running,
+                    &self.client_session_id,
+                    &self.agent,
+                    &self.client_event_tx,
+                )
+                .await;
             }
             Request::CancelPendingModelChange { id } => {
-                handle_cancel_pending_model_change(id, &self.agent, &self.client_event_tx);
+                crate::agent::pending_model_switch::cancel(
+                    &self.client_session_id,
+                    id,
+                    &self.client_event_tx,
+                );
             }
             Request::SetRoute {
                 id,
@@ -48,6 +61,7 @@ impl ClientConnection {
                     selection,
                     automatic_failover,
                     turn_running,
+                    &self.client_session_id,
                     &self.agent,
                     &self.client_event_tx,
                 )

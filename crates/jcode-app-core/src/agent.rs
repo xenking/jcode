@@ -41,6 +41,8 @@ mod messages;
 mod model_usage_tests;
 #[path = "agent/tools/parallel_reads.rs"]
 mod parallel_reads;
+#[path = "agent/session/pending_model_switch.rs"]
+pub(crate) mod pending_model_switch;
 #[path = "agent/session/profile.rs"]
 mod profile;
 #[path = "agent/context/setting_log.rs"]

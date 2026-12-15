@@ -6,6 +6,7 @@ pub(super) fn apply_cycle_model(
     agent: &mut Agent,
     client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
 ) {
+    agent.finish_turn_failover();
     let models = agent.available_models_for_switching();
     if models.is_empty() {
         if client_event_tx

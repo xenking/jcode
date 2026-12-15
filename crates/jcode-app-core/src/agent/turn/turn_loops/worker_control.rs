@@ -163,6 +163,7 @@ fn send(event_tx: Option<&crate::stream_batching::BatchingSender>, event: Server
 
 impl Agent {
     pub(crate) fn switch_session_model(&mut self, model: &str) -> Result<()> {
+        self.finish_turn_failover();
         self.set_model(model)?;
         self.reset_provider_session();
         self.unlock_tools();
@@ -217,6 +218,16 @@ impl Agent {
             ));
         }
         self.apply_worker_request_controls(event_tx, guard).await?;
+        if guard.stop_intent() != crate::turn_cancel_registry::StopIntent::Abort
+            && !self.turn_failover.as_ref().is_some_and(|state| {
+                matches!(
+                    state.provider_session,
+                    crate::agent::TurnProviderSession::Restore(_)
+                )
+            })
+        {
+            crate::agent::pending_model_switch::apply(self, None);
+        }
         Ok(guard.stop_intent() != crate::turn_cancel_registry::StopIntent::Abort)
     }
 

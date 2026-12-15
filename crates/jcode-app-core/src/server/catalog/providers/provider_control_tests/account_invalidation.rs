@@ -242,11 +242,13 @@ async fn claude_login_restores_opus_in_catalog_without_switching_the_session() {
         .iter()
         .find(|route| route.model == "claude-opus-5-5" && route.available)
         .expect("renewed Claude login exposes Opus in the picker");
+    let session_id = agent.lock().await.session_id().to_owned();
     handle_set_route(
         74,
         RouteSelection::from_model_route(opus),
         false,
         false,
+        &session_id,
         &agent,
         &tx,
     )
