@@ -281,7 +281,13 @@ export interface RoutingView {
   api_keys?: RoutingApiKeyView[];
 }
 
-export type RuntimeCommand = "mode" | "skills" | "context" | "info" | "cache" | "memory" | "swarm" | "agents" | "subagent_model" | "autoreview" | "autojudge" | "transport" | "fast" | "telemetry" | "subscription" | "overnight" | "productivity" | "usage" | "usage_stats" | "initiatives" | "premium" | "provider_test_coverage" | "refresh_model_list" | "continue" | "resume_all" | "remote" | "server_reload" | "review" | "judge" | "subagent" | "auth" | "logout" | "background_output" | "skill_suggestion";
+export type RuntimeCommand = "mode" | "skills" | "context" | "info" | "cache" | "memory" | "swarm" | "agents" | "subagent_model" | "autoreview" | "autojudge" | "transport" | "fast" | "telemetry" | "subscription" | "overnight" | "productivity" | "usage" | "usage_stats" | "initiatives" | "premium" | "provider_test_coverage" | "refresh_model_list" | "continue" | "resume_all" | "remote" | "server_reload" | "review" | "judge" | "subagent" | "auth" | "logout" | "background_output" | "skill_suggestion" | "followup_policy";
+
+export interface SessionFollowupPolicy {
+  todo_reminders: boolean;
+  auto_poke: boolean;
+  todo_gate_digest: boolean;
+}
 
 export type PermissionDecision = "allow" | "allow_always" | "deny";
 
@@ -774,7 +780,7 @@ export type ApiRequest =
   | { req: "archive_session"; session_id: string }
   | { req: "restore_session"; session_id: string }
   | { req: "set_retention_policy"; archive_after_days?: number }
-  | { req: "create_session"; working_dir?: string; system_prompt?: string; read_only?: boolean; tool_allowlist?: string[] }
+  | { req: "create_session"; working_dir?: string; system_prompt?: string; read_only?: boolean; tool_allowlist?: string[]; followup_policy?: SessionFollowupPolicy }
   | { req: "attach_session"; session_id: string }
   | { req: "fork_session"; session_id: string }
   | { req: "fork_side_question"; session_id: string }

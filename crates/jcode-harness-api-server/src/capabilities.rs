@@ -21,6 +21,8 @@ pub struct DaemonCapabilities {
     user_connections: bool,
     runtime_commands: bool,
     session_tools: bool,
+    session_tool_policy: bool,
+    session_followup_policy: bool,
     context_breakdown: bool,
     shake_tools: bool,
     force_stop_turn: bool,
@@ -56,6 +58,8 @@ impl DaemonCapabilities {
             user_connections: has("session_connections"),
             runtime_commands: has("runtime_commands"),
             session_tools: has("session_tools"),
+            session_tool_policy: has("session_tool_policy"),
+            session_followup_policy: has("session_followup_policy"),
             context_breakdown: has(CONTEXT_BREAKDOWN_CAPABILITY),
             shake_tools: has(SHAKE_TOOLS_CAPABILITY),
             force_stop_turn: has("force_stop_turn_v1"),
@@ -110,6 +114,14 @@ impl DaemonCapabilities {
 
     pub fn session_tools(&self) -> bool {
         self.session_tools
+    }
+
+    pub fn session_tool_policy(&self) -> bool {
+        self.session_tool_policy
+    }
+
+    pub fn session_followup_policy(&self) -> bool {
+        self.session_followup_policy
     }
 
     pub fn context_breakdown(&self) -> bool {
@@ -193,6 +205,8 @@ impl DaemonCapabilities {
             (self.runtime_commands, "runtime_commands"),
             (self.runtime_commands, "skill_message_v1"),
             (self.session_tools, "session_tools"),
+            (self.session_tool_policy, "session_tool_policy"),
+            (self.session_followup_policy, "session_followup_policy"),
             (self.context_breakdown, CONTEXT_BREAKDOWN_CAPABILITY),
             (self.shake_tools, SHAKE_TOOLS_CAPABILITY),
             (self.force_stop_turn, "force_stop_turn_v1"),
