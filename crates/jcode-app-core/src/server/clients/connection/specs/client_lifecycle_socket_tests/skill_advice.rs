@@ -109,6 +109,15 @@ impl Client {
         .expect("expected event")
     }
 
+    async fn skill_turn(&mut self, name: &str) {
+        let command = format!("/skill:{name}");
+        self.until(|event| {
+            event["type"] == "queued_prompts" && event["prompts"][0]["content"] == command
+        })
+        .await;
+        self.done(0).await;
+    }
+
     async fn done(&mut self, id: u64) {
         self.until(|event| event["type"] == "done" && event["id"] == id)
             .await;
@@ -304,26 +313,19 @@ async fn judge_suggests_after_three_turns_then_dismiss_and_accept_follow_the_nor
     let before = h.request_count();
     let accepted = h.client.accept(40, &second).await;
     assert_eq!(accepted["data"]["changed"], true);
-    assert_eq!(accepted["data"]["started"], true);
+    assert!(accepted["data"].get("started").is_none());
     assert_eq!(
         accepted["data"]["accepted"],
         json!({"skill": "test-helper", "is_mode": false})
     );
-    assert_eq!(accepted["data"]["pinned_skills"], json!([]));
+    assert!(accepted["data"].get("pinned_skills").is_none());
     assert!(accepted["data"]["suggestion"].is_null());
     assert!(accepted["data"].get("next_prompt").is_none(), "internal");
-    h.client.done(40).await;
-    // The attached client sees the user message of the turn the daemon
-    // started, without a reload.
-    let shown = h
-        .client
-        .until(|event| event["type"] == "peer_user_message")
-        .await;
-    assert_eq!(shown["content"], "Use /test-helper for the current task.");
+    h.client.skill_turn("test-helper").await;
     let ran = h.requests_since(before);
     assert_eq!(ran.len(), 1);
     assert_eq!(ran[0].matches("Write the missing tests.").count(), 1);
-    assert!(ran[0].contains("Use /test-helper for the current task."));
+    assert!(!ran[0].contains("Use /test-helper for the current task."));
 
     // The same id again is stale: nothing changes and no turn starts.
     let stale = h.client.accept(41, &second).await;
@@ -368,15 +370,8 @@ async fn accepting_inside_a_pinned_mode_keeps_the_mode_and_its_state() {
     let before = h.request_count();
     let accepted = h.client.accept(20, &advice["suggestion"]).await;
     assert_eq!(accepted["data"]["changed"], true);
-    assert_eq!(accepted["data"]["started"], true);
-    assert_eq!(accepted["data"]["pinned_skills"], json!(["flow-mode"]));
     assert_eq!(accepted["data"]["mode_states"], flow_state);
-    h.client.done(20).await;
-    let shown = h
-        .client
-        .until(|event| event["type"] == "peer_user_message")
-        .await;
-    assert_eq!(shown["content"], "Use /review-helper for the current task.");
+    h.client.skill_turn("review-helper").await;
     h.client.turn(21, "And now?").await;
     let next_two = h.requests_since(before);
     assert_eq!(next_two.len(), 2);
@@ -386,7 +381,7 @@ async fn accepting_inside_a_pinned_mode_keeps_the_mode_and_its_state() {
             1,
             "instructions reach the model once: {request}"
         );
-        assert!(request.contains("The active session modes (flow-mode) stay in force."));
+        assert!(request.contains("Existing session modes remain unchanged."));
     }
     let mode = h.client.runtime(22, "mode", json!([])).await;
     assert_eq!(mode["data"]["pinned_skills"], json!(["flow-mode"]));
@@ -394,7 +389,7 @@ async fn accepting_inside_a_pinned_mode_keeps_the_mode_and_its_state() {
     assert_eq!(skills["data"]["pinned_skills"], json!(["flow-mode"]));
     assert_eq!(skills["data"]["skill_advice"]["mode_states"], flow_state);
 
-    // A mode joins the pinned set after the modes already pinned.
+    // Run only applies the selected skill to one turn, even if it supports pinning.
     h.client.turn(24, "One more").await;
     let advice = h.client.next_suggestion().await;
     assert_eq!(advice["suggestion"]["skill"], "lint-mode");
@@ -406,16 +401,15 @@ async fn accepting_inside_a_pinned_mode_keeps_the_mode_and_its_state() {
     );
     let before = h.request_count();
     let accepted = h.client.accept(30, &advice["suggestion"]).await;
-    assert_eq!(
-        accepted["data"]["pinned_skills"],
-        json!(["flow-mode", "lint-mode"])
-    );
+    assert!(accepted["data"].get("pinned_skills").is_none());
     assert_eq!(
         accepted["data"]["accepted"],
         json!({"skill": "lint-mode", "is_mode": true})
     );
     assert_eq!(accepted["data"]["mode_states"], flow_state);
-    h.client.done(30).await;
+    h.client.skill_turn("lint-mode").await;
+    let mode = h.client.runtime(31, "mode", json!([])).await;
+    assert_eq!(mode["data"]["pinned_skills"], json!(["flow-mode"]));
     let ran = h.requests_since(before);
     assert!(ran[0].contains("Lint everything."), "mode announced");
     assert!(ran[0].contains("Follow the flow."), "earlier mode kept");
