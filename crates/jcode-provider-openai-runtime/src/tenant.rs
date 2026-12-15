@@ -114,7 +114,8 @@ impl TenantOpenAIProvider {
 
     #[cfg(test)]
     fn request(&self, messages: &[ChatMessage], tools: &[ToolDefinition], system: &str) -> Value {
-        self.request_for(&self.current_model(), messages, tools, system).0
+        self.request_for(&self.current_model(), messages, tools, system)
+            .0
     }
 
     fn request_for(

@@ -8,7 +8,15 @@ same enum as `turn_stopped.reason`). Older bridges can omit both fields: use
 their earlier `turn_stopped` and `error` events rather than assuming success.
 Losing the transport is not a successful completion.
 
-### Persistent reasoning
+For jobs that own a temporary session, launch `jcode api-bridge --stdio
+--cleanup-on-eof`, create a session on the fresh connection, and wait for
+`attached` before submitting work. Closing stdin then requests cancellation
+if work is pending and archives the session. Archiving is reversible, not
+deletion. Plain `--stdio` does not request this cleanup. Explicit attachment,
+detach, fork, transfer, or a switch of session relinquishes cleanup ownership.
+This option does not reclaim an already lost daemon connection or kill a daemon.
+
+## Persistent reasoning
 
 `persistent_turn` describes the effective mode of a turn that requested
 Persistent. It is a live, session-scoped event available at Standard speed
@@ -18,14 +26,6 @@ The `state` is either `{"mode":"persistent","started_at":"…","deadline":"…"}
 does not change the session's selected effort. Stop the timer on fallback or
 turn completion. The event is not replayed from history on attach, and older
 runtimes do not emit it. Explicit Max does not emit this event.
-
-For jobs that own a temporary session, launch `jcode api-bridge --stdio
---cleanup-on-eof`, create a session on the fresh connection, and wait for
-`attached` before submitting work. Closing stdin then requests cancellation
-if work is pending and archives the session. Archiving is reversible, not
-deletion. Plain `--stdio` does not request this cleanup. Explicit attachment,
-detach, fork, transfer, or a switch of session relinquishes cleanup ownership.
-This option does not reclaim an already lost daemon connection or kill a daemon.
 
 ## Session follow-up policy
 

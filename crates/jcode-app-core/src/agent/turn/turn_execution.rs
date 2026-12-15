@@ -13,7 +13,8 @@ impl Agent {
         lease: &TurnLease,
         raw_event_tx: mpsc::UnboundedSender<ServerEvent>,
     ) -> Result<()> {
-        self.run_turn_streaming_from_boundary(lease, raw_event_tx, &[]).await
+        self.run_turn_streaming_from_boundary(lease, raw_event_tx, &[])
+            .await
     }
 
     /// Run a single turn with the given user message

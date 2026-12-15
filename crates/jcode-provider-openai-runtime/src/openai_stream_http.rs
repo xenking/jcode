@@ -586,7 +586,10 @@ async fn stream_one(
                 }
                 if let Some(state) = persistent_reasoning::deadline_update(&event)
                     && persistent_reasoning::enabled(request)
-                    && tx.send(Ok(StreamEvent::PersistentTurn { state })).await.is_err()
+                    && tx
+                        .send(Ok(StreamEvent::PersistentTurn { state }))
+                        .await
+                        .is_err()
                 {
                     return Ok(());
                 }

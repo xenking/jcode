@@ -12,9 +12,15 @@ pub(super) fn deadline_update(event: &StreamEvent) -> Option<PersistentTurnState
     if provider != PROVIDER_NATIVE_OPENAI || item["type"] != "reasoning_deadline" {
         return None;
     }
-    let deadline = item["deadline"].as_str()?.parse::<chrono::DateTime<chrono::Utc>>().ok()?;
+    let deadline = item["deadline"]
+        .as_str()?
+        .parse::<chrono::DateTime<chrono::Utc>>()
+        .ok()?;
     let started_at = deadline.checked_sub_signed(chrono::Duration::hours(BUDGET_HOURS))?;
-    Some(PersistentTurnState::Persistent { started_at, deadline })
+    Some(PersistentTurnState::Persistent {
+        started_at,
+        deadline,
+    })
 }
 
 pub(super) fn supported(model: &str, effort: Option<&str>) -> bool {
