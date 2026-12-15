@@ -21,6 +21,8 @@ pub(super) struct SessionJournalMeta {
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub(super) pinned_skill_arguments: std::collections::BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) legacy_mode_prefix_len: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) tool_allowlist: Option<Vec<String>>,
     pub(super) updated_at: DateTime<Utc>,
     pub(super) compaction: Option<std::sync::Arc<StoredCompactionState>>,
@@ -164,6 +166,7 @@ impl Session {
             pinned_skill: self.pinned_skill.clone(),
             pinned_skills: self.pinned_skills.clone(),
             pinned_skill_arguments: self.pinned_skill_arguments.clone(),
+            legacy_mode_prefix_len: self.legacy_mode_prefix_len,
             tool_allowlist: self.tool_allowlist.clone(),
             updated_at: self.updated_at,
             compaction: self.compaction.clone(),
@@ -235,6 +238,7 @@ impl Session {
         self.pinned_skill = meta.pinned_skill;
         self.pinned_skills = meta.pinned_skills;
         self.pinned_skill_arguments = meta.pinned_skill_arguments;
+        self.legacy_mode_prefix_len = meta.legacy_mode_prefix_len;
         self.tool_allowlist = meta.tool_allowlist;
         self.updated_at = meta.updated_at;
         if !meta.compaction_unchanged {
@@ -306,6 +310,7 @@ pub(super) fn metadata_requires_snapshot(
         || prev.pinned_skill != current.pinned_skill
         || prev.pinned_skills != current.pinned_skills
         || prev.pinned_skill_arguments != current.pinned_skill_arguments
+        || prev.legacy_mode_prefix_len != current.legacy_mode_prefix_len
         || prev.tool_allowlist != current.tool_allowlist
         || prev.provider_key != current.provider_key
         || prev.route_api_method != current.route_api_method

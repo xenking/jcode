@@ -1,6 +1,10 @@
 use super::*;
 
 impl Session {
+    pub fn legacy_mode_prefix_len(&self) -> usize {
+        self.legacy_mode_prefix_len.unwrap_or(self.messages.len())
+    }
+
     pub fn mode_notice(message: &StoredMessage) -> Option<&str> {
         match (
             &message.role,

@@ -618,46 +618,46 @@ impl Agent {
     }
 
     pub(super) fn shape_pinned_modes(session: &Session, messages: &mut Vec<Message>) {
-        let notices: std::collections::HashSet<_> = session
-            .iter_messages_from(
-                session
-                    .compaction()
-                    .as_ref()
-                    .map_or(0, |state| state.compacted_count),
-            )
-            .filter_map(|stored| Some((stored.timestamp, Session::mode_notice(stored)?)))
+        let start = session
+            .compaction()
+            .as_ref()
+            .map_or(0, |state| state.compacted_count);
+        let legacy_end = session.legacy_mode_prefix_len();
+        let notices: std::collections::HashMap<_, _> = session
+            .iter_messages_from(start)
+            .enumerate()
+            .filter_map(|(offset, stored)| {
+                let key = (stored.timestamp, Session::mode_notice(stored)?);
+                Some((key, start + offset < legacy_end))
+            })
             .collect();
         if notices.len() < 2 {
             return;
         }
-        let mut keep = None;
-        let mut notices_in_request =
-            messages
-                .iter()
-                .enumerate()
-                .rev()
-                .filter_map(
-                    |(index, message)| match (&message.role, message.content.as_ref()) {
-                        (Role::User, [ContentBlock::Text { text, .. }])
-                            if notices.contains(&(message.timestamp, text.as_str())) =>
-                        {
-                            Some((index, text.as_str()))
-                        }
-                        _ => None,
-                    },
-                );
-        let Some((latest_index, latest)) = notices_in_request.next() else {
-            return;
-        };
-        let mut stale = false;
+
+        let mut previous = None;
         let mut remove = std::collections::HashSet::new();
-        for (index, text) in std::iter::once((latest_index, latest)).chain(notices_in_request) {
-            if !stale && text == latest {
-                remove.extend(keep.replace(index));
-            } else {
-                stale = true;
-                remove.insert(index);
+        for (index, message) in messages.iter().enumerate() {
+            let (Role::User, [ContentBlock::Text { text, .. }]) =
+                (&message.role, message.content.as_ref())
+            else {
+                continue;
+            };
+            let Some(&legacy) = notices.get(&(message.timestamp, text.as_str())) else {
+                continue;
+            };
+            if let Some((last_index, last_text)) = previous {
+                if last_text == text.as_str() {
+                    remove.insert(index);
+                    continue;
+                }
+                // Never remove a sent notice on a new transition. The new
+                // notice explicitly supersedes the previous instructions.
+                if legacy {
+                    remove.insert(last_index);
+                }
             }
+            previous = Some((index, text.as_str()));
         }
         let mut index = 0;
         messages.retain(|_| {
