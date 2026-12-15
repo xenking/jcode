@@ -8,12 +8,6 @@ pub(super) fn harness_bridge(
     socket: PathBuf,
 ) -> BoxFuture<'static, Result<()>> {
     match stream {
-        HarnessStream::BrowserTerminal(stream) => {
-            let (read, write) = stream.into_split();
-            Box::pin(jcode_harness_api_server::run_browser_terminal_stream(
-                read, write, socket,
-            ))
-        }
         HarnessStream::Ipc(stream) => {
             let (read, write) = stream.into_split();
             Box::pin(jcode_harness_api_server::run_bridge_stream(
