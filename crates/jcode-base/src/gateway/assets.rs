@@ -8,7 +8,7 @@ pub(super) fn lookup(path: &str) -> Option<(&str, &'static str)> {
     let name = path.strip_prefix('/')?;
     let mime = match name {
         "" | "index.html" => return Some(("index.html", "text/html; charset=utf-8")),
-        "boot.js" | "harness.mjs" | "terminal.mjs" | "pkg/jcode_desktop_web.js" => {
+        "boot.js" | "harness.mjs" | "terminal.mjs" | "voice.mjs" | "pkg/jcode_desktop_web.js" => {
             "text/javascript"
         }
         "pkg/jcode_desktop_web_bg.wasm" => "application/wasm",
