@@ -36,6 +36,7 @@ impl ClientConnector for LocalJcodeConnector {
             client_name: CLIENT_NAME.to_string(),
             request_timeout: Some(REQUEST_TIMEOUT),
             ensure_runtime: false,
+            supports_inline_html: false,
             supports_user_response: false,
             supports_applets: false,
         };

@@ -2,7 +2,7 @@
 
 #[test]
 fn serverless_startup_limits_render_until_the_first_live_report() {
-    use crate::tui::{info_widget_overview::render_overview_usage, ui::header};
+    use crate::tui::{info_widget::overview::render_overview_usage, ui::header};
     with_temp_jcode_home(|| {
         let _render = crate::tui::ui::render_state_test_lock();
         let _env = EnvRestoreGuard::capture(["JCODE_SSH_REMOTE", "JCODE_SOCKET"]);

@@ -86,6 +86,7 @@ impl ClientConnector for FakeConnector {
                 client_name: "test-client/0.1".to_string(),
                 request_timeout: Some(Duration::from_secs(5)),
                 ensure_runtime: false,
+                supports_inline_html: false,
                 supports_user_response: false,
                 supports_applets: false,
             },

@@ -3,11 +3,15 @@
 use crate::message::ContentBlock;
 use crate::session::StoredDisplayRole;
 
-pub(super) fn turn_needs_continuation(message: &crate::session::StoredMessage) -> bool {
+pub(super) fn turn_needs_continuation(
+    session_id: &str,
+    message: &crate::session::StoredMessage,
+) -> bool {
     last_message_has_pending_tool(message)
         || message_has_reload_interruption(message)
         || (message.role == crate::message::Role::User
-            && (!message.has_context_display_role()
+            && ((!message.has_context_display_role()
+                && !super::runtime_upgrade::checkpointed_user_tail(session_id, message))
                 // A peer wake can start an actual turn without a human prompt.
                 || message.display_role == Some(StoredDisplayRole::Swarm)
                 || matches!(

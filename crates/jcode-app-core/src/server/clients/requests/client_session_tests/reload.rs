@@ -2,8 +2,9 @@ use super::*;
 use anyhow::{Result, anyhow};
 
 fn transcript_needs_continuation(agent: &Agent) -> bool {
-    crate::agent::last_turn_message_for_recovery(agent.iter_messages())
-        .is_some_and(crate::server::reload_transcript::turn_needs_continuation)
+    crate::agent::last_turn_message_for_recovery(agent.iter_messages()).is_some_and(|message| {
+        crate::server::reload_transcript::turn_needs_continuation(agent.session_id(), message)
+    })
 }
 
 #[test]

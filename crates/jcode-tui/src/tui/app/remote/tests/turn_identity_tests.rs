@@ -623,5 +623,5 @@ fn failed_local_request_does_not_mask_server_wake_tool_failure() {
     assert!(!app.is_processing);
     assert!(matches!(app.status, ProcessingStatus::Idle));
     assert!(app.streaming_tool_calls.is_empty());
-    assert!(app.remote_turn_fence.active.is_none());
+    assert!(app.remote_turn_fence.active_turn_id().is_none());
 }

@@ -995,7 +995,6 @@ fn acp_subcommand_parses() {
 
 #[path = "run_tests.rs"]
 mod ci_run;
-mod run_tests;
 
 #[test]
 fn version_subcommand_parses() {

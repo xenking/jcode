@@ -28,7 +28,7 @@ async fn video_does_not_reach_an_image_only_daemon() {
     let mixed = vec![image.clone(), clip()];
     assert!(
         remote
-            .send_message_with_images("unconfirmed".into(), mixed.clone())
+            .send_message_with_images_and_reminder("unconfirmed".into(), mixed.clone(), None)
             .await
             .is_err()
     );
@@ -40,12 +40,12 @@ async fn video_does_not_reach_an_image_only_daemon() {
     assert!(err.to_string().contains("/server-reload"));
     assert!(!err.to_string().contains(&clip().1));
     remote
-        .send_message_with_images("image".into(), vec![image])
+        .send_message_with_images_and_reminder("image".into(), vec![image], None)
         .await
         .unwrap();
     enable_video(&mut remote);
     remote
-        .send_message_with_images("mixed".into(), mixed.clone())
+        .send_message_with_images_and_reminder("mixed".into(), mixed.clone(), None)
         .await
         .unwrap();
     // No rejected frame was written ahead of the two valid messages.

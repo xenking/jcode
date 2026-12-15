@@ -113,7 +113,7 @@ impl InfoWidgetData {
     }
 }
 
-pub(super) fn render_overview_usage(
+pub(in crate::tui) fn render_overview_usage(
     data: &InfoWidgetData,
     width: u16,
 ) -> Vec<ratatui::text::Line<'static>> {
