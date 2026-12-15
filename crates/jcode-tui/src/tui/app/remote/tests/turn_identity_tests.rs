@@ -598,7 +598,11 @@ fn failed_local_request_does_not_mask_server_wake_tool_failure() {
     app.current_message_id = Some(42);
     let failure = |id| ServerEvent::Error {
         id,
-        message: "Provider request failed".into(),
+        message: if id == 0 {
+            "Wake tool failed".into()
+        } else {
+            "Provider request failed".into()
+        },
         retry_after_secs: None,
     };
     start(&mut app, &mut remote, "runtime", 3);
@@ -619,9 +623,17 @@ fn failed_local_request_does_not_mask_server_wake_tool_failure() {
         &mut remote,
     );
     assert!(matches!(app.status, ProcessingStatus::RunningTool(_)));
+    handle_server_event(&mut app, scoped("runtime", 3, failure(42)), &mut remote);
+    assert_active_turn(&app, "runtime", 4);
+    assert!(matches!(app.status, ProcessingStatus::RunningTool(_)));
     handle_server_event(&mut app, scoped("runtime", 4, failure(0)), &mut remote);
     assert!(!app.is_processing);
     assert!(matches!(app.status, ProcessingStatus::Idle));
     assert!(app.streaming_tool_calls.is_empty());
     assert!(app.remote_turn_fence.active_turn_id().is_none());
+    assert!(
+        app.display_messages()
+            .iter()
+            .any(|row| { row.role == "error" && row.content == "Wake tool failed" })
+    );
 }

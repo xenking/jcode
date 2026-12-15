@@ -136,6 +136,13 @@ pub(super) fn handle_error_event(
             .rate_limit_pending_message
             .as_ref()
             .is_some_and(|pending| pending.retry_attempts >= App::AUTO_RETRY_MAX_ATTEMPTS);
+    // A scheduled retry retains its payload, not ownership of the failed request.
+    // A later server wake has no local request ID and must be able to finish.
+    app.current_message_id = None;
+    app.processing_started = None;
+    app.remote_resume_activity = None;
+    app.batch_progress = None;
+    app.streaming_tool_calls.clear();
     if let Some(reset_duration) = reset_duration
         && !rate_limit_retry_exhausted
         && let Some(is_system) = app.rate_limit_pending_message.as_mut().map(|pending| {
@@ -157,9 +164,7 @@ pub(super) fn handle_error_event(
         app.is_processing = false;
         app.status = ProcessingStatus::Idle;
         app.stream_message_ended = false;
-        app.processing_started = None;
         app.clear_visible_turn_started();
-        app.current_message_id = None;
         remote.tool_events().clear();
         remote.reset_call_output_tokens_seen();
         return false;

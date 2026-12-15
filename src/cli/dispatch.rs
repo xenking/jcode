@@ -172,7 +172,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             // A launchd KeepAlive agent sets this. It restarts the process on
             // every exit, so the start waits instead of fighting a daemon a
             // client started or undoing an owner stop.
-            if std::env::var("JCODE_SERVE_SUPERVISED").as_deref() == Ok("1")
+            if jcode_env::var("JCODE_SERVE_SUPERVISED").as_deref() == Ok("1")
                 && !(replace || temporary_server)
             {
                 server_lifecycle::await_supervised_turn().await;

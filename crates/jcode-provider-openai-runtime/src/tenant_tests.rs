@@ -297,7 +297,10 @@ async fn tenant_repairs_only_authorized_model_or_rejected_clock_before_streaming
         if oauth {
             assert_eq!(first["reasoning"]["effort"], "disabled");
             assert_eq!(provider.model(), CHATGPT_PLAN_FALLBACK_MODELS[0]);
-            assert_eq!(second["instructions"], "system");
+            assert_eq!(
+                second["input"][0],
+                serde_json::json!({"role":"developer", "content":"system"})
+            );
             assert!(!second["input"].to_string().contains("persistent_mode"));
             assert_ne!(second["reasoning"]["effort"], "disabled");
         } else {

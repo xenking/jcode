@@ -255,6 +255,7 @@ mod tests {
     #[test]
     fn reload_handoff_roundtrips_empty_session_without_polluting_sessions_dir() {
         let _lock = storage::lock_test_env();
+        let _real_session = storage::RealSessionSemantics::pin();
         let _home = IsolatedHome::new();
 
         let mut session = Session::create(None, None);

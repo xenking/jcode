@@ -182,6 +182,7 @@ async fn unchanged_pass_and_identical_commit_do_not_rewrite_state() {
 async fn disable_reenable_during_upload_fences_remaining_chunks_and_progress() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let _lock = storage::lock_test_env();
+    let _real_session = storage::RealSessionSemantics::pin();
     let home = tempfile::tempdir().unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -347,6 +348,7 @@ fn state_commits_merge_concurrent_progress_and_never_reenable() {
 async fn persistence_notifications_upload_under_one_second_and_retain_inflight_writes() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let _lock = storage::lock_test_env();
+    let _real_session = storage::RealSessionSemantics::pin();
     let home = tempfile::tempdir().unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());

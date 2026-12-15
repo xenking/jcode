@@ -5,8 +5,6 @@ use super::*;
 use snapshot_policy::reusable_context_snapshot;
 #[path = "tui_state_widget_usage.rs"]
 mod widget_usage;
-#[cfg(test)]
-use super::quota_projection::{remote_oauth_widget_usage, remote_oauth_widget_usage_for_route};
 
 use crate::tui::TuiState as _;
 use std::cell::RefCell;

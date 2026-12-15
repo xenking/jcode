@@ -374,7 +374,7 @@ mod endpoint_tests {
         assert_eq!(provider.request(&[], &[], "")["reasoning"]["effort"], "max");
         assert!(provider.set_reasoning_effort("invented-effort").is_err());
         provider.set_reasoning_effort("").unwrap();
-        assert!(provider.request(&[], &[], "").get("reasoning").is_none());
+        assert_eq!(provider.request(&[], &[], "")["reasoning"]["effort"], "low");
     }
 }
 

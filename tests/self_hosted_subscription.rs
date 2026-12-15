@@ -261,10 +261,10 @@ async fn usage_json_reports_gateway_models_capability() -> anyhow::Result<()> {
                         break;
                     }
                 }
-                let (status, body) = if is_me && models.is_some() {
+                let (status, body) = if let (true, Some(models)) = (is_me, models) {
                     ("200 OK", serde_json::json!({
                         "account_id": "fixture", "email": "", "tier": "none", "status": "active",
-                        "capabilities": {"models": models.unwrap()}
+                        "capabilities": {"models": models}
                     }).to_string())
                 } else {
                     ("503 Service Unavailable", "{}".to_string())

@@ -1154,7 +1154,9 @@ fn the_status_line_counts_the_prompt_cache_down() {
 /// no two neighbouring rungs share an ink.
 #[test]
 fn effort_ink_is_a_heat_scale() {
-    let levels = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+    let levels = [
+        "none", "minimal", "low", "medium", "high", "xhigh", "max", "persistent",
+    ];
     for pair in levels.windows(2) {
         assert_ne!(
             effort_ink(pair[0]),

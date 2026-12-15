@@ -62,6 +62,7 @@ fn retry_deadlines_are_per_session_exponential_bounded_and_change_aware() {
 #[tokio::test]
 async fn failed_uploads_skip_unchanged_reloads_but_retry_changes_deadlines_and_generations() {
     let _lock = storage::lock_test_env();
+    let _real_session = storage::RealSessionSemantics::pin();
     let home = tempfile::tempdir().unwrap();
     // A closed local port fails immediately without contacting any real service.
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

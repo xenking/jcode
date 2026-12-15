@@ -729,6 +729,7 @@ fn structured_wire_epoch_invalidates_image_only_progress_once() {
 async fn structured_wire_version_replays_unchanged_snapshots_once() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let _lock = storage::lock_test_env();
+    let _real_session = storage::RealSessionSemantics::pin();
     let home = tempfile::tempdir().unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());

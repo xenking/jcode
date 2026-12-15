@@ -628,10 +628,12 @@ pub(super) fn overscroll_short_reasoning(effort: &str) -> Option<&str> {
     }
 }
 
-/// Glyph ink: the level's position on the shared ladder blends quiet chrome
-/// ink toward the accent, so a stronger level reads brighter.
+/// Keep the heat scale for ordinary effort levels fixed as modes are added.
 pub(super) fn effort_ink(effort: &str) -> Color {
-    let top = jcode_provider_core::REASONING_EFFORT_MAX_RANK.max(1) as f32;
+    if effort.trim().eq_ignore_ascii_case("persistent") {
+        return Color::Rgb(238, 62, 149);
+    }
+    let top = jcode_provider_core::reasoning_effort_rank("max").unwrap_or(1) as f32;
     let t = jcode_provider_core::reasoning_effort_rank(effort)
         .map(|rank| rank as f32 / top)
         .unwrap_or(0.0);

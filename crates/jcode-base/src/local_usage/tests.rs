@@ -6,7 +6,7 @@ const WRITES: u64 = 32;
 
 #[test]
 fn local_usage_stats_writer_process() {
-    if std::env::var_os(CHILD).is_none() {
+    if jcode_env::var_os(CHILD).is_none() {
         return;
     }
     for _ in 0..WRITES {

@@ -169,12 +169,20 @@ fn video_drop_submits_local_mixed_blocks_without_inline_video() {
         assert!(!app.input_image_attached(2));
         assert!(app.status_notice().unwrap().contains("1 video"));
         app.submit_input();
-        let blocks = &app.session.last_message().unwrap().content;
+        let stored = app
+            .session
+            .last_message()
+            .expect("submitted conversation message");
+        let image_id = crate::session::image_id(app.session.id(), &stored.id, 0);
+        // The transcript annotates image slots with persistent IDs. Video is
+        // still a payload and keeps its composer marker, not an inline image ID.
+        let stored_text = text.replacen("[image 1]", &format!("[#{image_id}]"), 1);
+        let blocks = &stored.content;
         assert!(matches!(blocks.as_slice(), [
             ContentBlock::Image { .. },
             ContentBlock::Video { media_type, data },
             ContentBlock::Text { text: prompt, .. }
-        ] if media_type == "video/mp4" && data == &clip().1 && prompt == &text));
+        ] if media_type == "video/mp4" && data == &clip().1 && prompt == &stored_text));
         assert_eq!(app.side_pane_images().len(), 1);
         assert_eq!(app.side_pane_images()[0].media_type, "image/png");
     });
@@ -284,6 +292,19 @@ fn invalid_and_oversize_video_paths_are_not_attached() {
 
 #[test]
 fn video_remote_enter_queue_and_fork_keep_the_wire_payload() {
+    async fn receive_request(peer: crate::transport::Stream) -> crate::protocol::Request {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        let mut line = String::new();
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            BufReader::new(peer).read_line(&mut line),
+        )
+        .await
+        .expect("timed out waiting for video request")
+        .expect("read video request");
+        serde_json::from_str(&line).expect("decode video request")
+    }
+
     with_local_env(|| {
         let (_dir, video, _) = fixtures();
         let rt = tokio::runtime::Runtime::new().unwrap();
@@ -300,6 +321,15 @@ fn video_remote_enter_queue_and_fork_keep_the_wire_payload() {
             let mut remote = RemoteConnection::dummy();
             enable_video(&mut remote);
             remote.mark_history_loaded();
+            let queue_peer = if prefix.is_empty() && busy {
+                remote.note_server_capabilities(&[
+                    crate::protocol::VIDEO_INPUT_CAPABILITY.into(),
+                    "queued_prompts".into(),
+                ]);
+                remote.take_dummy_peer()
+            } else {
+                None
+            };
             if prefix.is_empty() {
                 app.set_input_for_test(video.display().to_string());
             } else {
@@ -345,29 +375,41 @@ fn video_remote_enter_queue_and_fork_keep_the_wire_payload() {
                 ));
                 assert!(!child.submit_input_on_startup);
                 assert_eq!(connection.next_request_id_for_test(), request_id + 1);
-                rt.block_on(async {
-                    use tokio::io::{AsyncBufReadExt, BufReader};
-                    let mut line = String::new();
-                    tokio::time::timeout(
-                        Duration::from_secs(2),
-                        BufReader::new(peer).read_line(&mut line),
-                    )
-                    .await
-                    .unwrap()
-                    .unwrap();
-                    let crate::protocol::Request::Message {
-                        content, images, ..
-                    } = serde_json::from_str(&line).unwrap()
-                    else {
-                        panic!("expected child prompt");
-                    };
-                    assert_eq!(content, "[video 1]");
-                    assert_eq!(images, [clip()]);
-                });
+                let crate::protocol::Request::Message {
+                    content, images, ..
+                } = rt.block_on(receive_request(peer))
+                else {
+                    panic!("expected child prompt");
+                };
+                assert_eq!(content, "[video 1]");
+                assert_eq!(images, [clip()]);
             } else if busy {
-                assert_eq!(app.queued_messages, ["[video 1]"]);
-                assert_eq!(app.queued_images, [clip()]);
+                let crate::protocol::Request::QueuePrompt {
+                    id,
+                    content,
+                    images,
+                    mode,
+                    ..
+                } = rt.block_on(receive_request(queue_peer.expect("queue peer")))
+                else {
+                    panic!("expected video queue request");
+                };
+                assert_eq!(content, "[video 1]");
+                assert_eq!(images, [clip()]);
+                assert_eq!(mode, crate::protocol::QueuedPromptMode::AfterYield);
+                assert!(app.queued_messages.is_empty());
+                assert!(app.queued_images.is_empty());
                 assert!(app.queued_commands.is_empty());
+                app.handle_server_event(
+                    crate::protocol::ServerEvent::Error {
+                        id,
+                        message: "Queue rejected".into(),
+                        retry_after_secs: None,
+                    },
+                    &mut remote,
+                );
+                assert_eq!(app.input, "[video 1]");
+                assert_eq!(app.pending_images, [clip()]);
             } else {
                 assert!(app.side_pane_images().is_empty());
                 let sent = app.rate_limit_pending_message.unwrap();

@@ -347,20 +347,6 @@ async fn assert_headless_initial_status(has_initial_turn: bool, expected: &str) 
     );
 }
 
-fn coordinator_identity(
-    model: Option<&str>,
-    provider_key: Option<&str>,
-    route_api_method: Option<&str>,
-) -> CoordinatorSpawnIdentity {
-    CoordinatorSpawnIdentity {
-        model: model.map(str::to_string),
-        provider_key: provider_key.map(str::to_string),
-        route_api_method: route_api_method.map(str::to_string),
-        allow_account_failover: false,
-        is_canary: false,
-    }
-}
-
 async fn assert_premium_worker_approval(model: &str, auto_lane: bool, speed: Option<SpeedMode>) {
     let _env = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();

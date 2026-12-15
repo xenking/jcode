@@ -278,7 +278,7 @@ fn test_launcher_dir_uses_trimmed_install_dir_before_jcode_home() {
 #[test]
 fn test_launcher_dir_ignores_blank_overrides_and_uses_home_default() {
     const CHILD: &str = "JCODE_TEST_BLANK_LAUNCHER_HOME_CHILD";
-    if std::env::var_os(CHILD).is_none() {
+    if jcode_env::var_os(CHILD).is_none() {
         let test_name = format!(
             "{}::test_launcher_dir_ignores_blank_overrides_and_uses_home_default",
             module_path!().split_once("::").unwrap().1

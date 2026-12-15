@@ -104,16 +104,16 @@ fn test_remote_release_command_uses_tag_only_ci_path() {
     let prompt = super::commands::build_remote_release_prompt();
     let preflight = prompt.find("scripts/remote_release.py preflight").unwrap();
     let push = prompt.find("one release-metadata commit, and push").unwrap();
-    let driver = prompt.find("scripts/remote_release.py publish").unwrap();
-    let tag = prompt.find("quick-release.sh --remote").unwrap();
-    assert!(preflight < push && push < driver && driver < tag);
+    let manual = prompt.find("request the manual CI workflow").unwrap();
+    let tag = prompt.find("quick-release.sh --remote --source-commit").unwrap();
+    assert!(preflight < push && push < manual && manual < tag);
     assert!(prompt.contains("one normal push"));
     assert!(prompt.contains("resume with the same tag and SHA"));
-    assert!(prompt.contains("rerun its original workflow, never retag"));
-    assert!(prompt.contains("actual signing mode"));
+    assert!(prompt.contains("Never move or recreate an existing tag"));
+    assert!(!prompt.contains("scripts/remote_release.py publish"));
     assert!(!prompt.contains("Stop on missing, pending"));
-    assert!(prompt.contains("without any local build"));
-    assert!(prompt.contains("publication gated"));
+    assert!(prompt.contains("Do not build locally"));
+    assert!(prompt.contains("Follow the original tag workflow through publication"));
     assert!(prompt.contains("Only use the following Jcode-specific procedure"));
     assert!(prompt.contains("repository's own established release conventions"));
     assert!(prompt.contains("Do not assume the project uses Cargo"));
@@ -196,7 +196,7 @@ fn test_release_prompts_require_green_metadata_ci_before_tagging_or_staging() {
         assert!(!prompt.contains("publish the prepared macOS arm64 asset and GitHub release immediately"));
         let gate = prompt.find("Before invoking a tagging or staging release helper").unwrap();
         let helper = prompt.find("Then run scripts/quick-release.sh")
-            .or_else(|| prompt.find("calls scripts/quick-release.sh --remote only after green CI"))
+            .or_else(|| prompt.find("After it succeeds, run scripts/quick-release.sh --remote"))
             .unwrap();
         assert!(gate < helper, "metadata CI must precede tagging or staging");
     }
