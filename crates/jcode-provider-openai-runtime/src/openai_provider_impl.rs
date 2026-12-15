@@ -189,7 +189,6 @@ impl Provider for OpenAIProvider {
                 .complete(&messages, tools, system, &selected_model)
                 .await;
         }
-
         let transport_permit = Arc::clone(&RESPONSE_TRANSPORT_ADMISSION).read_owned().await;
         let (mut request, premium_route, persistent) =
             self.response_request(messages, tools, system).await?;

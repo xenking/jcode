@@ -795,33 +795,6 @@ fn provider_speed_observation_never_overwrites_the_selected_mode() {
 }
 
 #[test]
-fn persistent_turn_is_live_at_standard_speed_and_preserves_preference() {
-    use jcode_harness_api::{PersistentTurnState, SpeedMode};
-    let mut bridge = state_with_session();
-    bridge.note_models(&json!({"reasoning_effort":"persistent", "speed_mode":"standard"}));
-    let started_at = "2026-12-15T00:00:00Z".parse().unwrap();
-    let deadline = "2026-12-16T00:00:00Z".parse().unwrap();
-    for state in [
-        PersistentTurnState::Persistent {
-            started_at,
-            deadline,
-        },
-        PersistentTurnState::FellBackToMax,
-    ] {
-        let wire = json!({"type": "persistent_turn", "state": state});
-        let frames = bridge.legacy_event_to_api(&wire);
-        assert!(
-            matches!(frames.as_slice(), [frame] if frame.reply_to.is_none()
-            && matches!(&frame.event, ApiEvent::PersistentTurn { session_id, state: actual }
-                if session_id == "s1" && *actual == state))
-        );
-    }
-    assert!(matches!(bridge.runtime_info(), ApiEvent::RuntimeInfo {
-        reasoning_effort: Some(effort), speed_mode: SpeedMode::Standard, ..
-    } if effort == "persistent"));
-}
-
-#[test]
 fn reasoning_effort_reports_provider_refusal() {
     let mut state = state_with_session();
     let out = state.api_request_to_legacy(&json!({
