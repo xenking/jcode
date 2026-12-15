@@ -561,7 +561,7 @@ impl GatewayMetrics {
                 std::path::Path::new(&self.storage_root),
             ),
             onboarding: self.onboarding_cache.get(
-                authenticated_admin,
+                authenticated_admin && super::onboarding_enabled(),
                 std::path::Path::new(&self.storage_root),
             ),
             recent_turns: self.recent_turns.iter().cloned().collect(),

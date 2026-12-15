@@ -97,6 +97,51 @@ async fn http_call_with_client_headers(
 }
 
 #[tokio::test]
+async fn client_listener_shares_sessions_but_never_serves_admin_routes() {
+    let dir = tempfile::tempdir().unwrap();
+    let admin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client_addr = client.local_addr().unwrap();
+    let signer = TenantGrantSigner::new(SecretString::new("gateway-test-key"));
+    let gateway = ServerlessGateway::start_on_listeners(
+        admin,
+        Some(client),
+        dir.path().to_owned(),
+        "http://127.0.0.1:1".into(),
+        signer.clone(),
+        GatewayHandlers {
+            admin_token: Some(SecretString::new("operator-token")),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    for (addr, status) in [(client_addr, 404), (gateway.addr(), 200)] {
+        let response = http
+            .get(format!("http://{addr}/v1/admin/sessions"))
+            .header(ADMIN_TOKEN_HEADER, "operator-token")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status().as_u16(), status);
+    }
+    let tenant = TenantId::remote("test-account").unwrap();
+    let grant = signer.issue(&tenant, "gateway", 60);
+    let path = "/v1/sessions/pilot-session";
+    assert!(
+        http_call(client_addr, "PUT", path, Some(grant.expose()), "{}")
+            .await
+            .contains("200 OK")
+    );
+    assert!(
+        http_call(gateway.addr(), "GET", path, Some(grant.expose()), "")
+            .await
+            .ends_with("{}")
+    );
+}
+
+#[tokio::test]
 async fn gateway_isolates_tenant_sessions_and_rejects_unauthenticated() {
     let dir = tempfile::tempdir().unwrap();
     let signer = TenantGrantSigner::new(SecretString::new("gateway-test-key"));
@@ -141,6 +186,11 @@ async fn gateway_isolates_tenant_sessions_and_rejects_unauthenticated() {
     let grant_a = signer.issue(&TenantId::remote("tenant-a").unwrap(), "gateway", 60);
     let grant_b = signer.issue(&TenantId::remote("tenant-b").unwrap(), "gateway", 60);
 
+    let legacy =
+        crate::TenantStore::for_tenant(dir.path(), TenantId::remote("tenant-a").unwrap()).unwrap();
+    onboarding::record_submission(&legacy, "s1", "gateway", "first prompt");
+    let ledger = legacy.root().join("onboarding.json");
+    let before = std::fs::read(&ledger).unwrap();
     let invite = "/v1/feedback/invite/s1";
     assert!(
         http_call(gw.addr(), "POST", invite, None, "")
@@ -152,6 +202,17 @@ async fn gateway_isolates_tenant_sessions_and_rejects_unauthenticated() {
             .await
             .ends_with("false")
     );
+    assert!(
+        submit_feedback(
+            &legacy,
+            ExperienceFeedback {
+                rating: Some(5),
+                comment: "not saved".into()
+            }
+        )
+        .is_err()
+    );
+    assert_eq!(std::fs::read(&ledger).unwrap(), before);
 
     // A transcript upload must not be able to forge a gateway checkpoint.
     for id in ["s1.checkpoint", "s1%2echeckpoint"] {
@@ -696,6 +757,9 @@ async fn jcode_account_exchange_imports_byok_credentials_into_auth_proxy_and_run
         turn.contains("200 OK") && turn.contains("Bearer ALICE_BYOK_KEY"),
         "{turn}"
     );
+    let alice = dir.path().join("tenants/user-alice");
+    assert!(!alice.join("onboarding.json").exists());
+    assert!(!alice.join("onboarding.lock").exists());
 }
 
 #[tokio::test]

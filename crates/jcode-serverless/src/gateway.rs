@@ -6,7 +6,7 @@
 
 use crate::auth_proxy::{GRANT_HEADER, TenantGrantSigner};
 use crate::{SecretString, TenantContext, TenantId};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::net::SocketAddr;
@@ -29,7 +29,8 @@ mod metrics;
 mod onboarding;
 pub mod oplog;
 pub use onboarding::{
-    ExperienceFeedback, OnboardingEvent, TenantOnboardingSnapshot, submit_feedback,
+    ExperienceFeedback, OnboardingEvent, TenantOnboardingSnapshot, onboarding_enabled,
+    submit_feedback,
 };
 pub mod session_index;
 mod session_usage;
@@ -356,9 +357,39 @@ impl ServerlessGateway {
         storage_root: PathBuf,
         proxy_endpoint: String,
         signer: TenantGrantSigner,
+        handlers: GatewayHandlers,
+    ) -> Result<Self> {
+        let client_listener = if let Some(bind) = operator_setting("JCODE_GATEWAY_CLIENT_BIND")? {
+            let client_addr: SocketAddr =
+                bind.parse().context("invalid JCODE_GATEWAY_CLIENT_BIND")?;
+            anyhow::ensure!(
+                client_addr.ip().is_loopback() && bind_addr.ip().is_loopback(),
+                "JCODE_GATEWAY_CLIENT_BIND requires both gateway listeners on loopback"
+            );
+            Some(TcpListener::bind(client_addr).await?)
+        } else {
+            None
+        };
+        let listener = TcpListener::bind(bind_addr).await?;
+        Self::start_on_listeners(
+            listener,
+            client_listener,
+            storage_root,
+            proxy_endpoint,
+            signer,
+            handlers,
+        )
+        .await
+    }
+
+    async fn start_on_listeners(
+        listener: TcpListener,
+        client_listener: Option<TcpListener>,
+        storage_root: PathBuf,
+        proxy_endpoint: String,
+        signer: TenantGrantSigner,
         mut handlers: GatewayHandlers,
     ) -> Result<Self> {
-        let listener = TcpListener::bind(bind_addr).await?;
         let addr = listener.local_addr()?;
         // A rolling replacement can share tenant storage while the previous
         // generation still owns live turns. Recovery must then be explicitly
@@ -372,9 +403,9 @@ impl ServerlessGateway {
         };
         let mut initial_metrics = GatewayMetrics::new(proxy_endpoint.clone(), storage_root.clone());
         let idle = idle::Policy::parse(operator_setting("JCODE_SERVERLESS_IDLE_CLOSE_SECS")?)?;
-        if !cfg!(test) {
-            initial_metrics.session_usage.start_release_refresh();
-        }
+        initial_metrics
+            .session_usage
+            .start_release_refresh(operator_setting("JCODE_SERVERLESS_STABLE_RELEASE_URL")?);
         handlers.turn_executor = handlers
             .turn_executor
             .take()
@@ -442,7 +473,15 @@ impl ServerlessGateway {
             });
         }
         let task = tokio::spawn(async move {
-            while let Ok((stream, _)) = listener.accept().await {
+            loop {
+                let (connection, allow_admin) = match &client_listener {
+                    Some(client) => tokio::select! {
+                        connection = listener.accept() => (connection, true),
+                        connection = client.accept() => (connection, false),
+                    },
+                    None => (listener.accept().await, true),
+                };
+                let Ok((stream, _)) = connection else { break };
                 let storage_root = storage_root.clone();
                 let proxy_endpoint = proxy_endpoint.clone();
                 let signer = signer.clone();
@@ -456,6 +495,7 @@ impl ServerlessGateway {
                         signer,
                         handlers,
                         metrics,
+                        allow_admin,
                     )
                     .await
                     {
@@ -506,6 +546,7 @@ async fn handle_request(
     signer: TenantGrantSigner,
     handlers: GatewayHandlers,
     metrics: Arc<StdMutex<GatewayMetrics>>,
+    allow_admin: bool,
 ) -> Result<()> {
     let mut reader = BufReader::new(&mut stream);
     let mut request_line = String::new();
@@ -520,6 +561,10 @@ async fn handle_request(
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or("");
     let path = parts.next().unwrap_or("");
+    if !allow_admin && path.starts_with("/v1/admin/") {
+        drop(reader);
+        return respond(&mut stream, "404 Not Found", "text/plain", b"not found").await;
+    }
 
     let mut grant_token: Option<String> = None;
     let mut admin_token_hdr: Option<String> = None;
@@ -1083,7 +1128,9 @@ async fn handle_request(
                 Ok(providers) => providers,
                 Err(error) => {
                     let message = error.message();
-                    onboarding::record_event(&store, "vault_import_failed", None, &message);
+                    if onboarding_enabled() {
+                        onboarding::record_event(&store, "vault_import_failed", None, &message);
+                    }
                     return respond(
                         &mut stream,
                         error.status(),
@@ -1132,17 +1179,19 @@ async fn handle_request(
                 ));
             }
         }
-        onboarding::record_event(
-            &store,
-            "grant",
-            None,
-            &format!(
-                "login · {} · uploaded {} · vault has [{}]",
-                req.provider,
-                imported_providers,
-                stored_providers.join(", ")
-            ),
-        );
+        if onboarding_enabled() {
+            onboarding::record_event(
+                &store,
+                "grant",
+                None,
+                &format!(
+                    "login · {} · uploaded {} · vault has [{}]",
+                    req.provider,
+                    imported_providers,
+                    stored_providers.join(", ")
+                ),
+            );
+        }
         let out = serde_json::json!({
             "tenant_id": tenant_id.as_key(),
             "provider": req.provider,
@@ -1220,7 +1269,8 @@ async fn handle_request(
         && let Some(session) = path.strip_prefix("/v1/feedback/invite/")
         && valid_session_id(session)
     {
-        let invited = onboarding::claim_invitation(ctx.store(), session).unwrap_or(false);
+        let invited = onboarding_enabled()
+            && onboarding::claim_invitation(ctx.store(), session).unwrap_or(false);
         return respond(
             &mut stream,
             "200 OK",

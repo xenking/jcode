@@ -27,7 +27,14 @@ pub(super) fn run() -> Result<()> {
     };
     let demo = args.iter().any(|a| a == "--demo");
     let dump_mode = args.iter().any(|a| a == "--dump");
-    let gateway_url = value("--gateway").unwrap_or_else(|| "http://127.0.0.1:8788".to_string());
+    let aws = !demo && !onboarding && args.iter().any(|a| a == "--aws");
+    let gateway_url = value("--gateway")
+        .or_else(|| {
+            jcode_env::var("JCODE_SERVERLESS_ADMIN_URL")
+                .ok()
+                .filter(|url| !url.is_empty())
+        })
+        .unwrap_or_else(|| "http://127.0.0.1:8788".to_string());
     let admin_token = match value("--admin-token") {
         Some(token) => Some(token),
         None => load_admin_token()?,
@@ -66,7 +73,7 @@ pub(super) fn run() -> Result<()> {
 
     if dump_mode {
         let mut dump_state = state;
-        if !onboarding {
+        if aws {
             dump_state.aws_host = Some(fetch_aws_host());
         }
         let (w, h) = match value("--dump").filter(|value| !value.starts_with('-')) {
@@ -95,8 +102,10 @@ pub(super) fn run() -> Result<()> {
     let mut view = view;
 
     let shared = Arc::new(Mutex::new(state));
-    if !demo && !onboarding {
+    if aws {
         billing::start(Arc::clone(&shared));
+    }
+    if !demo && !onboarding {
         history::start(gateway_url.clone(), admin_token.clone());
     }
     let (refresh_tx, refresh_rx) = std::sync::mpsc::channel::<()>();
@@ -126,7 +135,7 @@ pub(super) fn run() -> Result<()> {
                         }
                     }
                 }
-                if !onboarding && last_aws.elapsed() >= Duration::from_secs(15) {
+                if aws && last_aws.elapsed() >= Duration::from_secs(15) {
                     let host = fetch_aws_host();
                     dashboard_lock(&shared).aws_host = Some(host);
                     last_aws = Instant::now();

@@ -31,6 +31,11 @@ class NoHostedTests(unittest.TestCase):
         self.assertEqual(len(self.check({"run.sh": f"curl https://{DOMAIN}/install\n"})), 1)
         self.assertEqual(len(self.check({"pkg/Cargo.toml": f'homepage = "https://{DOMAIN}"\n'})), 1)
 
+    def test_hosted_dashboard_shortcut_is_rejected(self):
+        errors = self.check({"dashboard.desktop": f"Exec=dashboard --gateway https://runtime.{DOMAIN}\n"})
+        self.assertEqual(len(errors), 1)
+        self.assertIn("dashboard.desktop:1:", errors[0])
+
     def test_telemetry_sender_is_rejected(self):
         self.assertEqual(
             len(self.check({"src/a.rs": 'const T: &str = "https://telemetry.' + DOMAIN + '";\n'})),

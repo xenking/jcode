@@ -4,13 +4,18 @@ set -euo pipefail
 if [[ $# != 1 || ! $1 =~ ^[0-9a-f]{64}$ ]]; then
   echo 'expected one opaque 64-character lowercase hex workspace key' >&2; exit 2
 fi
+image=${JCODE_SANDBOX_IMAGE:-jcode-elastic-worker:canary}
+user=$(docker image inspect --format '{{.Config.User}}' -- "$image")
+if [[ ! $user =~ ^[1-9][0-9]{0,4}:[1-9][0-9]{0,4}$ ]]; then
+  echo 'worker image must set a non-root numeric UID and GID' >&2; exit 2
+fi
 # The fixed container name excludes duplicate writers on this single host.
 # A guest deadline bounds orphan lifetime even if the host relay is killed.
 exec docker run --pull=never --rm -i --init --name "jcode-elastic-$1" \
   --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
-  --memory 1g --memory-swap 1g --cpus 1 --pids-limit 128 --user 65532:65532 \
+  --memory 1g --memory-swap 1g --cpus 1 --pids-limit 128 --user "$user" \
   --log-driver none --tmpfs /tmp:rw,nosuid,nodev,size=128m,mode=1777 \
   --env HOME=/tmp/home --env JCODE_HOME=/tmp/home/.jcode --env JCODE_NO_TELEMETRY=1 \
   --mount "type=volume,source=jcode-elastic-work-$1,target=/workspace" --workdir /workspace \
-  --entrypoint /usr/bin/timeout "${JCODE_SANDBOX_IMAGE:-jcode-elastic-worker:canary}" \
+  --entrypoint /usr/bin/timeout "$image" \
   --kill-after=5s 1h /usr/local/bin/jcode server exec-worker

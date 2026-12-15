@@ -47,6 +47,7 @@ const HELP: &str = "Jcode Serverless Runtime Dashboard (jcode-serverless-tui)
   jcode-serverless-tui --logs [-f]      print gateway logs via the admin API (no AWS login)
   jcode-serverless-tui --demo            run with realistic demo telemetry
   jcode-serverless-tui --dump [WxH]      print one frame as plain text and exit (default 120x34)
+  jcode-serverless-tui --aws             enable optional AWS operator polling
 
 Keys: tab panel · left/right tab · up/down row · enter view session · z zoom · u accounts · e environments · r refresh · q quit";
 

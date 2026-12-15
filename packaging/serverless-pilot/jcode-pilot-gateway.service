@@ -1,0 +1,30 @@
+[Unit]
+Description=Private Jcode serverless pilot gateway
+After=network-online.target jcode-pilot-auth.service
+Requires=jcode-pilot-auth.service
+
+[Service]
+User=jcode-pilot
+Group=jcode-pilot
+UMask=0077
+Environment=HOME=/var/lib/jcode-pilot/gateway
+Environment=JCODE_HOME=/var/lib/jcode-pilot/gateway/jcode
+Environment=JCODE_GATEWAY_CLIENT_BIND=127.0.0.1:28789
+EnvironmentFile=/etc/jcode-pilot/common.env
+EnvironmentFile=/etc/jcode-pilot/gateway.env
+WorkingDirectory=/var/lib/jcode-pilot/gateway
+ExecStart=/opt/jcode-pilot/current/bin/jcode --no-update server serverless-gateway --bind 127.0.0.1:28788 --storage-root /var/lib/jcode-pilot/gateway/store --auth-proxy http://127.0.0.1:28787
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+BindReadOnlyPaths=/etc/jcode-pilot/hosts:/etc/hosts
+ReadWritePaths=/var/lib/jcode-pilot/gateway
+MemoryMax=2G
+CPUQuota=200%
+TasksMax=256
+
+[Install]
+WantedBy=multi-user.target

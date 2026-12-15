@@ -2,6 +2,7 @@
 """Build from just the worker executable and Dockerfile, never the checkout."""
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -9,8 +10,12 @@ import tempfile
 
 root = Path(__file__).resolve().parents[1]
 image = os.environ.get('JCODE_SANDBOX_IMAGE', 'jcode-elastic-worker:canary')
+uid = os.environ.get('JCODE_SANDBOX_UID', '65532')
+if not re.fullmatch(r'[1-9][0-9]{0,4}', uid) or int(uid) > 65534:
+    sys.exit('JCODE_SANDBOX_UID must be a number between 1 and 65534')
 binary = Path(sys.argv[1] if len(sys.argv) == 2 else shutil.which('jcode')).resolve()
 with tempfile.TemporaryDirectory(dir=os.environ.get('JCODE_SCRATCH_DIR')) as context:
     shutil.copyfile(binary, Path(context) / 'jcode')
     shutil.copyfile(root / 'packaging/elastic-sandbox/Dockerfile', Path(context) / 'Dockerfile')
-    subprocess.run(['docker', 'build', '--network', 'none', '-t', image, context], check=True)
+    subprocess.run(['docker', 'build', '--network', 'none', '--build-arg', f'SANDBOX_UID={uid}',
+                    '-t', image, context], check=True)

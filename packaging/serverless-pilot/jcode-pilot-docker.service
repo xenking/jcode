@@ -1,0 +1,16 @@
+[Unit]
+Description=Rootless Docker for private Jcode pilot sandboxes
+ConditionUser=jcode-pilot
+
+[Service]
+UMask=0077
+Environment=HOME=%h/docker
+Environment=DOCKERD_ROOTLESS_ROOTLESSKIT_NET=none
+WorkingDirectory=%h/docker
+ExecStart=/usr/bin/dockerd-rootless.sh --host unix://%t/docker.sock --data-root %h/docker/data --storage-driver vfs --bridge none --iptables=false --ip-forward=false --ip-masq=false
+Delegate=yes
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

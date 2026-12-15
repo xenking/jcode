@@ -1,0 +1,27 @@
+[Unit]
+Description=Private Jcode serverless pilot auth vault
+
+[Service]
+User=jcode-pilot
+Group=jcode-pilot
+UMask=0077
+Environment=HOME=/var/lib/jcode-pilot/vault
+Environment=JCODE_PROXY_BIND=127.0.0.1:28787
+Environment=JCODE_PROXY_UPSTREAM=127.0.0.1:1
+Environment=JCODE_PROXY_VAULT_FILE=/var/lib/jcode-pilot/vault/credentials.json
+EnvironmentFile=/etc/jcode-pilot/common.env
+WorkingDirectory=/var/lib/jcode-pilot/vault
+ExecStart=/opt/jcode-pilot/current/bin/jcode-auth-proxy
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/jcode-pilot/vault
+MemoryMax=512M
+CPUQuota=75%
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target

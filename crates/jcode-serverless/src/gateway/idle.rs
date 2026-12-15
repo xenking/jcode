@@ -203,6 +203,7 @@ async fn check_idle_handshake(headers: String, expected: Option<&'static str>) {
             signer,
             handlers,
             server_metrics,
+            false,
         )
         .await
         .unwrap();

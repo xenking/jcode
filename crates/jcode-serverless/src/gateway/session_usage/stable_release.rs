@@ -5,7 +5,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-const LATEST: &str = "https://api.github.com/repos/1jehuang/jcode/releases/latest";
 const REFRESH: Duration = Duration::from_secs(5 * 60);
 const TTL: Duration = Duration::from_secs(15 * 60);
 
@@ -50,7 +49,10 @@ impl Cache {
         (now.saturating_duration_since(*observed) < TTL).then(|| value.clone())
     }
 
-    pub(super) fn start(&self) {
+    pub(super) fn start(&self, url: Option<String>) {
+        let Some(url) = url.filter(|url| !url.trim().is_empty()) else {
+            return;
+        };
         let weak = Arc::downgrade(&self.0);
         tokio::spawn(async move {
             let Ok(client) = reqwest::Client::builder()
@@ -65,7 +67,7 @@ impl Cache {
                 if weak.strong_count() == 0 {
                     break;
                 }
-                if let Some(tag) = fetch(&client, LATEST).await {
+                if let Some(tag) = fetch(&client, &url).await {
                     let Some(cache) = weak.upgrade() else { break };
                     *cache.write().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), tag));
                 }
@@ -109,6 +111,48 @@ mod tests {
             assert_eq!(parse(fixture), None, "{field}");
         }
     }
+    #[tokio::test]
+    async fn poller_uses_only_the_configured_origin() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+        let unconfigured = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let configured = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/fork-release", configured.local_addr().unwrap());
+        let disabled = Cache::default();
+        disabled.start(None);
+        let enabled = Cache::default();
+        enabled.start(Some(url));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (mut stream, _) = configured.accept().await.unwrap();
+            let mut buf = [0; 4096];
+            let n = stream.read(&mut buf).await.unwrap();
+            assert!(buf[..n].starts_with(b"GET /fork-release HTTP/1.1\r\n"));
+            let body = published().to_string();
+            stream
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+            while enabled.known(Instant::now()).is_none() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(enabled.known(Instant::now()).as_deref(), Some("v12.34.56"));
+        assert!(disabled.known(Instant::now()).is_none());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), unconfigured.accept())
+                .await
+                .is_err()
+        );
+    }
+
     #[tokio::test]
     async fn status_failure_is_not_a_release() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};

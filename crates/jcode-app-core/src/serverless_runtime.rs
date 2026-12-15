@@ -15,7 +15,7 @@ use anyhow::{Context, Result};
 use jcode_serverless::auth_proxy::TenantGrantSigner;
 use jcode_serverless::gateway::{
     GatewayHandlers, ServerlessGateway, TurnExecutor, TurnRequest, TurnResult, VaultRouteError,
-    WorkerAttachHandler, account_oauth_mode,
+    WorkerAttachHandler, account_oauth_mode, onboarding_enabled,
 };
 use jcode_serverless::{TenantContext, TenantId};
 use std::net::SocketAddr;
@@ -114,19 +114,33 @@ pub fn scoped_session_id(tenant_id: &TenantId, session_id: &str) -> String {
     tenant_id.session_key(session_id)
 }
 
-/// Verifies a user's Jcode account token against the configured subscription
-/// backend and returns their canonical `TenantId`.
-/// Any valid Jcode account (including free tier) is accepted; inference uses
-/// the user's own BYOK credentials imported into `jcode-auth-proxy`.
+const ALLOWED_ACCOUNTS_ENV: &str = "JCODE_SERVERLESS_ALLOWED_ACCOUNT_IDS";
+
+fn allowed_account_ids() -> Result<Option<Vec<TenantId>>> {
+    match jcode_env::var(ALLOWED_ACCOUNTS_ENV) {
+        Ok(value) => value
+            .split(',')
+            .map(|id| TenantId::remote(id.trim()))
+            .collect::<Result<Vec<_>>>()
+            .map(Some)
+            .with_context(|| format!("invalid {ALLOWED_ACCOUNTS_ENV}")),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(error) => Err(error).with_context(|| format!("read {ALLOWED_ACCOUNTS_ENV}")),
+    }
+}
+
 fn account_verifier_with_storage(
     storage_root: Option<PathBuf>,
+    allowed: Option<Vec<TenantId>>,
 ) -> Option<jcode_serverless::gateway::AccountVerifier> {
     let api_base = crate::subscription_catalog::configured_api_base()?;
     let client = reqwest::Client::new();
+    let allowed = allowed.map(Arc::<[TenantId]>::from);
     Some(Arc::new(move |account_token| {
         let client = client.clone();
         let api_base = api_base.clone();
         let storage_root = storage_root.clone();
+        let allowed = allowed.clone();
         Box::pin(async move {
             let me = crate::subscription_api::fetch_subscription_me_with(
                 &client,
@@ -136,6 +150,10 @@ fn account_verifier_with_storage(
             .await
             .map_err(|e| anyhow::anyhow!("Jcode account verification failed: {e}"))?;
             let tenant = TenantId::remote(me.account_id)?;
+            anyhow::ensure!(
+                allowed.as_deref().is_none_or(|ids| ids.contains(&tenant)),
+                "Jcode account is not on the gateway allowlist"
+            );
             if let Some(root) = storage_root {
                 let store = jcode_serverless::TenantStore::for_tenant(&root, tenant.clone())?;
                 let limit = me.serverless.map(|allowance| allowance.limit_seconds);
@@ -928,7 +946,7 @@ pub async fn start_agent_gateway(
                 provider.set_reasoning_effort(effort)?;
             }
             let registry = serverless_registry(Arc::clone(&provider)).await;
-            if req.context.as_ref().is_some_and(|c| c.feedback_enabled) {
+            if onboarding_enabled() && req.context.as_ref().is_some_and(|c| c.feedback_enabled) {
                 registry
                     .register(
                         "maintainer_feedback".into(),
@@ -1069,7 +1087,8 @@ pub async fn start_agent_gateway(
                 })
             });
 
-    let account_verifier = account_verifier_with_storage(Some(storage_root.clone()));
+    let account_verifier =
+        account_verifier_with_storage(Some(storage_root.clone()), allowed_account_ids()?);
     ServerlessGateway::start_with_handlers(
         bind_addr,
         storage_root,
@@ -1105,7 +1124,7 @@ mod tests {
     const TEST_GRANT: &str = "tenant-grant-regression-secret";
 
     #[tokio::test]
-    async fn verified_account_allowance_syncs_upgrade_and_removes_stale_override() {
+    async fn verified_account_allowlist_and_allowance() {
         let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
         let root = tempfile::tempdir().unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1114,7 +1133,11 @@ mod tests {
             format!("http://{}/v1", listener.local_addr().unwrap()),
         );
         let server = tokio::spawn(async move {
-            for allowance in [Some(360000_u64), None] {
+            for (account_id, allowance) in [
+                ("unlisted-account", None),
+                ("account-test", Some(360000_u64)),
+                ("account-test", None),
+            ] {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let mut request = [0u8; 8192];
                 let n = socket.read(&mut request).await.unwrap();
@@ -1124,7 +1147,7 @@ mod tests {
                         .starts_with("GET /v1/me ")
                 );
                 let mut body = serde_json::json!({
-                    "account_id": "account-test", "email": "test@example.com",
+                    "account_id": account_id, "email": "test@example.com",
                     "tier": "none", "status": "active"
                 });
                 if let Some(seconds) = allowance {
@@ -1134,7 +1157,16 @@ mod tests {
                 socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
             }
         });
-        let verifier = account_verifier_with_storage(Some(root.path().to_owned())).unwrap();
+        let verifier = account_verifier_with_storage(
+            Some(root.path().to_owned()),
+            Some(vec![TenantId::remote("account-test").unwrap()]),
+        )
+        .unwrap();
+        let denied = verifier("unlisted-but-valid-account-token".into())
+            .await
+            .unwrap_err();
+        assert!(denied.to_string().contains("allowlist"));
+        assert!(!root.path().join("tenants/unlisted-account").exists());
         let tenant = verifier("account-test-token".into()).await.unwrap();
         let store = jcode_serverless::TenantStore::for_tenant(root.path(), tenant).unwrap();
         let path = store
@@ -1143,7 +1175,8 @@ mod tests {
         let allowance: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(allowance["limit_seconds"], 360000);
-        verifier("account-test-token".into()).await.unwrap();
+        let replacement = verifier("account-test-token-reissue".into()).await.unwrap();
+        assert_eq!(replacement, *store.tenant_id());
         let allowance: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(

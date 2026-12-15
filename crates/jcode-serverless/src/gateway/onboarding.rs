@@ -25,6 +25,13 @@ const MAX_LEDGER_BYTES: u64 = 512 * 1024;
 const MAX_CHECKPOINT_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_RECONSTRUCTED: usize = 12;
 
+pub fn onboarding_enabled() -> bool {
+    matches!(
+        jcode_env::var("JCODE_SERVERLESS_ONBOARDING").as_deref(),
+        Ok("1" | "true" | "on")
+    )
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct OnboardingEvent {
     pub at_unix_s: u64,
@@ -255,7 +262,15 @@ pub(super) fn claim_invitation(store: &TenantStore, session: &str) -> Result<boo
 }
 
 /// Only the authenticated runtime's tool can write the account-linked response.
-pub fn submit_feedback(store: &TenantStore, mut feedback: ExperienceFeedback) -> Result<()> {
+pub fn submit_feedback(store: &TenantStore, feedback: ExperienceFeedback) -> Result<()> {
+    anyhow::ensure!(
+        onboarding_enabled(),
+        "Hosted feedback is disabled by this gateway"
+    );
+    store_feedback(store, feedback)
+}
+
+fn store_feedback(store: &TenantStore, mut feedback: ExperienceFeedback) -> Result<()> {
     anyhow::ensure!(
         feedback.rating.is_none_or(|r| (1..=5).contains(&r)),
         "Invalid rating"
@@ -582,7 +597,7 @@ mod tests {
         assert!(!claim_invitation(&a, "a").unwrap());
         let b = tenant("b");
         record_submission(&b, "s", "test", "");
-        submit_feedback(
+        store_feedback(
             &b,
             ExperienceFeedback {
                 rating: Some(4),

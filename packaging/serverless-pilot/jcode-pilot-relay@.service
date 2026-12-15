@@ -1,0 +1,22 @@
+[Unit]
+Description=Private Jcode pilot elastic Linux relay for %i
+After=network-online.target jcode-pilot-gateway.service
+Requires=jcode-pilot-gateway.service
+
+[Service]
+User=jcode-pilot
+Group=jcode-pilot
+UMask=0077
+Environment=HOME=/var/lib/jcode-pilot/docker
+EnvironmentFile=/etc/jcode-pilot/relay.env
+EnvironmentFile=/etc/jcode-pilot/relay/%i.env
+ExecStartPre=/usr/bin/docker info --format {{.CgroupDriver}}
+ExecStart=/usr/bin/python3 /opt/jcode-pilot/current/scripts/elastic_sandbox_relay.py --gateway ${JCODE_SERVERLESS_URL} --session %i
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+BindReadOnlyPaths=/etc/jcode-pilot/hosts:/etc/hosts
+PrivateTmp=yes
+MemoryMax=512M
+CPUQuota=75%
+TasksMax=64

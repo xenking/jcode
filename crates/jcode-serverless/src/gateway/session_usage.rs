@@ -165,8 +165,8 @@ impl UsageRecords {
             releases: Default::default(),
         }
     }
-    pub(super) fn start_release_refresh(&self) {
-        self.releases.start();
+    pub(super) fn start_release_refresh(&self, url: Option<String>) {
+        self.releases.start(url);
     }
     pub(super) fn snapshot(&self, authenticated_admin: bool) -> Vec<SessionUsageSnapshot> {
         self.rows

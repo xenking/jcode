@@ -487,7 +487,8 @@ pub(super) async fn handle_live_turn(
         m.active_turns += 1;
         m.total_turns += 1;
     }
-    let onboarding_store = (!ctx.tenant_id().is_local()).then_some(ctx.store());
+    let onboarding_store =
+        (super::onboarding_enabled() && !ctx.tenant_id().is_local()).then_some(ctx.store());
     if let Some(dir) = onboarding_store
         && migration.resume.is_none()
     {

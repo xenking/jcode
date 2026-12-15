@@ -35,6 +35,7 @@ SCANNED_SUFFIXES = {
     ".yml",
     ".yaml",
     ".nix",
+    ".desktop",
 }
 
 DOMAIN = "jcode" + ".sh"
