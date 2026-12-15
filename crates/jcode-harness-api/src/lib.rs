@@ -127,6 +127,8 @@ pub use jcode_background_types::{
 /// The daemon names sessions (`set_agent_name`) and sends swarm DMs from them
 /// (`send_agent_message`).
 pub const AGENT_MESSAGES_CAPABILITY: &str = "agent_messages_v1";
+/// Send an exact-session DM in the recipient's live swarm without naming that swarm separately.
+pub const AGENT_MESSAGES_RECIPIENT_SWARM_CAPABILITY: &str = "agent_messages_recipient_swarm_v1";
 
 /// Envelope wrapping every client-to-server frame.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

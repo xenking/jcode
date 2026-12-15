@@ -614,6 +614,7 @@ pub(super) async fn handle_lightweight_control_request(
             wake,
             tldr,
             to_swarm,
+            recipient_swarm,
             require_target,
         } => {
             handle_comm_message(
@@ -626,6 +627,7 @@ pub(super) async fn handle_lightweight_control_request(
                 wake,
                 tldr,
                 to_swarm,
+                recipient_swarm,
                 require_target,
                 &client_event_tx,
                 sessions,

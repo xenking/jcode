@@ -159,6 +159,7 @@ async fn comm_message_default_does_not_queue_soft_interrupt_for_connected_sessio
         None,
         None,
         false,
+        false,
         &client_event_tx,
         &sessions,
         &soft_interrupt_queues,
@@ -325,6 +326,7 @@ async fn comm_message_with_wake_queues_soft_interrupt_for_busy_connected_session
             None,
             None,
             false,
+            false,
             &client_event_tx,
             &sessions,
             &soft_interrupt_queues,
@@ -471,6 +473,7 @@ async fn comm_message_accepts_friendly_name_dm_target() {
         None,
         None,
         None,
+        false,
         false,
         &client_event_tx,
         &sessions,
@@ -640,6 +643,7 @@ async fn comm_message_rejects_ambiguous_friendly_name_dm_target() {
         None,
         None,
         false,
+        false,
         &client_event_tx,
         &sessions,
         &soft_interrupt_queues,
@@ -755,6 +759,7 @@ async fn comm_broadcast_reaches_only_senders_spawned_subtree() {
         None,
         None,
         false,
+        false,
         &client_event_tx,
         &sessions,
         &soft_interrupt_queues,
@@ -797,6 +802,7 @@ async fn comm_broadcast_reaches_only_senders_spawned_subtree() {
         None,
         None,
         None,
+        false,
         false,
         &client_event_tx,
         &sessions,
@@ -905,6 +911,9 @@ async fn comm_message_cross_swarm_dm_by_label() {
 
     macro_rules! send {
         ($id:expr, $to_session:expr, $to_swarm:expr) => {
+            send!($id, $to_session, $to_swarm, false)
+        };
+        ($id:expr, $to_session:expr, $to_swarm:expr, $recipient_swarm:expr) => {
             handle_comm_message(
                 $id,
                 "alpha".to_string(),
@@ -915,6 +924,7 @@ async fn comm_message_cross_swarm_dm_by_label() {
                 None,
                 None,
                 $to_swarm,
+                $recipient_swarm,
                 false,
                 &client_event_tx,
                 &sessions,
@@ -931,13 +941,26 @@ async fn comm_message_cross_swarm_dm_by_label() {
         };
     }
 
-    // Workers in another swarm are not globally addressable by friendly name.
+    // Workers in another swarm require an explicit swarm scope, even with an exact ID.
     send!(1, Some("beta-worker".to_string()), None);
     assert!(matches!(
         client_event_rx.recv().await,
         Some(ServerEvent::Error { id: 1, .. })
     ));
     assert!(beta_worker_rx.try_recv().is_err());
+
+    send!(5, Some("beta-worker".to_string()), None, true);
+    assert_external_dm_receipt(&mut client_event_rx, 5, "beta-worker").await;
+    assert!(matches!(
+        client_event_rx.recv().await,
+        Some(ServerEvent::Done { id: 5 })
+    ));
+    assert!(matches!(
+        beta_worker_rx.try_recv(),
+        Ok(ServerEvent::Notification { from_name: Some(ref name), message, .. })
+            if name == "alpha" && message.ends_with("hello from alpha")
+    ));
+    assert!(beta_coord_rx.try_recv().is_err());
 
     // Label only: delivered to the other swarm's coordinator.
     send!(2, None, Some("backend".to_string()));
@@ -1097,6 +1120,7 @@ async fn harness_default_message_targets_parent_or_coordinator() {
             None,
             None,
             None,
+            false,
             true,
             &reply_tx,
             &sessions,
@@ -1223,6 +1247,7 @@ async fn comm_message_root_session_reaches_unrelated_session_by_name_or_id() {
                 None,
                 None,
                 None,
+                false,
                 true,
                 &client_event_tx,
                 &sessions,

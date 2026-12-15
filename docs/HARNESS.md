@@ -254,6 +254,10 @@ A daemon advertising `agent_messages_v1` lets a client that drives sessions
   DM joins its running turn. The reply is `agent_message_sent {queued}`.
   `queued: true` means jcode kept the DM for a cold, large recipient's next turn
   because waking it was not approved.
+  With `agent_messages_recipient_swarm_v1`, `recipient_swarm: true` selects the
+  swarm of `to_session`, which must be an exact live session ID. It applies the
+  same visibility rules as an explicit cross-swarm DM. Without that flag,
+  ordinary DM routing is unchanged.
 
 Related behaviour a driving client can rely on: a `queue_prompt` lifts an
 earlier Stop the way `send_message` does; a first `attach_session` that names

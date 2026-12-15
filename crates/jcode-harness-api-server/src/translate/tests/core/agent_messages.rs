@@ -38,6 +38,26 @@ fn an_agent_message_is_a_swarm_dm_from_the_attached_session() {
 }
 
 #[test]
+fn recipient_swarm_dms_require_the_daemon_capability() {
+    let mut state = agent_state();
+    let request = json!({
+        "id": 12, "req": "send_agent_message", "session_id": "s1",
+        "to_session": "worker-id", "message": "reply", "recipient_swarm": true,
+    });
+    let refused = state.api_request_to_legacy(&request);
+    assert!(matches!(&refused[..], [Outbound::Reply(_)]), "{refused:?}");
+
+    state.agent_messages_recipient_swarm_supported = true;
+    let out = state.api_request_to_legacy(&request);
+    let legacy = legacy_out(&out);
+    assert_eq!(legacy["type"], "comm_message");
+    assert_eq!(legacy["from_session"], "s1");
+    assert_eq!(legacy["to_session"], "worker-id");
+    assert_eq!(legacy["recipient_swarm"], true);
+    assert_eq!(legacy["require_target"], true);
+}
+
+#[test]
 fn an_agent_message_is_answered_while_the_sender_runs_a_turn() {
     // A seat's agent runs `rig send` from its own turn, so its DM's terminal
     // arrives while that turn is scoped. Dropping it hangs the caller.

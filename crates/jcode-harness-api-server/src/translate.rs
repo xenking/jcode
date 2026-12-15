@@ -115,6 +115,7 @@ pub struct BridgeState {
     pub(crate) session_tools_supported: bool,
     pub(crate) force_stop_turn_supported: bool,
     pub(crate) agent_messages_supported: bool,
+    pub(crate) agent_messages_recipient_swarm_supported: bool,
     session_tool_policy_supported: bool,
     session_followup_policy_supported: bool,
     /// The daemon accepts soft interrupt ids and per-id cancellation, and
@@ -267,6 +268,7 @@ impl BridgeState {
             desktop_state_supported: daemon.desktop_state(),
             force_stop_turn_supported: daemon.force_stop_turn(),
             agent_messages_supported: daemon.agent_messages(),
+            agent_messages_recipient_swarm_supported: daemon.agent_messages_recipient_swarm(),
             supports_user_response: hello["supports_user_response"].as_bool().unwrap_or(false),
             supports_applets: hello["supports_applets"].as_bool(),
             supports_tool_output_delta: hello["supports_tool_output_delta"]

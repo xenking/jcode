@@ -49,6 +49,24 @@ impl BridgeState {
                 "to_session and message are required",
             );
         };
+        let recipient_swarm = match request.get("recipient_swarm") {
+            Some(Value::Bool(flag)) => *flag,
+            None => false,
+            Some(_) => {
+                return Self::error_reply(
+                    api_id,
+                    ErrorCode::InvalidRequest,
+                    "recipient_swarm must be a boolean",
+                );
+            }
+        };
+        if recipient_swarm && !self.agent_messages_recipient_swarm_supported {
+            return Self::error_reply(
+                api_id,
+                ErrorCode::UnknownRequest,
+                "daemon does not advertise agent_messages_recipient_swarm_v1",
+            );
+        }
         self.pending_simple
             .push((id, api_id, SimpleKind::AgentMessage { queued: false }));
         let mut legacy = json!({
@@ -61,6 +79,9 @@ impl BridgeState {
         });
         if let Some(tldr) = request["tldr"].as_str() {
             legacy["tldr"] = json!(tldr);
+        }
+        if recipient_swarm {
+            legacy["recipient_swarm"] = json!(true);
         }
         vec![Outbound::Legacy(legacy)]
     }

@@ -140,6 +140,7 @@ async fn wake_busy_worker(message: String) -> (Fixture, tokio::sync::OwnedMutexG
             None,
             None,
             false,
+            false,
             &client_event_tx,
             &sessions,
             &soft_interrupt_queues,

@@ -148,6 +148,7 @@ async fn swarm_tenant_and_session_boundaries_and_recovery() -> Result<()> {
                 channel: None,
                 tldr: None,
                 wake: None,
+                recipient_swarm: false,
                 require_target: true,
             },
         ] {
