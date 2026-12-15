@@ -900,7 +900,7 @@ export type ApiRequest =
   | { req: "rename_session"; session_id: string; title?: string }
   | { req: "set_session_env"; session_id: string; env: Record<string, string> }
   | { req: "set_agent_name"; session_id: string; name: string }
-  | { req: "send_agent_message"; session_id: string; to_session: string; message: string; tldr?: string }
+  | { req: "send_agent_message"; session_id: string; to_session: string; message: string; tldr?: string; recipient_swarm?: boolean }
   | { req: "set_session_saved"; session_id: string; saved: boolean; label?: string }
   | { req: "set_spawn_grant"; session_id: string; target_session_id: string; grant: SpawnGrantEdit }
   | {

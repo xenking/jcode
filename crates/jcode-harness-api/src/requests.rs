@@ -820,6 +820,10 @@ pub enum ApiRequest {
         session_id: String,
         to_session: String,
         message: String,
+        /// Resolve the swarm from the exact recipient ID, as an explicitly cross-swarm DM.
+        /// Requires `agent_messages_recipient_swarm_v1`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        recipient_swarm: bool,
         /// One-line summary shown instead of a long body.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tldr: Option<String>,

@@ -797,6 +797,7 @@ async fn journal_worker_dm_recovers_only_a_missing_coordinator_target() {
                         Request::CommMessage {
                             to_session,
                             to_swarm,
+                            recipient_swarm: false,
                             require_target: true,
                             ..
                         },
@@ -826,6 +827,7 @@ async fn journal_worker_dm_recovers_only_a_missing_coordinator_target() {
                             to_session,
                             to_swarm: None,
                             channel: None,
+                            recipient_swarm: false,
                             require_target: true,
                             ..
                         },

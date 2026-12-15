@@ -7,10 +7,10 @@
 //! two can never disagree.
 
 use jcode_harness_api::{
-    AGENT_MESSAGES_CAPABILITY, BACKGROUND_TASKS_CAPABILITY, CONTEXT_BREAKDOWN_CAPABILITY,
-    DESKTOP_STATE_CAPABILITY, FILE_ATTACHMENTS_CAPABILITY, ROUTE_PIN_CAPABILITY,
-    ROUTING_CAPABILITY, SHAKE_TOOLS_CAPABILITY, SIDE_QUESTIONS_CAPABILITY, TRANSCRIBE_CAPABILITY,
-    USAGE_STATS_CAPABILITY,
+    AGENT_MESSAGES_CAPABILITY, AGENT_MESSAGES_RECIPIENT_SWARM_CAPABILITY,
+    BACKGROUND_TASKS_CAPABILITY, CONTEXT_BREAKDOWN_CAPABILITY, DESKTOP_STATE_CAPABILITY,
+    FILE_ATTACHMENTS_CAPABILITY, ROUTE_PIN_CAPABILITY, ROUTING_CAPABILITY, SHAKE_TOOLS_CAPABILITY,
+    SIDE_QUESTIONS_CAPABILITY, TRANSCRIBE_CAPABILITY, USAGE_STATS_CAPABILITY,
 };
 
 /// A daemon snapshot. Missing capabilities are not permanent rejections: a
@@ -25,6 +25,7 @@ pub struct DaemonCapabilities {
     shake_tools: bool,
     force_stop_turn: bool,
     agent_messages: bool,
+    agent_messages_recipient_swarm: bool,
     soft_interrupt_ids: bool,
     queued_prompts: bool,
     queued_prompt_fifo: bool,
@@ -60,6 +61,8 @@ impl DaemonCapabilities {
             shake_tools: has(SHAKE_TOOLS_CAPABILITY),
             force_stop_turn: has("force_stop_turn_v1"),
             agent_messages: has(AGENT_MESSAGES_CAPABILITY),
+            agent_messages_recipient_swarm: has(AGENT_MESSAGES_CAPABILITY)
+                && has(AGENT_MESSAGES_RECIPIENT_SWARM_CAPABILITY),
             soft_interrupt_ids: has("soft_interrupt_ids"),
             queued_prompts: has("queued_prompts"),
             queued_prompt_fifo: has("queued_prompt_fifo_v1"),
@@ -126,6 +129,10 @@ impl DaemonCapabilities {
 
     pub fn agent_messages(&self) -> bool {
         self.agent_messages
+    }
+
+    pub fn agent_messages_recipient_swarm(&self) -> bool {
+        self.agent_messages_recipient_swarm
     }
 
     pub fn soft_interrupt_ids(&self) -> bool {
@@ -197,6 +204,10 @@ impl DaemonCapabilities {
             (self.shake_tools, SHAKE_TOOLS_CAPABILITY),
             (self.force_stop_turn, "force_stop_turn_v1"),
             (self.agent_messages, AGENT_MESSAGES_CAPABILITY),
+            (
+                self.agent_messages_recipient_swarm,
+                AGENT_MESSAGES_RECIPIENT_SWARM_CAPABILITY,
+            ),
             (self.queued_prompts, "queued_prompts"),
             (self.queued_prompt_fifo, "queued_prompt_fifo_v1"),
             (self.file_attachments, FILE_ATTACHMENTS_CAPABILITY),

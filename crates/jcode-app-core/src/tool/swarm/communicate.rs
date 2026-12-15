@@ -107,6 +107,7 @@ pub(super) async fn deliver_agent_draft(
         wake: None,
         tldr: None,
         to_swarm: None,
+        recipient_swarm: false,
         require_target: true,
     })
     .await?;
@@ -799,6 +800,7 @@ impl Tool for CommunicateTool {
                     delivery: delivery.mode,
                     tldr: delivery.tldr,
                     to_swarm,
+                    recipient_swarm: false,
                     require_target: true,
                 };
 
@@ -866,6 +868,7 @@ impl Tool for CommunicateTool {
                     delivery: delivery.mode,
                     tldr: delivery.tldr,
                     to_swarm: None,
+                    recipient_swarm: false,
                     require_target: false,
                 };
 
@@ -897,6 +900,7 @@ impl Tool for CommunicateTool {
                     wake: delivery.wake,
                     tldr: delivery.tldr,
                     to_swarm: None,
+                    recipient_swarm: false,
                     require_target: false,
                 };
 

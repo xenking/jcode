@@ -170,6 +170,7 @@ pub(super) async fn handle_comm_message(
     wake: Option<bool>,
     tldr: Option<String>,
     to_swarm: Option<String>,
+    recipient_swarm: bool,
     require_target: bool,
     client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
     sessions: &SessionAgents,
@@ -234,6 +235,31 @@ pub(super) async fn handle_comm_message(
             ),
         ],
     );
+    let to_swarm = if recipient_swarm {
+        let scope = if channel.is_none() && to_swarm.is_none() {
+            let members = swarm_members.read().await;
+            to_session
+                .as_deref()
+                .and_then(|target| members.get(target)?.swarm_id.clone())
+        } else {
+            None
+        };
+        let Some(scope) = scope else {
+            send_client_event_best_effort(
+                client_event_tx,
+                ServerEvent::Error {
+                    id,
+                    message: "Recipient swarm needs an exact live session ID, without channel or to_swarm.".to_string(),
+                    retry_after_secs: None,
+                },
+                "client_comm_message: Error",
+            );
+            return;
+        };
+        Some(scope)
+    } else {
+        to_swarm
+    };
     let swarm_id = swarm_id_for_session(&from_session, swarm_members).await;
 
     if let Some(swarm_id) = swarm_id {
@@ -427,7 +453,14 @@ pub(super) async fn handle_comm_message(
         {
             Some(target)
         } else if let Some(ref target) = to_session {
-            match resolve_dm_target_session(target, &swarm_session_ids, swarm_members).await {
+            let resolved = if recipient_swarm && !swarm_session_ids.contains(target) {
+                Err(anyhow::anyhow!(
+                    "Exact session '{target}' is not visible in the recipient swarm."
+                ))
+            } else {
+                resolve_dm_target_session(target, &swarm_session_ids, swarm_members).await
+            };
+            match resolved {
                 Ok(session_id) => Some(session_id),
                 Err(message) => {
                     crate::logging::event_warn(

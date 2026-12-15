@@ -504,12 +504,16 @@ impl Endpoint {
                 to_session,
                 message,
                 to_swarm,
+                recipient_swarm,
                 channel,
                 ..
             } => {
                 self.check(&from_session, false)?;
                 ensure!(
-                    to_swarm.is_none() && channel.is_none() && message.len() <= 16384,
+                    !recipient_swarm
+                        && to_swarm.is_none()
+                        && channel.is_none()
+                        && message.len() <= 16384,
                     "only bounded direct messages supported"
                 );
                 let target = to_session.context("to_session required")?;
@@ -869,6 +873,7 @@ mod tests {
                     channel: None,
                     tldr: None,
                     wake: None,
+                    recipient_swarm: false,
                     require_target: true,
                 },
             ] {

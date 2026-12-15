@@ -278,6 +278,7 @@ pub(super) fn connection_presence_pong(
             jcode_session_types::SHAKE_TOOLS_CAPABILITY.into(),
             "session_connections".into(),
             "agent_messages_v1".into(),
+            jcode_harness_api::AGENT_MESSAGES_RECIPIENT_SWARM_CAPABILITY.into(),
             "openrig_host_identity_v1".into(),
             crate::protocol::CLIENT_FOCUS_CAPABILITY.into(),
             jcode_session_types::routing::ROUTING_CAPABILITY.into(),

@@ -303,6 +303,7 @@ async fn check_idle_unload_dm(large_context: bool, status: &str) {
         None,
         None,
         None,
+        false,
         true,
         &tx,
         &server.handles.sessions,
