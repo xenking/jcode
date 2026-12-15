@@ -524,6 +524,10 @@ fn parse_todo_input(input: Value) -> Result<TodoInput> {
     flatten_phases(&mut input)?;
     normalize_item_pauses(&mut input)?;
     let input = normalize_todo_input(input);
+    anyhow::ensure!(
+        !input.get("future_work").is_some_and(Value::is_null),
+        "future_work must be an array when supplied"
+    );
     // Validate submissions here, not on TodoGoal, which also reads legacy storage.
     if let Some(goals) = input.get("goals").and_then(Value::as_array) {
         for (index, goal) in goals.iter().enumerate() {

@@ -309,7 +309,7 @@ impl Tool for ReadTool {
     }
 
     fn description(&self) -> &str {
-        "Read text, images, videos (up to 16 MiB on supported models), PDFs, or session-image://<image_id>."
+        "Read text, images, PDFs, video (up to 16 MiB), or session-image://<image_id>."
     }
 
     fn parameters_schema(&self) -> Value {

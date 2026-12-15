@@ -63,9 +63,12 @@ pub(super) fn remote_oauth_widget_usage(
             ..Default::default()
         };
     };
-    let legacy_reset = (snapshot.five_hour_ratio.is_some() != snapshot.seven_day_ratio.is_some())
-        .then_some(snapshot.resets_at.as_ref())
-        .flatten();
+    let legacy_primary_reset = snapshot.resets_at.as_ref();
+    let legacy_secondary_reset = if snapshot.five_hour_ratio.is_none() {
+        legacy_primary_reset
+    } else {
+        None
+    };
     UsageInfo {
         provider,
         account_hint: snapshot
@@ -76,7 +79,7 @@ pub(super) fn remote_oauth_widget_usage(
         five_hour: snapshot.five_hour_ratio.unwrap_or(0.0),
         five_hour_resets_at: snapshot
             .five_hour_ratio
-            .and(snapshot.five_hour_resets_at.as_ref().or(legacy_reset))
+            .and(snapshot.five_hour_resets_at.as_ref().or(legacy_primary_reset))
             .cloned(),
         secondary_limit_label: snapshot
             .seven_day_ratio
@@ -84,7 +87,7 @@ pub(super) fn remote_oauth_widget_usage(
         seven_day: snapshot.seven_day_ratio.unwrap_or(0.0),
         seven_day_resets_at: snapshot
             .seven_day_ratio
-            .and(snapshot.seven_day_resets_at.as_ref().or(legacy_reset))
+            .and(snapshot.seven_day_resets_at.as_ref().or(legacy_secondary_reset))
             .cloned(),
         output_tps,
         limit_reached: quota_rejected,

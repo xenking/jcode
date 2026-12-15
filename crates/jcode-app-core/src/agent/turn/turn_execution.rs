@@ -69,6 +69,24 @@ impl Agent {
         display_role: Option<crate::session::StoredDisplayRole>,
         status: Option<&crate::server::CaptureStatus>,
     ) -> Result<String> {
+        self.capture_with_attachments(user_message, Vec::new(), display_role, status).await
+    }
+
+    pub async fn run_once_capture_with_attachments(
+        &mut self,
+        user_message: &str,
+        attachments: Vec<(String, String)>,
+    ) -> Result<String> {
+        self.capture_with_attachments(user_message, attachments, None, None).await
+    }
+
+    async fn capture_with_attachments(
+        &mut self,
+        user_message: &str,
+        attachments: Vec<(String, String)>,
+        display_role: Option<crate::session::StoredDisplayRole>,
+        status: Option<&crate::server::CaptureStatus>,
+    ) -> Result<String> {
         crate::turn_activity::global()
             .wait_new_turns_open(self.session.id())
             .await;
@@ -78,21 +96,9 @@ impl Agent {
             crate::runtime_activity::global().try_enter_session(self.session.id())?;
         self.announce_late_mcp_tools().await;
         self.announce_late_skills();
-        let input_id = self.add_message_with_display_role(
-            Role::User,
-            vec![ContentBlock::Text {
-                text: crate::prompt::with_swarm_user_message_reminder(
-                    user_message,
-                    self.provider.reasoning_effort().as_deref(),
-                ),
-                cache_control: None,
-            }],
-            display_role,
-        );
-        if !user_message.trim().is_empty() {
-            self.begin_model_usage_turn(&input_id);
-        }
-        self.session.save()?;
+        self.append_user_context_message_with_display_role(
+            user_message, attachments, display_role, false, None, None, None,
+        )?;
         if trace_enabled() {
             eprintln!("[trace] session_id {}", self.session.id());
         }

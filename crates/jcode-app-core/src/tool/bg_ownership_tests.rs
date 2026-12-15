@@ -85,6 +85,7 @@ async fn lost_background_receipt_notifies_without_waking_or_auto_continuing() ->
             .is::<UnknownToolOutcome>()
     );
     let input = json!({"action":"wait", "intent":"inspect", "task_id":good.task_id});
+    agent.tool_call_id = "read-good-receipt".into();
     BgTool::execute_with_manager(&manager, input, agent).await?;
     Ok(())
 }

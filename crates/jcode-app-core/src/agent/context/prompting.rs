@@ -51,6 +51,9 @@ impl Agent {
     /// inputs. Legacy snapshots have only the latter and upgrade on next send.
     /// An explicit move to another directory keeps the existing recapture rule.
     pub(super) fn adopt_recorded_prompt_inputs(&mut self) -> bool {
+        if crate::tool::remote_exec::reserved_worker_scope(self.session.id()) {
+            return false;
+        }
         let Some(recorded) = crate::session::load_prompt_inputs(self.session.id()) else {
             return false;
         };
@@ -67,7 +70,7 @@ impl Agent {
     /// Record the inputs of the system prompt about to be sent, once per
     /// capture, so [`Self::adopt_recorded_prompt_inputs`] can restore them.
     pub(super) fn record_prompt_inputs(&mut self) -> anyhow::Result<()> {
-        if self.session.is_ephemeral() {
+        if self.session.is_ephemeral() || crate::tool::remote_exec::reserved_worker_scope(self.session.id()) {
             return Ok(());
         }
         let Some(inputs) = self

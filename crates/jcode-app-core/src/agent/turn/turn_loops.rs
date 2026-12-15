@@ -420,7 +420,9 @@ impl Agent {
                     &mut sdk_tool_results,
                 ) {
                     Ok(event) => event,
-                    Err(e) if self.provider.owns_agent_loop() => {
+                    Err(e) if self.provider.owns_agent_loop() || self.provider.relays_remote_agent_activity() => {
+                        attempt.stop();
+                        self.finish_attempt(&mut usage_recorder, AttemptEnd::error(&e, true));
                         self.checkpoint_relay_error(&crate::util::format_error_chain(&e));
                         return Err(e);
                     }
@@ -888,15 +890,7 @@ impl Agent {
                         if trace {
                             eprintln!("[trace] session_id {}", sid);
                         }
-                        self.provider_session_id = Some(sid.clone());
-                        self.session.apply_route(crate::session::Route {
-                            provider_session_id: Some(sid),
-                            ..self.session.route()
-                        });
-                        // We've received session_id, can exit the loop now
-                        if saw_message_end {
-                            break;
-                        }
+                        self.observe_provider_session_id(sid);
                     }
                     StreamEvent::UpstreamProvider { provider } => {
                         // Log upstream provider for local trace output

@@ -248,7 +248,7 @@ pub use environments::{
     attach_named_session_worker_stream, attach_session_worker_stream, list_envs, switch_env,
     unregister_session_worker, wait_for_env,
 };
-use environments::{env_hint, notify_changed};
+use environments::env_hint;
 
 #[path = "remote_exec/policy.rs"]
 mod policy;

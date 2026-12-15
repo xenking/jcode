@@ -262,8 +262,7 @@ async fn provider_owned_and_relay_turns_never_resubmit_or_execute_tools() {
         result.unwrap();
         assert!(
             !app.session
-                .messages
-                .iter()
+                .iter_messages()
                 .flat_map(|m| &m.content)
                 .any(|b| matches!(b, ContentBlock::ToolUse { .. }))
         );
@@ -320,8 +319,7 @@ async fn sdk_error_receipt_survives_rollback_and_is_never_run_locally() {
             assert_eq!(result.is_ok(), success, "{result:?}");
             let blocks: Vec<_> = app
                 .session
-                .messages
-                .iter()
+                .iter_messages()
                 .flat_map(|m| &m.content)
                 .collect();
             assert_eq!(blocks.iter().filter(|block| matches!(block, ContentBlock::ToolResult { tool_use_id, content, is_error: Some(true) } if tool_use_id == "one" && content == "already attempted")).count(), 1);
@@ -532,8 +530,7 @@ async fn lost_inline_worker_receipt_stops_siblings_and_survives_reload() {
         assert!(replies.try_recv().is_err());
         let saved = crate::session::Session::load(&session).unwrap();
         let results: Vec<_> = saved
-            .messages
-            .iter()
+            .iter_messages()
             .flat_map(|m| &m.content)
             .filter_map(|block| match block {
                 ContentBlock::ToolResult {

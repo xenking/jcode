@@ -360,7 +360,7 @@ async fn hosted_todo_auto_dispatches_once_and_unlocks_from_worker_mirror() -> Re
     let denied = registry
         .execute(
             "swarm",
-            json!({"action":"spawn", "intent":"over limit",
+            json!({"action":"spawn", "isolation":"shared", "intent":"over limit",
         "label":"phantom", "tasks":["worker-test-task should not persist"]}),
             call(root),
         )
@@ -493,7 +493,7 @@ async fn hosted_worker_inherits_automatic_source_or_exact_pin() -> Result<()> {
             &room.root, None, None, reader, writer, None,
         )
         .await;
-        let input = json!({"action":"spawn", "intent":"check worker routing", "label":"proof", "tasks":["worker-test-task"]});
+        let input = json!({"action":"spawn", "isolation":"shared", "intent":"check worker routing", "label":"proof", "tasks":["worker-test-task"]});
         let result = registry.execute("swarm", input, call(&room.root)).await?;
         let id = result.metadata.unwrap()["session_id"]
             .as_str()
@@ -562,7 +562,7 @@ async fn swarm_real_registry_runs_and_stops_child() -> Result<()> {
     );
     registry.execute("swarm", list, call(root)).await?;
     for (label, expected) in [("Todo hello", "completed"), ("block-worker", "stopped")] {
-        let input = json!({"action":"spawn", "intent":"test worker", "label":label,
+        let input = json!({"action":"spawn", "isolation":"shared", "intent":"test worker", "label":label,
             "tasks":[format!("worker-test-task {label}")]});
         let out = registry.execute("swarm", input, call(root)).await?;
         let id = out.metadata.unwrap()["session_id"]

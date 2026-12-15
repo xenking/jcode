@@ -276,9 +276,7 @@ impl Agent {
             .map(|names| names.iter().cloned().collect());
         let allowed = enabled.as_ref().or(self.allowed_tools.as_ref());
         let mut tools = self.registry.definitions(allowed).await;
-        if sdk
-            .as_ref()
-            .is_some_and(|config| self.is_jarvis_root(config))
+        if (self.hosted_jarvis.is_some() || sdk.as_ref().is_some_and(|config| self.is_jarvis_root(config)))
             && let Some(swarm) = tools.iter_mut().find(|tool| tool.name == "swarm")
         {
             // Replace only the stock policy. Preserve a user's swarm-prompt.md
@@ -461,9 +459,17 @@ impl Agent {
         use crate::tool::Tool;
 
         let mut tools = self.canonical_tool_definitions().await;
+        use crate::tool::inline_html;
+        if inline_html::enabled(self.session.id())
+            && self.validate_tool_allowed(inline_html::NAME).is_ok()
+            && !tools.iter().any(|tool| tool.name == inline_html::NAME)
+        {
+            tools.push(inline_html::InlineHtml.to_definition());
+        }
+        // After encrypted compaction, API resumes need a local clock because
+        // the provider cannot add a hosted clock to that replay window.
         if self.provider.reasoning_effort().as_deref() == Some("persistent")
             && jcode_provider_core::reasoning::supports_openai_persistent(&self.provider.model())
-            && self.provider.credential_mode() != jcode_provider_core::CredentialMode::ApiKey
             && self.validate_tool_allowed("clock").is_ok()
             && !tools.iter().any(|tool| tool.name == "clock")
         {

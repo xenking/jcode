@@ -450,7 +450,13 @@ async fn assert_visible_launch_error_falls_back(error_kind: std::io::ErrorKind) 
     let temp = tempfile::tempdir().expect("tempdir");
     let _home = EnvVarGuard::set_path("JCODE_HOME", temp.path());
 
-    let provider: Arc<dyn Provider> = Arc::new(StreamingTestProvider::default());
+    let mock = StreamingTestProvider::default();
+    for _ in 0..2 {
+        mock.queue_response(vec![StreamEvent::MessageEnd {
+            stop_reason: Some("end_turn".into()),
+        }]);
+    }
+    let provider: Arc<dyn Provider> = Arc::new(mock);
     let runner = AmbientRunnerHandle::new(Arc::new(crate::safety::SafetySystem::new()));
     let launch_attempted = Arc::new(AtomicBool::new(false));
     let launch_attempted_in_callback = launch_attempted.clone();

@@ -217,12 +217,10 @@ mod tests {
             ExactRoute::parse("anthropic", "claude-future", Some("claude-oauth@Personal")).unwrap();
         let mut manifest = manifest();
         manifest.routes[1].known_exhausted = true;
-        assert!(
-            exact
-                .account("anthropic", &manifest)
-                .unwrap_err()
-                .to_string()
-                .contains("usage quota exhausted")
+        let exhausted = exact.account("anthropic", &manifest).unwrap_err();
+        assert_eq!(
+            exhausted.downcast_ref::<VaultRouteError>(),
+            Some(&VaultRouteError::Exhausted)
         );
         manifest.routes[1].exhausted_until_unix_ms = Some(0);
         assert_eq!(

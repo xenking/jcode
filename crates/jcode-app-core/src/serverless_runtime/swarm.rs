@@ -416,6 +416,9 @@ impl Tool for HostedTool {
         let mut schema = self.1.parameters_schema();
         let properties = &mut schema["properties"];
         properties["action"]["enum"] = serde_json::json!(self.2);
+        if self.2.contains(&"spawn") {
+            properties["isolation"]["enum"] = serde_json::json!(["shared"]);
+        }
         if self.2.contains(&"await_members") {
             properties["session_ids"]["description"] = "await_members: omit to follow the whole room, including workers joining during the wait.".into();
             properties["target_status"]["items"]["enum"] =
@@ -454,6 +457,13 @@ impl Tool for HostedTool {
                 input["timeout_minutes"] = minutes.min(60).into();
             }
             return HOSTED.scope(endpoint, self.1.execute(input, ctx)).await;
+        }
+        // Hosted workers all use the submitting environment; never promise a
+        // worktree or read-only checkout the gateway will not enforce.
+        if let Some(isolation) = input.get("isolation") {
+            ensure!(isolation == "shared", "hosted workers require shared isolation");
+        } else {
+            input["isolation"] = "shared".into();
         }
         // CommunicateTool seeds the requested lane before asking the gateway
         // to launch. A rejected launch must not leave a phantom lane or append

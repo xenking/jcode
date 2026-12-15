@@ -224,6 +224,16 @@ impl Agent {
         if !results.is_empty() {
             self.checkpoint_receipts(text, calls, results)?;
         }
+        let item = if self.provider.owns_agent_loop() || self.provider.relays_remote_agent_activity() {
+            match item {
+                Ok(StreamEvent::Error { message, retry_after_secs }) => {
+                    Err(super::StreamError::new(message, retry_after_secs).into())
+                }
+                other => other,
+            }
+        } else {
+            item
+        };
         if (committed || self.provider.handles_tools_internally())
             && !self.provider.relays_remote_agent_activity()
         {

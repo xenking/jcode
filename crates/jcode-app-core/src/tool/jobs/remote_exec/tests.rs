@@ -201,7 +201,7 @@ async fn worker_runs_workspace_tools_and_refuses_runtime_tools() {
     let denied = call(
         &mut to_worker,
         &mut from_worker,
-        0,
+        4,
         "write",
         serde_json::json!({"file_path": "note.txt", "content": "must not appear\n"}),
         dir.path(),

@@ -90,26 +90,6 @@ fn snapshot_child_session(
     Ok(child)
 }
 
-/// Copy the plan and goals without retaining links to the parent's live workers.
-fn copy_fork_todo_state(parent_session_id: &str, child_session_id: &str) -> anyhow::Result<()> {
-    let mut todos = crate::todo::load_todos(parent_session_id)?;
-    for todo in &mut todos {
-        todo.waiting_on.clear();
-        todo.waiting_reason = None;
-        todo.assigned_to = None;
-    }
-    crate::todo::save_todos(child_session_id, &todos)?;
-    let plan = crate::todo::load_plan(parent_session_id)?;
-    if plan != crate::todo::TodoPlan::default() {
-        crate::todo::save_plan(child_session_id, &plan)?;
-    }
-    let goals = crate::todo::load_goals(parent_session_id)?;
-    if !goals.is_empty() {
-        crate::todo::save_goals(child_session_id, &goals)?;
-    }
-    Ok(())
-}
-
 pub(in crate::server) fn handle_split_side_question(
     id: u64,
     parent_session_id: &str,

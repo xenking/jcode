@@ -573,8 +573,9 @@ impl Agent {
                     &mut sdk_tool_results,
                 ) {
                     Ok(event) => event,
-                    Err(e) if self.provider.owns_agent_loop() => {
-                        usage_recorder.finish();
+                    Err(e) if self.provider.owns_agent_loop() || self.provider.relays_remote_agent_activity() => {
+                        attempt.stop();
+                        self.finish_attempt(&mut usage_recorder, AttemptEnd::error(&e, true));
                         self.checkpoint_relay_error(&crate::util::format_error_chain(&e));
                         return Err(e);
                     }
@@ -689,6 +690,7 @@ impl Agent {
                         );
                         return Err(if executed_native_tool {
                             e.context(UncheckpointedNativeTool)
+                                .context(crate::network_retry::INFERENCE_NO_REPLAY)
                         } else {
                             e
                         });
@@ -1502,16 +1504,15 @@ impl Agent {
                 continue 'turn_loop;
             }
             self.checkpoint_receipts(&mut text_content, &mut tool_calls, &mut sdk_tool_results)?;
-            if self.is_graceful_shutdown() {
-                break 'turn_loop;
+            if !self.is_graceful_shutdown() {
+                receipts.finish_attempt(
+                    self.provider.as_ref(),
+                    &mut tool_calls,
+                    saw_message_end,
+                    !streaming_tools.is_empty() || !sdk_tool_results.is_empty(),
+                    stop_reason.as_deref(),
+                )?;
             }
-            receipts.finish_attempt(
-                self.provider.as_ref(),
-                &mut tool_calls,
-                saw_message_end,
-                !streaming_tools.is_empty() || !sdk_tool_results.is_empty(),
-                stop_reason.as_deref(),
-            )?;
             // Opening a stream is not success: the provider can reject the
             // context in a later SSE error or terminate the body early.
             context_limit_retries = 0;
