@@ -25,7 +25,6 @@ use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::logging;
-mod assets;
 mod auth;
 mod browser;
 #[cfg(test)]
@@ -596,7 +595,7 @@ fn find_header_end(data: &[u8]) -> Option<usize> {
 
 fn http_response(status: u16, status_text: &str, body: &str) -> Vec<u8> {
     format!(
-        "HTTP/1.1 {} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Content-Type\r\n\r\n{}",
+        "HTTP/1.1 {} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Content-Type\r\n\r\n{}",
         status, status_text, body.len(), body
     ).into_bytes()
 }
@@ -642,15 +641,6 @@ async fn handle_http(
     let method = parts.next().unwrap_or("");
     let path = parts.next().unwrap_or("");
     let path_base = path.split('?').next().unwrap_or(path);
-    if let Some((asset, mime)) = assets::lookup(path_base) {
-        let browser = harness
-            .browser
-            .as_deref()
-            .filter(|browser| path == path_base && browser.accepts_asset(&buf[..header_end + 4]));
-        assets::serve(&mut tcp_stream, browser, asset, mime).await?;
-        tcp_stream.shutdown().await?;
-        return Ok(());
-    }
     if path_base == TICKET_PATH {
         let response = browser::ticket_response(harness.browser.as_deref(), &buf[..header_end + 4]);
         tcp_stream.write_all(&response).await?;

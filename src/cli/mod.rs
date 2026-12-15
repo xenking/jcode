@@ -43,5 +43,4 @@ pub mod terminal;
 pub(crate) mod test_support;
 pub mod tui_launch;
 mod usage_stats;
-mod web;
 mod worktree_launch;

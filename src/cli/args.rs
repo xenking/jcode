@@ -517,13 +517,6 @@ pub(crate) enum Command {
     #[command(subcommand)]
     Cloud(CloudCommand),
 
-    /// Open the Desktop web client on this machine's paired loopback gateway
-    Web {
-        /// Browser executable to open instead of the operating system default
-        #[arg(long, value_name = "PROGRAM")]
-        browser: Option<std::path::PathBuf>,
-    },
-
     /// Manage device pairing for the gateway
     Pair {
         /// Generate an invite for a paired Harness client instead of a phone

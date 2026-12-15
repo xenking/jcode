@@ -57,43 +57,16 @@ impl BrowserTickets {
         })
     }
 
-    pub(super) fn accepts_asset(&self, head: &[u8]) -> bool {
-        let mut entries = [httparse::EMPTY_HEADER; 64];
-        let mut request = httparse::Request::new(&mut entries);
-        if request.parse(head) != Ok(httparse::Status::Complete(head.len()))
-            || request.method != Some("GET")
-            || request.version != Some(1)
-        {
-            return false;
-        }
-        let Ok(headers) = parse_headers(request.headers) else {
-            return false;
-        };
-        self.authority_matches(&headers)
-            && (!headers.contains_key(header::ORIGIN)
-                || single_header(&headers, header::ORIGIN.as_str()) == Some(self.origin.as_str()))
-            && !headers.contains_key(header::TRANSFER_ENCODING)
-            && !headers.contains_key(header::CONTENT_LENGTH)
-    }
-
-    fn authority_matches(&self, headers: &HeaderMap) -> bool {
+    fn origin_matches(&self, headers: &HeaderMap) -> bool {
         let scheme_matches = if self.https {
             single_header(headers, FORWARDED_PROTO) == Some("https")
         } else {
             !headers.contains_key(FORWARDED_PROTO)
         };
         scheme_matches
+            && single_header(headers, header::ORIGIN.as_str()) == Some(self.origin.as_str())
             && single_header(headers, header::HOST.as_str())
                 .is_some_and(|host| host.eq_ignore_ascii_case(&self.authority))
-    }
-
-    fn origin_matches(&self, headers: &HeaderMap) -> bool {
-        self.authority_matches(headers)
-            && single_header(headers, header::ORIGIN.as_str()) == Some(self.origin.as_str())
-    }
-
-    pub(super) fn origin(&self) -> &str {
-        &self.origin
     }
 
     fn issue(&self, credential: DeviceCredential, now: Instant) -> Option<String> {
@@ -139,7 +112,14 @@ impl BrowserTickets {
             return Err(StatusCode::METHOD_NOT_ALLOWED);
         }
 
-        let headers = parse_headers(request.headers)?;
+        let mut headers = HeaderMap::new();
+        for entry in request.headers {
+            let name = HeaderName::from_bytes(entry.name.as_bytes())
+                .map_err(|_| StatusCode::BAD_REQUEST)?;
+            let value =
+                HeaderValue::from_bytes(entry.value).map_err(|_| StatusCode::BAD_REQUEST)?;
+            headers.append(name, value);
+        }
         if headers.contains_key(header::TRANSFER_ENCODING)
             || (headers.contains_key(header::CONTENT_LENGTH)
                 && single_header(&headers, header::CONTENT_LENGTH.as_str()) != Some("0"))
@@ -204,17 +184,6 @@ impl BrowserTickets {
         );
         Ok(credential)
     }
-}
-
-fn parse_headers(entries: &[httparse::Header<'_>]) -> Result<HeaderMap, StatusCode> {
-    let mut headers = HeaderMap::new();
-    for entry in entries {
-        let name =
-            HeaderName::from_bytes(entry.name.as_bytes()).map_err(|_| StatusCode::BAD_REQUEST)?;
-        let value = HeaderValue::from_bytes(entry.value).map_err(|_| StatusCode::BAD_REQUEST)?;
-        headers.append(name, value);
-    }
-    Ok(headers)
 }
 
 fn single_header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
