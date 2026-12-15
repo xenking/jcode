@@ -205,7 +205,7 @@ impl Agent {
         }
     }
 
-    pub(super) async fn prepare_worker_request_boundary(
+    pub(crate) async fn prepare_worker_request_boundary(
         &mut self,
         event_tx: Option<&crate::stream_batching::BatchingSender>,
         guard: &crate::turn_cancel_registry::ActiveTurnGuard,

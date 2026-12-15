@@ -76,3 +76,37 @@ async fn a_switch_deferred_behind_a_running_turn_applies_at_its_end_without_a_ch
     assert_eq!(provider.model(), "test-model-b");
     assert!(chat_setting_rows(&agent).await.is_empty());
 }
+
+#[tokio::test]
+async fn a_worker_applies_a_manual_switch_before_its_next_request_in_the_same_turn() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let _runtime = IsolatedRuntimeDir::new();
+    let (provider, agent, tx, mut rx) = test_agent("session_worker_switch_boundary").await;
+    after_first_prompt(&agent).await;
+    let mut turn = agent.lock().await;
+    turn.mark_swarm_worker().unwrap();
+    let active = crate::turn_cancel_registry::register_active_turn(
+        turn.session_id(),
+        jcode_agent_runtime::InterruptSignal::new(),
+    );
+
+    handle_set_model(7, "test-model-b".to_string(), true, &agent, &tx).await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ServerEvent::ModelChangePending { id: 7, .. })
+    ));
+    assert_eq!(provider.model(), "test-model-a");
+
+    assert!(
+        turn.prepare_worker_request_boundary(None, &active)
+            .await
+            .unwrap()
+    );
+    assert_eq!(provider.model(), "test-model-b");
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ServerEvent::ModelChanged { id: 7, .. })
+    ));
+    let saved = crate::session::Session::load_startup_stub(turn.session_id()).unwrap();
+    assert_eq!(saved.model(), Some("test-model-b"));
+}
