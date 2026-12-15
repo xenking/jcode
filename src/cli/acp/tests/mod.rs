@@ -709,7 +709,7 @@ fn initialize_full_advertises_jcode_extension_meta() {
     );
 }
 
-include!("tool_lifecycle_tests.rs");
+include!("../tool_lifecycle_tests.rs");
 
 #[test]
 fn event_mapper_keeps_overlapping_tool_inputs_on_their_call() {

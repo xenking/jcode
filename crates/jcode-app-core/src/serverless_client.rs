@@ -324,6 +324,12 @@ pub async fn claim_feedback_invitation(session: &str) -> Result<bool> {
 }
 
 impl ServerlessGatewayProvider {
+    fn bind_inference(&self, session: &str) -> Option<inference::Binding> {
+        self.inference
+            .as_ref()
+            .map(|local| inference::Binding::new(session, local))
+    }
+
     fn completion_context(
         &self,
         messages: &[crate::message::Message],
@@ -514,10 +520,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         context.jarvis = crate::tool::sdk::config(&sid)
             .as_ref()
             .and_then(crate::jarvis_voice::mode);
-        let binding = self
-            .inference
-            .as_ref()
-            .map(|local| inference::Binding::new(&sid, local));
+        let binding = self.bind_inference(&sid);
         context.inference_binding = binding.as_ref().map(|b| b.0.clone());
         // The gateway replies once the whole turn finishes. Stream live token
         // counters polled from the gateway meanwhile, then the final reply.

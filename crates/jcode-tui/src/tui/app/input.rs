@@ -762,6 +762,10 @@ pub(super) struct ComposerDraft {
 }
 
 impl ComposerDraft {
+    fn has_content(&self) -> bool {
+        !self.input.is_empty() || !self.pending_images.is_empty()
+    }
+
     fn swap_with(&mut self, editor: ComposerFields<'_>) {
         use std::mem::swap;
         swap(&mut self.input, editor.input);
@@ -839,7 +843,7 @@ pub(super) fn swap_in_queued_command(app: &mut App, command: String) -> Composer
 /// its own text in the composer (e.g. one that pre-fills input) wins; the
 /// draft then goes to prompt history so Up recalls it instead of losing it.
 pub(super) fn restore_composer_draft(app: &mut App, mut draft: ComposerDraft) {
-    if draft.input.is_empty() && draft.pending_images.is_empty() {
+    if !draft.has_content() {
         return;
     }
     if app.input.is_empty() {
