@@ -237,7 +237,7 @@ fn active_label(provider: &str) -> Option<String> {
 /// This is the single source of truth: the account order follows it.
 pub fn default_account_key<'a>(keys: impl IntoIterator<Item = &'a str> + Clone) -> Option<&'a str> {
     let cfg = crate::config::Config::load();
-    let route = crate::config::config_file::account_pool_default_route(
+    let route = jcode_provider_core::auth_mode::configured_default_route_key(
         cfg.provider.default_model.as_deref(),
         cfg.provider.default_provider.as_deref(),
     )?;
@@ -292,7 +292,9 @@ fn key_for_route(route: &str, active: impl Fn(&str) -> Option<String>) -> Option
 /// is logged and must not undo the save.
 pub fn set_default_model(model: Option<&str>, provider: Option<&str>) -> Result<()> {
     crate::config::Config::set_default_model(model, provider)?;
-    if let Some(route) = crate::config::config_file::account_pool_default_route(model, provider) {
+    if let Some(route) =
+        jcode_provider_core::auth_mode::configured_default_route_key(model, provider)
+    {
         sync_order_logging_errors(route);
     }
     Ok(())

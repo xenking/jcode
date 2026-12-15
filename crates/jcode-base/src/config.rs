@@ -415,11 +415,11 @@ pub fn config() -> &'static Config {
             // Reconcile only a changed default in the same home, so unrelated
             // reloads never undo a deliberate pool ordering change.
             if cache.fingerprint.path == fingerprint.path {
-                let route = config_file::account_pool_default_route(
+                let route = jcode_provider_core::auth_mode::configured_default_route_key(
                     next.provider.default_model.as_deref(),
                     next.provider.default_provider.as_deref(),
                 );
-                let previous = config_file::account_pool_default_route(
+                let previous = jcode_provider_core::auth_mode::configured_default_route_key(
                     cache.config.provider.default_model.as_deref(),
                     cache.config.provider.default_provider.as_deref(),
                 );
@@ -1256,7 +1256,7 @@ impl Default for DictationConfig {
 }
 
 pub mod change_report;
-pub(crate) mod config_file;
+mod config_file;
 pub use config_file::desktop_hidden_models;
 mod default_file;
 mod display_summary;

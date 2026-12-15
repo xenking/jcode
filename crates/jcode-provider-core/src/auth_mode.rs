@@ -250,6 +250,26 @@ impl AuthRoute {
     }
 }
 
+/// Canonical credential identity of a configured provider default.
+/// A model-only setting does not select an account. When a default provider is
+/// set, an explicit model credential prefix takes precedence over its hint.
+pub fn configured_default_route_key<'a>(
+    model: Option<&str>,
+    provider: Option<&'a str>,
+) -> Option<&'a str> {
+    let hint = provider?;
+    if let Some((prefix, model)) = model.and_then(|model| model.split_once(':'))
+        && !model.trim().is_empty()
+        && let Some(route) = AuthRoute::parse_explicit_credential_prefix(prefix)
+    {
+        return Some(route.session_provider_key());
+    }
+    match AuthRoute::parse(hint) {
+        Some(route) => Some(route.session_provider_key()),
+        None => Some(hint),
+    }
+}
+
 /// Resolve the explicit dual-auth mode that `runtime_provider` pins for a
 /// specific provider.
 ///
