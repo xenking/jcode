@@ -291,6 +291,7 @@ const RUST_SOURCE_FILES: &[&str] = &[
     "client/session_policy.rs",
     "client/session_tools.rs",
     "client/side_questions.rs",
+    "client/turn.rs",
     "native_ssh.rs",
     "paired_harness.rs",
     "structured.rs",
