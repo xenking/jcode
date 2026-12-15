@@ -18,6 +18,7 @@ async fn start(origin: Option<String>) -> (SocketAddr, tokio::task::JoinHandle<R
     let config = GatewayConfig {
         harness_enabled: true,
         harness_browser_origin: origin,
+        harness_browser_terminal: true,
         ..Default::default()
     };
     let server = tokio::spawn(serve_gateway(
@@ -27,12 +28,17 @@ async fn start(origin: Option<String>) -> (SocketAddr, tokio::task::JoinHandle<R
         PathBuf::new(),
         Some(|stream, _| {
             Box::pin(async move {
-                let HarnessStream::Ipc(stream) = stream else {
-                    anyhow::bail!("browser requires text framing");
+                let (stream, terminal) = match stream {
+                    HarnessStream::BrowserTerminal(stream) => (stream, true),
+                    HarnessStream::Ipc(stream) => (stream, false),
+                    HarnessStream::Mux(_) => anyhow::bail!("browser requires text framing"),
                 };
                 let (reader, mut writer) = stream.into_split();
                 let mut lines = BufReader::new(reader).lines();
                 while let Some(line) = lines.next_line().await? {
+                    if terminal {
+                        writer.write_all(b"terminal:").await?;
+                    }
                     writer.write_all(line.as_bytes()).await?;
                     writer.write_all(b"\n").await?;
                 }
@@ -120,12 +126,15 @@ async fn assert_ws_refused(request: Request, status: u16) {
     }
 }
 
-async fn assert_echo(ws: &mut WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>) {
+async fn assert_echo(
+    ws: &mut WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>,
+    prefix: &str,
+) {
     ws.send(Message::Text(PAYLOAD.into())).await.unwrap();
     tokio::time::timeout(Duration::from_secs(3), async {
         while let Some(message) = ws.next().await {
             if let Message::Text(payload) = message.unwrap() {
-                assert_eq!(payload, PAYLOAD);
+                assert_eq!(payload.as_str(), format!("{prefix}{PAYLOAD}"));
                 return;
             }
         }
@@ -254,7 +263,7 @@ async fn browser_tickets_redeem_once_and_follow_device_revocation() {
     );
     assert!(matches!(refused, Err(Error::Http(response)) if response.status() == 401));
     assert_ws_refused(request, 401).await;
-    assert_echo(&mut browser).await;
+    assert_echo(&mut browser, "terminal:").await;
 
     let mut native = format!("ws://{address}/harness/v1")
         .into_client_request()
@@ -265,7 +274,7 @@ async fn browser_tickets_redeem_once_and_follow_device_revocation() {
     );
     let (mut native, response) = connect_async(native).await.unwrap();
     assert!(!response.headers().contains_key("sec-websocket-protocol"));
-    assert_echo(&mut native).await;
+    assert_echo(&mut native, "").await;
 
     assert_eq!(revoke_device("browser").unwrap(), ["Browser"]);
     assert_ws_refused(

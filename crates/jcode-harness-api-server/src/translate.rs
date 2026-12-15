@@ -421,6 +421,21 @@ pub fn legacy_event_may_block(event: &Value) -> bool {
 }
 
 impl BridgeState {
+    #[cfg(unix)]
+    pub(super) fn terminal_directory(&self, requested: &str) -> Option<&str> {
+        if requested.is_empty()
+            || self.session_id.as_deref() != Some(requested)
+            || self.pending_attach_id.is_some()
+            || self
+                .pending_simple
+                .iter()
+                .any(|(_, _, kind)| *kind == SimpleKind::Detach)
+        {
+            return None;
+        }
+        self.session_dirs.get(requested).map(String::as_str)
+    }
+
     pub(super) fn eof_cleanup(&mut self) -> Option<(String, Option<Value>)> {
         if !self.owns_attachment || self.pending_attach_id.is_some() {
             return None;

@@ -17,6 +17,12 @@ harness_browser_origin = "http://127.0.0.1:7643"
 
 The page has the authority of a paired Harness device. The CLI checks the active gateway first. It opens a URL with a single-use, five-minute Harness invitation in the fragment, not in the request path or query string. The page removes the fragment, exchanges the invitation locally and keeps the device credential in memory. Do not share the launch URL. Starting again pairs the same `local-desktop-web` device and disconnects its old tab. To revoke it, use `jcode pair --revoke local-desktop-web`. Closing or reloading the page loses unsent drafts.
 
+## Optional remote terminal
+
+Terminals are **off by default**. On a Unix daemon, set `harness_browser_terminal = true` in the existing `[gateway]` section only if every paired Harness browser using the trusted origin may open a shell as the daemon user. Restart the daemon after changing this setting. The shell starts in the attached session's directory. **That directory is not a sandbox.** The shell can access whatever the daemon user can access. This is not a read-only preview or an agent tool. No CLI switch or browser request can grant this permission.
+
+The button appears only when the gateway advertises `browser_terminal_v1` to an authenticated browser ticket. Native Bearer, phone, stdio and ordinary IPC clients do not receive it. Each browser connection gets at most one PTY, with eight slots across the daemon. The server accepts 2–400 columns and 2–160 rows, 4096 bytes per input and 16 KiB per read. The client stops polling on close. A 120-second gap between terminal operations expires the PTY. Closing the pane, changing sessions, dropping the socket or revoking the device ends the terminal. Reconnection does not recreate it or resend input. Detached processes are not a supported lifecycle guarantee.
+
 ## Remote HTTPS access
 
 Browser tickets are off by default. Enable them only for an origin that serves trusted code.

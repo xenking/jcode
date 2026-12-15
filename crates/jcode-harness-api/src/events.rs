@@ -11,6 +11,11 @@ pub use file_references::*;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "ev", rename_all = "snake_case")]
 pub enum ApiEvent {
+    /// A reply scoped to one authenticated connection and its attached session.
+    Terminal {
+        session_id: String,
+        result: crate::terminal::Reply,
+    },
     /// Reply to `ListProjectDirectories`, with absolute paths on the runtime machine.
     ProjectDirectories {
         directory: String,

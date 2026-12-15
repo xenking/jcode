@@ -31,6 +31,8 @@ pub mod allocator;
 pub mod background_progress;
 mod capabilities;
 pub mod search_index;
+#[cfg(unix)]
+mod terminal;
 pub mod timing;
 mod transcribe;
 pub mod translate;
@@ -450,6 +452,7 @@ pub async fn run_bridge_stdio_with_cleanup(
         None,
         transcribe::installed(),
         cleanup_on_eof,
+        false,
     )
     .await
 }
@@ -493,6 +496,29 @@ where
         retiring,
         transcriber,
         false,
+        false,
+    )
+    .await
+}
+
+/// Only for authenticated browser tickets with the separate terminal opt-in.
+pub async fn run_browser_terminal_stream<R, W>(
+    read_half: R,
+    write_half: W,
+    legacy_socket: PathBuf,
+) -> Result<()>
+where
+    R: tokio::io::AsyncRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    run_bridge_stream_with_cleanup(
+        read_half,
+        write_half,
+        legacy_socket,
+        None,
+        transcribe::installed(),
+        false,
+        cfg!(unix),
     )
     .await
 }
@@ -504,6 +530,7 @@ async fn run_bridge_stream_with_cleanup<R, W>(
     retiring: Option<Arc<AtomicBool>>,
     transcriber: Option<Arc<dyn AudioTranscriber>>,
     cleanup_on_eof: bool,
+    browser_terminal: bool,
 ) -> Result<()>
 where
     R: tokio::io::AsyncRead + Unpin,
@@ -644,6 +671,9 @@ where
     let daemon = DaemonCapabilities::from_daemon(&daemon_caps)
         .with_transcription(transcriber.as_ref().is_some_and(|t| t.available()));
     let mut capabilities = daemon.hello_capabilities(openrig_host_cap);
+    if browser_terminal {
+        capabilities.push(jcode_harness_api::terminal::CAPABILITY.to_owned());
+    }
     for cap in ["tool_output_delta", "turn_outcome", "named_token_usage"]
         .into_iter()
         .chain(
@@ -682,6 +712,9 @@ where
     let mut legacy_frame = Vec::new();
     let mut task_watch: Option<TaskWatch> = None;
     let mut task_poll = None;
+    #[cfg(unix)]
+    let mut terminal = terminal::Connection::default();
+    let mut terminal_deadline = None;
     let mut transcription: Option<transcribe::Transcription> = None;
     let task_tick = tokio::time::sleep(TASK_POLL_MIN);
     tokio::pin!(task_tick);
@@ -735,6 +768,21 @@ where
                         continue;
                     }
                 };
+                #[cfg(unix)]
+                if browser_terminal {
+                    if matches!(request["req"].as_str(), Some("attach_session" | "create_session" | "detach_session")) {
+                        terminal.close();
+                        terminal_deadline = None;
+                    }
+                    if request["req"] == "terminal" {
+                        let frame = terminal.handle(request, &state).await;
+                        if matches!(frame.event, ApiEvent::Terminal { .. }) {
+                            terminal_deadline = terminal.deadline();
+                        }
+                        write_json_line(&mut write_half, &frame).await?;
+                        continue;
+                    }
+                }
                 // The initial bounded probe may have timed out while the daemon
                 // was busy. A missing advertised capability is only a snapshot,
                 // not a permanent rejection. Recheck on a disposable connection
@@ -905,6 +953,11 @@ where
                 if heavy {
                     allocator::trim();
                 }
+            }
+            _ = async { tokio::time::sleep_until(terminal_deadline.expect("active terminal")).await }, if terminal_deadline.is_some() => {
+                #[cfg(unix)]
+                terminal.close();
+                terminal_deadline = None;
             }
             _ = &mut task_tick, if task_watch.is_some() && task_poll.is_none() => {
                 if let Some(watch) = &task_watch {

@@ -8,7 +8,22 @@
  */
 
 export const API_VERSION_MAJOR = 1;
-export const API_VERSION_MINOR = 29;
+export const API_VERSION_MINOR = 30;
+export const BROWSER_TERMINAL_CAPABILITY = "browser_terminal_v1";
+export type TerminalOperation =
+  | { op: "open"; cols: number; rows: number }
+  | { op: "read"; id: number }
+  | { op: "input"; id: number; data: string }
+  | { op: "resize"; id: number; cols: number; rows: number }
+  | { op: "close"; id: number };
+
+export type TerminalReply =
+  | { type: "opened"; id: number }
+  | { type: "output"; data: string }
+  | { type: "written"; bytes: number }
+  | { type: "resized" }
+  | { type: "closed" };
+
 /** The bridge can run the daemon's dictation backend on uploaded audio. */
 export const TRANSCRIBE_CAPABILITY = "transcribe_v1";
 /** Largest WAV (decoded) `transcribe_audio` accepts. */
@@ -885,6 +900,7 @@ export type ApiRequest =
   | { req: "set_compaction_threshold"; session_id: string; threshold_tokens: number | null }
   | { req: "routing_gate_answer"; session_id: string; gate_id: string; choice: RoutingGateChoice }
   | { req: "routing_intent"; session_id: string; action: RoutingIntentAction | RoutePinAction }
+  | { req: "terminal"; session_id: string; operation: TerminalOperation }
   | { req: "get_routing_view" }
   | { req: "get_account_usage" }
   | { req: "get_usage_stats"; query: UsageStatsQuery }
@@ -1216,6 +1232,7 @@ export type ApiEvent =
   | { ev: "file_references"; session_id: string; resolutions: FileReferenceResolution[] }
   | { ev: "file_reference_opened"; session_id: string; preview: FileReferencePreview }
   | { ev: "audio_transcript"; text: string }
+  | { ev: "terminal"; session_id: string; result: TerminalReply }
   | { ev: "desktop_state"; space: string; rev: number; entries: DesktopStateEntry[] }
   | { ev: "desktop_state_applied"; space: string; rev: number; entries: DesktopStateEntry[] }
   | { ev: "desktop_state_conflict"; space: string; rev: number; full: boolean; entries: DesktopStateEntry[] }
@@ -1500,11 +1517,13 @@ export const KNOWN_EVENT_KINDS = [
   "routing_gate",
   "routing_gate_closed",
   "routing_status",
+  "route_pin_status",
   "routing_view",
   "account_usage",
   "usage_stats",
   "directory_entries",
   "audio_transcript",
+  "terminal",
   "desktop_state",
   "desktop_state_applied",
   "desktop_state_conflict",
@@ -1647,6 +1666,7 @@ export const KNOWN_REQUEST_KINDS = [
   "get_account_usage",
   "get_usage_stats",
   "transcribe_audio",
+  "terminal",
   "desktop_state_get",
   "desktop_state_subscribe",
   "desktop_state_put",

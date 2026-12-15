@@ -56,6 +56,7 @@ type PairAttempts = Arc<tokio::sync::Mutex<std::collections::VecDeque<std::time:
 /// The byte stream for one harness connection, including one channel of a Mux connection.
 pub enum HarnessStream {
     Ipc(crate::transport::Stream),
+    BrowserTerminal(crate::transport::Stream),
     Mux(tokio::io::DuplexStream),
 }
 
@@ -67,6 +68,7 @@ pub type HarnessBridge =
 struct HarnessConnectionState {
     enabled: bool,
     browser: Option<Arc<BrowserTickets>>,
+    browser_terminal: bool,
     daemon_socket: PathBuf,
     bridge: Option<HarnessBridge>,
     slots: Arc<tokio::sync::Semaphore>,
@@ -140,6 +142,7 @@ async fn serve_gateway(
     let harness = HarnessConnectionState {
         enabled: harness_enabled,
         browser,
+        browser_terminal: config.harness_browser_terminal,
         daemon_socket,
         bridge,
         slots: Arc::new(tokio::sync::Semaphore::new(limit)),
@@ -239,6 +242,7 @@ async fn handle_ws_connection(
     let HarnessConnectionState {
         enabled: harness_enabled,
         browser,
+        browser_terminal,
         daemon_socket,
         bridge,
         slots: harness_slots,
@@ -401,7 +405,11 @@ async fn handle_ws_connection(
     let harness_task = if let GatewayMode::Harness(bridge) = mode {
         Some(tokio::spawn(run_harness_bridge(
             bridge,
-            HarnessStream::Ipc(server_stream),
+            if browser_terminal && source == WsAuthSource::Ticket {
+                HarnessStream::BrowserTerminal(server_stream)
+            } else {
+                HarnessStream::Ipc(server_stream)
+            },
             daemon_socket,
             device_name.clone(),
         )))

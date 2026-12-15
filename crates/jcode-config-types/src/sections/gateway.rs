@@ -10,6 +10,8 @@ pub struct GatewayConfig {
     pub harness_enabled: bool,
     /// Exact browser origin for Harness tickets. Disabled when unset.
     pub harness_browser_origin: Option<String>,
+    /// Allow a shell as the daemon user from a paired, ticket-authenticated browser.
+    pub harness_browser_terminal: bool,
     /// Concurrent paired Harness WebSockets (default: 128, clamped to
     /// 1..=256). A paired Desktop holds one per open remote session plus its
     /// Desktop state link and short listing requests, so a machine with 17
@@ -30,6 +32,7 @@ impl Default for GatewayConfig {
             enabled: false,
             harness_enabled: false,
             harness_browser_origin: None,
+            harness_browser_terminal: false,
             max_harness_connections: DEFAULT_MAX_HARNESS_CONNECTIONS,
             port: 7643,
             bind_addr: "0.0.0.0".to_string(),
@@ -49,5 +52,8 @@ mod tests {
         );
         let parsed: GatewayConfig = toml::from_str("max_harness_connections = 64").unwrap();
         assert_eq!(parsed.max_harness_connections, 64);
+        assert!(!parsed.harness_browser_terminal);
+        let enabled: GatewayConfig = toml::from_str("harness_browser_terminal = true").unwrap();
+        assert!(enabled.harness_browser_terminal);
     }
 }

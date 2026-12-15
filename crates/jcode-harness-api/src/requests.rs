@@ -143,6 +143,11 @@ pub const MAX_TRANSCRIBE_WAV_BASE64_BYTES: usize = MAX_TRANSCRIBE_WAV_BYTES.div_
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "req", rename_all = "snake_case")]
 pub enum ApiRequest {
+    /// Requires the browser_terminal_v1 capability and the current attached session.
+    Terminal {
+        session_id: String,
+        operation: crate::terminal::Operation,
+    },
     /// Discover routes for a new local conversation without creating it.
     ListDraftModels,
     /// List immediate project directories on the runtime machine before a session exists.
@@ -945,6 +950,12 @@ impl std::fmt::Debug for ApiRequest {
                     &changes.iter().map(|change| &change.key).collect::<Vec<_>>(),
                 )
                 .finish();
+        }
+        if let Self::Terminal { session_id, .. } = self {
+            return f
+                .debug_struct("Terminal")
+                .field("session_id", session_id)
+                .finish_non_exhaustive();
         }
         // The recording is private: log how big it was, never its bytes.
         if let Self::TranscribeAudio { wav, language } = self {
