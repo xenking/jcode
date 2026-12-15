@@ -1009,6 +1009,95 @@ async fn daemon_restart_restores_and_delivers_pending_prompt_once() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn skill_suggestion_runs_once_without_pinning_over_socket() {
+    use crate::skill::advice::{self, TodoView};
+    use serde_json::json;
+
+    let _lock = crate::storage::lock_test_env();
+    let home = IsolatedReloadRecoveryEnv::new();
+    for name in ["busy-skill", "idle-skill"] {
+        let path = home._home.path().join(format!(".jcode/skills/{name}/SKILL.md"));
+        let body = format!("---\nname: {name}\ndescription: test\nmode: true\nstates: [working]\n---\n\nInstruction marker for {name}.\n");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, &body).unwrap();
+    }
+    let registry = crate::skill::SkillRegistry::load_for_working_dir(Some(home._home.path())).unwrap();
+    assert!(registry.get("busy-skill").unwrap().is_mode());
+    let provider = TerminalSocketProvider::default();
+    let socket = home._runtime.path().join("skill-run.sock");
+    let server = crate::server::Server::new_with_paths(
+        Arc::new(provider.clone()),
+        socket.clone(),
+        home._runtime.path().join("skill-run-debug.sock"),
+    );
+    let runtime = server.runtime();
+    let handle = runtime.spawn_main_accept_loop(crate::transport::Listener::bind(&socket).unwrap());
+    let (reader, mut writer) = crate::transport::Stream::connect(&socket).await.unwrap().into_split();
+    let mut reader = BufReader::new(reader);
+    async fn send(writer: &mut crate::transport::WriteHalf, value: serde_json::Value) {
+        writer.write_all(format!("{value}\n").as_bytes()).await.unwrap();
+    }
+    async fn until(
+        reader: &mut BufReader<crate::transport::ReadHalf>,
+        predicate: impl Fn(&ServerEvent) -> bool,
+    ) -> ServerEvent {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let mut line = String::new();
+                assert!(reader.read_line(&mut line).await.unwrap() > 0);
+                let event = serde_json::from_str(&line).unwrap();
+                if predicate(&event) {
+                    return event;
+                }
+            }
+        })
+        .await
+        .expect("daemon event timeout")
+    }
+    send(&mut writer, json!({"type":"subscribe", "id":1, "working_dir":home._home.path()})).await;
+    until(&mut reader, |e| matches!(e, ServerEvent::Done { id: 1 })).await;
+    let session_id = server.handles.sessions.snapshot().await.keys().next().unwrap().clone();
+    send(&mut writer, json!({"type":"message", "id":2, "content":"first turn"})).await;
+    tokio::time::timeout(Duration::from_secs(5), provider.first_started.notified()).await.unwrap();
+
+    for (name, request_id, busy) in [("busy-skill", 3, true), ("idle-skill", 6, false)] {
+        let todos = TodoView::default();
+        let judge = advice::plan_judge(&session_id, 1, &todos, &registry, None, Vec::new)
+            .unwrap().unwrap();
+        judge.apply(&session_id, &json!({"skill":name,"reason":"test","confidence":0.9,"state":null}).to_string(), 0.6).unwrap();
+        let suggestion = advice::snapshot(&session_id, &todos).suggestion.unwrap();
+        for id in [request_id, request_id + 1] {
+            send(&mut writer, json!({"type":"runtime_command", "id":id, "command":"skill_suggestion", "args":["accept",suggestion.id]})).await;
+            let reply = until(&mut reader, |e| matches!(e, ServerEvent::RuntimeCommandResult { id: reply, .. } | ServerEvent::Error { id: reply, .. } if *reply == id)).await;
+            let accepted = matches!(&reply, ServerEvent::RuntimeCommandResult { data, .. } if data["changed"] == (id == request_id));
+            assert!(accepted, "unexpected acceptance reply for /{name}: {reply:?}");
+        }
+        if busy {
+            assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+            provider.finish_first.notify_one();
+        }
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if provider.messages.lock().unwrap().iter().any(|turn| turn.iter().any(|s| s.contains(&format!("Instruction marker for {name}.")))) {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        }).await.unwrap();
+        until(&mut reader, |e| matches!(e, ServerEvent::Done { id: 0 })).await;
+    }
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 3);
+    assert!(crate::session::Session::load(&session_id).unwrap().pinned_skill_names().is_empty());
+    let messages = provider.messages.lock().unwrap().clone();
+    assert!(!messages[0].iter().any(|s| s.contains("Instruction marker")));
+    drop(writer);
+    drop(reader);
+    runtime.shutdown().await;
+    handle.await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn daemon_listener_delivers_all_queue_modes_once() {
     use serde_json::json;
     let _lock = crate::storage::lock_test_env();
