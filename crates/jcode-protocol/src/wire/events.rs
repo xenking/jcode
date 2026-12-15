@@ -322,6 +322,9 @@ pub enum ServerEvent {
 
     /// Provider-supplied human-readable transport detail for the current stream.
     StatusDetail { detail: String },
+    PersistentTurn {
+        state: jcode_message_types::PersistentTurnState,
+    },
 
     /// Effective tier reported for a request, alongside its configured tier.
     ServiceTierReported {

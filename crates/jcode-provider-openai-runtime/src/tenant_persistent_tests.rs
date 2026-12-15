@@ -173,6 +173,7 @@ async fn persistent_switch_survives_sse_snapshot_and_followup() {
     let mut saved = jcode_message_types::provider_native::ProviderNativeItems::default();
     let mut text = String::new();
     let mut finished = false;
+    let mut live_deadline = None;
     while let Some(event) = stream.next().await {
         let event = event.unwrap();
         assert!(!jcode_provider_core::attempt_tracker::stream_event_commits_work(&event));
@@ -188,6 +189,9 @@ async fn persistent_switch_survives_sse_snapshot_and_followup() {
             } => saved.push_openai_reasoning(text.len(), id, summary, encrypted_content, status),
             StreamEvent::TextDelta(delta) => text.push_str(&delta),
             StreamEvent::MessageEnd { .. } => finished = true,
+            StreamEvent::PersistentTurn {
+                state: jcode_message_types::PersistentTurnState::Persistent { deadline, .. },
+            } => live_deadline = Some(deadline),
             StreamEvent::ToolUseStart { .. } | StreamEvent::Error { .. } => {
                 panic!("unexpected tool or error")
             }
@@ -195,6 +199,7 @@ async fn persistent_switch_survives_sse_snapshot_and_followup() {
         }
     }
     assert!(finished);
+    assert_eq!(live_deadline, Some("2026-12-08T14:00:00Z".parse().unwrap()));
     let (_, first) = server.await.unwrap();
     let mut expected = first["input"].as_array().unwrap().clone();
     assert_eq!(expected.last(), Some(&update()));

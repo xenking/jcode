@@ -939,6 +939,9 @@ pub enum StreamEvent {
     ConnectionPhase { phase: ConnectionPhase },
     /// Provider-supplied human-readable transport detail for the status line
     StatusDetail { detail: String },
+    PersistentTurn {
+        state: PersistentTurnState,
+    },
     /// Effective tier reported by the provider, never inferred from configuration.
     ServiceTier {
         tier: String,
@@ -982,6 +985,17 @@ pub enum StreamEvent {
         provider: String,
         item: serde_json::Value,
     },
+}
+
+/// The effective reasoning mode of a turn that requested Persistent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum PersistentTurnState {
+    Persistent {
+        started_at: chrono::DateTime<chrono::Utc>,
+        deadline: chrono::DateTime<chrono::Utc>,
+    },
+    FellBackToMax,
 }
 
 /// Apply a provider's late text correction only to an exact trailing match.

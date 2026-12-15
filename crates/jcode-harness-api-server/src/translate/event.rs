@@ -1369,6 +1369,15 @@ impl BridgeState {
                 }
                 frames
             }
+            "persistent_turn" => {
+                let Ok(state) = serde_json::from_value(event["state"].clone()) else {
+                    return vec![];
+                };
+                vec![ServerFrame::event(ApiEvent::PersistentTurn {
+                    session_id: session(self),
+                    state,
+                })]
+            }
             "status_detail"
                 if self.current_speed_mode != jcode_harness_api::SpeedMode::Standard =>
             {

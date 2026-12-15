@@ -295,6 +295,10 @@ async fn tenant_repairs_only_authorized_model_or_rejected_clock_before_streaming
         assert_eq!(first["model"], "gpt-6.3-astra");
         assert_eq!(second["model"], provider.model());
         if oauth {
+            assert!(events.iter().any(|event| matches!(event, Ok(StreamEvent::PersistentTurn {
+                state: jcode_message_types::PersistentTurnState::Persistent { started_at, deadline },
+            }) if *deadline - *started_at == chrono::Duration::hours(24)
+                && first["input"].to_string().contains(&deadline.to_rfc3339()))));
             assert_eq!(first["reasoning"]["effort"], "disabled");
             assert_eq!(provider.model(), CHATGPT_PLAN_FALLBACK_MODELS[0]);
             assert_eq!(
@@ -304,6 +308,12 @@ async fn tenant_repairs_only_authorized_model_or_rejected_clock_before_streaming
             assert!(!second["input"].to_string().contains("persistent_mode"));
             assert_ne!(second["reasoning"]["effort"], "disabled");
         } else {
+            assert!(events.iter().any(|event| matches!(
+                event,
+                Ok(StreamEvent::PersistentTurn {
+                    state: jcode_message_types::PersistentTurnState::FellBackToMax,
+                })
+            )));
             assert_eq!(second["model"], first["model"]);
             assert!(
                 first["tools"]

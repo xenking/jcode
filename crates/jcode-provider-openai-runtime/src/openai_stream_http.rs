@@ -77,6 +77,15 @@ pub(crate) async fn stream_response_explicit(
         )
         .await?;
         if round.rejected_clock {
+            if tx
+                .send(Ok(StreamEvent::PersistentTurn {
+                    state: jcode_message_types::PersistentTurnState::FellBackToMax,
+                }))
+                .await
+                .is_err()
+            {
+                return Ok(());
+            }
             current = std::borrow::Cow::Owned(persistent_reasoning::without_clock(&current));
             detail = "Persistent unavailable: OpenAI rejected clock. Retrying at Max.".into();
             continue;
@@ -574,6 +583,12 @@ async fn stream_one(
                         // Internal continuation, not the end of the agent's turn.
                         break;
                     }
+                }
+                if let Some(state) = persistent_reasoning::deadline_update(&event)
+                    && persistent_reasoning::enabled(request)
+                    && tx.send(Ok(StreamEvent::PersistentTurn { state })).await.is_err()
+                {
+                    return Ok(());
                 }
                 if tx.send(Ok(event)).await.is_err() {
                     // Receiver dropped, stop streaming

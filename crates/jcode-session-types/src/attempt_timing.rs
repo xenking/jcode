@@ -63,6 +63,7 @@ impl AttemptClock {
             StreamEvent::ConnectionType { .. }
                 | StreamEvent::ConnectionPhase { .. }
                 | StreamEvent::StatusDetail { .. }
+                | StreamEvent::PersistentTurn { .. }
                 | StreamEvent::RetryRollback { .. }
                 | StreamEvent::ResolvedModel { .. }
                 | StreamEvent::UpstreamProvider { .. }
