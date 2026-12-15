@@ -665,7 +665,6 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
         Some(Command::Cloud(subcmd)) => {
             super::cloud_move::run_cli(subcmd)?;
         }
-        Some(Command::Web { browser }) => super::web::run(browser.as_deref()).await?,
         Some(Command::Pair {
             list,
             revoke,

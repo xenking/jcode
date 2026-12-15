@@ -1,24 +1,5 @@
 # Connect a browser to the paired Harness gateway
 
-## Open locally
-
-After a paired macOS install, run `jcode web` on the daemon machine. It opens the system browser. You do not have to run a web server, build anything or copy a device token. If the browser gateway is off, the command prints the settings rather than changing them.
-
-Set these values in the existing `[gateway]` section of `~/.jcode/config.toml` once and restart the daemon after saving. If you use another port, match it in both places. Use a literal loopback IP, not a public interface.
-
-```toml
-[gateway]
-enabled = true
-harness_enabled = true
-bind_addr = "127.0.0.1"
-port = 7643
-harness_browser_origin = "http://127.0.0.1:7643"
-```
-
-The page has the authority of a paired Harness device. The CLI checks the active gateway first. It opens a URL with a single-use, five-minute Harness invitation in the fragment, not in the request path or query string. The page removes the fragment, exchanges the invitation locally and keeps the device credential in memory. Do not share the launch URL. Starting again pairs the same `local-desktop-web` device and disconnects its old tab. To revoke it, use `jcode pair --revoke local-desktop-web`. Closing or reloading the page loses unsent drafts.
-
-## Remote HTTPS access
-
 Browser tickets are off by default. Enable them only for an origin that serves trusted code.
 
 ```toml
@@ -29,7 +10,7 @@ harness_enabled = true
 harness_browser_origin = "https://harness.example.net"
 ```
 
-Set one exact origin, including a nondefault port if used. Do not add a trailing slash, path, or wildcard. The gateway stays on loopback. Only a direct `http://` connection on the daemon machine may use the gateway's literal loopback IP and listening port.
+Set one exact origin, including a nondefault port if used. Do not add a trailing slash, path, or wildcard. The gateway stays on loopback. For local tests only, an `http://` origin may use the gateway's literal loopback IP and listening port.
 
 Terminate TLS on the same origin that serves the browser app. Proxy only the exact paths `/harness/v1/ticket` and `/harness/v1` to the local gateway over HTTP/1.1. Preserve the external `Host` and the browser's `Origin`. Forward `Authorization` for the ticket POST and support the WebSocket upgrade.
 
