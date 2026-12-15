@@ -28,6 +28,45 @@ impl Session {
             .find_map(Self::mode_notice)
     }
 
+    /// The first line of an injected mode announcement identifies the roster.
+    /// Never use the instruction body or invocation arguments in the feed.
+    pub fn mode_feed_label(reminder: &str) -> Option<String> {
+        let line = reminder
+            .strip_prefix("<system-reminder>\n# Active Skill\n\n")?
+            .strip_suffix("\n</system-reminder>")?
+            .lines()
+            .next()?;
+        let (prefix, names) = if let Some(name) = line
+            .strip_prefix("Active mode: ")
+            .and_then(|line| line.strip_suffix(". This replaces all earlier mode instructions."))
+        {
+            ("Mode loaded: ", name)
+        } else {
+            (
+                "Modes loaded: ",
+                line.strip_prefix("Active modes: ")?
+                    .strip_suffix(". This complete list replaces all earlier mode instructions.")?,
+            )
+        };
+        let mut label = prefix.to_owned();
+        for (index, name) in names.split(", ").enumerate() {
+            if name.is_empty()
+                || name.len() > 128
+                || !name
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'))
+            {
+                return None;
+            }
+            if index > 0 {
+                label.push_str(", ");
+            }
+            label.push('/');
+            label.push_str(name);
+        }
+        Some(label)
+    }
+
     pub fn pinned_skill_names(&self) -> &[String] {
         if self.pinned_skills.is_empty() {
             self.pinned_skill.as_slice()

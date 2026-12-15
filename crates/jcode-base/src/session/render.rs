@@ -609,6 +609,11 @@ fn render_messages_and_images_internal(
         .collect();
     memory_rows.sort_by_key(|injection| injection.before_message.unwrap_or(usize::MAX));
     let mut memory_rows = memory_rows.into_iter().peekable();
+    let mut previous_mode = session.messages[..render_start_idx]
+        .iter()
+        .rev()
+        .find_map(Session::mode_notice)
+        .and_then(Session::mode_feed_label);
 
     for (stored_index, msg) in session.messages.iter().enumerate().skip(render_start_idx) {
         while memory_rows.peek().is_some_and(|injection| {
@@ -627,6 +632,22 @@ fn render_messages_and_images_internal(
             if let Some((_, row)) = replay_rows.next() {
                 rendered.push(row);
             }
+        }
+        if let Some(reminder) = Session::mode_notice(msg) {
+            let label = Session::mode_feed_label(reminder);
+            if label != previous_mode {
+                if let Some(content) = &label {
+                    rendered.push(RenderedMessage {
+                        role: "mode_notice".into(),
+                        content: content.clone(),
+                        stored_index: Some(stored_index),
+                        timestamp_ms: msg.timestamp.map(|at| at.timestamp_millis()),
+                        ..Default::default()
+                    });
+                }
+                previous_mode = label;
+            }
+            continue;
         }
         let internal_reminder = is_internal_system_reminder(msg);
         let auto_poke = auto_poke_summary(msg, internal_reminder);

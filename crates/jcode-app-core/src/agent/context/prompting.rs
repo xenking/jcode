@@ -706,6 +706,11 @@ impl Agent {
         let Some(text) = self.active_skill_announcement() else {
             return false;
         };
+        let label = Session::mode_feed_label(&text);
+        let previous = self
+            .session
+            .latest_mode_notice(0)
+            .and_then(Session::mode_feed_label);
         self.add_message_with_display_role(
             Role::User,
             vec![ContentBlock::Text {
@@ -714,6 +719,12 @@ impl Agent {
             }],
             Some(StoredDisplayRole::System),
         );
+        if let Some(message) = label.filter(|label| previous.as_ref() != Some(label)) {
+            crate::bus::Bus::global().publish(crate::bus::BusEvent::SettingChange {
+                session_id: self.session.id().to_owned(),
+                message,
+            });
+        }
         true
     }
 }
