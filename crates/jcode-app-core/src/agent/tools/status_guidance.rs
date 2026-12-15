@@ -59,7 +59,7 @@ impl Agent {
         mut result: ToolOutput,
     ) -> ToolOutput {
         self.dedup_tool_status_guidance(name, &mut result);
-        super::cap_tool_output_for_history(name, result)
+        super::tools::cap_tool_output_for_history(name, result)
     }
 
     /// Only native status wrappers qualify, never arbitrary command output.
