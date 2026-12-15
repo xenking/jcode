@@ -8,8 +8,6 @@ pub struct GatewayConfig {
     pub enabled: bool,
     /// Enable paired Harness clients on a loopback-only gateway.
     pub harness_enabled: bool,
-    /// Exact browser origin for Harness tickets. Disabled when unset.
-    pub harness_browser_origin: Option<String>,
     /// Concurrent paired Harness WebSockets (default: 128, clamped to
     /// 1..=256). A paired Desktop holds one per open remote session plus its
     /// Desktop state link and short listing requests, so a machine with 17
@@ -29,7 +27,6 @@ impl Default for GatewayConfig {
         Self {
             enabled: false,
             harness_enabled: false,
-            harness_browser_origin: None,
             max_harness_connections: DEFAULT_MAX_HARNESS_CONNECTIONS,
             port: 7643,
             bind_addr: "0.0.0.0".to_string(),

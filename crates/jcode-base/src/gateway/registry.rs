@@ -31,27 +31,6 @@ pub struct DeviceRegistry {
     pub pending_codes: Vec<PairingCode>,
 }
 
-#[derive(Clone, PartialEq, Eq)]
-pub(super) struct DeviceCredential {
-    pub(super) scope: DeviceScope,
-    hash: String,
-}
-
-impl From<&PairedDevice> for DeviceCredential {
-    fn from(device: &PairedDevice) -> Self {
-        Self {
-            scope: device.scope,
-            hash: device.token_hash.clone(),
-        }
-    }
-}
-
-impl DeviceCredential {
-    fn matches(&self, device: &PairedDevice) -> bool {
-        self.scope == device.scope && self.hash == device.token_hash
-    }
-}
-
 impl DeviceRegistry {
     pub fn lock_for_update() -> Result<std::fs::File> {
         let lock = std::fs::OpenOptions::new()
@@ -206,22 +185,13 @@ impl DeviceRegistry {
 
     /// Update last_seen for a device
     pub fn touch_device(&mut self, token: &str) {
-        if let Some(credential) = self.validate_token(token).map(DeviceCredential::from) {
-            self.touch_credential(&credential);
-        }
-    }
-
-    pub(super) fn resolve_credential(
-        &self,
-        credential: &DeviceCredential,
-    ) -> Option<&PairedDevice> {
-        self.devices
-            .iter()
-            .find(|device| credential.matches(device))
-    }
-
-    pub(super) fn touch_credential(&mut self, credential: &DeviceCredential) {
-        if let Some(device) = self.devices.iter_mut().find(|d| credential.matches(d)) {
+        let Some(hash) = self
+            .validate_token(token)
+            .map(|device| device.token_hash.clone())
+        else {
+            return;
+        };
+        if let Some(device) = self.devices.iter_mut().find(|d| d.token_hash == hash) {
             device.last_seen = chrono::Utc::now().to_rfc3339();
             let _ = self.save();
         }

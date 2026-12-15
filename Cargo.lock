@@ -3915,7 +3915,6 @@ dependencies = [
  "futures",
  "global-hotkey",
  "hex",
- "httparse",
  "image",
  "jcode-agent-runtime",
  "jcode-alloc-counter",
