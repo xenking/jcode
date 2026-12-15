@@ -763,6 +763,7 @@ async fn wait_for_member_presence(
 include!("communicate_tests/input_format.rs");
 include!("communicate_tests/end_to_end.rs");
 include!("communicate_tests/await_two_socket.rs");
+include!("communicate_tests/stopped_worker_socket.rs");
 include!("communicate_tests/assignment.rs");
 
 #[test]

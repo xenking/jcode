@@ -1,11 +1,11 @@
 use super::{
-    Arc, HashMap, RwLock, ServerEvent, SessionAgents, SessionInterruptQueues, SwarmMember, mpsc,
-    resolve_stop_target_session,
+    Arc, ClientConnectionInfo, HashMap, RwLock, ServerEvent, SessionAgents, SessionInterruptQueues,
+    SwarmMember, mpsc, resolve_stop_target_session,
 };
 use crate::server::{
-    await_members_state::stopped_member, remove_background_tool_signal, remove_session_entry,
-    remove_session_interrupt_queue, run_blocking_io,
+    await_members_state::stopped_member, retire_stopped_session_if_unattached, run_blocking_io,
 };
+use std::time::Duration;
 
 async fn stop_receipt_reservation<'a>(
     sessions: &'a SessionAgents,
@@ -55,12 +55,16 @@ pub(super) async fn resolve_or_report_stop(
 pub(super) async fn close_stopped_session(
     sessions: &SessionAgents,
     soft_interrupt_queues: &SessionInterruptQueues,
+    client_connections: &RwLock<HashMap<String, ClientConnectionInfo>>,
     session: &str,
 ) -> anyhow::Result<()> {
+    let _slot = tokio::time::timeout(Duration::from_secs(2), sessions.reserve(session))
+        .await
+        .map_err(|_| anyhow::anyhow!("Timed out reserving stopped session '{session}'"))?;
     let agent = { sessions.get(session).await };
     let mut agent = match agent {
         Some(agent) => Some(
-            tokio::time::timeout(std::time::Duration::from_secs(2), agent.lock_owned())
+            tokio::time::timeout(Duration::from_secs(2), agent.lock_owned())
                 .await
                 .map_err(|_| anyhow::anyhow!("Timed out closing stopped session '{session}'"))?,
         ),
@@ -96,8 +100,13 @@ pub(super) async fn close_stopped_session(
         })?;
     }
     drop(agent);
-    drop(remove_session_entry(sessions, session).await);
-    remove_session_interrupt_queue(soft_interrupt_queues, session).await;
-    remove_background_tool_signal(session);
+    crate::session_env::remove_session_env(session);
+    retire_stopped_session_if_unattached(
+        sessions,
+        soft_interrupt_queues,
+        client_connections,
+        session,
+    )
+    .await;
     Ok(())
 }

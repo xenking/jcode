@@ -48,6 +48,7 @@ async fn await_members_pending_all_observes_explicit_stop_by_resolved_id() {
         false,
         &stop_tx,
         &Arc::new(crate::server::session_manager::SessionManager::new()),
+        &Default::default(),
         &members,
         &swarms,
         &Default::default(),

@@ -332,6 +332,28 @@ pub(super) async fn remove_session_entry(
     removed
 }
 
+async fn retire_stopped_session_if_unattached(
+    sessions: &SessionAgents,
+    soft_interrupt_queues: &SessionInterruptQueues,
+    client_connections: &RwLock<HashMap<String, ClientConnectionInfo>>,
+    session_id: &str,
+) {
+    // Callers hold the session reservation and have closed the Agent.
+    // Live claims use this lock before looking up the Agent. Keep the Agent
+    // published until the last attachment is gone, even after a close request.
+    let connections = client_connections.write().await;
+    if connections
+        .values()
+        .any(|info| info.session_id == session_id)
+        || !crate::turn_activity::session_is_stopped(session_id)
+    {
+        return;
+    }
+    drop(remove_session_entry(sessions, session_id).await);
+    remove_session_interrupt_queue(soft_interrupt_queues, session_id).await;
+    remove_background_tool_signal(session_id);
+}
+
 /// Keep session presence locked until the synchronous registry update finishes.
 /// Otherwise a stale attached client could recreate credentials after teardown.
 pub(super) async fn set_live_session_env(

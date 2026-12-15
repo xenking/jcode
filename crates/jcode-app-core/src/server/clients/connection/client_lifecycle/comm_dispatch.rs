@@ -416,6 +416,7 @@ pub(super) async fn dispatch_comm_request(
                 force.unwrap_or(false),
                 client_event_tx,
                 sessions,
+                client_connections,
                 swarm_members,
                 swarms_by_id,
                 swarm_coordinators,

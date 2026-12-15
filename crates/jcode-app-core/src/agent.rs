@@ -1746,6 +1746,10 @@ impl Agent {
         self.mark_closed();
     }
 
+    pub(crate) fn is_closed(&self) -> bool {
+        matches!(self.session.status(), crate::session::SessionStatus::Closed)
+    }
+
     /// Close the current session because this Agent is about to adopt another
     /// one in-process (resume after reconnect). Nothing is exiting, so lifecycle
     /// telemetry goes to the ordered background worker instead of two bounded

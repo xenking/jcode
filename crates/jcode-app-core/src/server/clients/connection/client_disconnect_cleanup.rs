@@ -226,12 +226,28 @@ pub(super) async fn cleanup_client_connection(
             .try_lock()
             .is_ok_and(|agent| agent.is_attached_for_view())
     });
-    if continue_on_disconnect
-        || server_owned_worker
-        || server_owned_turn
-        || viewer
-        || crate::turn_activity::session_is_stopped(client_session_id)
-    {
+    let stopped = crate::turn_activity::session_is_stopped(client_session_id);
+    if stopped {
+        let _slot = sessions.reserve(client_session_id).await;
+        // Only retire an Agent that Stop has already closed. If cleanup arrives
+        // sooner, Stop still needs the Agent to persist and clear its work.
+        if let Some(agent) = sessions.get(client_session_id).await
+            && tokio::time::timeout(Duration::from_secs(2), async {
+                agent.lock().await.is_closed()
+            })
+            .await
+            .is_ok_and(|closed| closed)
+        {
+            super::retire_stopped_session_if_unattached(
+                sessions,
+                soft_interrupt_queues,
+                client_connections,
+                client_session_id,
+            )
+            .await;
+        }
+    }
+    if continue_on_disconnect || server_owned_worker || server_owned_turn || viewer || stopped {
         // Remote continuation is a session lifetime policy, not merely a
         // promise to finish the current turn. Idle coordinators must remain
         // addressable for worker reports and future wake turns after EOF.

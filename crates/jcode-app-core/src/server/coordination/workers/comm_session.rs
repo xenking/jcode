@@ -1175,6 +1175,7 @@ pub(super) async fn handle_comm_stop(
     force: bool,
     client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
     sessions: &SessionAgents,
+    client_connections: &RwLock<HashMap<String, ClientConnectionInfo>>,
     swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
     swarms_by_id: &Arc<RwLock<HashMap<String, HashSet<String>>>>,
     swarm_coordinators: &Arc<RwLock<HashMap<String, String>>>,
@@ -1327,7 +1328,13 @@ pub(super) async fn handle_comm_stop(
         };
         let mut affected_swarms = HashSet::new();
         for session in tree.keys() {
-            stop_cleanup::close_stopped_session(sessions, soft_interrupt_queues, session).await?;
+            stop_cleanup::close_stopped_session(
+                sessions,
+                soft_interrupt_queues,
+                client_connections,
+                session,
+            )
+            .await?;
 
             super::ask_chain::withdraw_worker(session);
             super::comm_await::stop_session_awaits(await_members_runtime, session).await;
