@@ -46,6 +46,7 @@ import {
   type RenderedImage,
   type RuntimeCommand,
   type ServerFrame,
+  type SessionFollowupPolicy,
   type SessionInfo,
   type RoutingGateChoice,
   type RoutingIntentAction,
@@ -190,6 +191,7 @@ export interface CreateSessionOptions {
   readOnly?: boolean;
   /** Exact names. An empty list disables all tools. */
   toolAllowlist?: string[];
+  followupPolicy?: SessionFollowupPolicy;
   workingDir?: string;
   /**
    * Replace the entire assembled system prompt, not just its base text.
@@ -549,16 +551,19 @@ export class JcodeClient extends EventEmitter {
   }
 
   async createSession(options?: string | CreateSessionOptions): Promise<SessionInfo> {
-    const { workingDir, systemPrompt, tools, readOnly, toolAllowlist } = typeof options === "string" ? { workingDir: options } : (options ?? {});
+    const { workingDir, systemPrompt, tools, readOnly, toolAllowlist, followupPolicy } = typeof options === "string" ? { workingDir: options } : (options ?? {});
     if ((readOnly || toolAllowlist !== undefined) && !this.supports("session_tool_policy")) {
       throw new HarnessError("unsupported", "This harness does not support session_tool_policy");
+    }
+    if (followupPolicy !== undefined && !this.supports("session_followup_policy")) {
+      throw new HarnessError("unsupported", "This harness does not support session_followup_policy");
     }
     if (tools) {
       this.requireSessionTools();
       prepareTools(tools);
     }
     const frame = await this.expectReply(
-      { req: "create_session", working_dir: workingDir, system_prompt: systemPrompt, read_only: readOnly, tool_allowlist: toolAllowlist },
+      { req: "create_session", working_dir: workingDir, system_prompt: systemPrompt, read_only: readOnly, tool_allowlist: toolAllowlist, followup_policy: followupPolicy },
       "attached",
     );
     if (tools) await this.configureTools(frame.session.session_id, tools);

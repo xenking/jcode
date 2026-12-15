@@ -115,8 +115,8 @@ pub struct BridgeState {
     pub(crate) session_tools_supported: bool,
     pub(crate) force_stop_turn_supported: bool,
     pub(crate) agent_messages_supported: bool,
-    pub(crate) session_tool_policy_supported: bool,
-    pub(crate) session_followup_policy_supported: bool,
+    session_tool_policy_supported: bool,
+    session_followup_policy_supported: bool,
     /// The daemon accepts soft interrupt ids and per-id cancellation, and
     /// replies to `background_tool` with a result.
     pub(crate) queued_prompts_supported: bool,
@@ -259,6 +259,8 @@ impl BridgeState {
     pub fn open(daemon: &DaemonCapabilities, hello: &Value, client_name: &str) -> Self {
         Self {
             session_tools_supported: daemon.session_tools(),
+            session_tool_policy_supported: daemon.session_tool_policy(),
+            session_followup_policy_supported: daemon.session_followup_policy(),
             side_questions_supported: daemon.side_questions(),
             routing_supported: daemon.routing(),
             client_asks_supported: daemon.client_asks(),
