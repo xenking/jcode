@@ -1103,22 +1103,19 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
             return Ok(());
         }
 
-        // `/btw` is a side card, not a new window: it shares the daemon's
-        // backend with Desktop's side question instead of forking a chat.
+        // Side-question requests accept only text. Route a question with
+        // media through the split path instead of losing the attachments.
+        let btw_media = trimmed.starts_with("/btw ") && !prepared.images.is_empty();
         if (trimmed == "/btw" || trimmed.starts_with("/btw "))
+            && !btw_media
             && app_mod::commands::handle_btw_command(app, trimmed)
         {
             return Ok(());
         }
 
-        if trimmed.starts_with("/fork ") {
-            let prompt = trimmed.strip_prefix("/fork").unwrap_or_default().trim();
-            if prompt.is_empty() {
-                app.push_display_message(DisplayMessage::error(
-                    "Usage: /btw <question>".to_string(),
-                ));
-                return Ok(());
-            }
+        let fork_prefix = if btw_media { "/btw " } else { "/fork " };
+        if let Some(prompt) = trimmed.strip_prefix(fork_prefix) {
+            let prompt = prompt.trim();
             // Enter has already moved the attachments out of the composer.
             let prepared = input::PreparedInput {
                 pasted_contents: Vec::new(),
