@@ -64,6 +64,52 @@ async fn closing_a_channel_delivers_its_final_reply_and_leaves_peers_live() {
 }
 
 #[tokio::test]
+async fn a_paused_reader_can_resume_a_large_history() {
+    timeout(Duration::from_secs(5), async {
+        let (client_io, server_io) = tokio::io::duplex(16 * 1024);
+        let client_ws =
+            WebSocketStream::from_raw_socket(client_io, WebSocketRole::Client, None).await;
+        let mut server_ws =
+            WebSocketStream::from_raw_socket(server_io, WebSocketRole::Server, None).await;
+        let (opens, streams) = mpsc::channel(1);
+        let client_task = tokio::spawn(client(client_ws, streams));
+        let mut tab = open(&opens, CHUNK_BYTES).await;
+        let Message::Binary(open) = server_ws.next().await.unwrap().unwrap() else {
+            panic!("expected a channel open");
+        };
+        assert_eq!(open, prefix(OPEN, 1));
+
+        let history = format!("{}\n", "x".repeat(20 * 1024 * 1024));
+        let (queued, backlog) = oneshot::channel();
+        let send = async {
+            let mut queued = Some(queued);
+            for (index, chunk) in history.as_bytes().chunks(CHUNK_BYTES).enumerate() {
+                let mut frame = prefix(DATA, 1);
+                frame.extend_from_slice(chunk);
+                server_ws.send(Message::Binary(frame)).await.unwrap();
+                if index == 63 {
+                    queued.take().unwrap().send(()).unwrap();
+                }
+            }
+        };
+        let receive = async {
+            backlog.await.unwrap();
+            // Let the next chunk reach the full channel before reading its backlog.
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            let mut reply = String::new();
+            tab.read_line(&mut reply).await.unwrap();
+            assert_eq!(reply.len(), history.len());
+            assert!(reply == history);
+        };
+        tokio::join!(send, receive);
+        drop(opens);
+        client_task.await.unwrap();
+    })
+    .await
+    .expect("the paused reader did not receive its history");
+}
+
+#[tokio::test]
 async fn an_unread_channel_does_not_block_another_tabs_reply() {
     timeout(Duration::from_secs(5), async {
         let (client_io, server_io) = tokio::io::duplex(16 * 1024);
