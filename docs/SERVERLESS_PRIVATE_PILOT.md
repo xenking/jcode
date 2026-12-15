@@ -18,8 +18,9 @@ them intact. Never use `tailscale serve reset` to roll back the pilot.
 ## Build
 
 Use a full commit SHA that has landed on the fork's `master`. Build on ai-core
-using its `rust:1-trixie` toolchain container. The source, cache, target, and
-output below do not reuse the shared server's working directories.
+using its `rust:1-trixie` toolchain container. Work in a separate source,
+registry, target, and release directory. Copy the existing registry cache
+without writing to it.
 
 ```sh
 SHA=$(git rev-parse HEAD)
@@ -32,10 +33,12 @@ set -euo pipefail
 sha=$1
 base=/opt/jcode-pilot-build
 mkdir -p "$base/target" "$base/registry"
-docker run --rm --name jcode-pilot-build --memory 10g --cpus 4 \
+cp -an /opt/jcode-build/cargo-registry/. "$base/registry/"
+docker run --rm --name jcode-pilot-build --memory 12g --cpus 4 \
   -v "$base/src/$sha":/work -v "$base/target":/work/target \
   -v "$base/registry":/usr/local/cargo/registry -w /work \
-  -e JCODE_BUILD_GIT_HASH="$sha" -e CARGO_BUILD_JOBS=4 rust:1-trixie \
+  -e JCODE_BUILD_GIT_HASH="$sha" -e CARGO_BUILD_JOBS=4 \
+  -e CARGO_NET_GIT_FETCH_WITH_CLI=true rust:1-trixie \
   sh -ec 'apt-get update -qq && apt-get install -y -qq protobuf-compiler cmake clang libssl-dev pkg-config libasound2-dev libdbus-1-dev &&
     cargo build --locked --release -p jcode -p jcode-serverless -p jcode-serverless-tui --bin jcode --bin jcode-auth-proxy --bin jcode-serverless-tui'
 prefix=/opt/jcode-pilot/releases/$sha
@@ -43,6 +46,7 @@ install -d "$prefix/bin" "$prefix/scripts"
 install -m 755 "$base/target/release/"{jcode,jcode-auth-proxy,jcode-serverless-tui} "$prefix/bin/"
 install -m 755 "$base/src/$sha/scripts/"{elastic_sandbox_relay.py,elastic-sandbox-worker} "$prefix/scripts/"
 "$prefix/bin/jcode" --version
+sha256sum "$prefix/bin/"{jcode,jcode-auth-proxy,jcode-serverless-tui}
 SH
 ```
 
@@ -106,6 +110,15 @@ SH
    gateway starts `jcode-pilot-auth.service`. Confirm both listeners and the
    auth proxy bind only to loopback.
 
+   ```sh
+   install -m 0644 packaging/serverless-pilot/jcode-pilot-{gateway,auth,relay@}.service /etc/systemd/system/
+   ln -s "/opt/jcode-pilot/releases/$SHA" /opt/jcode-pilot/current
+   systemd-analyze verify /etc/systemd/system/jcode-pilot-{gateway,auth,relay@}.service
+   systemctl daemon-reload
+   systemctl enable --now jcode-pilot-gateway.service
+   curl -fsS http://127.0.0.1:28789/health
+   ```
+
 5. Install the Docker unit in the pilot's user manager. Delegate cgroups only
    to that user, not every user on ai-core. From the source directory on ai-core:
 
@@ -163,9 +176,35 @@ SH
 5. Verify `POST /v1/feedback/invite/<session>` returns `false` for a valid grant,
    and no `onboarding.json` or `onboarding.lock` appears. On the same tailnet
    URL, `/v1/admin/status` must get 404 even with the admin token.
-6. Open the dashboard on ai-core or run it against an owner SSH tunnel. Use
-   `jcode-serverless-tui --gateway http://127.0.0.1:28788 --dump 220x55` to
-   record a frame that contains the smoke session. Keep `--aws` off.
+6. On ai-core, load the admin token without putting it in a command argument.
+   Run the installed dashboard with the admin address. Use the last prompt's
+   unique prefix to identify the same session in the frame and admin snapshot.
+
+   ```sh
+   set -a
+   . /etc/jcode-pilot/gateway.env
+   set +a
+   /opt/jcode-pilot/current/bin/jcode-serverless-tui --gateway http://127.0.0.1:28788 --dump 280x55
+   ```
+
+## Pilot acceptance on December 15, 2026 (UTC)
+
+The Mac CLI, Linux gateway, auth proxy, dashboard, and sandbox worker use
+fork commit `9977b3283f7f0f244753666748fe0d9151d19b8a`. The relay unit
+uses the later socket-access fix; the binary and sandbox image are unchanged.
+
+| Check | Observed result |
+| --- | --- |
+| Tailnet TLS and worker attachment | Mac health returned 200. A Mac `read` returned the random fixture through the gateway with 14 text deltas. |
+| Account admission and admin split | Invalid and valid non-allowlisted keys both returned 401. The client listener returned 404 on `/v1/admin/status` even with the correct admin token. |
+| Key reissue and restart | Two D1 keys for the same owner returned the same tenant. The replacement grant read identical transcript bytes before and after a gateway restart. |
+| Vault and opt-out | The vault file mode was `0600` and contained only the selected OpenAI provider slot. The feedback invitation returned `false`. No onboarding files or admin onboarding rows were present. |
+| Elastic Linux | A tool wrote the fixture in `/workspace`. The worker container stopped while idle. A new container read the same fixture from the same volume. |
+| Operator dashboard | The admin snapshot identified `elastic-linux` for the same session. The `280x55` dashboard frame showed that session's last prompt prefix. |
+
+The smoke imported only the selected login's current access token. To persist
+refresh metadata, use a separately authorized pilot login. Do not share a
+rotating refresh token with an unrelated daemon.
 
 ## Roll back
 
@@ -181,8 +220,8 @@ runuser -u jcode-pilot -- env XDG_RUNTIME_DIR="/run/user/$uid" systemctl --user 
 loginctl disable-linger jcode-pilot
 ```
 
-Confirm old Serve/Funnel entries and shared services still match the
-preflight. Unlink `/opt/jcode-pilot/current`, then remove the pilot release
-prefix when the owner approves deletion. Preserve the private vault, tenant
-store and workspace volumes for recovery. Do not remove the shared daemon's
-builds or revoke its key.
+Confirm old Serve/Funnel entries and shared services still match the preflight.
+Use `unlink /opt/jcode-pilot/current`. When the owner approves deletion, remove
+only the release directory with `rm -rI -- "/opt/jcode-pilot/releases/$SHA"`.
+Preserve the private vault, tenant store, and workspace volumes for recovery.
+Do not remove the shared daemon's builds or revoke its key.
