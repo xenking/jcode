@@ -214,6 +214,7 @@ impl ToolEngine {
                     system_prompt: None,
                     read_only: args.read_only.unwrap_or(false),
                     tool_allowlist: args.tool_allowlist,
+                    followup_policy: None,
                 })
                 .context("failed to create Jcode session")?;
             (info.session_id, info.status)
