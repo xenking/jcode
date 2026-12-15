@@ -355,6 +355,9 @@ pub enum ApiRequest {
         system_reminder: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         active_skill: Option<String>,
+        /// Run this skill for this turn. Content starts with `/skill:<name>`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run_skill: Option<String>,
     },
     SetQueuedPromptMode {
         session_id: String,

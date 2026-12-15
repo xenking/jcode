@@ -453,14 +453,7 @@ pub(super) async fn execute(
         RuntimeCommand::FollowupPolicy => {
             return super::runtime_ssh_loops::followup_policy_command(agent.session_id(), args);
         }
-        RuntimeCommand::SkillSuggestion => {
-            if let [action, id] = args
-                && action == "accept"
-            {
-                return agent.accept_skill_suggestion(id);
-            }
-            return skill_suggestion(agent.session_id(), args);
-        }
+        RuntimeCommand::SkillSuggestion => return skill_suggestion(agent.session_id(), args),
         RuntimeCommand::Overnight
         | RuntimeCommand::Productivity
         | RuntimeCommand::UsageStats

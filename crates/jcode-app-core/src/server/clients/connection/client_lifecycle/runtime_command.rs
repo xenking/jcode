@@ -2,10 +2,111 @@
 
 use super::*;
 
+pub(super) struct SkillTurn {
+    pub(super) reminder: String,
+    is_mode: bool,
+}
+
 impl ClientConnection {
+    async fn prepare_skill_turn(&self, name: &str, arguments: &str) -> Result<SkillTurn> {
+        let working_dir =
+            queued_skill_working_dir(&self.client_session_id, &self.initial_working_dir)?;
+        let working_dir = std::path::Path::new(&working_dir);
+        let skills = self.registry.skills();
+        let global = skills.read().await;
+        let registry =
+            crate::skill::SkillRegistry::effective_for_working_dir(&global, Some(working_dir));
+        let skill = registry
+            .get(name)
+            .ok_or_else(|| anyhow::anyhow!(crate::skill::unknown_skill_message(name)))?;
+        let base_dir = skill.path.parent().unwrap_or(working_dir).display();
+        let instructions = skill.render_prompt(arguments, Some(working_dir));
+        Ok(SkillTurn {
+            reminder: format!(
+                "The user invoked /{name}. Apply it to the current task only. Existing session modes remain unchanged.\n\n**Base directory**: {base_dir}\n\n{}",
+                instructions.trim(),
+            ),
+            is_mode: skill.is_mode(),
+        })
+    }
+
+    pub(super) async fn prepare_typed_skill_turn(
+        &self,
+        name: &str,
+        content: &str,
+    ) -> Result<SkillTurn> {
+        let arguments = content
+            .strip_prefix("/skill:")
+            .and_then(|value| value.strip_prefix(name))
+            .filter(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+            .ok_or_else(|| {
+                anyhow::anyhow!("Queued skill invocation does not match /skill:{name}")
+            })?;
+        self.prepare_skill_turn(name, arguments.trim()).await
+    }
+
+    async fn enqueue_suggested_skill(
+        &self,
+        suggestion_id: &str,
+    ) -> Result<(serde_json::Value, String, bool)> {
+        let session_id = &self.client_session_id;
+        let snapshot = crate::agent::skill_advice::snapshot(session_id);
+        let Some(suggestion) = snapshot
+            .suggestion
+            .as_ref()
+            .filter(|suggestion| suggestion.id == suggestion_id)
+        else {
+            return stale_suggestion(snapshot);
+        };
+        let skill = self.prepare_skill_turn(&suggestion.skill, "").await?;
+        let queued = crate::skill::advice::accept_after_enqueue(session_id, suggestion_id, || {
+            let _ = crate::turn_activity::global().resume(session_id);
+            self.session_control.enqueue_user_prompt_with_skill(
+                format!("skill-suggestion-{suggestion_id}"),
+                format!("/skill:{}", suggestion.skill),
+                Vec::new(),
+                jcode_agent_runtime::QueuedMessageMode::Queue,
+                Some(skill.reminder),
+                None,
+                Vec::new(),
+                None,
+            )?;
+            Ok(())
+        })?;
+        let snapshot = crate::agent::skill_advice::snapshot(session_id);
+        let Some(name) = queued else {
+            return stale_suggestion(snapshot);
+        };
+        crate::local_usage::record(
+            crate::local_usage::Kind::SkillActivation,
+            &name,
+            crate::local_usage::Surface::current(),
+        );
+        let mut data = serde_json::to_value(snapshot)?;
+        data["changed"] = serde_json::json!(true);
+        data["accepted"] = serde_json::json!({"skill": name, "is_mode": skill.is_mode});
+        Ok((data, format!("Queued /{name} for a one-off turn."), true))
+    }
+
+    async fn publish_skill_run_queue(&mut self) {
+        if let Ok(prompts) = self.session_control.queued_user_prompts() {
+            let event = ServerEvent::QueuedPrompts { id: 0, prompts };
+            send_client_event_best_effort(&self.client_event_tx, event.clone(), "skill run queue");
+            super::super::state::fanout_peer_client_event(
+                &self.env.swarm_members,
+                &self.client_session_id,
+                &self.client_connection_id,
+                event,
+            )
+            .await;
+        }
+        dispatch_queued_prompt!(self, false);
+    }
+
     pub(super) async fn runtime_command_requests(&mut self, request: Request) -> Result<Outcome> {
         match request {
             Request::RuntimeCommand { id, command, args } => {
+                let mut queued_skill_run = false;
                 let result: anyhow::Result<(serde_json::Value, String)> = async {
                     let loop_busy = super::super::runtime_ssh_loops::handles(&command)
                         && (self.client_is_processing || crate::turn_cancel_registry::has_active_turn(&self.client_session_id));
@@ -43,21 +144,15 @@ impl ClientConnection {
                         let message = super::super::runtime_commands::usage_report(&anthropic, &openai);
                         return Ok((serde_json::json!({"anthropic": anthropic, "openai": openai}), message));
                     }
-                    if parsed == jcode_harness_api::RuntimeCommand::SkillSuggestion
-                        && args.first().is_none_or(|action| action != "accept")
-                    {
-                        return super::super::runtime_commands::skill_suggestion(&self.client_session_id, &args);
-                    }
                     if parsed == jcode_harness_api::RuntimeCommand::SkillSuggestion {
-                        // Accepting starts a turn, so not while one runs.
-                        if self.client_is_processing || crate::turn_cancel_registry::has_active_turn(&self.client_session_id) {
-                            anyhow::bail!("Session is busy. Accept the suggestion after the current turn.");
+                        if let [action, suggestion_id] = args.as_slice()
+                            && action == "accept"
+                        {
+                            let (data, message, queued) = self.enqueue_suggested_skill(suggestion_id).await?;
+                            queued_skill_run = queued;
+                            return Ok((data, message));
                         }
-                        // Wait out the judge's brief bookkeeping after a turn.
-                        let mut guard = tokio::time::timeout(std::time::Duration::from_secs(1), self.agent.lock())
-                            .await
-                            .map_err(|_| anyhow::anyhow!("Session is busy. Accept the suggestion after the current turn."))?;
-                        return super::super::runtime_commands::execute(&mut guard, parsed, &args, self.swarm_enabled, serde_json::Value::Null).await;
+                        return super::super::runtime_commands::skill_suggestion(&self.client_session_id, &args);
                     }
                     if parsed == jcode_harness_api::RuntimeCommand::ServerReload {
                         if !args.is_empty() { anyhow::bail!("Server reload accepts no arguments. Forced reload is intentionally not exposed."); }
@@ -118,23 +213,10 @@ impl ClientConnection {
                 }.await;
                 match result {
                     Ok((mut data, message)) if !data.is_null() => {
-                        // Only the server loop implementation and an accepted
-                        // skill suggestion can supply a launch item. Never
-                        // dispatch arbitrary response data from an unrelated
-                        // runtime command as a model prompt.
-                        let launches = super::super::runtime_ssh_loops::handles(&command)
-                            || command == "skill_suggestion";
-                        let mut take = |key: &str| {
-                            launches
-                                .then(|| data.as_object_mut()?.remove(key))
-                                .flatten()
-                                .and_then(|value| value.as_str().map(str::to_owned))
-                        };
-                        let next_prompt = take(crate::agent::skill_advice::NEXT_PROMPT);
-                        let next_reminder = take(crate::agent::skill_advice::NEXT_SYSTEM_REMINDER);
-                        let shown_prompt = (command == "skill_suggestion")
-                            .then(|| next_prompt.clone())
-                            .flatten();
+                        let next_prompt = super::super::runtime_ssh_loops::handles(&command)
+                            .then(|| data.as_object_mut()?.remove("next_prompt"))
+                            .flatten()
+                            .and_then(|value| value.as_str().map(str::to_owned));
                         if next_prompt.is_some() {
                             data["started"] = serde_json::json!(true);
                         }
@@ -148,6 +230,9 @@ impl ClientConnection {
                             },
                             "client_lifecycle: RuntimeCommandResult",
                         );
+                        if queued_skill_run {
+                            self.publish_skill_run_queue().await;
+                        }
                         if let Some(content) = next_prompt {
                             // The execute closure has returned and dropped its
                             // Agent guard. Reuse the actual message lifecycle:
@@ -170,25 +255,6 @@ impl ClientConnection {
                                     info.current_tool_name = None;
                                 }
                             }
-                            // A daemon-started turn has no client that
-                            // already shows its prompt: show it on every
-                            // attached client, the way peers see a typed one.
-                            // Sent first so it precedes the turn's stream.
-                            if let Some(prompt) = shown_prompt {
-                                let event = ServerEvent::PeerUserMessage { content: prompt };
-                                send_client_event_best_effort(
-                                    &self.client_event_tx,
-                                    event.clone(),
-                                    "client_lifecycle: accepted skill prompt",
-                                );
-                                super::super::state::fanout_peer_client_event(
-                                    &self.env.swarm_members,
-                                    &self.client_session_id,
-                                    &self.client_connection_id,
-                                    event,
-                                )
-                                .await;
-                            }
                             start_processing_message(
                                 ProcessingMessage {
                                     inline_html: crate::tool::inline_html::advertised(self.connection_client_name.as_deref()),
@@ -199,7 +265,7 @@ impl ClientConnection {
                                     queued_client_id: None,
                                     content,
                                     images: Vec::new(),
-                                    system_reminder: next_reminder,
+                                    system_reminder: None,
                                     active_skill: None,
                                     server_failover: true,
                                 },
@@ -243,4 +309,16 @@ impl ClientConnection {
         }
         Ok(Outcome::Next)
     }
+}
+
+fn stale_suggestion(
+    snapshot: crate::protocol::SkillAdvice,
+) -> Result<(serde_json::Value, String, bool)> {
+    let mut data = serde_json::to_value(snapshot)?;
+    data["changed"] = serde_json::json!(false);
+    Ok((
+        data,
+        "That suggestion is no longer pending.".to_owned(),
+        false,
+    ))
 }

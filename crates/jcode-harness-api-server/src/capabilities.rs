@@ -37,6 +37,7 @@ pub struct DaemonCapabilities {
     queued_prompt_editing: bool,
     queued_model_switch: bool,
     queued_prompt_active_skill: bool,
+    queued_skill_invocation: bool,
     queued_prompt_author: bool,
     bounded_history: bool,
     prompt_previews: bool,
@@ -76,6 +77,7 @@ impl DaemonCapabilities {
             queued_prompt_editing: has("queued_prompt_editing"),
             queued_model_switch: has("queued_model_switch_v1"),
             queued_prompt_active_skill: has("queued_prompt_active_skill"),
+            queued_skill_invocation: has("queued_skill_invocation_v1"),
             queued_prompt_author: has("queued_prompt_author_v1"),
             bounded_history: has("bounded_history_v1"),
             prompt_previews: has("prompt_previews_v1"),
@@ -179,6 +181,10 @@ impl DaemonCapabilities {
         self.queued_prompt_active_skill
     }
 
+    pub fn queued_skill_invocation(&self) -> bool {
+        self.queued_skill_invocation
+    }
+
     pub fn bounded_history(&self) -> bool {
         self.bounded_history
     }
@@ -237,6 +243,7 @@ impl DaemonCapabilities {
                 "queued_prompt_active_skill",
             ),
             (self.queued_prompt_author, "queued_prompt_author_v1"),
+            (self.queued_skill_invocation, "queued_skill_invocation_v1"),
             (self.bounded_history, "bounded_history_v1"),
             (self.prompt_previews, "prompt_previews_v1"),
             (self.ask_response_images, "ask_response_images"),

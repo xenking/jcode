@@ -130,6 +130,9 @@ pub enum Request {
         /// Requires the `queued_prompt_active_skill` capability. Unknown names are rejected.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         active_skill: Option<String>,
+        /// Requires `queued_skill_invocation_v1`. This is not a pinned mode.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run_skill: Option<String>,
     },
 
     /// Change the delivery phase of a prompt that is still queued.

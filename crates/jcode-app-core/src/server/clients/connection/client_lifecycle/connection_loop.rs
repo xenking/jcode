@@ -758,8 +758,9 @@ impl ClientConnection {
                         attachments,
                         mode,
                         author,
-                        system_reminder,
-                        active_skill,
+                        mut system_reminder,
+                        mut active_skill,
+                        run_skill,
                     } => {
                         let attachments = match super::super::attachment::normalize(attachments) {
                             Ok(attachments) => attachments,
@@ -776,7 +777,31 @@ impl ClientConnection {
                                 continue;
                             }
                         };
-                        if let Some(name) = active_skill.as_deref() {
+                        if let Some(name) = run_skill.as_deref() {
+                            match self.prepare_typed_skill_turn(name, &content).await {
+                                Ok(skill) => {
+                                    system_reminder = Some(match system_reminder {
+                                        Some(previous) => {
+                                            format!("{previous}\n\n{}", skill.reminder)
+                                        }
+                                        None => skill.reminder,
+                                    });
+                                    active_skill = None;
+                                }
+                                Err(error) => {
+                                    send_client_event_best_effort(
+                                        &self.client_event_tx,
+                                        ServerEvent::Error {
+                                            id,
+                                            message: error.to_string(),
+                                            retry_after_secs: None,
+                                        },
+                                        "client_lifecycle: queued skill invocation",
+                                    );
+                                    continue;
+                                }
+                            }
+                        } else if let Some(name) = active_skill.as_deref() {
                             let working_dir = match queued_skill_working_dir(
                                 &self.client_session_id,
                                 &self.initial_working_dir,
@@ -819,15 +844,15 @@ impl ClientConnection {
                                 continue;
                             }
                         }
-                        let mode = match mode {
-                            crate::protocol::QueuedPromptMode::Steer => {
+                        let mode = match (run_skill.is_some(), mode) {
+                            (true, _) | (_, crate::protocol::QueuedPromptMode::Queue) => {
+                                jcode_agent_runtime::QueuedMessageMode::Queue
+                            }
+                            (_, crate::protocol::QueuedPromptMode::Steer) => {
                                 jcode_agent_runtime::QueuedMessageMode::Steer
                             }
-                            crate::protocol::QueuedPromptMode::AfterYield => {
+                            (_, crate::protocol::QueuedPromptMode::AfterYield) => {
                                 jcode_agent_runtime::QueuedMessageMode::AfterYield
-                            }
-                            crate::protocol::QueuedPromptMode::Queue => {
-                                jcode_agent_runtime::QueuedMessageMode::Queue
                             }
                         };
                         let author = match author {
@@ -864,6 +889,16 @@ impl ClientConnection {
                                 author,
                             )
                             .map(|delivered| {
+                                if let Some(name) = run_skill
+                                    && let Err(error) = crate::skill::advice::record_used(
+                                        &self.client_session_id,
+                                        &name,
+                                    )
+                                {
+                                    crate::logging::warn(&format!(
+                                        "Could not record queued skill use: {error:#}"
+                                    ));
+                                }
                                 if delivered {
                                     already_delivered = Some((vec![client_id], content));
                                 }

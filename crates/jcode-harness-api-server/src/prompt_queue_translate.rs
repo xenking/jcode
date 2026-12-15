@@ -156,6 +156,16 @@ impl BridgeState {
                         "daemon does not advertise queued_prompt_active_skill",
                     );
                 }
+                if req == "queue_prompt"
+                    && request["run_skill"].is_string()
+                    && !self.queued_skill_invocation_supported
+                {
+                    return Self::error_reply(
+                        api_id,
+                        ErrorCode::InvalidRequest,
+                        "daemon does not advertise queued_skill_invocation_v1",
+                    );
+                }
                 if matches!(req, "queue_prompt" | "edit_queued_prompt")
                     && request["attachments"]
                         .as_array()

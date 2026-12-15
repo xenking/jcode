@@ -1272,6 +1272,7 @@ impl RemoteConnection {
             author: None,
             system_reminder: None,
             active_skill: prompt.active_skill,
+            run_skill: None,
         })
         .await?;
         Ok(id)

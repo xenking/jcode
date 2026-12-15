@@ -16,7 +16,7 @@ impl JcodeClient {
         prompt: jcode_harness_api::QueuedPrompt,
         system_reminder: Option<&str>,
     ) -> Result<()> {
-        self.queue_prompt_with_options(session_id, prompt, system_reminder)
+        self.queue_prompt_with_options(session_id, prompt, system_reminder, None)
     }
 
     /// Queue a prompt with a skill resolved and validated by the daemon.
@@ -27,7 +27,19 @@ impl JcodeClient {
         active_skill: Option<&str>,
     ) -> Result<()> {
         prompt.active_skill = active_skill.map(str::to_owned);
-        self.queue_prompt_with_options(session_id, prompt, None)
+        self.queue_prompt_with_options(session_id, prompt, None, None)
+    }
+
+    /// Run a skill on a separate queued turn without changing session modes.
+    pub fn queue_skill_invocation(
+        &self,
+        session_id: &str,
+        mut prompt: jcode_harness_api::QueuedPrompt,
+        name: &str,
+        system_reminder: Option<&str>,
+    ) -> Result<()> {
+        prompt.active_skill = None;
+        self.queue_prompt_with_options(session_id, prompt, system_reminder, Some(name))
     }
 
     fn queue_prompt_with_options(
@@ -35,6 +47,7 @@ impl JcodeClient {
         session_id: &str,
         prompt: jcode_harness_api::QueuedPrompt,
         system_reminder: Option<&str>,
+        run_skill: Option<&str>,
     ) -> Result<()> {
         self.request_ok(ApiRequest::QueuePrompt {
             session_id: session_id.into(),
@@ -46,6 +59,7 @@ impl JcodeClient {
             author: None,
             system_reminder: system_reminder.map(str::to_owned),
             active_skill: prompt.active_skill,
+            run_skill: run_skill.map(str::to_owned),
         })
         .map(drop)
     }

@@ -212,6 +212,22 @@ pub fn accept(session_id: &str, id: &str) -> Result<Option<String>> {
     update(session_id, |state| state.accept(id))
 }
 
+/// Accept only after `enqueue` has durably accepted the invocation. Concurrent
+/// clients cannot consume the same suggestion twice or consume it on failure.
+pub fn accept_after_enqueue(
+    session_id: &str,
+    id: &str,
+    enqueue: impl FnOnce() -> Result<()>,
+) -> Result<Option<String>> {
+    update(session_id, |state| {
+        if state.pending_skill(id).is_none() {
+            return Ok(None);
+        }
+        enqueue()?;
+        Ok(state.accept(id))
+    })?
+}
+
 /// Dismiss suggestion `id` for the current task, optionally muting the
 /// session. Returns whether anything changed: a stale id with no mute does
 /// not.

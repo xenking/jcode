@@ -140,14 +140,16 @@ impl AdviceState {
     /// longer pending. Returns its skill, or `None` when `id` is not the
     /// pending suggestion.
     pub(super) fn accept(&mut self, id: &str) -> Option<String> {
-        let skill = self
-            .suggestion
-            .as_ref()
-            .filter(|suggestion| suggestion.id == id)?
-            .skill
-            .clone();
+        let skill = self.pending_skill(id)?.to_owned();
         self.mark_used(&skill);
         Some(skill)
+    }
+
+    pub(super) fn pending_skill(&self, id: &str) -> Option<&str> {
+        self.suggestion
+            .as_ref()
+            .filter(|suggestion| suggestion.id == id)
+            .map(|suggestion| suggestion.skill.as_str())
     }
 
     fn drop_used_suggestion(&mut self) {

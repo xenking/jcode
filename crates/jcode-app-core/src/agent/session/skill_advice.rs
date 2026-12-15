@@ -218,10 +218,6 @@ impl Agent {
     }
 }
 
-/// Reply keys the connection removes and turns into the turn it starts.
-pub(crate) const NEXT_PROMPT: &str = "next_prompt";
-pub(crate) const NEXT_SYSTEM_REMINDER: &str = "next_system_reminder";
-
 /// Count a completed user-driven turn and, when due, run the judge on a
 /// detached task. Never blocks the caller. Failures are logged and dropped.
 pub(crate) fn after_user_turn(agent: Arc<tokio::sync::Mutex<Agent>>, session_id: String) {

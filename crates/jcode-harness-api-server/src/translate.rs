@@ -127,6 +127,7 @@ pub struct BridgeState {
     pub(crate) queued_prompt_mutations_supported: bool,
     pub(crate) queued_prompt_editing_supported: bool,
     pub(crate) queued_prompt_active_skill_supported: bool,
+    pub(crate) queued_skill_invocation_supported: bool,
     pub(crate) bounded_history_supported: bool,
     pub(crate) soft_interrupt_ids_supported: bool,
     /// Leftover queue size reported just before the current turn's `done`.
@@ -285,6 +286,7 @@ impl BridgeState {
             queued_prompt_mutations_supported: daemon.queued_prompt_mutations(),
             queued_prompt_editing_supported: daemon.queued_prompt_editing(),
             queued_prompt_active_skill_supported: daemon.queued_prompt_active_skill(),
+            queued_skill_invocation_supported: daemon.queued_skill_invocation(),
             bounded_history_supported: daemon.bounded_history(),
             ..Self::with_crash_on_disconnect(client_name.starts_with("jcode-desktop-"))
         }

@@ -36,7 +36,10 @@ fn queued_skills_require_capability_before_any_socket_write() {
                         version: API_VERSION_MAJOR,
                         server: "fake".into(),
                         capabilities: if supported {
-                            vec!["queued_prompt_active_skill".into()]
+                            vec![
+                                "queued_prompt_active_skill".into(),
+                                "queued_skill_invocation_v1".into(),
+                            ]
                         } else {
                             vec![]
                         },
@@ -57,6 +60,16 @@ fn queued_skills_require_capability_before_any_socket_write() {
                 }
             );
             write_frame(&mut writer, &ServerFrame::reply(request.id, ApiEvent::Ok)).unwrap();
+            if supported {
+                let request: ClientFrame = read_frame(&mut reader).unwrap();
+                assert!(matches!(request.request, ApiRequest::QueuePrompt {
+                    active_skill: None,
+                    run_skill: Some(name),
+                    content,
+                    ..
+                } if name == "verification" && content == "/skill:verification inspect this"));
+                write_frame(&mut writer, &ServerFrame::reply(request.id, ApiEvent::Ok)).unwrap();
+            }
         });
         let client = JcodeClient::connect_with(
             Box::new(PairTransport(ours)),
@@ -76,9 +89,17 @@ fn queued_skills_require_capability_before_any_socket_write() {
             active_skill: None,
             editing: false,
         };
+        let invocation = QueuedPrompt {
+            content: "/skill:verification inspect this".into(),
+            mode: QueuedPromptMode::Queue,
+            ..prompt.clone()
+        };
         if supported {
             client
                 .queue_prompt_with_skill("s", prompt, Some("verification"))
+                .unwrap();
+            client
+                .queue_skill_invocation("s", invocation, "verification", None)
                 .unwrap();
         } else {
             let error = client
@@ -96,7 +117,12 @@ fn queued_skills_require_capability_before_any_socket_write() {
                     mode: QueuedPromptMode::Steer,
                     system_reminder: None,
                     active_skill: Some("verification".into()),
+                    run_skill: None,
                 })
+                .unwrap_err();
+            assert_eq!(error.kind, ErrorKind::UnsupportedCapability);
+            let error = client
+                .queue_skill_invocation("s", invocation, "verification", None)
                 .unwrap_err();
             assert_eq!(error.kind, ErrorKind::UnsupportedCapability);
             client.queue_prompt("s", prompt).unwrap();

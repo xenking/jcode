@@ -668,6 +668,19 @@ impl JcodeClient {
                 "This server cannot preserve queued skills. Update the jcode runtime and API bridge before sending; your prompt has not been sent.",
             ));
         }
+        if matches!(
+            &request,
+            ApiRequest::QueuePrompt {
+                run_skill: Some(_),
+                ..
+            }
+        ) && !self.supports("queued_skill_invocation_v1")
+        {
+            return Err(Error::new(
+                ErrorKind::UnsupportedCapability,
+                "This server cannot run a queued skill. Update the runtime and API bridge. Your prompt has not been sent.",
+            ));
+        }
         let (tx, rx) = channel();
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
         self.inner.pending.lock().map_err(poisoned)?.insert(id, tx);
