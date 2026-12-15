@@ -89,6 +89,8 @@ mod tool_lock;
 mod tool_surface;
 #[path = "agent/tools/tools.rs"]
 mod tools;
+#[path = "agent/tools/status_guidance.rs"]
+mod status_guidance;
 #[path = "agent/turn/turn_execution.rs"]
 mod turn_execution;
 #[path = "agent/turn/turn_loop_policy.rs"]
@@ -107,13 +109,13 @@ pub(crate) use turn_ownership::{
 #[path = "agent/turn/turn_streaming_mpsc.rs"]
 mod turn_streaming_mpsc;
 pub use tools::tool_error_result;
-pub use turn_streaming_mpsc::take_relayed_round;
+pub use streaming::take_relayed_round;
 pub(crate) use streaming::UncheckpointedNativeTool;
 #[path = "agent/session/utils.rs"]
 mod utils;
 use self::streaming::{send_stream_keepalive_mpsc, stream_keepalive_ticker};
 use self::tools::{
-    cap_sdk_tool_content_for_history, label_session_images, print_tool_summary,
+    cap_sdk_tool_content_for_history, label_session_images,
     tool_output_side_pane_images, tool_output_to_content_blocks,
 };
 use self::utils::trace_enabled;

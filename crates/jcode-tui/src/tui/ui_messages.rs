@@ -43,6 +43,7 @@ use git_diff::render_git_diff_lines;
 use jcode_tui_style::theme::{error_color, warning_color};
 use std::borrow::Cow;
 pub(super) use todo_header::minimal_pinned_todo_row;
+use todo_summary::{todo_failure_color, todo_warning_color};
 use unicode_width::UnicodeWidthStr;
 
 const MAX_INLINE_DIFF_LINES: usize = 12;

@@ -62,7 +62,7 @@ fn isolated(player_available: bool, check: impl AsyncFnOnce(&mut Client)) {
             let mut remote = RemoteConnection::dummy();
             let peer = BufReader::new(remote.take_dummy_peer().unwrap());
             let mut client = Client { app, remote, peer };
-            client.session("first");
+            client.session("first").await;
             client.remote.mark_history_loaded();
             check(&mut client).await;
         });
@@ -70,13 +70,57 @@ fn isolated(player_available: bool, check: impl AsyncFnOnce(&mut Client)) {
 }
 
 impl Client {
-    fn session(&mut self, id: &str) {
+    async fn session(&mut self, id: &str) {
+        let changed = self.app.remote_session_id.as_deref() != Some(id);
+        let next_request = self.remote.next_request_id_for_test();
         self.app.handle_server_event(
             ServerEvent::SessionId {
                 session_id: id.into(),
             },
             &mut self.remote,
         );
+        if changed {
+            self.reply_to_context_meter(id, next_request).await;
+        }
+        assert_eq!(
+            self.remote.next_request_id_for_test(),
+            next_request + u64::from(changed)
+        );
+    }
+
+    async fn reply_to_context_meter(&mut self, owner: &str, expected_id: u64) {
+        let Request::SessionContextBreakdown {
+            id,
+            session_id,
+            summary_only: true,
+            ..
+        } = self.receive_request().await
+        else {
+            panic!("expected a summary request for the context meter");
+        };
+        assert_eq!(session_id.as_deref(), Some(owner));
+        assert_eq!(id, expected_id);
+        assert_eq!(self.app.remote_context_meter_request, Some(id));
+        self.app.handle_server_event(
+            ServerEvent::ContextBreakdown {
+                id,
+                breakdown: jcode_session_types::ContextBreakdown {
+                    session_id,
+                    model: None,
+                    total_tokens: None,
+                    limit_tokens: None,
+                    estimated: true,
+                    categories: Vec::new(),
+                    meter: None,
+                    residual_tokens: None,
+                    on_demand_tools: None,
+                    action_forecast: None,
+                    conversation: None,
+                },
+            },
+            &mut self.remote,
+        );
+        assert!(self.app.remote_context_meter_request.is_none());
     }
 
     async fn enter(&mut self, command: &str, expected: &str) {
@@ -94,14 +138,19 @@ impl Client {
         assert!(reply.contains(expected), "{command}: {reply}");
     }
 
-    async fn registration(&mut self, enabled: bool) -> u64 {
+    async fn receive_request(&mut self) -> Request {
         let mut line = String::new();
         tokio::time::timeout(Duration::from_secs(2), self.peer.read_line(&mut line))
             .await
-            .expect("missing ConfigureTools request")
+            .expect("missing daemon request")
             .unwrap();
-        let Request::ConfigureTools { id, tools } = serde_json::from_str(&line).unwrap() else {
-            panic!("expected ConfigureTools, got {line}");
+        serde_json::from_str(&line).expect("valid daemon request")
+    }
+
+    async fn registration(&mut self, enabled: bool) -> u64 {
+        let request = self.receive_request().await;
+        let Request::ConfigureTools { id, tools } = request else {
+            panic!("expected ConfigureTools, got {}", serde_json::to_string(&request).unwrap());
         };
         assert_eq!(self.remote.local_tools_request, Some((id, enabled)));
         if enabled {
@@ -242,6 +291,7 @@ fn busy_turn_defers_registration_and_off_wins_over_in_flight_on_ack() {
             .app
             .handle_server_event(ServerEvent::Done { id: 99 }, &mut client.remote);
         client.follow_up().await;
+        client.reply_to_context_meter("first", next).await;
         let on = client.registration(true).await;
 
         client.enter("/jarvis off", "Jarvis is off").await;
@@ -268,13 +318,13 @@ fn slash_opt_in_survives_same_session_but_not_a_switch() {
         client.enter("/jarvis", "preparing spoken replies").await;
         let on = client.registration(true).await;
         client.ack(on);
-        client.session("first");
+        client.session("first").await;
         client.enter("/jarvis status", "voice replies ready").await;
-        client.session("second");
+        client.session("second").await;
         client.follow_up().await;
         client.enter("/jarvis status", "Jarvis is off").await;
         assert!(client.app.jarvis_speech.is_none());
         assert!(!client.remote.jarvis_tools_configured);
-        assert_eq!(client.remote.next_request_id_for_test(), on + 1);
+        assert_eq!(client.remote.next_request_id_for_test(), on + 2);
     });
 }

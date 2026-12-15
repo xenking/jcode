@@ -2,21 +2,6 @@
 
 use super::*;
 
-// Older daemons append transport details, including private session URLs.
-// Match only result transport failures, not uncertain tool receipts.
-pub(super) fn hosted_result_unconfirmed(reason: &str) -> bool {
-    let lower = reason.to_ascii_lowercase();
-    !lower.contains("tool outcome unknown")
-        && lower
-            .split_once(crate::network_retry::HostedTurnStop::Unknown.marker())
-            .is_some_and(|(_, detail)| {
-                let detail = detail.trim_start();
-                detail.starts_with("could not verify original turn result")
-                    || detail.starts_with("turn stream interrupted")
-                    || detail.starts_with("turn stream ended without a result")
-            })
-}
-
 impl App {
     /// A terminal receipt outranks any quota or connection error in its detail.
     /// A missing vault login also stops resubmission, without a turn receipt.

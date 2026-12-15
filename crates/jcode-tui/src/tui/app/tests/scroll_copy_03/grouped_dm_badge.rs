@@ -138,21 +138,7 @@ fn test_click_on_swarm_expand_badge_toggles_tldr_collapse() {
     );
 
     // Locate the badge in the real frame buffer and click its first cell.
-    let buf = terminal.backend().buffer();
-    let area = *buf.area();
-    let mut badge: Option<(u16, u16)> = None;
-    'rows: for row in 0..area.height {
-        let mut line = String::new();
-        for col in 0..area.width {
-            line.push_str(buf[(col, row)].symbol());
-        }
-        if let Some(byte) = line.find("⊞") {
-            let col = line[..byte].chars().count() as u16;
-            badge = Some((col, row));
-            break 'rows;
-        }
-    }
-    let (badge_col, badge_row) = badge.expect("expand badge must be visible in the frame");
+    let (badge_col, badge_row) = find_swarm_badge(terminal.backend().buffer(), "⊞");
 
     let click = |app: &mut App, col: u16, row: u16| {
         app.handle_mouse_event(MouseEvent {
@@ -191,7 +177,11 @@ fn test_click_on_swarm_expand_badge_toggles_tldr_collapse() {
 
     let expanded = render_and_snap(&app, &mut terminal);
     assert!(
-        expanded.contains("race in the setup helper"),
+        expanded.lines().any(|line| {
+            line.contains("fixed the flaky test") && !line.contains("The flaky test was caused")
+        }) && expanded.lines().any(|line| {
+            line.trim_start().starts_with("The flaky test was caused by a race in the setup helper")
+        }),
         "expanded card must show the body:\n{expanded}"
     );
     assert!(
@@ -200,22 +190,7 @@ fn test_click_on_swarm_expand_badge_toggles_tldr_collapse() {
     );
 
     // Click the collapse badge to fold it back down.
-    let buf = terminal.backend().buffer();
-    let area = *buf.area();
-    let mut collapse_badge: Option<(u16, u16)> = None;
-    'rows2: for row in 0..area.height {
-        let mut line = String::new();
-        for col in 0..area.width {
-            line.push_str(buf[(col, row)].symbol());
-        }
-        if let Some(byte) = line.find("⊟") {
-            let col = line[..byte].chars().count() as u16;
-            collapse_badge = Some((col, row));
-            break 'rows2;
-        }
-    }
-    let (collapse_col, collapse_row) =
-        collapse_badge.expect("collapse badge must be visible in the frame");
+    let (collapse_col, collapse_row) = find_swarm_badge(terminal.backend().buffer(), "⊟");
     click(&mut app, collapse_col + 1, collapse_row);
     assert!(
         jcode_tui_messages::parse_collapsible_swarm_content(&app.display_messages[1].content)

@@ -30,7 +30,7 @@ impl App {
     /// Keep the actionable cause visible without dumping nested transport errors
     /// or repeated request/configuration advice into the transcript.
     pub(in super::super) fn compact_provider_failure(reason: &str) -> String {
-        if super::fallback_recovery::hosted_result_unconfirmed(reason) {
+        if hosted_result_unconfirmed(reason) {
             return "Could not confirm the hosted turn’s result. It may still be running or already finished. Check the session before resending. Jcode did not resend your prompt.".into();
         }
         let reason = reason.split_whitespace().collect::<Vec<_>>().join(" ");

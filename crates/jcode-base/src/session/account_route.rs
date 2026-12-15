@@ -1,12 +1,21 @@
 //! A named relay route may be an automatic pool source or an exact user pin.
-use super::Session;
+use super::{Route, Session};
 use crate::provider::Provider;
 use anyhow::{Result, ensure};
 
 impl Session {
     pub fn capture_route(&mut self, provider: &dyn Provider) {
         self.route_api_method = provider.active_route_api_method();
+        self.sync_account_failover_from(provider);
+    }
+
+    pub fn sync_account_failover_from(&mut self, provider: &dyn Provider) {
         self.allow_account_failover = provider.automatic_account_failover();
+    }
+
+    pub fn apply_route_with_failover(&mut self, route: Route, allow_account_failover: bool) {
+        self.apply_route(route);
+        self.allow_account_failover = allow_account_failover;
     }
 
     /// Pinning even the same account revokes its automatic selection policy.

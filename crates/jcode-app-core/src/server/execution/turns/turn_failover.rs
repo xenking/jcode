@@ -11,6 +11,7 @@
 //! be in countdown (automatic) mode.
 
 use super::routing_turn::{self, error_wants_failover};
+use super::provider_control::{automatic_switch_denial, automatic_target_allowed};
 use super::turn_execution::MessageTurn;
 use crate::agent::Agent;
 use crate::protocol::ServerEvent;
@@ -64,46 +65,6 @@ pub(super) struct FailoverTarget {
 fn describe_route(route: &crate::provider::ModelRoute) -> String {
     let method = crate::provider::ModelRouteApiMethod::parse(&route.api_method).display_label();
     format!("{} via {} ({})", route.model, method, route.provider)
-}
-
-/// A daemon countdown must not undo a same-provider pin enforced by the
-/// vault. Cross-provider offers still require their own separate consent.
-pub(super) fn relay_target_allowed(agent: &Agent, spec: &str) -> bool {
-    let provider = agent.provider_handle();
-    if provider.name() != "serverless" {
-        return true;
-    }
-    let family = |method: &str| {
-        let prefix = method.split(['@', ':']).next()?;
-        jcode_provider_core::AuthRoute::parse(prefix).map(|route| route.provider)
-    };
-    let Some(source) = agent.session_route_api_method().as_deref().and_then(family) else {
-        return false;
-    };
-    family(spec).is_some_and(|target| target != source)
-        || (provider.automatic_account_failover()
-            && crate::config::Config::load()
-                .provider
-                .same_provider_account_failover)
-}
-
-fn automatic_target_allowed(agent: &Agent, spec: &str) -> bool {
-    relay_target_allowed(agent, spec)
-        && crate::provider::MultiProvider::is_failover_route_pool_approved(spec)
-}
-
-pub(super) fn automatic_switch_denial(agent: &Agent, spec: &str) -> Option<&'static str> {
-    jcode_provider_core::AutomaticFailoverEligibility {
-        automatic_consent: crate::config::Config::load()
-            .provider
-            .cross_provider_failover
-            == crate::config::CrossProviderFailoverMode::Countdown,
-        source_pool_member: super::provider_control::automatic_failover_source_is_pool_member(
-            agent,
-        ),
-        target_pool_approved: automatic_target_allowed(agent, spec),
-    }
-    .denial_reason()
 }
 
 /// Pick the next pool-approved route for `agent` after `error`, or `None`

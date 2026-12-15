@@ -1,7 +1,6 @@
-use super::{App, DisplayMessage};
 use std::sync::mpsc;
 
-const INVITE: &str = "How are you liking Jcode?\nSay “Use the feedback tool” and tell me what worked or what got in your way. Add a rating out of 5 if you like.\nYour feedback goes to the maintainers of your configured Jcode gateway with your account. Please leave out private details.";
+pub(super) const INVITE: &str = "How are you liking Jcode?\nSay “Use the feedback tool” and tell me what worked or what got in your way. Add a rating out of 5 if you like.\nYour feedback goes to the maintainers of your configured Jcode gateway with your account. Please leave out private details.";
 
 #[derive(Default)]
 pub(super) struct Survey {
@@ -45,7 +44,7 @@ fn claim_local_preview(session: &str) -> bool {
     }
 }
 
-fn feedback_gateway_configured() -> bool {
+pub(super) fn feedback_gateway_configured() -> bool {
     use crate::serverless_client::{SERVERLESS_RUNTIME_ENV, SERVERLESS_URL_ENV};
 
     jcode_env::var(SERVERLESS_RUNTIME_ENV).is_ok_and(|runtime| runtime == "serverless")
@@ -60,22 +59,13 @@ fn feedback_gateway_configured() -> bool {
             })
 }
 
-impl App {
-    pub(super) fn maybe_offer_experience_feedback(&mut self) {
-        if self.is_replay
-            || self.display_user_message_count != 3
-            || self.last_stream_error.is_some()
-            || !self.streaming.response_output.has_completed_text()
-            || !feedback_gateway_configured()
-            || self.experience.pending.is_some()
-        {
+impl Survey {
+    pub(super) fn request(&mut self, session: String) {
+        if self.pending.is_some() || !feedback_gateway_configured() {
             return;
         }
-        let Some(session) = self.active_client_session_id().map(str::to_owned) else {
-            return;
-        };
         let (tx, rx) = mpsc::channel();
-        self.experience.pending = Some(rx);
+        self.pending = Some(rx);
         tokio::spawn(async move {
             let preview_session = session.clone();
             let preview =
@@ -98,26 +88,13 @@ impl App {
         });
     }
 
-    pub(super) fn poll_experience_feedback(&mut self) -> bool {
-        let Some(rx) = &self.experience.pending else {
-            return false;
-        };
-        let result = rx.try_recv();
+    pub(super) fn take_invitation(&mut self) -> Option<String> {
+        let result = self.pending.as_ref()?.try_recv();
         if matches!(result, Err(mpsc::TryRecvError::Empty)) {
-            return false;
+            return None;
         }
-        self.experience.pending = None;
-        if let Ok(session) = result
-            && self.active_client_session_id() == Some(&session)
-            && !self.is_processing
-            && self.display_user_message_count == 3
-            && self.queued_messages.is_empty()
-            && feedback_gateway_configured()
-        {
-            self.push_display_message(DisplayMessage::system(INVITE.to_owned()));
-            return true;
-        }
-        false
+        self.pending = None;
+        result.ok()
     }
 }
 

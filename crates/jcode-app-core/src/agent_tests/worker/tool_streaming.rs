@@ -70,7 +70,7 @@ async fn setup() -> (Agent, tokio_mpsc::Sender<Result<StreamEvent>>, InputLog) {
     setup_with(None, false).await
 }
 
-#[path = "../tool_receipts.rs"]
+#[path = "tool_receipts.rs"]
 mod receipts;
 
 async fn setup_with(

@@ -41,14 +41,6 @@ pub(super) fn handoff_budget(
 /// moved to the background. A `codemode` or `batch` call that may ask from
 /// inside gets a foreground grace instead of a few seconds. A handoff ends
 /// the live turn which owns the prompt.
-pub(super) fn requires_receipt(session: &str, name: &str) -> bool {
-    let name = Registry::resolve_tool_name_for_session(session, name);
-    name == "batch"
-        || (name == "codemode" && crate::tool::remote_exec::reserved_worker_scope(session))
-        || crate::tool::sdk::custom(session, name)
-        || crate::tool::remote_exec::routes(name, session)
-}
-
 pub(crate) async fn foreground_limit(
     registry: &Registry,
     name: &str,
@@ -56,7 +48,9 @@ pub(crate) async fn foreground_limit(
     session_id: &str,
     foreground: Duration,
 ) -> Option<Duration> {
-    if requires_receipt(session_id, name) || registry.awaits_human(name, input, session_id).await {
+    if registry.execution_requires_receipt(session_id, name)
+        || registry.awaits_human(name, input, session_id).await
+    {
         return None;
     }
     if registry

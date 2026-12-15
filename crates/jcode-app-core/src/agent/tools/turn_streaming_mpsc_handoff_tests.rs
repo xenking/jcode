@@ -174,9 +174,10 @@ async fn sdk_dispatch_cannot_be_backgrounded_before_its_receipt() {
         tx,
     )
     .unwrap();
-    assert!(requires_receipt(session, "functions.bg"));
+    let registry = Registry::empty();
+    assert!(registry.execution_requires_receipt(session, "functions.bg"));
     for tool in ["functions.file_write", "Bash", "batch", "codemode"] {
-        assert!(requires_receipt("tenant::child", tool));
+        assert!(registry.execution_requires_receipt("tenant::child", tool));
     }
     let ctx = ToolContext {
         session_id: session.into(),

@@ -835,18 +835,40 @@ fn resolve_swarm_spawn_model_blank_requested_model_inherits_when_unconfigured() 
 
 #[tokio::test]
 async fn coordinator_identity_uses_live_agent_when_lock_is_available() {
-    let agent = test_agent_with_working_dir("coord", "/tmp/coord").await;
-    let live_model = agent.lock().await.provider_model();
+    let _env = crate::storage::lock_test_env();
+    let temp_home = tempfile::tempdir().unwrap();
+    let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", temp_home.path());
+    let provider: Arc<dyn Provider> = Arc::new(RoutingProvider::new("live-coordinator-model"));
+    let mut session = crate::session::Session::create_with_id("coord".into(), None, None);
+    session.apply_route(crate::session::Route {
+        model: Some("live-coordinator-model".into()),
+        provider_key: Some("mock".into()),
+        route_api_method: Some("live-coordinator-route".into()),
+        ..session.route()
+    });
+    let registry = Registry::new(provider.clone()).await;
+    let agent = Arc::new(Mutex::new(Agent::new_with_session(
+        provider, registry, session, None,
+    )));
     let sessions = Arc::new(crate::server::session_manager::SessionManager::from_agents(
         HashMap::new(),
     ));
-    sessions
-        .register_new("coord".to_string(), Arc::clone(&agent))
-        .await
-        .unwrap();
+    sessions.register_new("coord".into(), agent).await.unwrap();
+
+    let mut persisted = crate::session::Session::create_with_id("coord".into(), None, None);
+    persisted.apply_route(crate::session::Route {
+        model: Some("stale-coordinator-model".into()),
+        ..persisted.route()
+    });
+    persisted.save_prepared().unwrap();
 
     let identity = resolve_coordinator_spawn_identity("coord", &sessions).await;
-    assert_eq!(identity.model.as_deref(), Some(live_model.as_str()));
+    assert_eq!(identity.model.as_deref(), Some("live-coordinator-model"));
+    assert_eq!(identity.provider_key.as_deref(), Some("mock"));
+    assert_eq!(
+        identity.route_api_method.as_deref(),
+        Some("live-coordinator-route")
+    );
 }
 
 #[tokio::test]

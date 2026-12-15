@@ -1,4 +1,4 @@
-//! Regression tests for forwarding tool images to ACP clients (#2088).
+//! Regression tests for forwarding tool images to ACP clients.
 
 use super::*;
 use crate::session::{RenderedImage, RenderedImageAnchor, RenderedImageSource};

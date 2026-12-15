@@ -324,6 +324,44 @@ pub async fn claim_feedback_invitation(session: &str) -> Result<bool> {
 }
 
 impl ServerlessGatewayProvider {
+    fn completion_context(
+        &self,
+        messages: &[crate::message::Message],
+        system: &str,
+    ) -> Result<(String, jcode_serverless::gateway::TurnContext, String)> {
+        let selection = self.lock_selection().clone();
+        let (prompt, mut context) = conversation::prepare_turn(messages, system)?;
+        context.feedback_enabled = feedback_gateway_matches(
+            &self.gateway_url,
+            configured_feedback_gateway().as_deref(),
+        );
+        context.reasoning_effort = self.inference.as_ref().map_or_else(
+            || selection.effective_effort(),
+            |local| local.reasoning_effort(),
+        );
+        context.submitting_client_env = Some(self.execution.client_env.to_string());
+        if let Some(local) = &self.inference {
+            context.worker_owns_loop = local.owns_agent_loop();
+            context.worker_handles_tools = local.handles_tools_internally();
+            context.route = Some(jcode_serverless::gateway::TurnRoute {
+                model: local.model(),
+                api_method: local.active_route_api_method(),
+            });
+        } else {
+            context.route = selection.route;
+        }
+        context.allow_account_failover = selection.allow_account_failover
+            && crate::config::Config::load()
+                .provider
+                .same_provider_account_failover;
+        context.retry_recoverable_rate_limits = selection.provider == "openai"
+            || (selection.provider == "anthropic"
+                && crate::config::config()
+                    .provider
+                    .anthropic_retry_recoverable_rate_limits);
+        Ok((prompt, context, selection.provider))
+    }
+
     pub fn from_env() -> Result<Self> {
         let gateway_url = jcode_env::var(SERVERLESS_URL_ENV)
             .ok()
@@ -461,39 +499,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         _resume_session_id: Option<&str>,
     ) -> Result<crate::provider::EventStream> {
         use crate::message::StreamEvent;
-        let selection = self.lock_selection().clone();
-        let (prompt, mut context) = conversation::prepare_turn(messages, _system)?;
-        context.feedback_enabled = feedback_gateway_matches(
-            &self.gateway_url,
-            configured_feedback_gateway().as_deref(),
-        );
-        let effective_effort = self.inference.as_ref().map_or_else(
-            || selection.effective_effort(),
-            |local| local.reasoning_effort(),
-        );
-        context.submitting_client_env = Some(self.execution.client_env.to_string());
-        context.worker_owns_loop = self.inference.as_ref().is_some_and(|p| p.owns_agent_loop());
-        context.worker_handles_tools = self
-            .inference
-            .as_ref()
-            .is_some_and(|p| p.handles_tools_internally());
-        context.route = match &self.inference {
-            Some(local) => Some(jcode_serverless::gateway::TurnRoute {
-                model: local.model(),
-                api_method: local.active_route_api_method(),
-            }),
-            None => selection.route,
-        };
-        context.allow_account_failover = selection.allow_account_failover
-            && crate::config::Config::load()
-                .provider
-                .same_provider_account_failover;
-        context.retry_recoverable_rate_limits = selection.provider == "openai"
-            || (selection.provider == "anthropic"
-                && crate::config::config()
-                    .provider
-                    .anthropic_retry_recoverable_rate_limits);
-        context.reasoning_effort = effective_effort;
+        let (prompt, mut context, route_provider) = self.completion_context(messages, _system)?;
         let grant = match &self.grant_lifecycle {
             Some(lifecycle) => lifecycle.grant().await?,
             None => self.grant.clone(),
@@ -561,7 +567,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                     &gateway_url,
                     &sid,
                     &grant,
-                    &selection.provider,
+                    &route_provider,
                     &prompt,
                     Some(context.clone()),
                     Some(&native),
@@ -583,7 +589,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                         crate::logging::warn(
                             "serverless: selected account missing from vault; checking local accounts",
                         );
-                        reupload_local_vault(&gateway_url, &selection.provider, Some((&context, &grant)))
+                        reupload_local_vault(&gateway_url, &route_provider, Some((&context, &grant)))
                             .await
                             .map_err(|reupload| {
                                 if reupload.to_string() == NO_LOCAL_PROVIDER_ACCOUNT || is_missing_vault_account(&reupload) {
@@ -598,7 +604,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                             &gateway_url,
                             &sid,
                             &grant,
-                            &selection.provider,
+                            &route_provider,
                             &prompt,
                             Some(context),
                             Some(&native),

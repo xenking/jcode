@@ -13,6 +13,44 @@ use jcode_session_types::{AttemptClock, AttemptTiming, UnknownSpendReason};
 use std::time::{Duration, Instant};
 use tokio::time::{self, MissedTickBehavior};
 
+/// Split off completed remote tool results. Calls still running stay in `tool_calls`.
+pub fn take_relayed_round(
+    text: &mut String,
+    tool_calls: &mut Vec<ToolCall>,
+    results: &mut std::collections::HashMap<String, (String, bool)>,
+) -> Option<(Vec<ContentBlock>, Vec<ContentBlock>)> {
+    if results.is_empty() || !tool_calls.iter().any(|tc| results.contains_key(&tc.id)) {
+        return None;
+    }
+    let (done, pending): (Vec<ToolCall>, Vec<ToolCall>) = std::mem::take(tool_calls)
+        .into_iter()
+        .partition(|tc| results.contains_key(&tc.id));
+    *tool_calls = pending;
+    let mut assistant = Vec::new();
+    if !text.trim().is_empty() {
+        assistant.push(ContentBlock::Text {
+            text: std::mem::take(text),
+            cache_control: None,
+        });
+    }
+    text.clear();
+    let mut user = Vec::new();
+    for tc in &done {
+        assistant.push(tc.to_tool_use_block());
+        let (content, is_error) = results.remove(&tc.id).unwrap_or_default();
+        user.push(ContentBlock::ToolResult {
+            tool_use_id: tc.id.clone(),
+            content: super::cap_sdk_tool_content_for_history(&tc.name, content),
+            is_error: is_error.then_some(true),
+        });
+    }
+    Some((assistant, user))
+}
+
+#[cfg(test)]
+#[path = "relayed_round_tests.rs"]
+mod relayed_round_tests;
+
 #[derive(Default)]
 pub(super) struct ToolReceipts {
     native: crate::network_retry::NativeToolRequests,
@@ -199,7 +237,7 @@ impl Agent {
             return Ok(());
         }
         crate::network_retry::validate_tool_call_ids(calls)?;
-        if let Some((assistant, user)) = super::take_relayed_round(text, calls, results) {
+        if let Some((assistant, user)) = take_relayed_round(text, calls, results) {
             self.add_message(Role::Assistant, assistant);
             self.add_message(Role::User, user);
             self.session

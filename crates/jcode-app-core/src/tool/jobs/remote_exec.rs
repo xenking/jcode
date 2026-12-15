@@ -28,6 +28,8 @@ use std::sync::{Arc, Mutex as StdMutex};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
+static ENV_CHANGED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
 #[path = "remote_exec/hostname.rs"]
 mod hostname;
 

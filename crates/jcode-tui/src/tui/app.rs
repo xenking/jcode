@@ -92,6 +92,33 @@ mod debug_trace;
 mod dictation;
 mod event_wrappers;
 mod experience;
+
+impl App {
+    fn maybe_offer_experience_feedback(&mut self) {
+        if !self.is_replay
+            && self.display_user_message_count == 3
+            && self.last_stream_error.is_none()
+            && self.streaming.response_output.has_completed_text()
+            && let Some(session) = self.active_client_session_id().map(str::to_owned)
+        {
+            self.experience.request(session);
+        }
+    }
+
+    fn poll_experience_feedback(&mut self) -> bool {
+        if let Some(session) = self.experience.take_invitation()
+            && self.active_client_session_id() == Some(&session)
+            && !self.is_processing
+            && self.display_user_message_count == 3
+            && self.queued_messages.is_empty()
+            && experience::feedback_gateway_configured()
+        {
+            self.push_display_message(DisplayMessage::system(experience::INVITE.to_owned()));
+            return true;
+        }
+        false
+    }
+}
 mod handterm_native_scroll;
 pub(crate) mod helpers;
 mod hotkey_feedback;

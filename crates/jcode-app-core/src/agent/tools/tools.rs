@@ -1,9 +1,5 @@
-use crate::message::{ContentBlock, ToolCall};
-use crate::terminal_println as println;
+use crate::message::ContentBlock;
 use crate::tool::ToolOutput;
-
-#[path = "status_guidance.rs"]
-mod status_guidance;
 
 pub(super) const MAX_TOOL_OUTPUT_CHARS_FOR_HISTORY: usize = 512 * 1024;
 
@@ -192,32 +188,6 @@ pub(super) fn tool_output_to_content_blocks(
             }),
     );
     blocks
-}
-
-pub(super) fn print_tool_summary(tool: &ToolCall) {
-    match tool.name.as_str() {
-        "bash" => {
-            if let Some(cmd) = tool.input.get("command").and_then(|v| v.as_str()) {
-                let short = if cmd.len() > 60 {
-                    format!("{}...", crate::util::truncate_str(cmd, 60))
-                } else {
-                    cmd.to_string()
-                };
-                println!("$ {}", short);
-            }
-        }
-        "read" | "write" | "edit" => {
-            if let Some(path) = tool.input.get("file_path").and_then(|v| v.as_str()) {
-                println!("{}", path);
-            }
-        }
-        "glob" | "grep" => {
-            if let Some(pattern) = tool.input.get("pattern").and_then(|v| v.as_str()) {
-                println!("'{}'", pattern);
-            }
-        }
-        _ => {}
-    }
 }
 
 #[cfg(test)]

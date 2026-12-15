@@ -574,7 +574,6 @@ fn json_rpc_parse_errors_use_standard_codes() {
     assert!(message.contains("jsonrpc"));
 }
 
-#[path = "prompt_content_tests.rs"]
 mod prompt_content_tests;
 
 #[test]

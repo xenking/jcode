@@ -26,9 +26,11 @@ pub(super) struct ToolSurface {
 
 impl Agent {
     fn tool_surface_scope(&self) -> Option<Scope> {
-        // SDK policies/closures belong to their connection. Do not restore
-        // a former caller's definitions into a session with a different policy.
-        if crate::tool::sdk::config(self.session_id()).is_some() {
+        // Hosted tools belong to the current gateway turn, and SDK tools to
+        // their connection. Neither may replay a previous caller's definitions.
+        if crate::tool::remote_exec::reserved_worker_scope(self.session_id())
+            || crate::tool::sdk::config(self.session_id()).is_some()
+        {
             return None;
         }
         Some(Scope {

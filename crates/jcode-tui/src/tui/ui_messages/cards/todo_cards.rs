@@ -44,14 +44,6 @@ pub(super) fn todo_score_color() -> Color {
     rgb(105, 205, 165)
 }
 
-pub(super) fn todo_warning_color() -> Color {
-    rgb(225, 180, 80)
-}
-
-pub(super) fn todo_failure_color() -> Color {
-    rgb(225, 105, 105)
-}
-
 pub(super) fn todo_confidence_color() -> Color {
     rgb(135, 155, 180)
 }

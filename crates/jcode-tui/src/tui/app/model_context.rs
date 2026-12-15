@@ -369,6 +369,19 @@ mod fallback_recovery;
 
 use super::*;
 
+fn hosted_result_unconfirmed(reason: &str) -> bool {
+    let lower = reason.to_ascii_lowercase();
+    !lower.contains("tool outcome unknown")
+        && lower
+            .split_once(crate::network_retry::HostedTurnStop::Unknown.marker())
+            .is_some_and(|(_, detail)| {
+                let detail = detail.trim_start();
+                detail.starts_with("could not verify original turn result")
+                    || detail.starts_with("turn stream interrupted")
+                    || detail.starts_with("turn stream ended without a result")
+            })
+}
+
 /// Reroute target offered after a provider guardrail/refusal stop. Guardrail
 /// refusals are model-side policy stops, so retrying the same model rarely
 /// helps; hopping to the strongest Anthropic route often does.

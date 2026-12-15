@@ -26,21 +26,24 @@ fn compaction_usage(body: &Value) -> Option<jcode_provider_core::SimpleCompletio
 }
 
 impl OpenAIProvider {
+    pub(super) fn explicit_compaction_enabled(&self) -> bool {
+        self.native_compaction_mode == OpenAINativeCompactionMode::Explicit
+    }
+
     pub(super) async fn native_compact_request(
         &self,
         messages: &[ChatMessage],
         existing_summary_text: Option<&str>,
         existing_openai_encrypted_content: Option<&str>,
     ) -> Result<jcode_provider_core::NativeCompactionResult> {
-        if !self.supports_explicit_native_compaction() {
+        if !self.explicit_compaction_enabled() {
             anyhow::bail!(
                 "OpenAI native explicit compaction is disabled (mode={})",
                 self.native_compaction_mode.as_str()
             );
         }
 
-        let account_label = self.refresh_account_label();
-        let access_token = openai_access_token(account_label.clone(), &self.credentials).await?;
+        let (account_label, access_token) = self.authenticated_account().await?;
         let creds = self.credentials.read().await;
         let egress = jcode_base::egress::transport(
             "openai",

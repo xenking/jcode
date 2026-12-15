@@ -1579,6 +1579,12 @@ impl OpenAIProvider {
         format!("{}/compact", Self::responses_url(credentials))
     }
 
+    async fn authenticated_account(&self) -> Result<(Option<String>, String)> {
+        let account = self.refresh_account_label();
+        let token = openai_access_token(account.clone(), &self.credentials).await?;
+        Ok((account, token))
+    }
+
     async fn model_id(&self) -> String {
         let current = self.model.read().await.clone();
         if jcode_provider_core::worker_request_is_pinned()

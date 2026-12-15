@@ -48,20 +48,9 @@ fn swarm_tool_real_frame_click_expands_message() {
         !collapsed.contains("second line") && !collapsed.contains("session_fox"),
         "{collapsed}"
     );
-    let buf = terminal.backend().buffer();
-    let (column, row) = (0..buf.area().height)
-        .find_map(|row| {
-            let line = (0..buf.area().width)
-                .map(|col| buf[(col, row)].symbol())
-                .collect::<String>();
-            line.find('⊞').map(|byte| {
-                (
-                    unicode_width::UnicodeWidthStr::width(&line[..byte]) as u16,
-                    row,
-                )
-            })
-        })
-        .expect("swarm expand badge");
+    let (column, row) = find_swarm_badge(terminal.backend().buffer(), "⊞");
+    assert!(!app.try_toggle_swarm_expand_at(column + 1, row));
+    assert!(!app.try_toggle_swarm_expand_at(column - 1, row));
     assert!(app.try_toggle_swarm_expand_at(column, row));
     let expanded = render_and_snap(&app, &mut terminal);
     assert!(expanded.contains("second line"), "{expanded}");
@@ -82,20 +71,7 @@ fn swarm_tool_copy_mode_e_toggles_row() {
     ));
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(90, 36)).unwrap();
     let _ = render_and_snap(&app, &mut terminal);
-    let buf = terminal.backend().buffer();
-    let (column, row) = (0..buf.area().height)
-        .find_map(|row| {
-            let line = (0..buf.area().width)
-                .map(|col| buf[(col, row)].symbol())
-                .collect::<String>();
-            line.find('⊞').map(|byte| {
-                (
-                    unicode_width::UnicodeWidthStr::width(&line[..byte]) as u16,
-                    row,
-                )
-            })
-        })
-        .expect("swarm badge");
+    let (column, row) = find_swarm_badge(terminal.backend().buffer(), "⊞");
     app.enter_copy_selection_mode();
     app.copy_selection_cursor = crate::tui::ui::copy_point_from_screen(column, row);
     assert!(
@@ -108,6 +84,17 @@ fn swarm_tool_copy_mode_e_toggles_row() {
             .is_ok()
     );
     assert!(!render_and_snap(&app, &mut terminal).contains("second line"));
+}
+
+fn find_swarm_badge(buffer: &ratatui::buffer::Buffer, symbol: &str) -> (u16, u16) {
+    let area = buffer.area();
+    (area.y..area.bottom())
+        .find_map(|row| {
+            (area.x..area.right())
+                .find(|&column| buffer[(column, row)].symbol() == symbol)
+                .map(|column| (column, row))
+        })
+        .unwrap_or_else(|| panic!("swarm badge {symbol} must be visible in the frame"))
 }
 
 #[test]

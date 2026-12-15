@@ -216,5 +216,5 @@ fn tool_text_content(text: &str) -> Value {
 }
 
 #[cfg(test)]
-#[path = "image_tests.rs"]
+#[path = "tests/image.rs"]
 mod image_tests;

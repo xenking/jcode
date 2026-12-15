@@ -1383,7 +1383,7 @@ impl Provider for OpenAIProvider {
     }
 
     fn supports_explicit_native_compaction(&self) -> bool {
-        self.native_compaction_mode == OpenAINativeCompactionMode::Explicit
+        self.explicit_compaction_enabled()
     }
 
     async fn native_compact(

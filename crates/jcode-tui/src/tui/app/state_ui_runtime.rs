@@ -492,7 +492,7 @@ impl App {
             (Some(draft), true) => (draft, "📋 Swapped input with stash"),
             (None, true) => (input::ComposerDraft::default(), "📋 Input stashed"),
         };
-        draft.swap(self);
+        self.swap_composer_draft(&mut draft);
         self.stashed_input = stash.then_some(draft);
         self.reset_tab_completion();
         self.sync_model_picker_preview_from_input();
@@ -504,7 +504,7 @@ impl App {
             && self.pending_images.is_empty()
             && let Some(mut draft) = self.stashed_input.take()
         {
-            draft.swap(self);
+            self.swap_composer_draft(&mut draft);
             self.sync_model_picker_preview_from_input();
         }
     }

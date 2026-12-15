@@ -118,7 +118,7 @@ pub(super) struct Request {
     // Replacing the dispatch slot must not drop the issuing socket while a
     // returned stream still owns a request. The I/O pump holds only a Weak.
     client: Arc<Client>,
-    pub(super) closed: CancellationToken,
+    closed: CancellationToken,
     replies: mpsc::UnboundedReceiver<Frame>,
 }
 
@@ -188,7 +188,7 @@ impl Client {
         self.alive.store(false, Ordering::Release);
         pending.active.clear();
         pending.cancelled.clear();
-        environments::notify_changed();
+        ENV_CHANGED.notify_waiters();
     }
 
     #[cfg(test)]
@@ -198,6 +198,11 @@ impl Client {
 }
 
 impl Request {
+    pub(super) fn pending_callback(&self) -> Result<impl Future<Output = ()> + Send + 'static> {
+        anyhow::ensure!(!self.closed.is_cancelled(), "unexpected native callback");
+        Ok(self.closed.clone().cancelled_owned())
+    }
+
     pub(super) fn send_receipt(
         &self,
         request_id: String,

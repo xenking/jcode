@@ -232,10 +232,52 @@ impl Projection {
             .min(u64::MAX as u128) as u64;
         value
     }
+    fn begin_request(&mut self, now: Instant) {
+        self.pause(now);
+        self.new_call = true;
+        self.value.phase = "sending".into();
+        self.value.connection_phase = None;
+        self.value.stream_message_ended = false;
+    }
+
+    fn observe_stream(&mut self, event: &crate::message::StreamEvent, now: Instant) {
+        use crate::message::StreamEvent as E;
+        match event {
+            E::ThinkingStart | E::ThinkingDelta(_) => self.stream("thinking", now),
+            E::TextDelta(_) | E::ToolUseStart { .. } => self.stream("streaming", now),
+            E::TokenUsage {
+                input_tokens,
+                output_tokens,
+                ..
+            } => self.usage(*input_tokens, *output_tokens, now),
+            E::ConnectionPhase { phase } => self.observe(
+                &ServerEvent::ConnectionPhase {
+                    phase: phase.to_string(),
+                },
+                now,
+            ),
+            E::RetryRollback { attempt, max } => {
+                self.observe(
+                    &ServerEvent::RetryRollback {
+                        attempt: *attempt,
+                        max: *max,
+                    },
+                    now,
+                );
+                self.value.connection_phase = None;
+            }
+            E::MessageEnd { .. } => {
+                self.pause(now);
+                // The tool bus supplies the actual running tool, if any.
+                self.value.phase = "running".into();
+            }
+            _ => {}
+        }
+    }
 }
 
 /// A headless worker owns its projection. Unlike an opened session it has no
-/// daemon event stream, and must not register in the global session map.
+/// daemon event stream and must not register in the global session map.
 pub(crate) struct CaptureStatus(Mutex<Projection>);
 
 impl CaptureStatus {
@@ -244,49 +286,17 @@ impl CaptureStatus {
     }
 
     pub(crate) fn request(&self) {
-        let mut p = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        p.pause(Instant::now());
-        p.new_call = true;
-        p.value.phase = "sending".into();
-        p.value.connection_phase = None;
-        p.value.stream_message_ended = false;
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .begin_request(Instant::now());
     }
 
     pub(crate) fn observe(&self, event: &crate::message::StreamEvent) {
-        use crate::message::StreamEvent as E;
-        let mut p = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let now = Instant::now();
-        match event {
-            E::ThinkingStart | E::ThinkingDelta(_) => p.stream("thinking", now),
-            E::TextDelta(_) | E::ToolUseStart { .. } => p.stream("streaming", now),
-            E::TokenUsage {
-                input_tokens,
-                output_tokens,
-                ..
-            } => p.usage(*input_tokens, *output_tokens, now),
-            E::ConnectionPhase { phase } => p.observe(
-                &ServerEvent::ConnectionPhase {
-                    phase: phase.to_string(),
-                },
-                now,
-            ),
-            E::RetryRollback { attempt, max } => {
-                p.observe(
-                    &ServerEvent::RetryRollback {
-                        attempt: *attempt,
-                        max: *max,
-                    },
-                    now,
-                );
-                p.value.connection_phase = None;
-            }
-            E::MessageEnd { .. } => {
-                p.pause(now);
-                // The tool bus supplies the actual running tool, if any.
-                p.value.phase = "running".into();
-            }
-            _ => {}
-        }
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .observe_stream(event, Instant::now());
     }
 
     pub(crate) fn snapshot(&self) -> SwarmLiveStatus {

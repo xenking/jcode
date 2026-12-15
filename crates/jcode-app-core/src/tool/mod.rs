@@ -797,6 +797,16 @@ impl Registry {
         session_policy::resolve_tool_name_for_session(session_id, name)
     }
 
+    /// Keep calls attached when their execution is owned by a remote or SDK
+    /// dispatcher, including composite calls with a remote child.
+    pub(crate) fn execution_requires_receipt(&self, session: &str, name: &str) -> bool {
+        let name = Self::resolve_tool_name_for_session(session, name);
+        name == "batch"
+            || (name == "codemode" && remote_exec::reserved_worker_scope(session))
+            || sdk::custom(session, name)
+            || remote_exec::routes(name, session)
+    }
+
     /// Execute a tool by name
     pub async fn execute(&self, name: &str, input: Value, ctx: ToolContext) -> Result<ToolOutput> {
         self.execute_inner(name, input, ctx, Dispatch::Direct, None)

@@ -481,7 +481,7 @@ async fn run_swarm_task(
         route_api_method: route,
         ..session.route()
     });
-    session.allow_account_failover = provider.automatic_account_failover();
+    session.sync_account_failover_from(provider.as_ref());
     if let Some(dir) = working_dir {
         session.apply_workspace(crate::session::Workspace {
             working_dir: Some(dir.display().to_string()),

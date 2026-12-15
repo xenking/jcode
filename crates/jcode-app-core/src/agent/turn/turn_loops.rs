@@ -6,6 +6,33 @@ use super::*;
 use crate::provider::openai_request::freeze_deferred_tools;
 use crate::turn_cancel_registry::StopIntent;
 use crate::{terminal_eprintln as eprintln, terminal_print as print, terminal_println as println};
+
+fn print_tool_summary(tool: &ToolCall) {
+    let get = |field| tool.input.get(field).and_then(serde_json::Value::as_str);
+    match tool.name.as_str() {
+        "bash" => {
+            if let Some(cmd) = get("command") {
+                let short = if cmd.len() > 60 {
+                    format!("{}...", crate::util::truncate_str(cmd, 60))
+                } else {
+                    cmd.to_string()
+                };
+                println!("$ {short}");
+            }
+        }
+        "read" | "write" | "edit" => {
+            if let Some(path) = get("file_path") {
+                println!("{path}");
+            }
+        }
+        "glob" | "grep" => {
+            if let Some(pattern) = get("pattern") {
+                println!("'{pattern}'");
+            }
+        }
+        _ => {}
+    }
+}
 use jcode_base::egress::RequiredProxyUnavailable;
 
 #[path = "turn_loops/egress_wait.rs"]

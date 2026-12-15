@@ -305,7 +305,7 @@ impl Agent {
             self.session.allow_account_failover,
         ) {
             Ok(restore) => {
-                self.session.allow_account_failover = self.provider.automatic_account_failover();
+                self.session.sync_account_failover_from(self.provider.as_ref());
                 if let Some(healed) = restore.healed_route {
                     logging::warn(&format!(
                         "Session {} route healed: '{}' -> '{}' (provider_key {:?} -> {:?})",

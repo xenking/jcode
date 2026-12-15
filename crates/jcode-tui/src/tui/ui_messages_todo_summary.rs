@@ -1,5 +1,13 @@
 use super::*;
 
+pub(super) fn todo_warning_color() -> Color {
+    rgb(225, 180, 80)
+}
+
+pub(super) fn todo_failure_color() -> Color {
+    rgb(225, 105, 105)
+}
+
 /// Kept separate from the lane rows so the completion age stays on the last
 /// lane. The historical snapshot, not the current session, owns this list.
 pub(super) fn push_future_directions(

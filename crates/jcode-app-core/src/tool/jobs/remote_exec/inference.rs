@@ -49,10 +49,8 @@ impl Callbacks {
         AbortOnDropHandle<Option<NativeToolResult>>,
     )> {
         let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
-        anyhow::ensure!(
-            !request.closed.is_cancelled() && !self.mode.owns_loop,
-            "unexpected native callback"
-        );
+        anyhow::ensure!(!self.mode.owns_loop, "unexpected native callback");
+        let closed = request.pending_callback()?;
         anyhow::ensure!(
             slot.as_ref()
                 .and_then(mpsc::WeakSender::upgrade)
@@ -61,13 +59,12 @@ impl Callbacks {
         );
         let (tx, mut rx) = mpsc::channel(1);
         *slot = Some(tx.downgrade());
-        let closed = request.closed.clone();
         // While the agent executes a tool it is not polling this stream. Drop
         // the receiver independently so sender.closed() stops foreground work.
         let waiter = AbortOnDropHandle::new(tokio::spawn(async move {
             tokio::select! {
                 biased;
-                _ = closed.cancelled() => None,
+                _ = closed => None,
                 _ = tokio::time::sleep(CALLBACK_LIMIT) => None,
                 result = rx.recv() => result,
             }

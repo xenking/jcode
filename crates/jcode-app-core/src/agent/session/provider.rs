@@ -973,11 +973,11 @@ impl Agent {
         self.reset_speed_after_route_change()?;
         let resolved_model = self.provider.model();
         let route = Self::resolved_model_route(self.provider.as_ref(), model, self.session.route());
-        self.session.apply_route(route);
         if self.provider.name() == "serverless" {
+            self.session.apply_route(route);
             self.session.record_model_switch(self.provider.as_ref(), model);
         } else {
-            self.session.allow_account_failover = false;
+            self.session.apply_route_with_failover(route, false);
         }
         self.clamp_worker_effort_after_model_switch(previous_effort)?;
         let event = crate::provider::ProviderStateEvent::selected_model(source, resolved_model);

@@ -184,7 +184,7 @@ pub(in crate::tui::app) fn apply_voice_transcript(
 /// prompt, so text the user already typed is neither sent nor lost.
 fn stash_draft_for_voice(app: &mut App, transcript: &str) -> input::ComposerDraft {
     let mut stash = input::ComposerDraft::default();
-    stash.swap(app);
+    app.swap_composer_draft(&mut stash);
     app.input = jcode_session_types::wrap_transcription(transcript);
     app.cursor_pos = app.input.len();
     stash
@@ -196,7 +196,7 @@ fn restore_draft_after_voice(app: &mut App, mut stash: input::ComposerDraft) {
     if !app.input.is_empty() {
         return;
     }
-    stash.swap(app);
+    app.swap_composer_draft(&mut stash);
     app.reset_tab_completion();
     app.sync_model_picker_preview_from_input();
 }

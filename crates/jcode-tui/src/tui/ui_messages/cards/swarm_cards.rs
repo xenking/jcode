@@ -591,7 +591,8 @@ pub(super) fn render_compact_agent_notification(
     if width == 0 {
         return Some(Vec::new());
     }
-    let named_notice = title.starts_with("DM from ") || title.starts_with("Swarm · ");
+    let is_dm = title.starts_with("DM from ");
+    let named_notice = is_dm || title.starts_with("Swarm · ");
     let icon = if notification.sender.is_empty() {
         String::new()
     } else if named_notice {
@@ -615,6 +616,8 @@ pub(super) fn render_compact_agent_notification(
         Some(parsed) if parsed.expanded => (
             if parsed.tldr.trim() == parsed.body.trim() {
                 parsed.body.trim().to_owned()
+            } else if is_dm {
+                format!("{}\n\n{}", parsed.tldr.trim(), parsed.body.trim())
             } else {
                 format!("{}\n{}", parsed.tldr, parsed.body.trim())
             },
@@ -647,7 +650,7 @@ pub(super) fn render_compact_agent_notification(
     // Collapsed (or plain) content is always exactly one row: the preview is
     // truncated with an ellipsis so the badge stays the trailing token.
     let expanded = collapsible.is_some_and(|parsed| parsed.expanded);
-    if title.starts_with("DM from ") && !expanded {
+    if is_dm && !expanded {
         let msg = DisplayMessage::swarm(title, content);
         return Some(vec![render_agent_dm_run(&[msg], width)]);
     }

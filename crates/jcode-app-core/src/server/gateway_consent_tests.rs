@@ -73,11 +73,11 @@ fn gateway_api_source_requires_exact_route_and_explicit_pool_membership() {
     pool.save().unwrap();
     assert!(automatic_failover_source_is_pool_member(&agent));
     // A pool member can still be explicitly pinned in this session.
-    assert!(!super::super::turn_failover::relay_target_allowed(
+    assert!(!super::super::provider_control::relay_target_allowed(
         &agent,
         "openai-oauth@b:gpt-future"
     ));
-    assert!(super::super::turn_failover::relay_target_allowed(
+    assert!(super::super::provider_control::relay_target_allowed(
         &agent,
         "claude-oauth@c:claude-opus-5-5"
     ));

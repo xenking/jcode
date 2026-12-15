@@ -43,6 +43,7 @@ fn test_model_picker_preview_arrow_keys_navigate() {
 
 #[test]
 fn test_open_model_picker_without_routes_shows_actionable_guidance() {
+    let _home = TempJcodeHome::new();
     let mut app = create_test_app();
 
     app.open_model_picker();

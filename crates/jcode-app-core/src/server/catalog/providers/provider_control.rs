@@ -249,6 +249,41 @@ pub(super) fn switch_session_model(agent: &mut Agent, model: &str) -> anyhow::Re
     agent.switch_session_model(model)
 }
 
+/// The relay's same-provider pin is independent of cross-provider consent.
+pub(super) fn relay_target_allowed(agent: &Agent, spec: &str) -> bool {
+    let provider = agent.provider_handle();
+    if provider.name() != "serverless" {
+        return true;
+    }
+    let family = |method: &str| {
+        let prefix = method.split(['@', ':']).next()?;
+        jcode_provider_core::AuthRoute::parse(prefix).map(|route| route.provider)
+    };
+    let Some(source) = agent.session_route_api_method().as_deref().and_then(family) else {
+        return false;
+    };
+    family(spec).is_some_and(|target| target != source)
+        || (provider.automatic_account_failover()
+            && crate::config::Config::load()
+                .provider
+                .same_provider_account_failover)
+}
+
+pub(super) fn automatic_target_allowed(agent: &Agent, spec: &str) -> bool {
+    relay_target_allowed(agent, spec)
+        && crate::provider::MultiProvider::is_failover_route_pool_approved(spec)
+}
+
+pub(super) fn automatic_switch_denial(agent: &Agent, spec: &str) -> Option<&'static str> {
+    jcode_provider_core::AutomaticFailoverEligibility {
+        automatic_consent: crate::config::Config::load().provider.cross_provider_failover
+            == crate::config::CrossProviderFailoverMode::Countdown,
+        source_pool_member: automatic_failover_source_is_pool_member(agent),
+        target_pool_approved: automatic_target_allowed(agent, spec),
+    }
+    .denial_reason()
+}
+
 pub(super) fn automatic_failover_source_is_pool_member(agent: &Agent) -> bool {
     let provider = agent.provider_handle();
     if let Some(account) = provider.serving_api_key_account() {
@@ -391,7 +426,7 @@ fn apply_set_route(
     let result = {
         let result = if automatic_failover
             && let Some(why) =
-                super::turn_failover::automatic_switch_denial(agent, &selection.routed_model_spec())
+                automatic_switch_denial(agent, &selection.routed_model_spec())
         {
             Err(anyhow::anyhow!("Auto-switch canceled: {why}."))
         } else {

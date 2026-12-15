@@ -37,15 +37,6 @@ struct SessionEnvs {
 static SESSION_ENVS: std::sync::LazyLock<StdMutex<HashMap<String, SessionEnvs>>> =
     std::sync::LazyLock::new(|| StdMutex::new(HashMap::new()));
 
-/// Fired whenever any execution environment connects, disconnects or the
-/// active environment changes. `env wait` parks on this, so waiting for an
-/// environment costs no model tokens.
-static ENV_CHANGED: tokio::sync::Notify = tokio::sync::Notify::const_new();
-
-pub(super) fn notify_changed() {
-    ENV_CHANGED.notify_waiters();
-}
-
 /// Attach a reverse-connected stream (for example, an upgraded TCP/WebSocket
 /// connection from a local machine behind NAT) as the execution worker for
 /// `session_id`.

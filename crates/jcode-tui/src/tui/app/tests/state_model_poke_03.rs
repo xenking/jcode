@@ -1752,6 +1752,7 @@ fn test_azure_login_completion_switches_local_model_without_completion() {
 
 #[test]
 fn test_local_model_picker_surfaces_antigravity_models_from_multiprovider() {
+    let _home = TempJcodeHome::new();
     let mut app = create_antigravity_picker_test_app();
     app.open_model_picker();
     wait_for_model_picker_load(&mut app);
@@ -1776,6 +1777,7 @@ include!("antigravity_model_selection.rs");
 
 #[test]
 fn test_local_model_picker_openrouter_bare_openai_route_uses_openai_catalog_prefix() {
+    let _home = TempJcodeHome::new();
     let (mut app, set_model_calls) = create_openrouter_spec_capture_test_app();
     app.open_model_picker();
     wait_for_model_picker_load(&mut app);
@@ -1853,6 +1855,7 @@ fn test_agent_model_picker_openrouter_bare_openai_route_saves_openai_catalog_pre
 
 #[test]
 fn test_local_model_picker_render_shows_antigravity_models_exactly_as_user_sees_them() {
+    let _home = TempJcodeHome::new();
     let mut app = create_antigravity_picker_test_app();
     app.display_messages = vec![DisplayMessage::system("seed render state")];
     app.bump_display_messages_version();

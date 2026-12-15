@@ -19,7 +19,7 @@ pub(super) struct CaptureStatus {
     failure: Option<(String, &'static str)>,
     /// Created by the companion on an Fn tap: act on recent speech.
     wake: PathBuf,
-    _lease: File,
+    lease: File,
     levels: VecDeque<f32>,
     written: Option<Instant>,
     last_state: Option<(bool, String)>,
@@ -84,7 +84,7 @@ impl CaptureStatus {
                 retry_token: format!("{:016x}", rand::random::<u64>()),
                 failure: None,
                 wake: directory.join(format!("{pid}.wake")),
-                _lease: lease,
+                lease,
                 levels: VecDeque::with_capacity(64),
                 written: None,
                 last_state: None,
@@ -287,6 +287,12 @@ impl Drop for CaptureStatus {
                 ));
             }
         }
+        // A child between fork and exec can still hold the file description.
+        // The next owner need not wait for the child once cleanup is complete.
+        #[cfg(unix)]
+        if let Err(error) = jcode_sys::flock(&self.lease, libc::LOCK_UN) {
+            crate::logging::warn(&format!("Could not release the Jarvis capture lease: {error}"));
+        }
     }
 }
 
@@ -439,8 +445,10 @@ mod tests {
         status.set_paused(false).unwrap();
         assert!(!status.paused());
         let path = status.path.clone();
+        let inherited = status.lease.try_clone().unwrap();
         drop(status);
         assert!(!path.exists());
         assert!(CaptureStatus::in_directory(&directory).is_ok());
+        drop(inherited);
     }
 }

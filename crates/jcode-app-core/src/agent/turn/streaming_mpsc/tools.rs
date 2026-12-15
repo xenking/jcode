@@ -354,7 +354,7 @@ impl Agent {
             let bash_handoff_for_tool = bash_handoff.clone();
             let sole_rollout_wait = tc.name == crate::tool::rollout_wait::NAME && tool_count == 1;
             let awaits_owner = crate::tool::applet::awaits_owner_input(&tc.name, &tc.input);
-            let wait_for_receipt = tool_handoff::requires_receipt(self.session.id(), &tc.name);
+            let wait_for_receipt = self.registry.execution_requires_receipt(self.session.id(), &tc.name);
             let inline_html_issuer = (tc.name == crate::tool::inline_html::NAME
                 && crate::tool::inline_html::enabled(self.session.id())).then(|| self.session.id().to_owned());
             if sole_rollout_wait || awaits_owner {

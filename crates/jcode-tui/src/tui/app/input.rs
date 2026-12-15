@@ -762,16 +762,14 @@ pub(super) struct ComposerDraft {
 }
 
 impl ComposerDraft {
-    pub(super) fn swap(&mut self, app: &mut App) {
+    fn swap_with(&mut self, editor: ComposerFields<'_>) {
         use std::mem::swap;
-        swap(&mut self.input, &mut app.input);
-        swap(&mut self.cursor_pos, &mut app.cursor_pos);
-        swap(&mut self.pending_images, &mut app.pending_images);
-        swap(&mut self.detached_images, &mut app.detached_images);
-        swap(&mut self.pasted_contents, &mut app.pasted_contents);
-        swap(&mut self.undo, &mut app.input_undo_stack);
-        app.input_typing_undo = None;
-        app.cursor_pos = app.cursor_pos.min(app.input.len());
+        swap(&mut self.input, editor.input);
+        swap(&mut self.cursor_pos, editor.cursor);
+        swap(&mut self.pending_images, editor.images);
+        swap(&mut self.detached_images, editor.detached);
+        swap(&mut self.pasted_contents, editor.pastes);
+        swap(&mut self.undo, editor.undo);
     }
 
     pub(super) fn payload_bytes(&self) -> usize {
@@ -795,6 +793,30 @@ impl ComposerDraft {
     }
 }
 
+struct ComposerFields<'a> {
+    input: &'a mut String,
+    cursor: &'a mut usize,
+    images: &'a mut Vec<(String, String)>,
+    detached: &'a mut std::collections::HashMap<usize, (String, String)>,
+    pastes: &'a mut Vec<String>,
+    undo: &'a mut Vec<(String, usize)>,
+}
+
+impl App {
+    pub(super) fn swap_composer_draft(&mut self, draft: &mut ComposerDraft) {
+        draft.swap_with(ComposerFields {
+            input: &mut self.input,
+            cursor: &mut self.cursor_pos,
+            images: &mut self.pending_images,
+            detached: &mut self.detached_images,
+            pastes: &mut self.pasted_contents,
+            undo: &mut self.input_undo_stack,
+        });
+        self.input_typing_undo = None;
+        self.cursor_pos = self.cursor_pos.min(self.input.len());
+    }
+}
+
 /// Put `command` in the composer so the normal Enter path can run it,
 /// returning whatever the user was drafting so it can be restored afterwards.
 pub(super) fn swap_in_queued_command(app: &mut App, command: String) -> ComposerDraft {
@@ -809,7 +831,7 @@ pub(super) fn swap_in_queued_command(app: &mut App, command: String) -> Composer
         },
         ..Default::default()
     };
-    draft.swap(app);
+    app.swap_composer_draft(&mut draft);
     draft
 }
 
@@ -821,7 +843,7 @@ pub(super) fn restore_composer_draft(app: &mut App, mut draft: ComposerDraft) {
         return;
     }
     if app.input.is_empty() {
-        draft.swap(app);
+        app.swap_composer_draft(&mut draft);
         app.sync_model_picker_preview_from_input();
     } else {
         let expanded = expand_paste_placeholders_with(&draft.pasted_contents, &draft.input);

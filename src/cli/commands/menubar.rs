@@ -805,5 +805,5 @@ mod macos {
 }
 
 #[cfg(test)]
-#[path = "menubar_tests.rs"]
+#[path = "tests/menubar.rs"]
 mod tests;

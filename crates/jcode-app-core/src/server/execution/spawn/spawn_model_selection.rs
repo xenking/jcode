@@ -75,13 +75,15 @@ pub(in crate::server) struct SwarmSpawnSelection {
 
 impl SwarmSpawnSelection {
     pub(in crate::server) fn apply_to(self, session: &mut Session) {
-        session.apply_route(crate::session::Route {
-            model: self.model,
-            provider_key: self.provider_key,
-            route_api_method: self.route_api_method,
-            ..session.route()
-        });
-        session.allow_account_failover = self.allow_account_failover;
+        session.apply_route_with_failover(
+            crate::session::Route {
+                model: self.model,
+                provider_key: self.provider_key,
+                route_api_method: self.route_api_method,
+                ..session.route()
+            },
+            self.allow_account_failover,
+        );
     }
 }
 
