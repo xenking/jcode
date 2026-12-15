@@ -191,7 +191,8 @@ impl Provider for OpenAIProvider {
         }
 
         let transport_permit = Arc::clone(&RESPONSE_TRANSPORT_ADMISSION).read_owned().await;
-        let (mut request, premium_route) = self.response_request(messages, tools, system).await?;
+        let (mut request, premium_route, persistent) =
+            self.response_request(messages, tools, system).await?;
         let is_chatgpt_mode = Self::is_chatgpt_mode(&*self.credentials.read().await);
         let effort_plan = self.apply_responses_effort(messages, &mut request, is_chatgpt_mode);
         if let Some(update) = effort_plan.appended_update.as_ref() {
@@ -442,6 +443,11 @@ impl Provider for OpenAIProvider {
             }
             jcode_base::logging::set_provider_info("OpenAI", &model_for_transport);
             let stream_task = async move {
+                if let Some(state) = persistent
+                    && tx.send(Ok(StreamEvent::PersistentTurn { state })).await.is_err()
+                {
+                    return;
+                }
                 let verify_credential = async || -> Result<()> {
                     if let Some(route) = premium_route.as_deref() {
                         anyhow::ensure!(

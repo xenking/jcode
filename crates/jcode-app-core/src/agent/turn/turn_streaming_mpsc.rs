@@ -1137,6 +1137,9 @@ impl Agent {
                         self.last_status_detail = Some(detail.clone());
                         let _ = event_tx.send(ServerEvent::StatusDetail { detail });
                     }
+                    StreamEvent::PersistentTurn { state } => {
+                        let _ = event_tx.send(ServerEvent::PersistentTurn { state });
+                    }
                     StreamEvent::ServiceTier { tier, requested } => {
                         usage_recorder.observe_tier(&tier);
                         let _ = event_tx.send(ServerEvent::ServiceTierReported { requested, tier });

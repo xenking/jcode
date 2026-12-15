@@ -8,6 +8,17 @@ same enum as `turn_stopped.reason`). Older bridges can omit both fields: use
 their earlier `turn_stopped` and `error` events rather than assuming success.
 Losing the transport is not a successful completion.
 
+### Persistent reasoning
+
+`persistent_turn` describes the effective mode of a turn that requested
+Persistent. It is a live, session-scoped event available at Standard speed
+as well as at higher tiers. It may repeat as the turn makes provider calls.
+The `state` is either `{"mode":"persistent","started_at":"…","deadline":"…"}`
+(UTC RFC 3339 timestamps) or `{"mode":"fell_back_to_max"}`. A fallback
+does not change the session's selected effort. Stop the timer on fallback or
+turn completion. The event is not replayed from history on attach, and older
+runtimes do not emit it. Explicit Max does not emit this event.
+
 For jobs that own a temporary session, launch `jcode api-bridge --stdio
 --cleanup-on-eof`, create a session on the fresh connection, and wait for
 `attached` before submitting work. Closing stdin then requests cancellation

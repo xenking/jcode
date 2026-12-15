@@ -1,6 +1,21 @@
 //! Persistent reasoning on the stateless Responses API (not Codex OAuth).
 use super::*;
+use jcode_message_types::{PersistentTurnState, provider_native::PROVIDER_NATIVE_OPENAI};
 use serde_json::json;
+
+pub(super) const BUDGET_HOURS: i64 = 24;
+
+pub(super) fn deadline_update(event: &StreamEvent) -> Option<PersistentTurnState> {
+    let StreamEvent::ProviderNative { provider, item } = event else {
+        return None;
+    };
+    if provider != PROVIDER_NATIVE_OPENAI || item["type"] != "reasoning_deadline" {
+        return None;
+    }
+    let deadline = item["deadline"].as_str()?.parse::<chrono::DateTime<chrono::Utc>>().ok()?;
+    let started_at = deadline.checked_sub_signed(chrono::Duration::hours(BUDGET_HOURS))?;
+    Some(PersistentTurnState::Persistent { started_at, deadline })
+}
 
 pub(super) fn supported(model: &str, effort: Option<&str>) -> bool {
     effort == Some("persistent")
@@ -41,7 +56,7 @@ pub(super) fn configure(input: &mut Vec<Value>, tools: &mut Vec<Value>) -> Optio
         return Some(openai_stream_runtime::reasoning_payload("max"));
     }
 
-    let reasoning = json!({"experimental":{"persistent":{"deadline":"24h"}}});
+    let reasoning = json!({"experimental":{"persistent":{"deadline":format!("{BUDGET_HOURS}h")}}});
     let clock = json!({"type":"clock"});
     tools.retain(|tool| tool["type"] != "function" || tool["name"] != "clock");
     if prior_output {

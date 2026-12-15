@@ -593,7 +593,11 @@ async fn openai_62_defaults_to_low_without_allowing_explicit_none() {
     let provider = OpenAIProvider::new_browser_only();
     for model in ["gpt-6.2-sol", "gpt-6.2-astra"] {
         *provider.model.write().await = model.into();
-        let payload = || provider.response_request_with_tier(model, &[][..], &[], "", true, None);
+        let payload = || {
+            provider
+                .response_request_with_tier(model, &[][..], &[], "", true, None)
+                .0
+        };
         assert!(provider.set_reasoning_effort("none").is_err());
         provider.set_reasoning_effort("high").unwrap();
         assert_eq!(payload()["reasoning"]["effort"], "high");

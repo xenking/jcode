@@ -49,7 +49,7 @@ pub use blocking_io::forbid_blocking_local_io;
 pub use client::{FrameError, HarnessClient, read_frame, write_frame};
 pub use events::*;
 pub use jcode_applet_types;
-pub use jcode_message_types::ConversationPart;
+pub use jcode_message_types::{ConversationPart, PersistentTurnState};
 pub use jcode_message_types::{SpeedAvailability, SpeedMode, SpeedOption};
 pub use jcode_protocol::AskBody;
 pub use jcode_protocol::{ModeState, ModeStateSource, SkillAdvice, SkillSuggestion};

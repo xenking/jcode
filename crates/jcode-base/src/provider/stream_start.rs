@@ -46,6 +46,7 @@ async fn await_stream_start(mut stream: EventStream) -> Result<EventStream> {
             ),
             StreamEvent::ConnectionType { .. }
             | StreamEvent::StatusDetail { .. }
+            | StreamEvent::PersistentTurn { .. }
             | StreamEvent::ServiceTier { .. }
             | StreamEvent::CacheWriteLongTtlTokens(_)
             | StreamEvent::SpeedReported { .. }

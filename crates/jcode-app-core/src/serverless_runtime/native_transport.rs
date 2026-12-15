@@ -120,6 +120,7 @@ async fn preflight(
             StreamEvent::ConnectionPhase { .. }
                 | StreamEvent::ConnectionType { .. }
                 | StreamEvent::StatusDetail { .. }
+                | StreamEvent::PersistentTurn { .. }
                 | StreamEvent::ResolvedModel { .. }
         );
         setup.push(Ok(event));

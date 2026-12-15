@@ -14,7 +14,9 @@ pub(super) fn event_for_transport(
     loop {
         event = match event {
             ServerEvent::TurnEvent { event, .. } => *event,
-            ServerEvent::TurnStarted { .. } | ServerEvent::TurnState { .. } => return None,
+            ServerEvent::TurnStarted { .. }
+            | ServerEvent::TurnState { .. }
+            | ServerEvent::PersistentTurn { .. } => return None,
             event => return Some(event),
         };
     }

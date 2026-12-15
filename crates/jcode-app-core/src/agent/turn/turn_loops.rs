@@ -833,6 +833,7 @@ impl Agent {
                         }
                         self.last_status_detail = Some(detail);
                     }
+                    StreamEvent::PersistentTurn { .. } => {}
                     StreamEvent::SpeedReported { actual, .. } => {
                         usage_recorder.observe_speed(actual)
                     }

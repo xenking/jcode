@@ -1,4 +1,5 @@
 use super::*;
+use jcode_message_types::PersistentTurnState;
 
 impl OpenAIProvider {
     /// The API effort the user configuration selects for `model`, before the
@@ -81,7 +82,7 @@ impl OpenAIProvider {
         request: &mut Value,
         messages: &[ChatMessage],
         requested: Option<&str>,
-    ) {
+    ) -> Option<PersistentTurnState> {
         if requested != Some("persistent")
             || messages.is_empty()
             || !matches!(
@@ -89,7 +90,7 @@ impl OpenAIProvider {
                 Some("disabled" | "max")
             )
         {
-            return;
+            return None;
         }
         // A tool result is a user-role message, not a new turn.
         let start = messages
@@ -104,10 +105,16 @@ impl OpenAIProvider {
             })
             .and_then(|m| m.timestamp)
             .unwrap_or_else(chrono::Utc::now);
-        let deadline = start + chrono::Duration::hours(24);
-        let Some(input) = request.get_mut("input").and_then(Value::as_array_mut) else {
-            return;
+        let deadline = start + chrono::Duration::hours(persistent_reasoning::BUDGET_HOURS);
+        let mode = if request["reasoning"]["effort"] == "max" {
+            PersistentTurnState::FellBackToMax
+        } else {
+            PersistentTurnState::Persistent {
+                started_at: start,
+                deadline,
+            }
         };
+        let input = request.get_mut("input").and_then(Value::as_array_mut)?;
         let pos = input
             .iter()
             .rposition(|item| item["role"] == "user")
@@ -115,6 +122,7 @@ impl OpenAIProvider {
         input.insert(pos, serde_json::json!({"role":"developer", "content":format!(
             "<persistent_mode>\nKeep working on the requested task until complete. Verify the result and follow through on useful in-scope next steps. Respect user boundaries. The task deadline is {}. Use the clock if available to check time. Finish promptly once done, without waiting out the budget.\n</persistent_mode>", deadline.to_rfc3339()
         )}));
+        Some(mode)
     }
 
     /// Shared request settings keep speculative warmup and foreground generation
@@ -124,11 +132,11 @@ impl OpenAIProvider {
         messages: &[ChatMessage],
         tools: &[ToolDefinition],
         system: &str,
-    ) -> Result<(Value, Option<String>)> {
+    ) -> Result<(Value, Option<String>, Option<PersistentTurnState>)> {
         let model_id = self.model_id().await;
         let credentials = self.credentials.read().await;
         let (tier, route) = self.request_speed_tier(&model_id, &credentials)?;
-        let request = self.response_request_with_tier(
+        let (request, persistent) = self.response_request_with_tier(
             &model_id,
             messages,
             tools,
@@ -136,7 +144,7 @@ impl OpenAIProvider {
             Self::is_chatgpt_mode(&credentials),
             tier.as_deref(),
         );
-        Ok((request, route))
+        Ok((request, route, persistent))
     }
 
     #[cfg(test)]
@@ -157,6 +165,7 @@ impl OpenAIProvider {
             is_chatgpt_mode,
             tier.as_deref(),
         )
+        .0
     }
 
     pub(super) fn response_request_with_tier(
@@ -167,7 +176,7 @@ impl OpenAIProvider {
         system: &str,
         is_chatgpt_mode: bool,
         service_tier: Option<&str>,
-    ) -> Value {
+    ) -> (Value, Option<PersistentTurnState>) {
         let hosted_tools =
             native_web_search::hosted_tools_for_request(model_id, is_chatgpt_mode, tools);
         let api_reasoning_effort = self.desired_api_reasoning_effort(model_id);
@@ -196,8 +205,9 @@ impl OpenAIProvider {
             self.prompt_cache_retention.as_deref(),
             native_compaction_threshold,
         );
-        Self::apply_client_budget(&mut request, messages, api_reasoning_effort.as_deref());
-        request
+        let persistent =
+            Self::apply_client_budget(&mut request, messages, api_reasoning_effort.as_deref());
+        (request, persistent)
     }
 
     pub(super) fn response_input(

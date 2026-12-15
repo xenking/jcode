@@ -984,6 +984,12 @@ pub enum ApiEvent {
         detail: String,
     },
 
+    /// Effective mode and budget for a turn that requested Persistent.
+    PersistentTurn {
+        session_id: String,
+        state: crate::PersistentTurnState,
+    },
+
     /// An API-key credential was persisted or removed.
     CredentialUpdated {
         provider: String,

@@ -60,6 +60,7 @@ fn stream_event_is_replay_visible(event: &StreamEvent) -> bool {
         | StreamEvent::WebSocketReconnected
         | StreamEvent::ConnectionPhase { .. }
         | StreamEvent::StatusDetail { .. }
+        | StreamEvent::PersistentTurn { .. }
         | StreamEvent::ServiceTier { .. }
         | StreamEvent::SpeedReported { .. }
         | StreamEvent::Error { .. }
