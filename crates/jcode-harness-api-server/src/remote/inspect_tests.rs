@@ -128,3 +128,102 @@ fn only_replies_to_forwarded_requests_leave_the_gate() {
         .is_none()
     );
 }
+
+#[test]
+fn a_reused_request_id_cannot_carry_the_private_session_list_out() {
+    let (mut gate, _published) = gate(&["public"]);
+    forwarded(admit(
+        &mut gate,
+        json!({"v":1,"id":7,"req":"list_sessions"}),
+    ));
+    let (reply_to, code) = refusal(admit(&mut gate, json!({"v":1,"id":7,"req":"ping"})));
+    assert_eq!((reply_to, code), (Some(7), ErrorCode::InvalidRequest));
+
+    // Whatever was asked, a session list leaves filtered.
+    forwarded(admit(&mut gate, json!({"v":1,"id":8,"req":"ping"})));
+    for id in [7, 8] {
+        let reply = json!({
+            "v":1,"reply_to":id,"ev":"sessions",
+            "sessions":[{"session_id":"private"},{"session_id":"public"}],
+            "workers":{"private":{},"public":{}},
+        });
+        let released: Value =
+            serde_json::from_slice(&gate.release(reply.to_string().as_bytes()).unwrap()).unwrap();
+        assert_eq!(
+            released["sessions"],
+            json!([{"session_id":"public"}]),
+            "id {id}"
+        );
+        assert_eq!(released["workers"], json!({"public":{}}), "id {id}");
+    }
+}
+
+/// A bridge that, like the real one, writes each reply in full before it reads
+/// the next request.
+async fn sequential_bridge(end: tokio::io::DuplexStream, reply_padding: usize) {
+    let (read, mut write) = tokio::io::split(end);
+    let mut read = BufReader::new(read);
+    let mut frame = Vec::new();
+    while read_frame_bytes(&mut read, &mut frame).await.unwrap() != 0 {
+        let request: Value = serde_json::from_slice(&frame).unwrap();
+        frame.clear();
+        let reply =
+            json!({"v":1,"reply_to":request["id"],"ev":"pong","pad":"x".repeat(reply_padding)});
+        write_json_line(&mut write, &reply).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_bridge_busy_writing_a_reply_does_not_stall_the_stream() {
+    const PIPE: usize = 64 * 1024;
+    let large = 3 * PIPE;
+    let (mut peer, gate_side) = tokio::io::duplex(8 * large);
+    let (gate_read, gate_write) = tokio::io::split(gate_side);
+    let (gate_bridge, bridge_end) = tokio::io::duplex(PIPE);
+    let (_published_tx, published) = watch::channel(Arc::new(BTreeSet::new()));
+
+    // Both requests are waiting before the gate starts, so the second one is
+    // being forwarded while the bridge is still writing the first reply.
+    for request in [
+        json!({"v":1,"id":1,"req":"ping"}),
+        json!({"v":1,"id":2,"req":"ping","pad":"x".repeat(large)}),
+        json!({"v":1,"id":3,"req":"create_session"}),
+    ] {
+        write_json_line(&mut peer, &request).await.unwrap();
+    }
+    let bridge = tokio::spawn(sequential_bridge(bridge_end, large));
+    let relay = tokio::spawn(relay(
+        BufReader::new(gate_read),
+        gate_write,
+        gate_bridge,
+        published,
+    ));
+
+    let (peer_read, mut peer_write) = tokio::io::split(peer);
+    let mut peer_read = BufReader::new(peer_read);
+    let mut answered = BTreeSet::new();
+    let mut frame = Vec::new();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while answered.len() < 3 {
+            assert_ne!(
+                read_frame_bytes(&mut peer_read, &mut frame).await.unwrap(),
+                0
+            );
+            let reply: Value = serde_json::from_slice(&frame).unwrap();
+            frame.clear();
+            answered.insert(reply["reply_to"].as_u64().unwrap());
+        }
+    })
+    .await
+    .expect("the gate stalled with the bridge mid-reply");
+    assert_eq!(answered, BTreeSet::from([1, 2, 3]));
+
+    // Closing the peer's side ends the bridge and then the relay.
+    peer_write.shutdown().await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        relay.await.unwrap().unwrap();
+        bridge.await.unwrap();
+    })
+    .await
+    .expect("the relay outlived its peer");
+}
