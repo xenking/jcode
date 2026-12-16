@@ -8,11 +8,17 @@ const UNFUNDED_COMPACTION: &str =
     "Provider compaction is not admitted for a federated budget seat.";
 
 impl Agent {
-    pub(super) fn can_prepare_compaction(&self, route_switch: bool) -> bool {
-        self.can_use_unmetered_provider()
-            && (route_switch
-                || self.provider.supports_compaction()
-                || self.session.compaction().is_some())
+    pub(super) fn prepare_compaction_replay(&self) -> Option<(Option<MissReason>, bool)> {
+        let allows_inference = self.can_use_unmetered_provider();
+        let route_switch = allows_inference
+            .then(|| self.request_cache_domain_switch())
+            .flatten();
+        let starts_background =
+            allows_inference && !self.is_swarm_worker() && self.provider.uses_jcode_compaction();
+        (route_switch.is_some()
+            || self.provider.supports_compaction()
+            || self.session.compaction().is_some())
+        .then_some((route_switch, starts_background))
     }
 
     fn may_start_idle_compaction(&self) -> bool {

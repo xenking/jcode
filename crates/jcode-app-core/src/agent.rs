@@ -1262,8 +1262,7 @@ impl Agent {
         event_tx: Option<&crate::stream_batching::BatchingSender>,
     ) -> Result<(Vec<Message>, Option<CompactionEvent>)> {
         self.announce_prompt_file_changes()?;
-        let route_switch = self.request_cache_domain_switch();
-        if self.can_prepare_compaction(route_switch.is_some()) {
+        if let Some((route_switch, starts_background)) = self.prepare_compaction_replay() {
             let compaction = self.registry.compaction();
             {
                 // Never fall back to the full transcript if a diagnostics
@@ -1314,9 +1313,8 @@ impl Agent {
                 // A completed cold reduction covers the old prefix. A large
                 // new user message is handled by the normal context cap, not
                 // by paying for a second reduction of the same cold cache.
-                if route_switch.is_none()
-                    && !self.is_swarm_worker()
-                    && self.provider.uses_jcode_compaction()
+                if starts_background
+                    && route_switch.is_none()
                     && !self.cache_expiry_already_compacted(&manager, now, ttl)
                 {
                     let cold_tokens_before =
@@ -1396,7 +1394,7 @@ impl Agent {
                         }
                     }
                 }
-                if !self.is_swarm_worker() && self.provider.uses_jcode_compaction() {
+                if starts_background {
                     let all_messages = self.session.provider_messages();
                     let action = manager.ensure_context_fits(all_messages, self.provider.clone());
                     match action {

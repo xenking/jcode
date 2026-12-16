@@ -338,6 +338,64 @@ async fn oversized_openai_native_compaction_is_persisted_as_text_fallback() {
 }
 
 #[tokio::test]
+async fn federation_budget_replays_saved_compaction_without_new_inference() {
+    let _lock = crate::storage::lock_test_env();
+    let (_guard, home) = HomeGuard::new();
+    let provider: Arc<dyn Provider> = Arc::new(NativeAutoCompactionProvider);
+    let registry = Registry::new(provider.clone()).await;
+    let mut agent = Agent::new(provider, registry);
+    for (role, text) in [
+        (Role::User, "Folded provider input"),
+        (Role::Assistant, "Folded answer"),
+    ] {
+        agent.add_message(
+            role,
+            vec![ContentBlock::Text {
+                text: text.into(),
+                cache_control: None,
+            }],
+        );
+    }
+    let compacted_count = agent.session.message_count();
+    agent.add_message(
+        Role::User,
+        vec![ContentBlock::Text {
+            text: "Keep this turn".into(),
+            cache_control: None,
+        }],
+    );
+    agent
+        .session
+        .adopt_compaction(Some(crate::session::StoredCompactionState {
+            summary_text: "Existing checkpoint summary".into(),
+            plan_context: None,
+            openai_encrypted_content: None,
+            snapcompact: None,
+            covers_up_to_turn: 1,
+            original_turn_count: 1,
+            compacted_count,
+        }));
+    agent.seed_compaction_from_session();
+    crate::server::harness_listener::federation::register_bound_session(
+        home.path(),
+        agent.session.id(),
+    );
+    let (request, _) = agent.messages_for_provider(None).await.unwrap();
+    let text = request
+        .iter()
+        .flat_map(|message| &message.content)
+        .filter_map(|block| match block {
+            ContentBlock::Text { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(text.contains("Existing checkpoint summary"), "{text}");
+    assert!(text.contains("Keep this turn"), "{text}");
+    assert!(!text.contains("Folded answer"), "{text}");
+}
+
+#[tokio::test]
 async fn federation_budget_refuses_unfunded_manual_compaction() {
     let _lock = crate::storage::lock_test_env();
     let (_guard, home) = HomeGuard::new();
