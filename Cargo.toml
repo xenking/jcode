@@ -148,6 +148,10 @@ name = "tui_bench"
 path = "src/bin/tui_bench.rs"
 required-features = ["dev-bins"]
 
+[workspace.dependencies]
+iroh = { version = "=1.7.0", default-features = false, features = ["tls-aws-lc-rs"] }
+iroh-tickets = "=1.0.0"
+
 [dependencies]
 jcode-env = { path = "crates/jcode-env" }
 jcode-sys = { path = "crates/jcode-sys" }

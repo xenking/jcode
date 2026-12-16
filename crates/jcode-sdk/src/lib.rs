@@ -178,6 +178,8 @@ pub mod desktop_control;
 pub mod desktop_state;
 mod diagnostics;
 mod errors;
+#[cfg(feature = "iroh")]
+mod iroh;
 mod launch;
 #[cfg(feature = "ssh-native")]
 mod native_ssh;
@@ -222,6 +224,8 @@ pub use launch::{
     LaunchOptions, LaunchedInstance, WakeMode, ensure_runtime, inherit_credentials,
     launch_instance, socket_accepts, user_app_config_dir, user_jcode_home, wait_for_socket,
 };
+#[cfg(feature = "iroh")]
+pub use iroh::{IROH_HARNESS_ALPN, IrohConnection, IrohIdentity, IrohTransport};
 #[cfg(feature = "ssh-native")]
 pub use native_ssh::{NativeSshKey, NativeSshOptions, NativeSshTransport};
 pub use paired_harness::{PairedHarness, pair_harness};
