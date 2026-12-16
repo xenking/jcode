@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Dialect {
     Anthropic,
+    Fable,
     Responses,
 }
 
@@ -26,7 +27,7 @@ impl Provider for Dialect {
 
     fn name(&self) -> &str {
         match self {
-            Self::Anthropic => "Anthropic",
+            Self::Anthropic | Self::Fable => "Anthropic",
             Self::Responses => "OpenAI",
         }
     }
@@ -34,6 +35,7 @@ impl Provider for Dialect {
     fn model(&self) -> String {
         match self {
             Self::Anthropic => "claude-opus-5-5",
+            Self::Fable => "claude-fable-5-2",
             Self::Responses => "gpt-5.4",
         }
         .into()
@@ -78,7 +80,7 @@ fn wire_request(
     dynamic: &str,
 ) -> Value {
     match dialect {
-        Dialect::Anthropic => {
+        Dialect::Anthropic | Dialect::Fable => {
             use jcode_provider_anthropic as wire;
             let tools = wire::format_tools(tools, false, true);
             let mut items = serde_json::to_value(wire::format_messages_for_request(
@@ -108,6 +110,80 @@ mod finish_tests;
 
 fn append_text(agent: &mut Agent, role: Role, text: &str) {
     agent.add_message(role, Message::user(text).content.to_vec());
+}
+
+#[tokio::test]
+async fn fable_compacted_plan_stays_at_its_first_wire_position_after_wakes() {
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let dialect = Dialect::Fable;
+    let mut agent = Agent::new(Arc::new(dialect), Registry::empty());
+    let cutoff = agent.session.message_count();
+    agent.session.adopt_compaction(Some(crate::session::StoredCompactionState {
+        summary_text: "Earlier fixture context".into(),
+        plan_context: Some(String::new()),
+        openai_encrypted_content: None,
+        snapcompact: None,
+        covers_up_to_turn: cutoff,
+        original_turn_count: cutoff,
+        compacted_count: cutoff,
+    }));
+    agent.seed_compaction_from_session();
+    let mut todo = crate::todo::TodoItem {
+        id: "check".into(),
+        content: "Check the fixture record".into(),
+        status: "in_progress".into(),
+        ..Default::default()
+    };
+    crate::todo::save_todos(agent.session_id(), std::slice::from_ref(&todo)).unwrap();
+
+    for (wake, next) in [
+        (
+            "🐝 **Swarm await finished**\n\nFixture result",
+            "Worker budget notice",
+        ),
+        (
+            "🐝 **Swarm await finished**\n\nSecond fixture result",
+            "Another worker notice",
+        ),
+    ] {
+        append_text(&mut agent, Role::User, wake);
+        let first = request(&mut agent, dialect).await;
+        assert!(first["items"].to_string().contains("Check the fixture record"));
+        append_text(
+            &mut agent,
+            Role::Assistant,
+            "I will continue the fixture task.",
+        );
+        append_text(&mut agent, Role::User, next);
+        let second = request(&mut agent, dialect).await;
+        let prefix = first["items"].as_array().unwrap();
+        let next_items = second["items"].as_array().unwrap();
+        let common = prefix
+            .iter()
+            .zip(next_items)
+            .take_while(|(a, b)| a == b)
+            .count();
+        assert_eq!(
+            common,
+            prefix.len(),
+            "Fable rewrote an earlier wire message after a wake"
+        );
+        assert_eq!(
+            second["items"]
+                .to_string()
+                .matches("Check the fixture record")
+                .count(),
+            1
+        );
+
+        append_text(
+            &mut agent,
+            Role::Assistant,
+            "The fixture task is still running.",
+        );
+        todo.status = "completed".into();
+        crate::todo::save_todos(agent.session_id(), std::slice::from_ref(&todo)).unwrap();
+    }
 }
 
 #[tokio::test]
