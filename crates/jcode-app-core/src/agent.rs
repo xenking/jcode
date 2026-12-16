@@ -124,7 +124,7 @@ use self::utils::trace_enabled;
 use crate::build;
 use crate::bus::{Bus, BusEvent, SubagentStatus, ToolEvent, ToolStatus};
 use crate::cache_tracker::CacheTracker;
-use crate::compaction::CompactionEvent;
+use crate::compaction::{CompactionEvent, CompactionReplayFormat};
 use crate::id;
 use crate::logging;
 use crate::message::{
@@ -1282,10 +1282,7 @@ impl Agent {
                         &model,
                     );
                 }
-                let replay_format = crate::compaction::CompactionReplayFormat::for_route(
-                    self.provider.name(),
-                    &model,
-                );
+                let replay_format = CompactionReplayFormat::for_route(self.provider.name(), &model);
                 let accepts_native = replay_format.accepts_native_summary();
                 let supports_archive = crate::compaction::snapcompact_pages_usable(
                     self.provider.supports_image_input(),
