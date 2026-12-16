@@ -202,7 +202,11 @@ impl Gate {
     }
 
     fn release(&mut self, frame: &[u8]) -> Option<Vec<u8>> {
-        let mut reply: Map<String, Value> = serde_json::from_slice(frame).ok()?;
+        // Only a JSON reply to a request this gate forwarded leaves. Events
+        // and anything unparsable stay behind.
+        let Ok(mut reply) = serde_json::from_slice::<Map<String, Value>>(frame) else {
+            return None;
+        };
         let id = reply.get("reply_to")?.as_u64()?;
         let limit = self.expected.remove(&id)?;
         // Filter by what the reply is, not by what was asked, so no request
