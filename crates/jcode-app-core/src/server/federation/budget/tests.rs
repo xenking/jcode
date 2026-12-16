@@ -11,6 +11,59 @@ const SEAT: SeatId = SeatId(OpId::from_bytes([1; 16]));
 const CREDIT: CreditId = CreditId(OpId::from_bytes([2; 16]));
 const SESSION: &str = "session_finch";
 
+#[tokio::test]
+#[ignore = "isolated release benchmark against a loopback fake provider"]
+async fn federation_budget_latency_fixture() -> Result<()> {
+    use std::time::Instant;
+
+    ensure!(
+        jcode_env::var("JCODE_TEST_SESSION").as_deref() == Ok("1")
+            && crate::storage::running_with_sandboxed_home(),
+        "benchmark must run in its own JCODE_HOME"
+    );
+    let store = executor(&crate::storage::jcode_dir()?);
+    let action = grant(Envelope::new(200, 0, 0, 0));
+    assert!(matches!(
+        Budget(store.clone()).command(R, command(CREDIT.0, action), action),
+        Reply::BudgetReceipt(_)
+    ));
+
+    let endpoint = reqwest::Url::parse(&std::env::var("F4B_BENCH_URL")?)?;
+    ensure!(endpoint.scheme() == "http" && endpoint.host_str() == Some("127.0.0.1"));
+    let http = reqwest::Client::builder().no_proxy().build()?;
+    let request = serde_json::json!({"model":"fake-model","messages":[{"role":"user","content":"f4b latency"}],"stream":false});
+    let (mut debit, mut provider, mut settle) = (0, 0, 0);
+    for _ in 0..200 {
+        let before = Instant::now();
+        let permit = Effect::provider(SESSION, std::future::pending()).await?;
+        debit += before.elapsed().as_nanos();
+        let before = Instant::now();
+        http.post(endpoint.clone())
+            .json(&request)
+            .send()
+            .await?
+            .error_for_status()?
+            .bytes()
+            .await?;
+        provider += before.elapsed().as_nanos();
+        let before = Instant::now();
+        permit.finish(true);
+        settle += before.elapsed().as_nanos();
+    }
+    let db = store.connect()?;
+    let stored: String = db.query_row(
+        "SELECT usage FROM credits WHERE id=?1",
+        [CREDIT.0.to_string()],
+        |r| r.get(0),
+    )?;
+    let usage: UsageCheckpoint = serde_json::from_str(&stored)?;
+    assert_eq!(usage.settled, Envelope::new(200, 0, 0, 0));
+    assert_eq!(usage.debited, usage.settled);
+    assert_eq!(usage.unknown, Envelope::ZERO);
+    println!("F4B_LATENCY count=200 debit_ns={debit} settle_ns={settle} provider_ns={provider}");
+    Ok(())
+}
+
 fn executor(home: &Path) -> Store {
     let store = Store::new(home);
     store.initialize().unwrap();
