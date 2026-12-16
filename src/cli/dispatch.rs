@@ -188,14 +188,10 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                     .await?;
             let provider_ms = provider_start.elapsed().as_millis();
             let server_new_start = Instant::now();
-            let server = server::Server::new_with_name(provider, server_name)
-                .with_harness_bridge(server_lifecycle::harness_bridge);
-            #[cfg(feature = "iroh")]
-            let server = if !temporary_server && crate::config::config().iroh.enabled {
-                server.with_harness_listener(super::iroh::serve)
-            } else {
-                server
-            };
+            let server = server_lifecycle::with_harness(
+                server::Server::new_with_name(provider, server_name),
+                !temporary_server,
+            );
             let server_new_ms = server_new_start.elapsed().as_millis();
             crate::logging::info(&format!(
                 "[TIMING] serve bootstrap: provider_init={}ms, server_new={}ms, before_run={}ms",

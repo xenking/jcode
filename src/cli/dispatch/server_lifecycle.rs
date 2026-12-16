@@ -3,10 +3,19 @@ use crate::gateway::HarnessStream;
 use futures::future::BoxFuture;
 use std::path::PathBuf;
 
-pub(super) fn harness_bridge(
-    stream: HarnessStream,
-    socket: PathBuf,
-) -> BoxFuture<'static, Result<()>> {
+pub(super) fn with_harness(
+    server: server::Server,
+    #[cfg_attr(not(feature = "iroh"), expect(unused_variables))] allow_remote: bool,
+) -> server::Server {
+    let server = server.with_harness_bridge(harness_bridge);
+    #[cfg(feature = "iroh")]
+    if allow_remote && crate::config::config().iroh.enabled {
+        return server.with_harness_listener(crate::cli::iroh::serve);
+    }
+    server
+}
+
+fn harness_bridge(stream: HarnessStream, socket: PathBuf) -> BoxFuture<'static, Result<()>> {
     match stream {
         HarnessStream::Ipc(stream) => {
             let (read, write) = stream.into_split();
