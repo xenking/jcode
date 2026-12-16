@@ -118,7 +118,11 @@ impl Delivery {
         );
     }
 
-    fn start(self, mut events: broadcast::Receiver<SwarmEvent>, stop: CancellationToken) {
+    pub(in crate::server) fn start(
+        self,
+        mut events: broadcast::Receiver<SwarmEvent>,
+        stop: CancellationToken,
+    ) {
         tokio::spawn(async move {
             let mut restore = true;
             loop {

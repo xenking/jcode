@@ -7,6 +7,103 @@ use jcode_session_types::{SpawnGrant, SpawnLimits};
 
 const COORDINATOR: &str = "coordinator-session";
 
+#[tokio::test]
+#[allow(
+    clippy::await_holding_lock,
+    reason = "serializes process-wide JCODE_HOME state"
+)]
+async fn exhausted_worker_notifies_spawner_without_asking() -> Result<()> {
+    use jcode_base::worker_budget::{admit_tool, extend_worker_budget, register_spawn};
+    let _guard = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new()?;
+    let _env = configure_test_env(&temp);
+    let provider = provider_answering("noted first limit");
+    provider.queue_response(vec![
+        StreamEvent::TextDelta("noted second limit".into()),
+        StreamEvent::MessageEnd { stop_reason: None },
+    ]);
+    let agent = test_agent(provider).await;
+    let (parent, queue) = {
+        let guard = agent.lock().await;
+        (guard.session_id().to_string(), guard.soft_interrupt_queue())
+    };
+    let sessions = Arc::new(crate::server::session_manager::SessionManager::from_agents(
+        HashMap::from([(parent.clone(), agent.clone())]),
+    ));
+    let queues: SessionInterruptQueues = Arc::new(RwLock::new(HashMap::new()));
+    crate::server::register_session_interrupt_queue(&queues, &parent, queue).await;
+    let worker = "session_bear_budget_test";
+    register_spawn(
+        worker,
+        Some(&SpawnGrant {
+            limits: SpawnLimits {
+                tool_calls: Some(1),
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+    )?;
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let coordinator = attached_swarm_member(&parent, tx.clone());
+    let mut child = attached_swarm_member(worker, tx);
+    child.report_back_to_session_id = Some(parent.clone());
+    let members = Arc::new(RwLock::new(HashMap::from([
+        (parent, coordinator),
+        (worker.to_owned(), child),
+    ])));
+    let (swarms, history, counter, events) = empty_swarm_status_state();
+    let stop = tokio_util::sync::CancellationToken::new();
+    let _cancel = stop.clone().drop_guard();
+    Delivery::new(
+        &sessions,
+        crate::server::live_turn::LiveTurnSwarmContext::new(
+            &members, &swarms, &history, &counter, &events,
+        ),
+        &queues,
+        &Arc::new(RwLock::new(HashMap::new())),
+    )
+    .start(events.subscribe(), stop);
+    for cap in 1..=2 {
+        if cap == 2 {
+            extend_worker_budget(
+                worker,
+                BudgetDelta {
+                    tool_calls: 1,
+                    ..Default::default()
+                },
+            )?;
+        }
+        admit_tool(worker, false)?;
+        let expected = format!("tool_calls {cap}/{cap}");
+        timeout(Duration::from_secs(4), async {
+            loop {
+                if agent.lock().await.iter_messages().any(|m| {
+                    let text = m.content_preview();
+                    text.contains(worker) && text.contains(&expected)
+                }) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("spawner never received the limit without a request_budget call");
+        assert!(admit_tool(worker, false).is_err());
+        assert!(admit_tool(worker, false).is_err());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(
+            agent
+                .lock()
+                .await
+                .iter_messages()
+                .filter(|m| m.content_preview().contains(&expected))
+                .count(),
+            1
+        );
+    }
+    Ok(())
+}
+
 struct Fixture {
     agent: Arc<Mutex<Agent>>,
     worker: String,
