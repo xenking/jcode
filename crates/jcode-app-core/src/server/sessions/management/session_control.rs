@@ -13,21 +13,12 @@ use std::sync::{Arc, LazyLock, Mutex as StdMutex};
 use super::session_manager;
 use super::state::*;
 
-/// Process-global registry mapping session id -> background-tool signal.
-///
-/// The background-tool ("move tool to background", Alt+B/Ctrl+B) signal lives on
-/// the `Agent`, so a `SessionControlHandle` can normally only obtain it by
-/// locking the agent mutex. When a turn is busy (e.g. running `await_members`),
-/// `refresh_session_control_handle` falls back to a lock-free `cancel_only`
-/// handle that historically dropped the background signal entirely, which made
-/// Alt+B/Ctrl+B silently no-op (`BACKGROUND_TOOL_SIGNAL_FIRE result=no_signal_handle`).
-///
-/// This registry is populated every time a full `SessionControlHandle` is built
-/// (which always has both the session id and the correct signal), so the
-/// lock-free fallback can still fire the background signal without the agent
-/// lock. Entries are keyed by session id; renames/removals reuse
-/// [`rename_background_tool_signal`]/[`remove_background_tool_signal`] alongside
-/// the existing shutdown-signal lifecycle.
+#[path = "session_control/queue_delivery.rs"]
+mod queue_delivery;
+
+/// Handles created while the agent is locked still need its background-tool
+/// signal. Register it when building a full handle so cancel-only handles can
+/// find it by session ID without waiting for the turn to finish.
 static BACKGROUND_TOOL_SIGNALS: LazyLock<StdMutex<HashMap<String, InterruptSignal>>> =
     LazyLock::new(|| StdMutex::new(HashMap::new()));
 
@@ -291,6 +282,7 @@ impl SessionControlHandle {
             None,
             Vec::new(),
             None,
+            false,
         )
     }
 
@@ -319,89 +311,6 @@ impl SessionControlHandle {
                     return Ok(true);
                 }
             }
-        }
-        Ok(false)
-    }
-
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "Keep queue insertion aligned with the request payload"
-    )]
-    pub(super) fn enqueue_user_prompt_with_skill(
-        &self,
-        client_id: String,
-        content: String,
-        images: Vec<(String, String)>,
-        mode: jcode_agent_runtime::QueuedMessageMode,
-        system_reminder: Option<String>,
-        active_skill: Option<String>,
-        attachments: Vec<jcode_session_types::Attachment>,
-        author: Option<jcode_session_types::MessageAuthor>,
-    ) -> anyhow::Result<bool> {
-        anyhow::ensure!(
-            self.queue_available,
-            "session queue unavailable while reconnecting"
-        );
-        anyhow::ensure!(!client_id.trim().is_empty(), "client_id must not be empty");
-        let _delivery = crate::turn_activity::global().admit_queue_delivery(&self.session_id)?;
-        if content.trim().is_empty()
-            && images.is_empty()
-            && attachments.is_empty()
-            && let Some(reminder) = system_reminder.as_deref()
-            && super::reload_recovery::is_delivered_continuation(&self.session_id, reminder)?
-        {
-            return Ok(true);
-        }
-        if !content.trim().is_empty() || !images.is_empty() || !attachments.is_empty() {
-            super::reload_recovery::supersede(&self.session_id)?;
-            crate::server::runtime_ssh_loops::set_user_stopped(&self.session_id, false);
-        }
-        let mut queue = self
-            .soft_interrupt_queue
-            .lock()
-            .map_err(|_| anyhow::anyhow!("queue lock poisoned"))?;
-        if let Some(existing) = queue
-            .iter()
-            .find(|message| message.client_id.as_deref() == Some(&client_id))
-        {
-            anyhow::ensure!(
-                existing.content == content
-                    && existing.images == images
-                    && existing.attachments == attachments
-                    && existing.active_skill == active_skill
-                    && existing.system_reminder == system_reminder
-                    && existing.author == author
-                    && (existing.mode == mode || existing.mode.is_in_flight()),
-                "client_id already belongs to another prompt"
-            );
-            return Ok(false);
-        }
-        // The input can have been committed immediately before a lost ack.
-        // Its receipt is part of the durable session history, so a retry must
-        // never create a second turn even when the queue no longer contains it.
-        if self.user_prompt_was_delivered(&client_id)? {
-            return Ok(true);
-        }
-        queue.push(SoftInterruptMessage {
-            attachments,
-            active_skill,
-            system_reminder,
-            content,
-            images,
-            urgent: false,
-            source: SoftInterruptSource::User,
-            author,
-            mode,
-            client_id: Some(client_id),
-            editing_by: None,
-        });
-        if let Err(error) = crate::soft_interrupt_store::overwrite(&self.session_id, &queue) {
-            queue.pop();
-            return Err(error);
-        }
-        drop(queue);
-        if mode == jcode_agent_runtime::QueuedMessageMode::Steer {
-            self.wake_blocking_waits(true, SoftInterruptSource::User);
         }
         Ok(false)
     }

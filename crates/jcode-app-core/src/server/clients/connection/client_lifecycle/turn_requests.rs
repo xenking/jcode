@@ -102,6 +102,7 @@ impl ClientConnection {
                 None,
                 attachments,
                 None,
+                false,
             )
             .and_then(|_| {
                 self.session_control

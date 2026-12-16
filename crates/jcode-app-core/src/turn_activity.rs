@@ -140,6 +140,7 @@ impl ActivitySnapshot {
 #[derive(Clone, Debug)]
 enum Participant {
     Admission,
+    QueueResume,
     Execution,
     Tool {
         name: String,
@@ -169,129 +170,8 @@ struct SessionState {
     started: Option<Instant>,
 }
 
-impl SessionState {
-    fn parked_ask_call(&self) -> Option<&str> {
-        let mut waits = self.participants.values().filter_map(|p| match p {
-            Participant::AskWait { call } => Some(call),
-            _ => None,
-        });
-        let call = waits.next()?;
-        if waits.next().is_some() {
-            return None;
-        }
-        let mut admission = false;
-        let mut execution = false;
-        self.participants
-            .values()
-            .all(|p| match p {
-                Participant::Admission => !std::mem::replace(&mut admission, true),
-                Participant::Execution => !std::mem::replace(&mut execution, true),
-                Participant::Tool { call: owned, .. } => owned == call,
-                Participant::AskWait { .. } => true,
-                Participant::RolloutWait { .. } | Participant::Boundary { .. } => false,
-            })
-            .then_some(call)
-    }
-
-    fn waiting_rollout(&self) -> Option<&str> {
-        let mut admissions = 0;
-        let mut executions = 0;
-        let mut executing = false;
-        let mut foreground = false;
-        let (rollout, call) =
-            self.participants
-                .values()
-                .find_map(|participant| match participant {
-                    Participant::RolloutWait { rollout, call } => Some((rollout, call)),
-                    _ => None,
-                })?;
-        for participant in self.participants.values() {
-            match participant {
-                Participant::Admission => admissions += 1,
-                Participant::Execution => executions += 1,
-                Participant::Tool {
-                    name,
-                    call: owned,
-                    foreground: outer,
-                } if name == ROLLOUT_WAIT_TOOL && call == owned => {
-                    let seen = if *outer {
-                        &mut foreground
-                    } else {
-                        &mut executing
-                    };
-                    if *seen {
-                        return None;
-                    }
-                    *seen = true;
-                }
-                Participant::RolloutWait {
-                    rollout: other,
-                    call: owned,
-                } if rollout == other && call == owned => (),
-                _ => return None,
-            }
-        }
-        (admissions <= 1 && executions <= 1 && foreground && executing).then_some(rollout)
-    }
-
-    fn snapshot(&self, session_id: &str) -> SessionActivity {
-        let active = !self.participants.is_empty();
-        let waiting_rollout = self.waiting_rollout().map(str::to_owned);
-        let tool = self.participants.values().rev().find_map(|p| match p {
-            Participant::Tool { name, .. } => Some(name.as_str()),
-            _ => None,
-        });
-        let (phase, reason) = if self.checkpointed {
-            (
-                TurnPhase::Checkpointed,
-                "durable checkpoint acknowledged".into(),
-            )
-        } else if let Some(error) = &self.checkpoint_error {
-            (
-                TurnPhase::CheckpointRequested,
-                format!("checkpoint save failed: {error}"),
-            )
-        } else if self.checkpoint_requested {
-            (
-                TurnPhase::CheckpointRequested,
-                match tool {
-                    Some(tool) => format!("checkpoint requested while in tool {tool}"),
-                    None if active => "checkpoint requested from admitted turn".into(),
-                    None => "turn ended without checkpoint acknowledgement".into(),
-                },
-            )
-        } else if let Some(rollout) = &waiting_rollout {
-            (
-                TurnPhase::RolloutWaiting,
-                format!("passively waiting for rollout {rollout}"),
-            )
-        } else if self.parked_ask_call().is_some() {
-            (
-                TurnPhase::AskBlocked,
-                "waiting for user answer, checkpointable on interruption".into(),
-            )
-        } else if let Some(tool) = tool {
-            (TurnPhase::InTool, format!("executing tool {tool}"))
-        } else if active {
-            (
-                TurnPhase::Admitted,
-                "turn owns admission or publication lease".into(),
-            )
-        } else {
-            (TurnPhase::Terminal, "all turn participants released".into())
-        };
-        SessionActivity {
-            session_id: session_id.to_owned(),
-            phase,
-            reason,
-            active,
-            checkpoint_pending: self.checkpoint_requested && !self.checkpointed,
-            waiting_rollout,
-            turn_age_secs: self.started.map(|started| started.elapsed().as_secs()),
-            checkpoint_error: self.checkpoint_error.clone(),
-        }
-    }
-}
+#[path = "turn_activity_snapshot.rs"]
+mod turn_activity_snapshot;
 
 struct BoundaryRequest {
     token: u64,
@@ -343,6 +223,9 @@ struct State {
     parked_asks_fenced: bool,
     sessions: BTreeMap<String, SessionState>,
     stopping: std::collections::HashSet<std::path::PathBuf>,
+    /// Stopped sessions with explicit input that lifts the Stop once the
+    /// stopped turn has exited.
+    resume_after_exit: BTreeSet<String>,
 }
 
 impl State {
@@ -483,6 +366,37 @@ impl State {
                 })
                 .collect(),
         }
+    }
+
+    /// Lift each deferred Stop whose session has no turn left, returning them.
+    fn lift_exited_resumes(&mut self) -> Vec<String> {
+        let mut lifted = Vec::new();
+        if self.resume_after_exit.is_empty() {
+            return lifted;
+        }
+        self.resume_after_exit.retain(|session_id| {
+            let Ok(path) = stop_path(session_id) else {
+                return false;
+            };
+            if self.stopping.contains(&path)
+                || self
+                    .sessions
+                    .get(session_id)
+                    .is_some_and(|session| !session.participants.is_empty())
+            {
+                return true;
+            }
+            match std::fs::remove_file(&path) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    crate::logging::warn(&format!(
+                        "Cannot lift Stop for {session_id} after its turn exited: {error}"
+                    ));
+                }
+                _ => lifted.push(session_id.clone()),
+            }
+            false
+        });
+        lifted
     }
 }
 
@@ -629,11 +543,35 @@ impl ActivityRegistry {
     }
 
     /// Keep queue writes in stop's quiescence boundary. Unlike a new turn,
-    /// writing deferred input is allowed during a runtime replacement fence.
+    /// writing deferred input is allowed during a runtime replacement fence,
+    /// and explicit input is accepted while it waits to lift a Stop.
     pub(crate) fn admit_queue_delivery(&self, session_id: &str) -> Result<AdmissionGuard> {
+        self.admit_queue_write(session_id, false)
+            .map(|(guard, _)| guard)
+    }
+
+    /// An explicit write can reserve delivery while stopped without opening admission.
+    pub(crate) fn admit_queue_write(
+        &self,
+        session_id: &str,
+        explicit: bool,
+    ) -> Result<(AdmissionGuard, bool)> {
         let mut state = self.lock();
-        ensure!(!stop_path(session_id)?.try_exists()?, "Session is stopped");
-        Ok(self.insert(&mut state, session_id, Participant::Admission))
+        let stopped = stop_path(session_id)?.try_exists()?;
+        if stopped && explicit {
+            return Ok((
+                self.insert(&mut state, session_id, Participant::QueueResume),
+                true,
+            ));
+        }
+        ensure!(
+            !stopped || state.resume_after_exit.contains(session_id),
+            "Session is stopped"
+        );
+        Ok((
+            self.insert(&mut state, session_id, Participant::Admission),
+            false,
+        ))
     }
 
     pub(crate) fn stop(&self, session_id: &str) -> Result<SessionStopGuard> {
@@ -649,6 +587,15 @@ impl ActivityRegistry {
             crate::storage::write_json(&path, &session_id)?;
         }
         state.stopping.insert(path.clone());
+        // A newer Stop outranks explicit input sent before it.
+        state.resume_after_exit.remove(session_id);
+        if let Some(session) = state.sessions.get_mut(session_id) {
+            for participant in session.participants.values_mut() {
+                if matches!(participant, Participant::QueueResume) {
+                    *participant = Participant::Admission;
+                }
+            }
+        }
         Ok(SessionStopGuard {
             registry: self.clone(),
             path,
@@ -674,6 +621,22 @@ impl ActivityRegistry {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(error.into()),
         }
+    }
+
+    /// Lift a Stop for input the user explicitly sent. While the stopped turn
+    /// is still exiting, the Stop is lifted when its last participant releases,
+    /// and `TurnReleased` then dispatches the queue. Returns whether the
+    /// session was stopped.
+    pub(crate) fn resume_after_exit(&self, session_id: &str) -> Result<bool> {
+        let path = stop_path(session_id)?;
+        let mut state = self.lock();
+        if !path.try_exists()? {
+            return Ok(false);
+        }
+        state.resume_after_exit.insert(session_id.to_owned());
+        // An exited turn is lifted now; the caller dispatches the queue itself.
+        state.lift_exited_resumes();
+        Ok(true)
     }
 
     pub(crate) async fn wait_until_idle(&self, session_id: &str) {
@@ -1067,7 +1030,14 @@ pub(crate) struct SessionStopGuard {
 
 impl Drop for SessionStopGuard {
     fn drop(&mut self) {
-        self.registry.lock().stopping.remove(&self.path);
+        let lifted = {
+            let mut state = self.registry.lock();
+            state.stopping.remove(&self.path);
+            state.lift_exited_resumes()
+        };
+        for session_id in lifted {
+            crate::bus::Bus::global().publish(crate::bus::BusEvent::TurnReleased(session_id));
+        }
     }
 }
 
@@ -1079,6 +1049,20 @@ pub struct AdmissionGuard {
 }
 
 impl AdmissionGuard {
+    /// Schedule the lift after persistence, only if no newer Stop revoked it.
+    /// The write still counts as a participant until this guard is dropped.
+    pub(crate) fn commit_queue_resume(&self, session_id: &str) -> bool {
+        let mut state = self.registry.lock();
+        let pending = self
+            .token
+            .and_then(|token| state.sessions.get(session_id)?.participants.get(&token));
+        if !matches!(pending, Some(Participant::QueueResume)) {
+            return false;
+        }
+        state.resume_after_exit.insert(session_id.to_owned());
+        true
+    }
+
     fn release(&mut self, state: &mut State) {
         let Some(token) = self.token.take() else {
             return;
@@ -1101,7 +1085,15 @@ impl Drop for AdmissionGuard {
     fn drop(&mut self) {
         if self.token.is_some() {
             let registry = self.registry.clone();
-            self.release(&mut registry.lock());
+            let lifted = {
+                let mut state = registry.lock();
+                self.release(&mut state);
+                state.lift_exited_resumes()
+            };
+            // Lifting a Stop is a release of its own: the queue may now start.
+            for session_id in lifted {
+                crate::bus::Bus::global().publish(crate::bus::BusEvent::TurnReleased(session_id));
+            }
         }
     }
 }
