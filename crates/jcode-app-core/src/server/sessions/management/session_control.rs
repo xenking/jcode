@@ -13,21 +13,9 @@ use std::sync::{Arc, LazyLock, Mutex as StdMutex};
 use super::session_manager;
 use super::state::*;
 
-/// Process-global registry mapping session id -> background-tool signal.
-///
-/// The background-tool ("move tool to background", Alt+B/Ctrl+B) signal lives on
-/// the `Agent`, so a `SessionControlHandle` can normally only obtain it by
-/// locking the agent mutex. When a turn is busy (e.g. running `await_members`),
-/// `refresh_session_control_handle` falls back to a lock-free `cancel_only`
-/// handle that historically dropped the background signal entirely, which made
-/// Alt+B/Ctrl+B silently no-op (`BACKGROUND_TOOL_SIGNAL_FIRE result=no_signal_handle`).
-///
-/// This registry is populated every time a full `SessionControlHandle` is built
-/// (which always has both the session id and the correct signal), so the
-/// lock-free fallback can still fire the background signal without the agent
-/// lock. Entries are keyed by session id; renames/removals reuse
-/// [`rename_background_tool_signal`]/[`remove_background_tool_signal`] alongside
-/// the existing shutdown-signal lifecycle.
+/// Handles created while the agent is locked still need its background-tool
+/// signal. Register it when building a full handle so cancel-only handles can
+/// find it by session ID without waiting for the turn to finish.
 static BACKGROUND_TOOL_SIGNALS: LazyLock<StdMutex<HashMap<String, InterruptSignal>>> =
     LazyLock::new(|| StdMutex::new(HashMap::new()));
 
