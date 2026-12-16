@@ -10,6 +10,7 @@
 //! The authenticated connection, never a field in a frame, says which daemon
 //! sent a request.
 
+pub mod blob;
 mod ids;
 mod replay;
 

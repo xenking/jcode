@@ -47,6 +47,28 @@ impl Digest {
     }
 }
 
+/// A BLAKE3 digest of attachment bytes, distinct from a wire payload digest.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct BlobHash([u8; 32]);
+
+impl BlobHash {
+    pub const fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+}
+
+/// An opaque grant ID. Knowing the ID is not enough without the grantee key.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct PermitId([u8; 16]);
+
+impl PermitId {
+    pub const fn from_bytes(bytes: [u8; 16]) -> Self {
+        Self(bytes)
+    }
+}
+
 /// A session ID on the daemon that owns the session. Restricted to the
 /// characters a daemon accepts in a file name, so a receiver may use it in a
 /// path once parsed.
@@ -160,6 +182,8 @@ macro_rules! hex_id {
 hex_id!(DaemonId, 32, "daemon ID must be 64 lowercase hex digits");
 hex_id!(OpId, 16, "operation ID must be 32 lowercase hex digits");
 hex_id!(Digest, 32, "digest must be 64 lowercase hex digits");
+hex_id!(BlobHash, 32, "blob hash must be 64 lowercase hex digits");
+hex_id!(PermitId, 16, "permit ID must be 32 lowercase hex digits");
 
 macro_rules! key_id {
     ($type:ident, $check:expr, $what:literal) => {
