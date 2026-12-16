@@ -304,3 +304,17 @@ fn a_wake_cancelled_by_a_stop_is_dropped_not_queued_again() {
         Some(EventKind::MessageDropped { .. })
     ));
 }
+
+#[test]
+fn the_boot_counter_grows_across_starts_and_refuses_to_restart_from_a_bad_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("boot");
+    assert_eq!(super::next_boot(&path).unwrap(), 1);
+    assert_eq!(super::next_boot(&path).unwrap(), 2);
+
+    // A counter that fell back to 1 would let a peer mistake this start for
+    // the first one.
+    std::fs::write(&path, "not a number").unwrap();
+    assert!(super::next_boot(&path).is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "not a number");
+}

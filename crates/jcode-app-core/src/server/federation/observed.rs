@@ -3,8 +3,8 @@
 
 use std::{
     collections::HashMap,
-    fs,
-    path::PathBuf,
+    fs, io,
+    path::{Path, PathBuf},
     sync::{Mutex, PoisonError},
 };
 
@@ -62,12 +62,26 @@ impl Observed {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let order = receivers.entry(receiver).or_insert_with(|| {
-            let saved = fs::read(self.dir.join(receiver.to_string()))
-                .ok()
-                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-                .unwrap_or_default();
-            EventOrder::after(saved)
+            EventOrder::after(saved_cursor(&self.dir.join(receiver.to_string())))
         });
         use_order(order)
     }
+}
+
+/// The last cursor saved for one receiver. A missing or unreadable file
+/// starts from the first cursor, which only replays events this side applies
+/// once anyway.
+fn saved_cursor(path: &Path) -> Cursor {
+    let saved = match fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(anyhow::Error::from),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Cursor::default(),
+        Err(error) => Err(error.into()),
+    };
+    saved.unwrap_or_else(|error| {
+        crate::logging::warn(&format!(
+            "federation cursor {} unreadable, replaying: {error:#}",
+            path.display()
+        ));
+        Cursor::default()
+    })
 }

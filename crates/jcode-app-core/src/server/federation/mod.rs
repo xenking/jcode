@@ -27,7 +27,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 pub use jcode_federation_types as wire;
 use jcode_federation_types::{
     Cursor, DaemonId, Event, Hello, Refusal, RefusalKind, Reply, Request,
@@ -138,11 +138,14 @@ async fn settle_forever(inbox: Arc<Inbox<SessionWakes>>) {
 
 /// Count daemon starts, persisted before the first command is accepted.
 fn next_boot(path: &Path) -> Result<u64> {
-    let boot = std::fs::read_to_string(path)
-        .ok()
-        .and_then(|text| text.trim().parse::<u64>().ok())
-        .unwrap_or(0)
-        + 1;
+    let boot = match std::fs::read_to_string(path) {
+        Ok(text) => text
+            .trim()
+            .parse::<u64>()
+            .with_context(|| format!("boot counter in {} is not a number", path.display()))?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(error) => return Err(error).with_context(|| format!("read {}", path.display())),
+    } + 1;
     crate::storage::write_bytes(path, boot.to_string().as_bytes())?;
     Ok(boot)
 }
