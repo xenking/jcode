@@ -85,7 +85,7 @@ enum Verdict {
     /// Pass this exact line to the bridge.
     Forward(Vec<u8>),
     /// Answer the peer directly. Nothing reaches the bridge.
-    Answer(ServerFrame),
+    Answer(Box<ServerFrame>),
 }
 
 /// What a forwarded request's reply may carry back.
@@ -110,10 +110,10 @@ impl Gate {
 
     fn admit(&mut self, frame: &[u8]) -> Verdict {
         let Ok(Value::Object(mut request)) = serde_json::from_slice(frame) else {
-            return Verdict::Answer(ServerFrame::event(ApiEvent::Error {
+            return Verdict::Answer(Box::new(ServerFrame::event(ApiEvent::Error {
                 code: ErrorCode::InvalidRequest,
                 message: "each frame must be a JSON request object".into(),
-            }));
+            })));
         };
         let id = request.get("id").and_then(Value::as_u64).unwrap_or(0);
         let expect = match request.get("req").and_then(Value::as_str) {
@@ -127,7 +127,7 @@ impl Gate {
                     sessions: Vec::new(),
                     workers: HashMap::new(),
                 };
-                return Verdict::Answer(ServerFrame::reply(id, empty));
+                return Verdict::Answer(Box::new(ServerFrame::reply(id, empty)));
             }
             Some("list_sessions") => {
                 // The bridge pages before this gate filters, so ask for all
@@ -138,16 +138,14 @@ impl Gate {
                 }
             }
             other => {
-                return Verdict::Answer(ServerFrame::reply(
-                    id,
-                    ApiEvent::Error {
-                        code: ErrorCode::PermissionDenied,
-                        message: format!(
-                            "a daemon peer may send only hello, ping and list_sessions, not {}",
-                            other.unwrap_or("a request without `req`")
-                        ),
-                    },
-                ));
+                let refusal = ApiEvent::Error {
+                    code: ErrorCode::PermissionDenied,
+                    message: format!(
+                        "a daemon peer may send only hello, ping and list_sessions, not {}",
+                        other.unwrap_or("a request without `req`")
+                    ),
+                };
+                return Verdict::Answer(Box::new(ServerFrame::reply(id, refusal)));
             }
         };
         self.expected.insert(id, expect);
