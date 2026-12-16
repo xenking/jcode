@@ -18,8 +18,18 @@ fn base_tools_exclude_replace_and_keep_other_editing_tools() {
     }
 }
 
-#[tokio::test]
-async fn hosted_feedback_requires_consent_and_records_only_explicit_scores() {
+#[test]
+fn hosted_feedback_requires_consent_and_records_only_explicit_scores() {
+    let _lock = crate::storage::lock_test_env();
+    let _onboarding = jcode_env::EnvVarGuard::set("JCODE_SERVERLESS_ONBOARDING", "1");
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(check_hosted_feedback_consent());
+}
+
+async fn check_hosted_feedback_consent() {
     let dir = tempfile::tempdir().unwrap();
     let store = jcode_serverless::TenantStore::for_tenant(
         dir.path(),
