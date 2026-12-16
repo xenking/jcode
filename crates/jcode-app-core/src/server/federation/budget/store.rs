@@ -67,7 +67,8 @@ impl Store {
              );
              CREATE TABLE IF NOT EXISTS outbox (
                 job TEXT NOT NULL UNIQUE, peer TEXT NOT NULL, op TEXT NOT NULL UNIQUE,
-                body TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0
+                body TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
+                retry_after_ms INTEGER NOT NULL DEFAULT 0, rejection TEXT
              );",
         )?;
         Ok(())
