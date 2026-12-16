@@ -88,6 +88,10 @@ pub(super) fn spawn_reader(inner: Arc<Inner>, mut reader: Box<dyn BufRead + Send
                     let _ = waiter.send(frame);
                     continue;
                 }
+                // A timed-out command reply is not an unsolicited session update.
+                if matches!(frame.event, ApiEvent::RuntimeCommandResult { .. }) {
+                    continue;
+                }
             }
             // Not a reply anyone is waiting on: a stream event. Dead
             // subscriptions are dropped here as well as in `EventStream::drop`,

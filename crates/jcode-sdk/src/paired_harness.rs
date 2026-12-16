@@ -589,10 +589,11 @@ mod tests {
                     let reply = if request["req"] == "get_history" {
                         serde_json::json!({"v":1,"reply_to":request["id"],"ev":"history","session_id":"s","messages":[]})
                     } else {
-                        serde_json::json!({"v":1,"reply_to":request["id"],"ev":"pong"})
+                        serde_json::json!({"v":1,"reply_to":request["id"],"ev":"runtime_command_result","command":"skills","session_id":"s","message":"catalog","data":{"skills":[]}})
                     };
                     ws.send(Message::Text(reply.to_string())).await.unwrap();
                 }
+                ws.send(Message::Text(serde_json::json!({"v":1,"ev":"pong"}).to_string())).await.unwrap();
                 let _ = ws.next().await;
             });
         });
@@ -613,9 +614,17 @@ mod tests {
             history.is_ok(),
             "history must wait for a slow reply: {history:?}"
         );
+        let stream = client.events(Some("s"));
         assert!(
-            client.ping().is_err(),
+            client
+                .runtime_command("s", crate::api::RuntimeCommand::Skills, vec![])
+                .is_err(),
             "an ordinary request keeps its short timeout"
+        );
+        let next = stream.next_timeout(Duration::from_secs(3));
+        assert!(
+            matches!(next, Some(crate::ApiEvent::Pong)),
+            "late catalog leaked to the session: {next:?}"
         );
         drop(client);
         server.join().unwrap();
