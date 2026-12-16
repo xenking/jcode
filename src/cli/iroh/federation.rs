@@ -19,14 +19,33 @@ use tokio::sync::{
     broadcast::{self, error::RecvError},
 };
 
-use super::{PeerRole, policy::Policy};
+use super::{PeerRole, blobs, policy::Policy};
 use crate::server::harness_listener::federation::{
     Federation, Outgoing,
-    wire::{self, Cursor, DaemonId, Event, FEDERATION_ALPN, Reply, Request},
+    wire::{
+        self, Command, Cursor, DaemonId, Event, FEDERATION_ALPN, Operation, Refusal, RefusalKind,
+        Reply, Request,
+    },
 };
 
 /// What the listener serves to an admitted `daemon` peer.
 pub(super) trait Inbound: Send + Sync + 'static {
+    fn blob_store(&self) -> Option<Arc<super::blobs::BlobStore>> {
+        None
+    }
+
+    fn attached(
+        &self,
+        _peer: DaemonId,
+        _command: Command,
+        _endpoint: Endpoint,
+    ) -> impl Future<Output = Reply> + Send {
+        std::future::ready(Reply::Refused(Refusal::new(
+            RefusalKind::Unsupported,
+            "attachments unavailable",
+        )))
+    }
+
     fn handle(&self, peer: DaemonId, request: Request) -> Reply;
     fn events_after(
         &self,
@@ -36,8 +55,18 @@ pub(super) trait Inbound: Send + Sync + 'static {
 }
 
 impl Inbound for Federation {
+    fn blob_store(&self) -> Option<Arc<super::blobs::BlobStore>> {
+        Some(Federation::blob_store(self))
+    }
+
     fn handle(&self, peer: DaemonId, request: Request) -> Reply {
         Federation::handle(self, peer, request)
+    }
+
+    async fn attached(&self, peer: DaemonId, command: Command, endpoint: Endpoint) -> Reply {
+        let fetcher = blobs::Fetcher::new(endpoint, self.blob_store(), peer);
+        self.receive_attached(peer, command, |offer| fetcher.pull(offer))
+            .await
     }
 
     fn events_after(
@@ -53,7 +82,7 @@ pub(super) fn daemon_id(id: EndpointId) -> DaemonId {
     DaemonId::from_bytes(*id.as_bytes())
 }
 
-async fn read_frame<T: DeserializeOwned>(recv: &mut RecvStream) -> Result<T> {
+pub(super) async fn read_frame<T: DeserializeOwned>(recv: &mut RecvStream) -> Result<T> {
     let mut header = [0; 4];
     recv.read_exact(&mut header).await?;
     let mut body = vec![0; wire::frame_len(header)?];
@@ -61,7 +90,7 @@ async fn read_frame<T: DeserializeOwned>(recv: &mut RecvStream) -> Result<T> {
     Ok(wire::decode_frame(&body)?)
 }
 
-async fn write_frame<T: Serialize>(send: &mut SendStream, value: &T) -> Result<()> {
+pub(super) async fn write_frame<T: Serialize>(send: &mut SendStream, value: &T) -> Result<()> {
     send.write_all(&wire::encode_frame(value)?).await?;
     Ok(())
 }
@@ -70,12 +99,21 @@ async fn write_frame<T: Serialize>(send: &mut SendStream, value: &T) -> Result<(
 pub(super) async fn serve_stream<F: Inbound>(
     peer: DaemonId,
     federation: Arc<F>,
+    endpoint: Endpoint,
     mut send: SendStream,
     mut recv: RecvStream,
 ) -> Result<()> {
     match read_frame::<Request>(&mut recv).await? {
         Request::Subscribe { after } => {
             stream_events(peer, federation.as_ref(), after, &mut send).await
+        }
+        Request::Command(command)
+            if matches!(command.body, Operation::AttachedDirectMessage(_)) =>
+        {
+            let reply = federation.attached(peer, command, endpoint).await;
+            write_frame(&mut send, &reply).await?;
+            send.finish()?;
+            Ok(())
         }
         request => {
             let reply =
@@ -143,7 +181,7 @@ pub(super) async fn carry_outgoing(
     while let Some(Outgoing {
         peer,
         request,
-        reply,
+        mut reply,
     }) = outbox.recv().await
     {
         let (endpoint, policy, federation, pool) = (
@@ -153,8 +191,12 @@ pub(super) async fn carry_outgoing(
             Arc::clone(&pool),
         );
         tokio::spawn(async move {
-            let result = carry(&endpoint, &policy, &federation, &pool, peer, &request).await;
-            let _ = reply.send(result);
+            tokio::select! {
+                result = carry(&endpoint, &policy, &federation, &pool, peer, &request) => {
+                    let _ = reply.send(result);
+                }
+                () = reply.closed() => {}
+            }
         });
     }
 }

@@ -85,6 +85,9 @@ pub struct Command {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Operation {
     DirectMessage(DirectMessage),
+    /// A separate operation so an F2 receiver cannot ignore required bytes
+    /// and accept only the text as a complete direct message.
+    AttachedDirectMessage(AttachedDirectMessage),
 }
 
 impl Operation {
@@ -107,6 +110,19 @@ pub struct DirectMessage {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tldr: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachedDirectMessage {
+    pub message: DirectMessage,
+    pub attachments: Vec<AttachmentOffer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachmentOffer {
+    pub name: String,
+    pub permit: blob::PermitId,
+    pub manifest: blob::Manifest,
 }
 
 /// Proof the receiver durably accepted an operation. Acceptance is not

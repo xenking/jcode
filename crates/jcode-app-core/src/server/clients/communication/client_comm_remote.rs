@@ -112,11 +112,6 @@ async fn send_remote(
             "A message to {} always wakes its recipient. Omit delivery or use delivery=wake.",
             link.address
         ))
-    } else if crate::session::image_catalog::contains_markers(message) {
-        Err(anyhow::anyhow!(
-            "Images cannot be sent to {} yet. Describe them in text.",
-            link.address
-        ))
     } else {
         send_direct_message(link, message.to_owned(), tldr).await
     };

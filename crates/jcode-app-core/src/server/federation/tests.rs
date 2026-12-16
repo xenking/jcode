@@ -134,6 +134,82 @@ fn refusal(reply: Reply) -> RefusalKind {
     }
 }
 
+#[cfg(feature = "federation-blobs")]
+#[tokio::test]
+async fn attachment_failure_leaves_no_receipt_or_model_input() {
+    use jcode_federation_types::{AttachedDirectMessage, AttachmentOffer, blob::ObjectKind};
+
+    let temp = linked_dir();
+    let wakes = FakeWakes::default();
+    let inbox = Arc::new(open(temp.path(), &wakes));
+    let store = Arc::new(super::blobs::BlobStore::open(&temp.path().join("blobs")).unwrap());
+    let bytes = b"verified attachment";
+    let (permit, manifest) = store
+        .offer(
+            OWL,
+            ObjectKind::Attachment,
+            "application/octet-stream".into(),
+            bytes.len() as u64,
+            &bytes[..],
+        )
+        .unwrap();
+    let command = dm(1, "must arrive with attachment");
+    let Operation::DirectMessage(message) = command.body else {
+        panic!("expected a plain DM fixture")
+    };
+    let command = Command {
+        op: command.op,
+        body: Operation::AttachedDirectMessage(AttachedDirectMessage {
+            message,
+            attachments: vec![AttachmentOffer {
+                name: "required.txt".into(),
+                permit,
+                manifest,
+            }],
+        }),
+    };
+    let unavailable = super::blobs::dm::receive(
+        inbox.clone(),
+        store.clone(),
+        OWL,
+        command.clone(),
+        |_| async { bail!("test peer refused attachment") },
+    )
+    .await;
+    assert_eq!(refusal(unavailable), RefusalKind::Unavailable);
+    assert_eq!(
+        refusal(inbox.receipt(OWL, command.op)),
+        RefusalKind::UnknownOp
+    );
+    wakes.run_turns();
+    assert_eq!(
+        wakes.turns(),
+        0,
+        "the recipient must not receive a text-only turn"
+    );
+
+    let accepted = super::blobs::dm::receive(inbox, store.clone(), OWL, command, |offer| {
+        let store = store.clone();
+        async move {
+            let mut staged = store.stage(OWL, offer.permit, offer.manifest)?;
+            staged.accept(bytes)?;
+            staged.verify()
+        }
+    })
+    .await;
+    receipt(accepted);
+    wakes.run_turns();
+    let runtime = wakes.runtime();
+    assert_eq!(runtime.transcript.len(), 1);
+    let input = &runtime.transcript[0].1;
+    let (_, file) = input
+        .split_once("[Attached file: \"")
+        .expect("local file reference");
+    let (file, _) = file.split_once('"').expect("complete reference");
+    assert!(Path::new(file).starts_with(temp.path()));
+    assert_eq!(std::fs::read(file).unwrap(), bytes);
+}
+
 #[test]
 fn a_repeated_op_returns_the_same_receipt_and_has_one_effect() {
     let temp = linked_dir();
@@ -180,7 +256,9 @@ fn the_receipt_binds_the_operation_to_its_sender() {
         RefusalKind::UnknownOp
     );
     let mut unknown_target = dm(2, "hi");
-    let Operation::DirectMessage(message) = &mut unknown_target.body;
+    let Operation::DirectMessage(message) = &mut unknown_target.body else {
+        panic!("test message must not require attachments");
+    };
     message.to = key("session_cat");
     assert_eq!(
         refusal(inbox.command(OWL, unknown_target)),

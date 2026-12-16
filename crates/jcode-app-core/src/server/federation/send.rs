@@ -29,11 +29,24 @@ const SEND_DEADLINE: Duration = Duration::from_secs(120);
 const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(20);
 const RETRY_PAUSE: Duration = Duration::from_millis(500);
 
-static OUTBOX: Mutex<Option<mpsc::UnboundedSender<Outgoing>>> = Mutex::new(None);
+#[derive(Clone)]
+struct Outbox {
+    sender: mpsc::UnboundedSender<Outgoing>,
+    #[cfg(feature = "federation-blobs")]
+    blobs: std::sync::Arc<super::blobs::BlobStore>,
+}
 
-pub(super) fn open_outbox() -> mpsc::UnboundedReceiver<Outgoing> {
+static OUTBOX: Mutex<Option<Outbox>> = Mutex::new(None);
+
+pub(super) fn open_outbox(
+    #[cfg(feature = "federation-blobs")] blobs: std::sync::Arc<super::blobs::BlobStore>,
+) -> mpsc::UnboundedReceiver<Outgoing> {
     let (sender, receiver) = mpsc::unbounded_channel();
-    *OUTBOX.lock().unwrap_or_else(PoisonError::into_inner) = Some(sender);
+    *OUTBOX.lock().unwrap_or_else(PoisonError::into_inner) = Some(Outbox {
+        sender,
+        #[cfg(feature = "federation-blobs")]
+        blobs,
+    });
     receiver
 }
 
@@ -53,27 +66,47 @@ pub(in crate::server) async fn send_direct_message(
     text: String,
     tldr: Option<String>,
 ) -> Result<Receipt> {
+    let outbox = OUTBOX
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+        .context("remote messages need `[iroh] enabled = true` and an iroh build")?;
+    let message = DirectMessage {
+        from: link.local.clone(),
+        to: link.remote.clone(),
+        text,
+        tldr,
+    };
+    #[cfg(feature = "federation-blobs")]
+    let body = if message.text.contains("[#") {
+        let (blobs, peer) = (outbox.blobs.clone(), link.daemon);
+        tokio::task::spawn_blocking(move || super::blobs::dm::seal(&blobs, peer, message)).await??
+    } else {
+        Operation::DirectMessage(message)
+    };
+    #[cfg(not(feature = "federation-blobs"))]
+    let body = Operation::DirectMessage(message);
+    let attempt_timeout = if matches!(body, Operation::AttachedDirectMessage(_)) {
+        SEND_DEADLINE - Duration::from_secs(1)
+    } else {
+        ATTEMPT_TIMEOUT
+    };
     let command = Command {
         op: OpId::from_bytes(uuid::Uuid::new_v4().into_bytes()),
-        body: Operation::DirectMessage(DirectMessage {
-            from: link.local.clone(),
-            to: link.remote.clone(),
-            text,
-            tldr,
-        }),
+        body,
     };
     let payload = command.body.digest()?;
+    let request = Request::Command(command.clone());
+    jcode_federation_types::encode_frame(&request)?;
     let started = Instant::now();
     let mut attempts = 0u32;
     loop {
         attempts += 1;
         let sent = Instant::now();
-        let outcome = tokio::time::timeout(
-            ATTEMPT_TIMEOUT,
-            request(link.daemon, Request::Command(command.clone())),
-        )
-        .await
-        .unwrap_or_else(|_| Err(anyhow!("no reply within {ATTEMPT_TIMEOUT:?}")));
+        let wait = attempt_timeout.min(SEND_DEADLINE.saturating_sub(started.elapsed()));
+        let outcome = tokio::time::timeout(wait, outbox.request(link.daemon, request.clone()))
+            .await
+            .unwrap_or_else(|_| Err(anyhow!("no reply within {wait:?}")));
         let error = match outcome {
             Ok(Reply::Receipt(receipt))
                 if receipt.op == command.op && receipt.payload == payload =>
@@ -118,21 +151,18 @@ pub(in crate::server) async fn send_direct_message(
     }
 }
 
-async fn request(peer: DaemonId, request: Request) -> Result<Reply> {
-    let outbox = OUTBOX
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
-        .context("remote messages need `[iroh] enabled = true` and an iroh build")?;
-    let (reply, answer) = oneshot::channel();
-    outbox
-        .send(Outgoing {
-            peer,
-            request,
-            reply,
-        })
-        .map_err(|_| anyhow!("the iroh listener has stopped"))?;
-    answer
-        .await
-        .context("the iroh listener dropped the request")?
+impl Outbox {
+    async fn request(&self, peer: DaemonId, request: Request) -> Result<Reply> {
+        let (reply, answer) = oneshot::channel();
+        self.sender
+            .send(Outgoing {
+                peer,
+                request,
+                reply,
+            })
+            .map_err(|_| anyhow!("the iroh listener has stopped"))?;
+        answer
+            .await
+            .context("the iroh listener dropped the request")?
+    }
 }

@@ -1,0 +1,111 @@
+use super::*;
+
+const SOURCE: DaemonId = DaemonId::from_bytes([0x11; 32]);
+const TARGET: DaemonId = DaemonId::from_bytes([0x22; 32]);
+
+fn offer(store: &BlobStore, data: &[u8]) -> (PermitId, Manifest) {
+    store
+        .offer(
+            TARGET,
+            ObjectKind::Attachment,
+            "application/octet-stream".into(),
+            data.len() as u64,
+            data,
+        )
+        .unwrap()
+}
+
+#[test]
+fn wrong_chunk_never_resolves_to_a_usable_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = BlobStore::open(temp.path()).unwrap();
+    let (permit, manifest) = offer(&store, b"confirmed data");
+    let mut partial = store.stage(SOURCE, permit, manifest.clone()).unwrap();
+    assert!(partial.accept(b"corrupted data").is_err());
+    assert!(partial.verify().is_err());
+    let mut retry = store.stage(SOURCE, permit, manifest).unwrap();
+    assert_eq!(retry.prefix(), 0);
+    retry.accept(b"confirmed data").unwrap();
+    let verified = retry.verify().unwrap();
+    let path = temp.path().join("registered").join("file");
+    let registered = verified.register_file(&path).unwrap();
+    assert_eq!(fs::read(registered.path()).unwrap(), b"confirmed data");
+}
+
+#[tokio::test]
+async fn equal_content_does_not_grant_access() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = BlobStore::open(temp.path()).unwrap();
+    let (permit, manifest) = offer(&store, b"same bytes");
+    let (_, different_object) = store
+        .offer(
+            SOURCE,
+            ObjectKind::Attachment,
+            "text/plain".into(),
+            10,
+            &b"same bytes"[..],
+        )
+        .unwrap();
+    assert_eq!(manifest.hash, different_object.hash);
+    let pull = Pull {
+        permit,
+        object: manifest.id().unwrap(),
+        prefix: 0,
+    };
+    assert!(store.open_pull(TARGET, pull).is_ok());
+    assert!(store.open_pull(SOURCE, pull).is_err());
+    assert!(
+        store
+            .open_pull(
+                TARGET,
+                Pull {
+                    object: different_object.id().unwrap(),
+                    ..pull
+                }
+            )
+            .is_err()
+    );
+    assert!(
+        store
+            .open_pull(
+                TARGET,
+                Pull {
+                    permit: PermitId::from_bytes([0; 16]),
+                    ..pull
+                }
+            )
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn reopens_a_partial_and_only_sends_the_remainder() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = BlobStore::open(temp.path()).unwrap();
+    let mut original = vec![3u8; CHUNK_BYTES];
+    original.extend_from_slice(b"tail");
+    let (permit, manifest) = offer(&store, &original);
+    let mut partial = store.stage(SOURCE, permit, manifest.clone()).unwrap();
+    partial.accept(&original[..CHUNK_BYTES]).unwrap();
+    drop(partial);
+    drop(store);
+    let store = BlobStore::open(temp.path()).unwrap();
+    let object = manifest.id().unwrap();
+    let mut partial = store.stage(SOURCE, permit, manifest).unwrap();
+    let mut source = store
+        .open_pull(
+            TARGET,
+            Pull {
+                permit,
+                object,
+                prefix: partial.prefix(),
+            },
+        )
+        .unwrap();
+    let mut buffer = vec![0u8; CHUNK_BYTES];
+    let sent = source.read_chunk(&mut buffer).await.unwrap();
+    assert!(sent < original.len());
+    assert_eq!(source.remaining_bytes(), 0);
+    partial.accept(&buffer[..sent]).unwrap();
+    assert_eq!(partial.verify().unwrap().read().unwrap(), original);
+}
