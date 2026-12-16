@@ -161,6 +161,57 @@ async fn grant_resumes_a_worker_that_ended_its_turn_on_the_request() -> Result<(
     Ok(())
 }
 
+#[tokio::test]
+#[allow(
+    clippy::await_holding_lock,
+    reason = "serializes process-wide JCODE_HOME state"
+)]
+async fn reopened_worker_can_request_budget_from_its_persisted_parent() -> Result<()> {
+    let _storage_guard = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new()?;
+    let _env = configure_test_env(&temp);
+    let fixture = fixture(provider_answering("worker ready")).await;
+    let mut saved = crate::session::Session::create_with_id(
+        fixture.worker.clone(),
+        Some(COORDINATOR.into()),
+        None,
+    );
+    saved.mark_swarm_worker();
+    saved.save()?;
+    fixture
+        .members
+        .write()
+        .await
+        .get_mut(&fixture.worker)
+        .unwrap()
+        .report_back_to_session_id = None;
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    fixture
+        .delivery
+        .handle(
+            1,
+            &fixture.worker,
+            BudgetAction::Request {
+                extra: BudgetDelta {
+                    runtime_secs: 60,
+                    ..Default::default()
+                },
+                reason: "exhausted".into(),
+                remaining_work: "finish".into(),
+            },
+            &tx,
+        )
+        .await;
+    let reply = rx.recv().await.unwrap();
+    let ServerEvent::RuntimeCommandResult { data, .. } = reply else {
+        panic!("persisted worker request failed: {reply:?}");
+    };
+    assert_eq!(data["status"], "pending");
+    assert_eq!(data["request"]["coordinator"], COORDINATOR);
+    Ok(())
+}
+
 /// The coordinator can answer before the worker's closing turn has released the
 /// agent. That turn has already passed its last safe point, so a message queued
 /// into it is never read unless something starts the next turn.

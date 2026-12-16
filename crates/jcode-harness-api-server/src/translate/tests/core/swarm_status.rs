@@ -1,6 +1,38 @@
 use super::*;
 
 #[test]
+fn worker_budget_only_forwards_for_the_confirmed_attachment() {
+    let mut state = state_with_session();
+    state.runtime_commands_supported = true;
+    let request = |target: &str| {
+        json!({
+            "id": 20, "req": "runtime_command", "session_id": target,
+            "command": "worker_budget", "args": ["extend", "tool_calls=2"]
+        })
+    };
+    let output = state.api_request_to_legacy(&request("s1"));
+    assert_eq!(legacy_out(&output)["command"], "worker_budget");
+    assert_eq!(legacy_out(&output)["args"], request("s1")["args"]);
+
+    let rejected = |state: &mut BridgeState, target| {
+        assert!(matches!(
+            only_reply_event(state.api_request_to_legacy(&request(target))),
+            ApiEvent::Error {
+                code: ErrorCode::UnknownSession,
+                ..
+            }
+        ));
+    };
+    rejected(&mut state, "another-worker");
+    state.pending_attach_id = Some((21, 22, Some("another-worker".into())));
+    rejected(&mut state, "s1");
+    state.session_id = None;
+    rejected(&mut state, "another-worker");
+    state.pending_attach_id = None;
+    rejected(&mut state, "s1");
+}
+
+#[test]
 fn owner_spawn_grant_edit_requires_attachment_and_targets_worker() {
     let request = json!({
         "id": 7, "req": "set_spawn_grant", "target_session_id": "worker",

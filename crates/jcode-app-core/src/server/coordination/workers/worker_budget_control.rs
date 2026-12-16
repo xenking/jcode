@@ -27,6 +27,55 @@ pub(in crate::server) struct Delivery {
     roots: Arc<RwLock<HashMap<String, String>>>,
 }
 
+pub(in crate::server) fn owner_command(session: &str, args: &[String]) -> Result<(Value, String)> {
+    let (meter, message) = match args {
+        [] => (
+            worker_budget::worker_budget_meter(session)?,
+            "Worker budget",
+        ),
+        [action, amounts @ ..] if action == "extend" => {
+            let (meter, resolved) =
+                worker_budget::extend_worker_budget(session, owner_extra(amounts)?)?;
+            if let Some(request) = resolved {
+                close_card(&request, "Budget extended by the owner");
+                PENDING_CHANGED.notify_one();
+            }
+            (Some(meter), "Worker budget extended")
+        }
+        _ => anyhow::bail!(
+            "expected worker_budget with no arguments or extend with positive amounts"
+        ),
+    };
+    let budget = meter.map(|meter| {
+        json!({
+            "tool_calls": {"used": meter.usage.tool_calls, "limit": meter.tool_call_limit},
+            "runtime_secs": {"used": meter.usage.runtime_secs, "limit": meter.runtime_secs_limit},
+            "requests": {"used": meter.usage.requests, "limit": meter.request_limit}
+        })
+    });
+    Ok((json!({"budget": budget}), message.into()))
+}
+
+fn owner_extra(amounts: &[String]) -> Result<jcode_session_types::budget::BudgetDelta> {
+    let mut extra = jcode_session_types::budget::BudgetDelta::default();
+    for amount in amounts {
+        let (key, value) = amount
+            .split_once('=')
+            .context("expected budget dimension=amount")?;
+        let value: u64 = value
+            .parse()
+            .context("expected a positive integer amount")?;
+        anyhow::ensure!(value > 0, "expected a positive integer amount");
+        match key {
+            "tool_calls" if extra.tool_calls == 0 => extra.tool_calls = value,
+            "runtime_secs" if extra.runtime_secs == 0 => extra.runtime_secs = value,
+            "requests" if extra.requests == 0 => extra.requests = u32::try_from(value)?,
+            _ => anyhow::bail!("unknown or repeated budget dimension"),
+        }
+    }
+    Ok(extra)
+}
+
 impl Delivery {
     pub(in crate::server) fn new(
         sessions: &SessionAgents,
@@ -267,20 +316,32 @@ impl Delivery {
     }
 
     async fn coordinator(&self, worker: &str) -> Result<String> {
-        let parent = self
+        let live_parent = self
             .swarm
             .members
             .read()
             .await
             .get(worker)
-            .and_then(|member| member.report_back_to_session_id.clone())
+            .and_then(|member| member.report_back_to_session_id.clone());
+        // A reopened worker can be attached before its live swarm membership
+        // has recovered. Use the parent written at spawn, not a caller target.
+        let parent = live_parent
+            .or_else(|| {
+                let saved = crate::session::Session::load_startup_stub(worker).ok()?;
+                if !saved.is_swarm_worker() {
+                    return None;
+                }
+                saved.parent_id().map(str::to_owned)
+            })
+            .filter(|parent| parent != worker)
             .context("only a spawned worker can request budget")?;
         if self.available(&parent).await {
             Ok(parent)
         } else {
             self.root(worker)
                 .await
-                .context("no coordinator for budget request")
+                .filter(|root| root != worker)
+                .context("no coordinator for budget request; the owner can extend this worker's budget in Desktop")
         }
     }
 

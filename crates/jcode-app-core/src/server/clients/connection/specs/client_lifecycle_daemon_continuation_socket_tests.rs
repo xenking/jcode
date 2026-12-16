@@ -62,6 +62,127 @@ async fn receive(reader: &mut BufReader<crate::transport::ReadHalf>) -> ServerEv
     .expect("daemon socket event timeout")
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn reopened_worker_budget_is_owner_adjustable_and_still_enforced() {
+    use jcode_base::worker_budget::{admit_tool, register_spawn};
+    use jcode_session_types::{SpawnGrant, SpawnLimits};
+
+    let _lock = crate::storage::lock_test_env();
+    let home = IsolatedReloadRecoveryEnv::new();
+    let project = home._home.path();
+    let mut worker = crate::session::Session::create(None, Some("Budget fixture".into()));
+    worker.apply_workspace(crate::session::Workspace {
+        working_dir: Some(project.to_string_lossy().into_owned()),
+        ..worker.workspace()
+    });
+    worker.save().unwrap();
+    let id = worker.id();
+    register_spawn(
+        id,
+        Some(&SpawnGrant {
+            limits: SpawnLimits {
+                tool_calls: Some(1),
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    admit_tool(id, false).unwrap();
+    assert!(admit_tool(id, false).is_err());
+
+    for restart in [false, true] {
+        let provider = ContinuationProvider {
+            calls: Arc::new(AtomicUsize::new(0)),
+            continuation_started: Arc::new(tokio::sync::Notify::new()),
+            release_continuation: Arc::new(tokio::sync::Notify::new()),
+        };
+        let socket = home
+            ._runtime
+            .path()
+            .join(if restart { "b.sock" } else { "a.sock" });
+        let server = crate::server::Server::new_with_paths(
+            Arc::new(provider.clone()),
+            socket.clone(),
+            home._runtime.path().join("debug.sock"),
+        );
+        let runtime = server.runtime();
+        let daemon =
+            runtime.spawn_main_accept_loop(crate::transport::Listener::bind(&socket).unwrap());
+        let (read, mut write) = crate::transport::Stream::connect(&socket)
+            .await
+            .unwrap()
+            .into_split();
+        let mut read = BufReader::new(read);
+        send(&mut write, json!({"type":"subscribe","id":1,"target_session_id":if restart { Some(id) } else { None },"working_dir":project})).await;
+        while !matches!(receive(&mut read).await, ServerEvent::Done { id: 1 }) {}
+        if !restart {
+            let reply = budget_command(&mut read, &mut write, &[]).await;
+            assert_eq!(reply, json!({"budget":null}));
+            send(&mut write, json!({"type":"runtime_command","id":3,"command":"worker_budget","args":["extend", "tool_calls=2", id]})).await;
+            loop {
+                match receive(&mut read).await {
+                    ServerEvent::Error { id: 3, .. } => break,
+                    ServerEvent::RuntimeCommandResult { id: 3, .. } => {
+                        panic!("foreign worker extension accepted")
+                    }
+                    _ => {}
+                }
+            }
+            assert!(admit_tool(id, false).is_err());
+
+            send(
+                &mut write,
+                json!({"type":"resume_session","id":4,"session_id":id}),
+            )
+            .await;
+            while !matches!(receive(&mut read).await, ServerEvent::Done { id: 4 }) {}
+            let reply = budget_command(&mut read, &mut write, &[]).await;
+            assert_eq!(reply["budget"]["tool_calls"], json!({"used":1,"limit":1}));
+            let reply = budget_command(&mut read, &mut write, &["extend", "tool_calls=2"]).await;
+            assert_eq!(reply["budget"]["tool_calls"], json!({"used":1,"limit":3}));
+        } else {
+            let reply = budget_command(&mut read, &mut write, &[]).await;
+            assert_eq!(reply["budget"]["tool_calls"], json!({"used":1,"limit":3}));
+            admit_tool(id, false).unwrap();
+            admit_tool(id, false).unwrap();
+            assert!(
+                admit_tool(id, false)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("tool_calls 3/3")
+            );
+        }
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+        drop((read, write));
+        runtime.shutdown().await;
+        daemon.await.unwrap();
+    }
+}
+
+#[cfg(unix)]
+async fn budget_command(
+    read: &mut BufReader<crate::transport::ReadHalf>,
+    write: &mut crate::transport::WriteHalf,
+    args: &[&str],
+) -> serde_json::Value {
+    send(
+        write,
+        json!({"type":"runtime_command","id":2,"command":"worker_budget","args":args}),
+    )
+    .await;
+    loop {
+        match receive(read).await {
+            ServerEvent::RuntimeCommandResult { id: 2, data, .. } => return data,
+            ServerEvent::Error { id: 2, message, .. } => {
+                panic!("worker_budget command failed: {message}")
+            }
+            _ => {}
+        }
+    }
+}
+
 #[tokio::test]
 async fn ordinary_socket_finishes_before_its_batched_todo_reminder() {
     continuation_socket_workflow(false).await;

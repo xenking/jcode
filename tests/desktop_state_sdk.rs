@@ -485,6 +485,87 @@ fn paired_client(machine: &Machine) -> JcodeClient {
     .unwrap()
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn worker_budget_is_shared_between_local_and_authenticated_paired_clients() {
+    use jcode::worker_budget::{admit_tool, register_spawn};
+    use jcode_sdk::RuntimeCommand::WorkerBudget;
+    use jcode_session_types::{SpawnGrant, SpawnLimits};
+
+    let mut machine = Machine::new();
+    machine.start();
+    let local = machine.connect().unwrap();
+    let id = local
+        .create_session(Some(machine.root.path().display().to_string()))
+        .unwrap()
+        .session_id;
+    {
+        let _lock = jcode::storage::lock_test_env();
+        let previous = jcode_env::var_os("JCODE_HOME");
+        jcode_env::set_var("JCODE_HOME", machine.root.path().join("jcode"));
+        let seed = register_spawn(
+            &id,
+            Some(&SpawnGrant {
+                limits: SpawnLimits {
+                    tool_calls: Some(1),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
+        )
+        .and_then(|_| admit_tool(&id, false));
+        match previous {
+            Some(value) => jcode_env::set_var("JCODE_HOME", value),
+            None => jcode_env::remove_var("JCODE_HOME"),
+        }
+        seed.unwrap();
+    }
+
+    let (origin, token) = machine.pair();
+    assert!(
+        JcodeClient::connect_paired_harness(&origin, "wrong-token", ConnectOptions::default())
+            .is_err()
+    );
+    let paired =
+        JcodeClient::connect_paired_harness(&origin, &token, ConnectOptions::default()).unwrap();
+    let extra = || vec!["extend".into(), "tool_calls=2".into()];
+    assert!(paired.runtime_command(&id, WorkerBudget, extra()).is_err());
+    let ordinary = paired
+        .create_session(Some(machine.root.path().display().to_string()))
+        .unwrap();
+    assert!(paired.runtime_command(&id, WorkerBudget, extra()).is_err());
+    assert_eq!(
+        paired
+            .runtime_command(&ordinary.session_id, WorkerBudget, vec![])
+            .unwrap()
+            .data,
+        json!({"budget":null})
+    );
+    assert_eq!(
+        local
+            .runtime_command(&id, WorkerBudget, vec![])
+            .unwrap()
+            .data["budget"]["tool_calls"],
+        json!({"used":1,"limit":1})
+    );
+
+    paired.attach_session(&id).unwrap();
+    let reply = paired.runtime_command(&id, WorkerBudget, extra()).unwrap();
+    assert_eq!(reply.session_id, id);
+    assert_eq!(reply.command, WorkerBudget);
+    assert_eq!(
+        reply.data["budget"]["tool_calls"],
+        json!({"used":1,"limit":3})
+    );
+    assert_eq!(
+        local
+            .runtime_command(&id, WorkerBudget, vec![])
+            .unwrap()
+            .data,
+        reply.data
+    );
+}
+
 #[test]
 fn paired_session_lists_and_reads_its_remote_project() {
     let mut machine = Machine::new();

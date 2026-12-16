@@ -12,7 +12,9 @@ use serde::{Deserialize, Serialize};
 mod owner_grant;
 mod pending;
 mod provider_requests;
-pub use owner_grant::{set_spawn_grant, spawn_grant_state};
+pub use owner_grant::{
+    extend_worker_budget, set_spawn_grant, spawn_grant_state, worker_budget_meter,
+};
 use pending::Notice;
 pub use pending::{
     BudgetPhase, BudgetStatus, PendingBudget, advance_notice, is_pending, pending_requests,
@@ -627,9 +629,7 @@ fn decide_in(
                 *extra != BudgetDelta::default() && extra.fits(pending.extra),
                 "grant must be positive and within the requested extension"
             );
-            if extra.requests > 0 {
-                budget.extend_provider_requests(extra.requests)?;
-            }
+            budget.apply_extension(*extra, now)?;
             if let Some(mut parent) = load(&tx, actor)? {
                 if extra.requests > 0 {
                     parent.restore_provider_requests(actor)?;
@@ -662,15 +662,6 @@ fn decide_in(
                     .saturating_add(extra.runtime_secs);
                 store(&tx, actor, &parent)?;
             }
-            extend(&mut budget.limits.tool_calls, extra.tool_calls)?;
-            if extra.runtime_secs != 0 {
-                let [_, (_, used, _)] = budget.measurements(now);
-                budget.limits.runtime_secs =
-                    budget.limits.runtime_secs.map(|limit| limit.max(used));
-            }
-            extend(&mut budget.limits.runtime_secs, extra.runtime_secs)?;
-            budget.usage.warned = false;
-            budget.denial = None;
         }
         BudgetDecision::Deny { reason } => {
             ensure!(
@@ -687,6 +678,23 @@ fn decide_in(
     store(&tx, worker, &budget)?;
     tx.commit()?;
     Ok(pending)
+}
+
+impl Budget {
+    fn apply_extension(&mut self, extra: BudgetDelta, now: i64) -> Result<()> {
+        if extra.requests > 0 {
+            self.extend_provider_requests(extra.requests)?;
+        }
+        extend(&mut self.limits.tool_calls, extra.tool_calls)?;
+        if extra.runtime_secs != 0 {
+            let [_, (_, used, _)] = self.measurements(now);
+            self.limits.runtime_secs = self.limits.runtime_secs.map(|limit| limit.max(used));
+        }
+        extend(&mut self.limits.runtime_secs, extra.runtime_secs)?;
+        self.usage.warned = false;
+        self.denial = None;
+        Ok(())
+    }
 }
 
 fn extend(limit: &mut Option<u64>, extra: u64) -> Result<()> {
