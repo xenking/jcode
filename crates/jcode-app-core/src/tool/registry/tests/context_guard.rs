@@ -72,8 +72,8 @@ async fn inline_boundary_and_spilled_preview_recover_full_text() {
     let cap = result_artifact::INLINE_BYTES;
     let mut original = "begin\n".repeat(20);
     original.push_str(&"middle\n".repeat(2000));
-    original.push_str(&"x".repeat(cap - original.len() - "\nerror: ошибка".len()));
-    original.push_str("\nerror: ошибка");
+    original.push_str(&"x".repeat(cap - original.len() - "\nerror: échec".len()));
+    original.push_str("\nerror: échec");
     assert_eq!(original.len(), cap);
 
     let inline = registry
@@ -99,7 +99,7 @@ async fn inline_boundary_and_spilled_preview_recover_full_text() {
         original.lines().count()
     )));
     assert!(capped.output.len() < 600);
-    assert!(tail.ends_with("error: ошибка\n"));
+    assert!(tail.ends_with("error: échec\n"));
     let select = selection
         .split_once("select=")
         .unwrap()
@@ -152,7 +152,7 @@ fn spooled_preview_matches_in_memory_preview_even_with_control_bytes() {
 
     let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     let session = "result-preview-spool";
-    let original = format!("start\r\n{}\n\x1b[31mошибка\x1b[0m\n", "🚀".repeat(4096));
+    let original = format!("start\r\n{}\n\x1b[31méchec\x1b[0m\n", "🚀".repeat(4096));
     let mut spool = result_artifact::spool(session).unwrap();
     spool.write_all(original.as_bytes()).unwrap();
     let spooled = result_artifact::save_spool(session, spool).unwrap();
@@ -161,7 +161,7 @@ fn spooled_preview_matches_in_memory_preview_even_with_control_bytes() {
     assert_eq!(spooled, saved);
     assert!(preview.contains("3 lines"));
     assert!(preview.contains(r"start\r"));
-    assert!(preview.contains("ошибка"));
+    assert!(preview.contains("échec"));
     assert!(!preview.contains('\x1b'));
 
     let compact = result_artifact::render(&spooled, 128);

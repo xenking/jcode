@@ -317,7 +317,9 @@ jobs:
           JCODE_API_KEY: ${{ secrets.JUSTRUST_API_KEY }}
         run: |
           mkdir -p .cargo
-          cat > .cargo/config.toml << 'EOF'
+          # Keep the workspace's RUST_MIN_STACK for unoptimized test binaries.
+          cat >> .cargo/config.toml << 'EOF'
+
           [target.x86_64-unknown-linux-gnu]
           linker = "clang"
           rustflags = ["-C", "link-arg=-fuse-ld=mold"]

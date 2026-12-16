@@ -3,9 +3,9 @@
 //! record the results before the next provider request.
 
 use super::*;
+use crate::agent::InterruptSignal;
 use crate::agent::interrupts::{PostToolInterruptOutcome, SwarmNudge};
 use crate::agent::response_recovery::MalformedToolCallInfo;
-use crate::agent::InterruptSignal;
 use crate::agent::tool_handoff::{self, reload_interrupted_tool_result, wait_for_tool_handoff};
 use crate::message::ToolDefinition;
 use crate::stream_batching::BatchingSender;
@@ -304,20 +304,20 @@ impl Agent {
             self.validate_tool_allowed(&tc.name)?;
 
             if let Some((sdk_content, sdk_is_error)) = sdk_tool_results.remove(&tc.id) {
-                    let sdk_content = cap_sdk_tool_content_for_history(&tc.name, sdk_content);
-                    self.add_message(
-                        Role::User,
-                        vec![ContentBlock::ToolResult {
-                            tool_use_id: tc.id.clone(),
-                            content: sdk_content,
-                            is_error: if sdk_is_error { Some(true) } else { None },
-                        }],
-                    );
-                    tool_results_dirty = true;
+                let sdk_content = cap_sdk_tool_content_for_history(&tc.name, sdk_content);
+                self.add_message(
+                    Role::User,
+                    vec![ContentBlock::ToolResult {
+                        tool_use_id: tc.id.clone(),
+                        content: sdk_content,
+                        is_error: if sdk_is_error { Some(true) } else { None },
+                    }],
+                );
+                tool_results_dirty = true;
 
-                    // NOTE: No injection here - wait for Point D after all tools
+                // NOTE: No injection here - wait for Point D after all tools
 
-                    continue;
+                continue;
             }
 
             let ctx = ToolContext {
@@ -354,9 +354,12 @@ impl Agent {
             let bash_handoff_for_tool = bash_handoff.clone();
             let sole_rollout_wait = tc.name == crate::tool::rollout_wait::NAME && tool_count == 1;
             let awaits_owner = crate::tool::applet::awaits_owner_input(&tc.name, &tc.input);
-            let wait_for_receipt = self.registry.execution_requires_receipt(self.session.id(), &tc.name);
+            let wait_for_receipt = self
+                .registry
+                .execution_requires_receipt(self.session.id(), &tc.name);
             let inline_html_issuer = (tc.name == crate::tool::inline_html::NAME
-                && crate::tool::inline_html::enabled(self.session.id())).then(|| self.session.id().to_owned());
+                && crate::tool::inline_html::enabled(self.session.id()))
+            .then(|| self.session.id().to_owned());
             if sole_rollout_wait || awaits_owner {
                 self.persist_session_now()?;
             }
@@ -368,13 +371,16 @@ impl Agent {
                         crate::runtime_activity::spawn_session(self.session.id(), async move {
                             let execution = crate::tool::mcp_approval::PREPARED.scope(
                                 std::cell::RefCell::new(prepared),
-                                crate::tool::inline_html::ISSUER.scope(inline_html_issuer, tool_handoff::run_tool(
-                                    registry_clone,
-                                    tool_name_for_spawn,
-                                    tool_input_for_spawn,
-                                    ctx,
-                                    bash_handoff_for_tool,
-                                )),
+                                crate::tool::inline_html::ISSUER.scope(
+                                    inline_html_issuer,
+                                    tool_handoff::run_tool(
+                                        registry_clone,
+                                        tool_name_for_spawn,
+                                        tool_input_for_spawn,
+                                        ctx,
+                                        bash_handoff_for_tool,
+                                    ),
+                                ),
                             );
                             if sole_rollout_wait {
                                 crate::tool::rollout_wait::SOLE_CALL

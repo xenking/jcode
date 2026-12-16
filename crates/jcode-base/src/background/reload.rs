@@ -111,7 +111,8 @@ impl BackgroundTaskManager {
                 &mut final_status,
                 terminal_event_record(BackgroundTaskStatus::Interrupted, None, Some(&error)),
             );
-            self.write_status_file(&task.status_path, &final_status).await;
+            self.write_status_file(&task.status_path, &final_status)
+                .await;
             if notify_flag || wake_flag {
                 pending_completions.push(BackgroundTaskCompleted {
                     task_id: final_status.task_id.clone(),

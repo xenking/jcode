@@ -1,7 +1,7 @@
 //! Todo persistence plus a re-export of the shared pure policy in
 //! `jcode-todo-policy`, so existing `crate::todo::*` callers are unchanged.
 
-use crate::storage;
+use crate::{session::Session, storage};
 use anyhow::Result;
 use std::path::PathBuf;
 
@@ -15,6 +15,13 @@ const TODO_LONG_SESSION_REVIEW_AFTER: chrono::Duration =
 
 fn todo_state_path(session_id: &str, file: TodoFile) -> Result<PathBuf> {
     Ok(todo_file_path(&storage::jcode_dir()?, session_id, file))
+}
+
+/// Save a user fork's inherited transcript and independent plan.
+pub fn save_session_fork(child: &mut Session, parent_id: &str, parent_name: &str) -> Result<()> {
+    child.append_fork_notice(parent_id, parent_name);
+    child.save()?;
+    copy_fork_todo_state(parent_id, child.id())
 }
 
 /// Move the todo view with the conversation, but not the parent's live links.
@@ -663,8 +670,7 @@ fn link_worker_lane_locked(
         load_for_update(worker)?
             .into_iter()
             .filter(|todo| {
-                previous
-                    .is_none_or(|previous| previous.lane == lane || !previous.mirrors(todo))
+                previous.is_none_or(|previous| previous.lane == lane || !previous.mirrors(todo))
             })
             .collect()
     } else {

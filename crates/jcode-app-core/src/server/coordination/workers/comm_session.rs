@@ -166,9 +166,9 @@ fn spawn_visible_session_window_with_context(
 }
 
 use super::spawn_model_selection;
-pub(super) use spawn_model_selection::SwarmSpawnSelection;
 #[cfg(test)]
 use spawn_model_selection::CoordinatorSpawnIdentity;
+pub(super) use spawn_model_selection::SwarmSpawnSelection;
 use spawn_model_selection::{
     pick_available_swarm_model, provider_key_for_spawn_model, resolve_coordinator_spawn_identity,
     resolve_swarm_spawn_selection, session_swarm_model,

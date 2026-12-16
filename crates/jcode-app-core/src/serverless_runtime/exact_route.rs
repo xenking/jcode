@@ -151,7 +151,8 @@ impl ExactRoute {
                 VaultRouteError::Exhausted
             } else {
                 VaultRouteError::CoolingDown
-            }.into());
+            }
+            .into());
         }
         Ok(route)
     }

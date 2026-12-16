@@ -84,8 +84,8 @@ pub use cache::{
     account_known_exhausted, cached_account_usage_snapshot, cached_account_usage_status_snapshot,
     cached_account_usage_windows, cached_anthropic_usage_for_label,
 };
-pub use credits::credits_line;
 pub(crate) use cache::{hydrate_persisted_account_usage, request_account_exhausted};
+pub use credits::credits_line;
 pub use disk_cache::{
     export_last_good as export_limits_snapshot, import_last_good as import_limits_snapshot,
 };

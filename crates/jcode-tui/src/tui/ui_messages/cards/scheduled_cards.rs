@@ -433,10 +433,8 @@ pub(crate) fn render_background_task_message(
         .trim_start()
         .starts_with("🐝 **Swarm await finished**")
     {
-        let mut lines = render_compact_swarm_await(
-            &compact_swarm_await_summary(await_content),
-            width,
-        );
+        let mut lines =
+            render_compact_swarm_await(&compact_swarm_await_summary(await_content), width);
         if let Some(line) = lines.first_mut() {
             line.spans.push(Span::styled(
                 format!(

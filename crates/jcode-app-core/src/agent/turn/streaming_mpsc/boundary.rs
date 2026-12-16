@@ -43,6 +43,7 @@ impl Agent {
         raw_event_tx: mpsc::UnboundedSender<ServerEvent>,
     ) -> Result<()> {
         let lease = self.claim_server_turn()?;
-        self.run_reserved_turn_streaming_mpsc(&lease, raw_event_tx).await
+        self.run_reserved_turn_streaming_mpsc(&lease, raw_event_tx)
+            .await
     }
 }

@@ -1334,8 +1334,12 @@ pub(super) async fn handle_resume_session(
             .zip(existing_instance_id)
             .map(|(incoming, existing)| incoming != existing)
             .unwrap_or(false);
-        let can_take_over_live_session = allow_session_takeover
-            && (same_client_instance || (client_has_local_history && !distinct_client_instances));
+        let can_take_over_live_session = may_take_over_unshared_owner(
+            allow_session_takeover,
+            client_has_local_history,
+            incoming_instance_id,
+            existing_instance_id,
+        );
 
         crate::logging::info(&format!(
             "Resume attach decision for session {} on connection {}: allow_takeover={}, local_history={}, same_client_instance={}, distinct_client_instances={}, incoming_instance={:?}, existing_instance={:?}, existing_owner={}",
@@ -1421,14 +1425,7 @@ pub(super) async fn handle_resume_session(
                     session_id, client_connection_id, conflict.client_id
                 ));
             }
-            let _ = client_event_tx.send(ServerEvent::Error {
-                id,
-                message: format!(
-                    "Session '{}' is already live but could not be shared safely with this connection.",
-                    session_id
-                ),
-                retry_after_secs: Some(1),
-            });
+            let _ = client_event_tx.send(duplicate_live_attach_error(id, &session_id));
             crate::logging::event_warn(
                 "SESSION_LIFECYCLE",
                 vec![

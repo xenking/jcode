@@ -395,7 +395,8 @@ pub(super) async fn swarm_client(child: &str) -> Result<(Arc<Client>, Option<Pat
 
 pub(super) fn inference_client(session_id: &str, client_env: &str) -> Result<Option<Arc<Client>>> {
     let envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
-    let mut matching = envs.get(session_id)
+    let mut matching = envs
+        .get(session_id)
         .into_iter()
         .flat_map(|entry| entry.envs.values())
         .filter(|slot| slot.online() && slot.config.command.is_empty())

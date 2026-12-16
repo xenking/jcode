@@ -324,16 +324,16 @@ impl App {
         };
 
         if let Ok(value) = serde_json::from_str::<serde_json::Value>(&data) {
-            let stashed_input = match reload_field::<Option<input::ComposerDraft>>(&value, "stashed_input")
-            {
-                Ok(stashed) => stashed,
-                Err(error) => {
-                    crate::logging::warn(&format!(
-                        "Invalid reload stashed input for {session_id}: {error}"
-                    ));
-                    return None;
-                }
-            };
+            let stashed_input =
+                match reload_field::<Option<input::ComposerDraft>>(&value, "stashed_input") {
+                    Ok(stashed) => stashed,
+                    Err(error) => {
+                        crate::logging::warn(&format!(
+                            "Invalid reload stashed input for {session_id}: {error}"
+                        ));
+                        return None;
+                    }
+                };
             let uncertain_queue_prompts = match reload_field::<Vec<crate::protocol::QueuedPrompt>>(
                 &value,
                 "uncertain_queue_prompts",

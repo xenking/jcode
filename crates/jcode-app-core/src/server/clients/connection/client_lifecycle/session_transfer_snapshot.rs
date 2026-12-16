@@ -83,7 +83,7 @@ fn snapshot_child_session(
         child.inherit_from(&parent, Inherit::LIMITS);
         child.save_new_side_question()?;
     } else {
-        child.save_fork(parent_session_id, parent.display_name())?;
+        crate::todo::save_session_fork(&mut child, parent_session_id, parent.display_name())?;
     }
 
     crate::session_env::inherit_session_env(parent_session_id, child.id());

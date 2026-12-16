@@ -114,7 +114,7 @@ fn prompt_preview_keeps_lines_and_removes_encoded_payloads() {
     assert!(!truncated);
     let (preview, truncated) = super::bounded::preview_text(&format!(
         "first\n{}",
-        "я".repeat(crate::protocol::PROMPT_PREVIEW_CHARS)
+        "é".repeat(crate::protocol::PROMPT_PREVIEW_CHARS)
     ));
     assert!(truncated);
     assert!(preview.starts_with("first\n"));
@@ -597,7 +597,7 @@ fn paging_restores_the_original_paste_for_each_message_not_the_model_excerpt() {
     use crate::message::{ContentBlock, Role};
     use jcode_session_types::{MessageAttachments, StoredAttachment};
     let mut session = crate::session::Session::create_with_id("paged-paste".into(), None, None);
-    let bodies = ["first\n\nстрока\r\n", "second\n\n最後\n"];
+    let bodies = ["first\n\nsauté\r\n", "second\n\n最後\n"];
     for body in bodies {
         session.add_message(
             Role::User,

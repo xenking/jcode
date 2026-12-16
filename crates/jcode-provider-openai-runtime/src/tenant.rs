@@ -107,8 +107,10 @@ impl TenantOpenAIProvider {
             .clone()
             .filter(|effort| Self::efforts_for_model(model).contains(&effort.as_str()))
             .or_else(|| {
-                jcode_provider_core::reasoning::preferred_openai_effort(&Self::efforts_for_model(model))
-                    .map(str::to_owned)
+                jcode_provider_core::reasoning::preferred_openai_effort(&Self::efforts_for_model(
+                    model,
+                ))
+                .map(str::to_owned)
             })
     }
 

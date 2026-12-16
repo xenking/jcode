@@ -43,10 +43,10 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 mod model_selection;
 mod openai_ws_connect;
 mod persistent_reasoning;
-mod video;
 mod response_request;
 mod responses_effort;
 mod speed;
+mod video;
 #[cfg(test)]
 use openai_ws_connect::connect_ws;
 use openai_ws_connect::connect_ws_via;
@@ -1685,11 +1685,11 @@ impl OpenAIProvider {
 #[path = "openai/stream.rs"]
 mod stream;
 
+#[cfg(test)]
+use self::openai_stream_runtime::is_retryable_error;
 use self::openai_stream_runtime::{
     PersistentWsResult, is_retryable_error_with_hint, openai_access_token,
 };
-#[cfg(test)]
-use self::openai_stream_runtime::is_retryable_error;
 #[cfg(test)]
 use self::stream::handle_openai_output_item;
 use self::stream::{OpenAIResponsesStream, parse_openai_response_event};

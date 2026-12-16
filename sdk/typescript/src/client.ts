@@ -469,6 +469,12 @@ export class JcodeClient extends EventEmitter {
         "This server cannot preserve queued skills. Update the jcode runtime and API bridge before sending; your prompt has not been sent.",
       ));
     }
+    if (request.req === "queue_prompt" && request.run_skill != null && !this.supports("queued_skill_invocation_v1")) {
+      return Promise.reject(new HarnessError(
+        "unsupported",
+        "This server cannot run a queued skill. Update the runtime and API bridge. Your prompt has not been sent.",
+      ));
+    }
     const id = this.nextId++;
     return new Promise<ServerFrame>((resolve, reject) => {
       const entry: Pending = { resolve, reject, onReply };
@@ -886,11 +892,24 @@ export class JcodeClient extends EventEmitter {
   }
 
   async queuePromptWithReminder(sessionId: string, prompt: QueuedPrompt, systemReminder?: string): Promise<void> {
+    await this.queuePromptWithOptions(sessionId, prompt, { systemReminder });
+  }
+
+  /** Run a skill on a separate queued turn without changing session modes. */
+  async queueSkillInvocation(sessionId: string, prompt: QueuedPrompt, name: string, systemReminder?: string): Promise<void> {
+    await this.queuePromptWithOptions(sessionId, { ...prompt, author: undefined, active_skill: undefined }, { systemReminder, runSkill: name });
+  }
+
+  private async queuePromptWithOptions(
+    sessionId: string,
+    prompt: QueuedPrompt,
+    { systemReminder, runSkill }: { systemReminder?: string; runSkill?: string },
+  ): Promise<void> {
     await this.requestOk({
       req: "queue_prompt", session_id: sessionId, client_id: prompt.client_id,
       content: prompt.content, images: prompt.images?.length ? prompt.images : undefined,
       attachments: prompt.attachments?.length ? prompt.attachments : undefined,
-      mode: prompt.mode, author: prompt.author, system_reminder: systemReminder, active_skill: prompt.active_skill,
+      mode: prompt.mode, author: prompt.author, system_reminder: systemReminder, active_skill: prompt.active_skill, run_skill: runSkill,
     });
   }
 

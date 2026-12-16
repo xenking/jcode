@@ -60,7 +60,7 @@ pub(super) fn fork(
     );
     child.tool_allowlist.clone_from(&parent.tool_allowlist);
     child.mark_closed_unregistered();
-    child.save_fork(&parent_id, parent.display_name())?;
+    crate::todo::save_session_fork(&mut child, &parent_id, parent.display_name())?;
     crate::session_env::inherit_session_env(&parent_id, child.id());
     let id = child.id().to_owned();
     // A failure intentionally retains the new child so its transcript is recoverable.

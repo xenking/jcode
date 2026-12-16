@@ -635,3 +635,111 @@ async fn target_subscribe_reattaches_unpersisted_empty_session_after_server_relo
         "reattaching empty session must stay memory-only until a real message is added"
     );
 }
+
+struct ForkCounter(Arc<std::sync::atomic::AtomicUsize>);
+#[async_trait]
+impl Provider for ForkCounter {
+    async fn complete(
+        &self,
+        _: &[Message],
+        _: &[ToolDefinition],
+        _: &str,
+        _: Option<&str>,
+    ) -> Result<EventStream> {
+        anyhow::bail!("a rejected attach must not invoke a provider")
+    }
+    fn name(&self) -> &str {
+        "mock"
+    }
+    fn fork(&self) -> Arc<dyn Provider> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Arc::new(Self(Arc::clone(&self.0)))
+    }
+}
+
+/// A desktop panel retried an attach to a session another connection owned
+/// every 30 s; each attempt built a provider fork, registry and agent first.
+#[cfg(unix)]
+#[tokio::test]
+async fn duplicate_live_attach_is_rejected_before_a_temporary_session_is_built() {
+    use serde_json::json;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let _lock = crate::storage::lock_test_env();
+    let home = Home::new();
+    let mut target = crate::session::Session::create(None, Some("Owned elsewhere".into()));
+    target.apply_workspace(crate::session::Workspace {
+        working_dir: Some(home._temp.path().to_string_lossy().into_owned()),
+        ..target.workspace()
+    });
+    target.save().unwrap();
+
+    let forks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let sockets = tempfile::tempdir_in("/tmp").unwrap();
+    let socket = sockets.path().join("attach.sock");
+    let server = crate::server::Server::new_with_paths(
+        Arc::new(ForkCounter(Arc::clone(&forks))),
+        socket.clone(),
+        sockets.path().join("debug.sock"),
+    );
+    // The owner still claims the session, but no runtime is published for it.
+    let now = Instant::now();
+    server.handles.client_connections.write().await.insert(
+        "conn_owner".into(),
+        ClientConnectionInfo {
+            client_id: "conn_owner".into(),
+            session_id: target.id().into(),
+            client_instance_id: None,
+            debug_client_id: None,
+            connected_at: now,
+            last_seen: now,
+            is_processing: false,
+            current_tool_name: None,
+            terminal_env: vec![],
+            disconnect_tx: mpsc::unbounded_channel().0,
+        },
+    );
+    let accept = server
+        .runtime()
+        .spawn_main_accept_loop(crate::transport::Listener::bind(&socket).unwrap());
+    let forks_before = forks.load(Ordering::SeqCst);
+    let (reader, mut writer) = crate::transport::Stream::connect(&socket)
+        .await
+        .unwrap()
+        .into_split();
+    let mut lines = BufReader::new(reader).lines();
+    let request = json!({"type":"subscribe","id":1,"target_session_id":target.id()});
+    writer
+        .write_all(format!("{request}\n").as_bytes())
+        .await
+        .unwrap();
+    let rejection = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let line = lines.next_line().await.unwrap().expect("socket closed");
+            match serde_json::from_str::<ServerEvent>(&line).unwrap() {
+                ServerEvent::Error { id: 1, message, .. } => break message,
+                ServerEvent::Done { id: 1 } => panic!("a duplicate attach must not succeed"),
+                _ => {}
+            }
+        }
+    })
+    .await;
+
+    assert_eq!(
+        forks.load(Ordering::SeqCst),
+        forks_before,
+        "a rejected attach must not fork a provider"
+    );
+    assert!(
+        server.handles.sessions.snapshot().await.is_empty(),
+        "a rejected attach must not leave a temporary session behind"
+    );
+    assert_eq!(server.handles.client_connections.read().await.len(), 1);
+    let rejection = rejection.expect("the rejection should arrive");
+    assert!(rejection.contains("already live"), "{rejection}");
+    assert!(
+        lines.next_line().await.unwrap().is_none(),
+        "the rejected connection must be closed"
+    );
+    accept.abort();
+}
