@@ -2,15 +2,23 @@ use super::*;
 
 use crate::compaction::{CompactionManager, message_token_estimate};
 use crate::kv_cache_monitor::{MissReason, cache_domain_miss};
-use crate::server::harness_listener::federation::has_budget_binding;
 use crate::session::RequestCacheDomain;
 
+const UNFUNDED_COMPACTION: &str =
+    "Provider compaction is not admitted for a federated budget seat.";
+
 impl Agent {
-    pub(super) fn can_prepare_compaction(&self, route_switch: bool) -> Result<bool> {
-        Ok(!has_budget_binding(self.session.id())?
+    pub(super) fn can_prepare_compaction(&self, route_switch: bool) -> bool {
+        self.can_use_unmetered_provider()
             && (route_switch
                 || self.provider.supports_compaction()
-                || self.session.compaction().is_some()))
+                || self.session.compaction().is_some())
+    }
+
+    fn may_start_idle_compaction(&self) -> bool {
+        !self.is_swarm_worker()
+            && self.provider.uses_jcode_compaction()
+            && self.can_use_unmetered_provider()
     }
 }
 
@@ -149,6 +157,9 @@ impl Agent {
     /// after in tokens, or the expected reason it could not start. `Err` is
     /// a compaction that started and failed.
     pub(crate) async fn compact_on_current_account(&mut self) -> Result<PreMoveCompaction> {
+        if !self.can_use_unmetered_provider() {
+            return Ok(PreMoveCompaction::Skipped(UNFUNDED_COMPACTION.into()));
+        }
         let compaction = self.registry.compaction();
         let mut manager = compaction.write().await;
         let before = manager.effective_token_count_with(self.session.provider_messages());
@@ -436,7 +447,7 @@ impl Agent {
         &mut self,
         now: std::time::SystemTime,
     ) -> (bool, Option<CompactionEvent>) {
-        if self.is_swarm_worker() || !self.provider.uses_jcode_compaction() {
+        if !self.may_start_idle_compaction() {
             return (false, None);
         }
         let compaction = self.registry.compaction();
@@ -479,7 +490,7 @@ impl Agent {
     /// user message finds a compacted transcript instead of triggering a
     /// compaction in the middle of its own turn.
     pub fn maybe_idle_precompact(&mut self) -> bool {
-        if self.is_swarm_worker() || !self.provider.uses_jcode_compaction() {
+        if !self.may_start_idle_compaction() {
             return false;
         }
         let now = std::time::SystemTime::now();
@@ -573,6 +584,9 @@ impl Agent {
     }
 
     pub fn request_manual_compaction(&mut self) -> (String, bool) {
+        if !self.can_use_unmetered_provider() {
+            return (UNFUNDED_COMPACTION.into(), false);
+        }
         if self.provider.name() == "serverless" {
             // Requesting a summary through the relay would execute another agent turn.
             let compaction = self.registry.compaction();

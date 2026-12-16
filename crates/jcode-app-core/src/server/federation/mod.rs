@@ -31,6 +31,8 @@ use std::{
 use anyhow::{Context, Result};
 #[cfg(debug_assertions)]
 pub use budget::budget_test;
+#[cfg(test)]
+pub(crate) use budget::register_bound_session;
 pub(crate) use budget::{
     Effect as BudgetEffect, Permit as BudgetPermit, has_binding as has_budget_binding,
 };

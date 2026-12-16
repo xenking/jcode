@@ -66,6 +66,22 @@ async fn federation_budget_latency_fixture() -> Result<()> {
     assert_eq!(usage.debited, usage.settled);
     assert_eq!(usage.unknown, Envelope::ZERO);
     println!("F4B_LATENCY count=200 debit_ns={debit} settle_ns={settle} provider_ns={provider}");
+
+    let mut unbound = Vec::with_capacity(200);
+    for _ in 0..200 {
+        let before = Instant::now();
+        Effect::tool("session_unrelated", false, false)
+            .await?
+            .finish();
+        unbound.push(before.elapsed().as_nanos());
+    }
+    unbound.sort_unstable();
+    println!(
+        "F4B_UNBOUND count=200 min_ns={} median_ns={} max_ns={}",
+        unbound[0],
+        (unbound[99] + unbound[100]) / 2,
+        unbound[199]
+    );
     Ok(())
 }
 
@@ -112,16 +128,24 @@ fn federation_budget_wire_round_trips_all_operations() {
 
 fn executor(home: &Path) -> Store {
     let store = Store::new(home);
+    bind(&store, SESSION);
+    store
+}
+
+pub(crate) fn register_bound_session(home: &Path, session: &str) {
+    bind(&Store::new(home), session);
+}
+
+fn bind(store: &Store, session: &str) {
     store.initialize().unwrap();
     store
         .connect()
         .unwrap()
         .execute(
             "INSERT INTO bindings(seat,session,root) VALUES(?1,?2,?3)",
-            params![SEAT.0.to_string(), SESSION, R.to_string()],
+            params![SEAT.0.to_string(), session, R.to_string()],
         )
         .unwrap();
-    store
 }
 
 fn grant(amount: Envelope) -> BudgetOperation {
@@ -140,6 +164,19 @@ fn command(op: OpId, action: BudgetOperation) -> Command {
         op,
         body: Operation::Budget(action),
     }
+}
+
+#[test]
+fn unrelated_local_call_does_not_wait_for_federated_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = executor(dir.path());
+    let db = store.connect().unwrap();
+    db.execute_batch("BEGIN IMMEDIATE;").unwrap();
+    assert_eq!(
+        journal::admit(&store, "session_local", Envelope::TOOL_CALL).unwrap(),
+        Admission::Unbound
+    );
+    db.execute_batch("ROLLBACK;").unwrap();
 }
 
 #[test]

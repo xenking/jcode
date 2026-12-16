@@ -338,6 +338,32 @@ async fn oversized_openai_native_compaction_is_persisted_as_text_fallback() {
 }
 
 #[tokio::test]
+async fn federation_budget_refuses_unfunded_manual_compaction() {
+    let _lock = crate::storage::lock_test_env();
+    let (_guard, home) = HomeGuard::new();
+    let provider: Arc<dyn Provider> = Arc::new(NativeAutoCompactionProvider);
+    let registry = Registry::new(provider.clone()).await;
+    let mut agent = Agent::new(provider, registry);
+    for i in 0..30 {
+        agent.add_message(
+            Role::User,
+            vec![ContentBlock::Text {
+                text: format!("turn {i} {}", "x".repeat(120)),
+                cache_control: None,
+            }],
+        );
+    }
+    crate::server::harness_listener::federation::register_bound_session(
+        home.path(),
+        agent.session.id(),
+    );
+    let (detail, started) = agent.request_manual_compaction();
+    assert!(!started, "manual compaction started without request credit");
+    assert!(detail.contains("federated budget seat"), "{detail}");
+    assert!(!agent.registry.compaction().read().await.is_compacting());
+}
+
+#[tokio::test]
 async fn messages_for_provider_applies_manual_compaction_in_native_auto_mode() {
     let provider: Arc<dyn Provider> = Arc::new(NativeAutoCompactionProvider);
     let registry = Registry::new(provider.clone()).await;

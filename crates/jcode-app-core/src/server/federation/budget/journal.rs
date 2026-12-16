@@ -6,7 +6,10 @@ use jcode_federation_types::{
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::amount::CheckedAmount;
-use super::{outbox, store::Store};
+use super::{
+    outbox,
+    store::{self, Store},
+};
 
 struct Binding {
     seat: SeatId,
@@ -103,7 +106,11 @@ pub(super) enum Admission {
 
 pub(super) fn admit(store: &Store, session: &str, amount: Envelope) -> Result<Admission> {
     ensure!(amount != Envelope::ZERO, "cannot journal an empty debit");
-    store.commit(|db| {
+    let mut db = store.connect()?;
+    if binding_for_session(&db, session)?.is_none() {
+        return Ok(Admission::Unbound);
+    }
+    store::immediate(&mut db, |db| {
         let Some(binding) = binding_for_session(db, session)? else {
             return Ok(Admission::Unbound);
         };

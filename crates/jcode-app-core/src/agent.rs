@@ -1263,7 +1263,7 @@ impl Agent {
     ) -> Result<(Vec<Message>, Option<CompactionEvent>)> {
         self.announce_prompt_file_changes()?;
         let route_switch = self.request_cache_domain_switch();
-        if self.can_prepare_compaction(route_switch.is_some())? {
+        if self.can_prepare_compaction(route_switch.is_some()) {
             let compaction = self.registry.compaction();
             {
                 // Never fall back to the full transcript if a diagnostics

@@ -150,3 +150,6 @@ pub(super) fn split(command: &Command) -> Option<BudgetOperation> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(crate) use tests::register_bound_session;

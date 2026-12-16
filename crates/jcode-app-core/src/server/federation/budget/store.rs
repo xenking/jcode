@@ -84,12 +84,18 @@ impl Store {
         &self,
         change: impl FnOnce(&Transaction<'_>) -> Result<T>,
     ) -> Result<T> {
-        let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let result = change(&tx)?;
-        tx.commit()?;
-        Ok(result)
+        immediate(&mut self.connect()?, change)
     }
+}
+
+pub(super) fn immediate<T>(
+    db: &mut Connection,
+    change: impl FnOnce(&Transaction<'_>) -> Result<T>,
+) -> Result<T> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let result = change(&tx)?;
+    tx.commit()?;
+    Ok(result)
 }
 
 pub(super) fn tree(db: &Connection) -> Result<BudgetTree> {
