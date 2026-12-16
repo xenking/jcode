@@ -11,21 +11,21 @@ pub(super) trait CheckedAmount: Sized {
 
 impl CheckedAmount for Envelope {
     fn checked_add(self, other: Self) -> Option<Self> {
-        Some(Self::new(
-            self.requests.checked_add(other.requests)?,
-            self.tool_calls.checked_add(other.tool_calls)?,
-            self.runtime_quanta.checked_add(other.runtime_quanta)?,
-            self.currency_micros.checked_add(other.currency_micros)?,
-        ))
+        Some(Self {
+            requests: self.requests.checked_add(other.requests)?,
+            tool_calls: self.tool_calls.checked_add(other.tool_calls)?,
+            runtime_quanta: self.runtime_quanta.checked_add(other.runtime_quanta)?,
+            currency_micros: self.currency_micros.checked_add(other.currency_micros)?,
+        })
     }
 
     fn checked_sub(self, other: Self) -> Option<Self> {
-        Some(Self::new(
-            self.requests.checked_sub(other.requests)?,
-            self.tool_calls.checked_sub(other.tool_calls)?,
-            self.runtime_quanta.checked_sub(other.runtime_quanta)?,
-            self.currency_micros.checked_sub(other.currency_micros)?,
-        ))
+        Some(Self {
+            requests: self.requests.checked_sub(other.requests)?,
+            tool_calls: self.tool_calls.checked_sub(other.tool_calls)?,
+            runtime_quanta: self.runtime_quanta.checked_sub(other.runtime_quanta)?,
+            currency_micros: self.currency_micros.checked_sub(other.currency_micros)?,
+        })
     }
 }
 

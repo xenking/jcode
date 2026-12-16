@@ -20,23 +20,20 @@ pub struct Envelope {
 }
 
 impl Envelope {
-    pub const ZERO: Self = Self::new(0, 0, 0, 0);
-    pub const REQUEST: Self = Self::new(1, 0, 0, 0);
-    pub const TOOL_CALL: Self = Self::new(0, 1, 0, 0);
-
-    pub const fn new(
-        requests: u64,
-        tool_calls: u64,
-        runtime_quanta: u64,
-        currency_micros: u64,
-    ) -> Self {
-        Self {
-            requests,
-            tool_calls,
-            runtime_quanta,
-            currency_micros,
-        }
-    }
+    pub const ZERO: Self = Self {
+        requests: 0,
+        tool_calls: 0,
+        runtime_quanta: 0,
+        currency_micros: 0,
+    };
+    pub const REQUEST: Self = Self {
+        requests: 1,
+        ..Self::ZERO
+    };
+    pub const TOOL_CALL: Self = Self {
+        tool_calls: 1,
+        ..Self::ZERO
+    };
 }
 
 /// A copy of one reservation, addressed to an already paired seat. Receiving

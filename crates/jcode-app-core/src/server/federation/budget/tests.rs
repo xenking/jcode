@@ -22,7 +22,11 @@ async fn federation_budget_latency_fixture() -> Result<()> {
         "benchmark must run in its own JCODE_HOME"
     );
     let store = executor(&crate::storage::jcode_dir()?);
-    let action = grant(Envelope::new(200, 0, 0, 0));
+    let amount = Envelope {
+        requests: 200,
+        ..Envelope::ZERO
+    };
+    let action = grant(amount);
     assert!(matches!(
         Budget(store.clone()).command(R, command(CREDIT.0, action), action),
         Reply::BudgetReceipt(_)
@@ -57,7 +61,7 @@ async fn federation_budget_latency_fixture() -> Result<()> {
         |r| r.get(0),
     )?;
     let usage: UsageCheckpoint = serde_json::from_str(&stored)?;
-    assert_eq!(usage.settled, Envelope::new(200, 0, 0, 0));
+    assert_eq!(usage.settled, amount);
     assert_eq!(usage.debited, usage.settled);
     assert_eq!(usage.unknown, Envelope::ZERO);
     println!("F4B_LATENCY count=200 debit_ns={debit} settle_ns={settle} provider_ns={provider}");
@@ -129,7 +133,10 @@ fn credit_acceptance_and_receipt_commit_together_and_replay_across_reopen() {
     assert!(matches!(reply, Reply::BudgetReceipt(_)));
     let reopened = Budget(Store::new(dir.path()));
     assert_eq!(reopened.command(R, cmd, action), reply);
-    let modified = grant(Envelope::new(2, 0, 0, 0));
+    let modified = grant(Envelope {
+        requests: 2,
+        ..Envelope::ZERO
+    });
     assert_eq!(
         reopened.command(R, command(CREDIT.0, modified), modified),
         op_conflict()

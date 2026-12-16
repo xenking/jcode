@@ -20,7 +20,12 @@ fn tree() -> BudgetTree {
 }
 
 fn units(n: u64) -> Envelope {
-    Envelope::new(n, n, n, n)
+    Envelope {
+        requests: n,
+        tool_calls: n,
+        runtime_quanta: n,
+        currency_micros: n,
+    }
 }
 
 fn credit(n: u128) -> CreditId {

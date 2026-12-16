@@ -5,7 +5,6 @@ use super::{Agent, spawn_budget::WorkerBudget, streaming::StreamUsageRecorder};
 use crate::{
     message::{Message, ToolDefinition},
     prompt::SplitSystemPrompt,
-    server::harness_listener::federation::BudgetEffect,
 };
 
 impl Agent {
@@ -31,16 +30,13 @@ impl Agent {
             return Ok(None);
         }
         if budget.is_federated() {
-            anyhow::ensure!(
-                self.provider
-                    .direct_openai_compatible_route_parts()
-                    .is_some_and(|(_, method, _)| method.starts_with("openai-compatible:")),
-                "federated budget admission currently requires the gated OpenAI-compatible transport"
-            );
-            recorder.attach_permit(
-                BudgetEffect::provider(self.session.id(), self.graceful_shutdown.notified())
-                    .await?,
-            );
+            recorder
+                .admit_federated(
+                    self.provider.as_ref(),
+                    &self.session,
+                    self.graceful_shutdown.notified(),
+                )
+                .await?;
         }
         if recorder.request_id().is_some() {
             let session_id = self.session.id();

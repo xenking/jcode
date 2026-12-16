@@ -13,6 +13,8 @@ use jcode_base::request_usage::{self, RequestContext, RequestPrefix, RequestRole
 use jcode_session_types::{AttemptClock, AttemptTiming, UnknownSpendReason};
 use std::time::{Duration, Instant};
 use tokio::time::{self, MissedTickBehavior};
+#[path = "turn_loops/stream_admission.rs"]
+mod stream_admission;
 
 /// Split off completed remote tool results. Calls still running stay in `tool_calls`.
 pub fn take_relayed_round(
@@ -711,10 +713,6 @@ impl StreamUsageRecorder {
             .map_or(0, |attempt| attempt.estimated_input_tokens)
     }
 
-    pub(super) fn attach_permit(&mut self, permit: BudgetPermit) {
-        self.permit = Some(permit);
-    }
-
     fn book_spawn_attempt(&self, session: &mut crate::session::Session, end: AttemptEnd) {
         let Some(attempt) = self
             .attempt
@@ -1136,15 +1134,9 @@ impl Agent {
         );
         let unknown = recorder.end_for_retry(self.provider.as_ref());
         self.book_unknown_spend(unknown);
-        recorder.permit = budget
-            .admit_replay(
-                &mut self.session,
-                recorder.estimated_prompt_tokens(),
-                self.graceful_shutdown.notified(),
-            )
-            .await?;
-        recorder.record_context(&self.session, None);
-        Ok(())
+        recorder
+            .readmit_replay(budget, &mut self.session, self.graceful_shutdown.notified())
+            .await
     }
 
     fn book_unknown_spend(&mut self, unknown: Option<UnknownSpend>) {
