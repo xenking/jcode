@@ -43,6 +43,11 @@ impl FakeWakes {
         }
     }
 
+    /// What a stop does: discard the session's queued wakes.
+    fn stop_session(&self) {
+        self.runtime().queued.clear();
+    }
+
     fn turns(&self) -> usize {
         self.runtime().transcript.len()
     }
@@ -277,4 +282,25 @@ fn the_recipient_reads_the_address_from_its_own_link() {
     wakes.run_turns();
     let (_, input) = wakes.runtime().transcript[0].clone();
     assert_eq!(input, "DM from owl@mac: hello fox");
+}
+
+#[test]
+fn a_wake_cancelled_by_a_stop_is_dropped_not_queued_again() {
+    let temp = linked_dir();
+    let wakes = FakeWakes::default();
+    let inbox = open(temp.path(), &wakes);
+    receipt(inbox.command(OWL, dm(1, "hello fox")));
+    wakes.stop_session();
+    // The session was resumed, so no stop marker remains to explain the gap.
+    assert_eq!(inbox.settle(), 0);
+    drop(inbox);
+    let inbox = open(temp.path(), &wakes);
+    assert_eq!(inbox.settle(), 0);
+    wakes.run_turns();
+    assert_eq!(wakes.turns(), 0, "a stopped message never runs later");
+    let (events, _) = inbox.events_after(OWL, Cursor(0));
+    assert!(matches!(
+        events.last().map(|event| &event.kind),
+        Some(EventKind::MessageDropped { .. })
+    ));
 }

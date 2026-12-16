@@ -49,13 +49,22 @@ impl Wakes for SessionWakes {
             return Ok(Progress::Queued);
         }
         let session = delivery.session.as_str();
+        let id = delivery.message.as_str();
         if crate::session::session_path(session)?.try_exists()?
-            && has_receipt(
-                crate::session::Session::load(session)?.iter_messages(),
-                delivery.message.as_str(),
-            )?
+            && has_receipt(crate::session::Session::load(session)?.iter_messages(), id)?
         {
             return Ok(Progress::Delivered);
+        }
+        // The queue retires a wake once the live transcript holds it, which
+        // can be before the transcript is saved.
+        let runtime = tokio::runtime::Handle::current();
+        if let Some(agent) = runtime.block_on(self.sessions.get(session)) {
+            let Ok(agent) = agent.try_lock() else {
+                return Ok(Progress::Busy);
+            };
+            if has_receipt(agent.iter_messages(), id)? {
+                return Ok(Progress::Delivered);
+            }
         }
         if crate::turn_activity::session_is_stopped(session) {
             return Ok(Progress::Stopped);

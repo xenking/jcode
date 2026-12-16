@@ -104,10 +104,12 @@ async fn stream_events<F: Inbound>(
         }
         loop {
             match live.recv().await {
-                Ok((owner, event)) if owner == peer && event.cursor > sent => {
+                Ok((owner, event)) if owner == peer && event.cursor == sent.next() => {
                     sent = event.cursor;
                     write_frame(send, &Reply::Event(event)).await?;
                 }
+                // A gap in the feed: replay from the last event sent.
+                Ok((owner, event)) if owner == peer && event.cursor > sent => break,
                 Ok(_) => {}
                 // Fell behind the feed: replay from the last event sent.
                 Err(RecvError::Lagged(_)) => break,

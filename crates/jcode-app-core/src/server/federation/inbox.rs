@@ -46,6 +46,8 @@ pub(super) enum Progress {
     Queued,
     /// The session's transcript holds the input.
     Delivered,
+    /// The session is mid-turn, so its live transcript cannot be read yet.
+    Busy,
     /// The session stopped. Its queued wakes were discarded.
     Stopped,
     /// Neither queued nor delivered: the wake was never queued or was lost.
@@ -68,11 +70,22 @@ enum Outcome {
     Dropped,
 }
 
+#[derive(Clone, Copy)]
+enum Change {
+    Queued,
+    Settled(Outcome),
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct Record {
     receipt: Receipt,
     delivery: Delivery,
     accepted: Cursor,
+    /// The wake was queued at least once. A queued wake that disappears
+    /// without reaching the transcript was cancelled by a stop, so it is
+    /// dropped, never queued again.
+    #[serde(default)]
+    queued: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     settled: Option<(Cursor, Outcome)>,
 }
@@ -180,6 +193,7 @@ impl<W: Wakes> Inbox<W> {
             receipt: receipt.clone(),
             delivery,
             accepted: log.last.next(),
+            queued: false,
             settled: None,
         };
         if let Err(error) = self.write(sender, &record) {
@@ -190,19 +204,13 @@ impl<W: Wakes> Inbox<W> {
             ));
         }
         log.last = record.accepted;
-        let event = record.events().next();
+        // Publish under the lock that allocated the cursor, so live events
+        // leave in cursor order.
+        self.publish(sender, record.events().next());
         let delivery = record.delivery.clone();
         log.records.insert(op, record);
         drop(senders);
-        if let Some(event) = event {
-            let _ = self.events.send((sender, event));
-        }
-        if let Err(error) = self.wakes.wake(&delivery) {
-            crate::logging::warn(&format!(
-                "federation wake for {} is retried: {error:#}",
-                delivery.message
-            ));
-        }
+        self.queue(sender, op, &delivery);
         Reply::Receipt(receipt)
     }
 
@@ -244,31 +252,36 @@ impl<W: Wakes> Inbox<W> {
     /// dropped and queue again any wake that is missing. Returns how many
     /// records are still unsettled.
     pub(super) fn settle(&self) -> usize {
-        let pending: Vec<(DaemonId, OpId, Delivery)> = self
+        let pending: Vec<(DaemonId, OpId, Delivery, bool)> = self
             .lock()
             .iter()
             .flat_map(|(sender, log)| {
                 log.records
                     .values()
                     .filter(|record| record.settled.is_none())
-                    .map(|record| (*sender, record.receipt.op, record.delivery.clone()))
+                    .map(|record| {
+                        let op = record.receipt.op;
+                        (*sender, op, record.delivery.clone(), record.queued)
+                    })
             })
             .collect();
         let mut unsettled = 0;
-        for (sender, op, delivery) in pending {
+        for (sender, op, delivery, queued) in pending {
             let outcome = match self.wakes.progress(&delivery) {
                 Ok(Progress::Delivered) => Some(Outcome::Delivered),
                 Ok(Progress::Stopped) => Some(Outcome::Dropped),
-                Ok(Progress::Queued) => None,
+                Ok(Progress::Missing) if queued => Some(Outcome::Dropped),
                 Ok(Progress::Missing) => {
-                    if let Err(error) = self.wakes.wake(&delivery) {
-                        crate::logging::warn(&format!(
-                            "federation wake for {} failed again: {error:#}",
-                            delivery.message
-                        ));
+                    self.queue(sender, op, &delivery);
+                    None
+                }
+                Ok(Progress::Queued) => {
+                    if !queued {
+                        self.update(sender, op, Change::Queued);
                     }
                     None
                 }
+                Ok(Progress::Busy) => None,
                 Err(error) => {
                     crate::logging::warn(&format!(
                         "federation delivery {} is unknown: {error:#}",
@@ -285,29 +298,54 @@ impl<W: Wakes> Inbox<W> {
         unsettled
     }
 
+    /// Queue the wake, then record durably that it was queued.
+    fn queue(&self, sender: DaemonId, op: OpId, delivery: &Delivery) {
+        match self.wakes.wake(delivery) {
+            Ok(()) => {
+                self.update(sender, op, Change::Queued);
+            }
+            Err(error) => crate::logging::warn(&format!(
+                "federation wake for {} is retried: {error:#}",
+                delivery.message
+            )),
+        }
+    }
+
     fn retire(&self, sender: DaemonId, op: OpId, outcome: Outcome) -> bool {
+        self.update(sender, op, Change::Settled(outcome))
+    }
+
+    /// Change one record durably. Settling takes the next cursor and
+    /// publishes its event under the lock that allocated it.
+    fn update(&self, sender: DaemonId, op: OpId, change: Change) -> bool {
         let mut senders = self.lock();
         let Some(log) = senders.get_mut(&sender) else {
             return false;
         };
-        let cursor = log.last.next();
-        let Some(record) = log.records.get(&op) else {
+        let Some(mut record) = log.records.get(&op).cloned() else {
             return false;
         };
-        let mut settled = record.clone();
-        settled.settled = Some((cursor, outcome));
-        if let Err(error) = self.write(sender, &settled) {
-            crate::logging::warn(&format!("federation inbox retire failed: {error:#}"));
+        match change {
+            Change::Queued => record.queued = true,
+            Change::Settled(_) if record.settled.is_some() => return true,
+            Change::Settled(outcome) => record.settled = Some((log.last.next(), outcome)),
+        }
+        if let Err(error) = self.write(sender, &record) {
+            crate::logging::warn(&format!("federation inbox update failed: {error:#}"));
             return false;
         }
-        log.last = cursor;
-        let event = settled.events().last();
-        log.records.insert(op, settled);
-        drop(senders);
+        if let Change::Settled(_) = change {
+            log.last = log.last.next();
+            self.publish(sender, record.events().last());
+        }
+        log.records.insert(op, record);
+        true
+    }
+
+    fn publish(&self, sender: DaemonId, event: Option<Event>) {
         if let Some(event) = event {
             let _ = self.events.send((sender, event));
         }
-        true
     }
 
     fn write(&self, sender: DaemonId, record: &Record) -> Result<()> {
