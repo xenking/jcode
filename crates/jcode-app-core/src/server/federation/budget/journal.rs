@@ -5,6 +5,7 @@ use jcode_federation_types::{
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
+use super::amount::CheckedAmount;
 use super::{outbox, store::Store};
 
 struct Binding {
@@ -194,7 +195,7 @@ pub(super) fn recover(store: &Store) -> Result<()> {
 pub(super) fn seal(db: &Connection, credit: CreditId) -> Result<()> {
     let (root, usage) = load_usage(db, credit)?;
     ensure!(
-        usage.in_flight() == Some(Envelope::ZERO),
+        super::amount::in_flight(usage) == Some(Envelope::ZERO),
         "credit still has active debits"
     );
     save_usage(db, root, credit, usage, true)

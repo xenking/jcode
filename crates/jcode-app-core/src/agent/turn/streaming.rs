@@ -620,7 +620,7 @@ pub(super) struct StreamUsageRecorder<
     emit: F,
     attempt: Option<AttemptAccounting>,
     ledger: Option<Box<LedgerAttempt>>,
-    pub(super) permit: Option<BudgetPermit>,
+    permit: Option<BudgetPermit>,
 }
 
 struct LedgerAttempt {
@@ -709,6 +709,10 @@ impl StreamUsageRecorder {
         self.attempt
             .as_ref()
             .map_or(0, |attempt| attempt.estimated_input_tokens)
+    }
+
+    pub(super) fn attach_permit(&mut self, permit: BudgetPermit) {
+        self.permit = Some(permit);
     }
 
     fn book_spawn_attempt(&self, session: &mut crate::session::Session, end: AttemptEnd) {
@@ -1136,7 +1140,6 @@ impl Agent {
             .admit_replay(
                 &mut self.session,
                 recorder.estimated_prompt_tokens(),
-                self.provider.owns_agent_loop(),
                 self.graceful_shutdown.notified(),
             )
             .await?;
@@ -1183,7 +1186,7 @@ impl Agent {
 }
 
 #[cfg(test)]
-#[path = "streaming_usage_tests.rs"]
+#[path = "tests/streaming_usage_tests.rs"]
 mod usage_capture_tests;
 
 #[derive(Debug)]

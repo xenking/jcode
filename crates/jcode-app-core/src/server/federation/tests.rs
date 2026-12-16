@@ -180,7 +180,9 @@ fn the_receipt_binds_the_operation_to_its_sender() {
         RefusalKind::UnknownOp
     );
     let mut unknown_target = dm(2, "hi");
-    let Operation::DirectMessage(message) = &mut unknown_target.body;
+    let Operation::DirectMessage(message) = &mut unknown_target.body else {
+        panic!("DM fixture produced a different operation");
+    };
     message.to = key("session_cat");
     assert_eq!(
         refusal(inbox.command(OWL, unknown_target)),

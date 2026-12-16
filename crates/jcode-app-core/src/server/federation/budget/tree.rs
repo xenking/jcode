@@ -7,6 +7,8 @@ use jcode_federation_types::{
 };
 use serde::{Deserialize, Serialize};
 
+use super::amount::{CheckedAmount, in_flight};
+
 #[derive(Default, Serialize, Deserialize)]
 pub(super) struct BudgetTree {
     seats: BTreeMap<SeatId, Seat>,
@@ -68,9 +70,7 @@ impl Allocation {
                 && next.unknown.contains(previous.unknown),
             "cumulative counters regressed"
         );
-        let in_flight = next
-            .in_flight()
-            .context("classified usage exceeds debits")?;
+        let in_flight = in_flight(next).context("classified usage exceeds debits")?;
         ensure!(
             !seal || in_flight == Envelope::ZERO,
             "seal has in-flight debits"

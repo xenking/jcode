@@ -120,10 +120,18 @@ impl<'turn> WorkerBudget<'turn> {
         Ok(budget)
     }
 
+    pub(super) fn is_federated(&self) -> bool {
+        self.federated
+    }
+
     /// A swarm worker's model and effort are pinned. A budgeted worker's
     /// provider must ask before it replays a request that failed mid-stream.
     pub(super) fn request_scope(&mut self, session: &Session) -> WorkerRequest {
-        let (gate, verdicts) = jcode_provider_core::request_scope::replay_gate();
+        let (gate, verdicts) = if self.federated {
+            jcode_provider_core::request_scope::replay_gate_for_every_attempt()
+        } else {
+            jcode_provider_core::request_scope::replay_gate()
+        };
         let budgeted =
             self.federated || session.is_swarm_worker() || session.spawn_limits().is_some();
         self.replay_verdicts = budgeted.then_some(verdicts);
@@ -139,7 +147,6 @@ impl<'turn> WorkerBudget<'turn> {
         &mut self,
         session: &mut Session,
         estimated_tokens: u64,
-        owns_agent_loop: bool,
         cancelled: impl Future<Output = ()>,
     ) -> Result<Option<BudgetPermit>> {
         let local = match self.before_round(session) {
@@ -148,11 +155,9 @@ impl<'turn> WorkerBudget<'turn> {
         };
         let local_allows = matches!(local, Ok(true));
         let admitted = match local {
-            Ok(true) if self.federated => {
-                BudgetEffect::provider(session.id(), owns_agent_loop, cancelled)
-                    .await
-                    .map(Some)
-            }
+            Ok(true) if self.federated => BudgetEffect::provider(session.id(), cancelled)
+                .await
+                .map(Some),
             Ok(_) => Ok(None),
             Err(err) => Err(err),
         };
@@ -291,56 +296,6 @@ impl<'turn> WorkerBudget<'turn> {
             .reserve_spawn_request()
             .context("could not persist worker request reservation")?;
         Ok(true)
-    }
-}
-
-impl super::Agent {
-    pub(super) async fn prepare_provider_attempt(
-        &mut self,
-        budget: &WorkerBudget<'_>,
-        messages: &[crate::message::Message],
-        tools: &[crate::message::ToolDefinition],
-        system: &crate::prompt::SplitSystemPrompt,
-    ) -> Result<Option<super::streaming::StreamUsageRecorder>> {
-        use super::streaming::StreamUsageRecorder;
-        use jcode_base::request_usage::RequestPrefix;
-
-        self.enforce_worker_request()?;
-        let mut recorder = StreamUsageRecorder::new(
-            &self.session,
-            self.provider.as_ref(),
-            messages,
-            tools,
-            system,
-        );
-        if !budget
-            .reserve_request(&mut self.session, recorder.estimated_prompt_tokens())
-            .await?
-        {
-            return Ok(None);
-        }
-        if budget.federated {
-            recorder.permit = Some(
-                BudgetEffect::provider(
-                    self.session.id(),
-                    self.provider.owns_agent_loop(),
-                    self.graceful_shutdown.notified(),
-                )
-                .await?,
-            );
-        }
-        if recorder.request_id().is_some() {
-            let session_id = self.session.id();
-            let prefix = (self.last_prefix_session.as_deref() != Some(session_id)).then(|| {
-                self.last_prefix_session = Some(session_id.to_owned());
-                RequestPrefix {
-                    system_bytes: system.static_part.len() + system.dynamic_part.len(),
-                    tools: tools.to_vec(),
-                }
-            });
-            recorder.record_context(&self.session, prefix);
-        }
-        Ok(Some(recorder))
     }
 }
 

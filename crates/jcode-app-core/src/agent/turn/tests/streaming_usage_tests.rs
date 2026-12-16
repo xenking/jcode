@@ -1,5 +1,6 @@
-use super::*;
 use jcode_session_types::SpawnAttemptCost;
+
+use super::*;
 
 #[test]
 fn swarm_workers_are_ledgered_and_other_debug_sessions_are_not() {

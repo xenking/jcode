@@ -55,6 +55,8 @@ mod prompt_context;
 mod prompting;
 #[path = "agent/session/provider.rs"]
 pub(crate) mod provider;
+#[path = "agent/turn/turn_loops/provider_attempt.rs"]
+mod provider_attempt;
 #[path = "agent/recovery/reload_resume.rs"]
 mod reload_resume;
 #[cfg(test)]
@@ -1261,10 +1263,7 @@ impl Agent {
     ) -> Result<(Vec<Message>, Option<CompactionEvent>)> {
         self.announce_prompt_file_changes()?;
         let route_switch = self.request_cache_domain_switch();
-        if route_switch.is_some()
-            || self.provider.supports_compaction()
-            || self.session.compaction().is_some()
-        {
+        if self.can_prepare_compaction(route_switch.is_some())? {
             let compaction = self.registry.compaction();
             {
                 // Never fall back to the full transcript if a diagnostics

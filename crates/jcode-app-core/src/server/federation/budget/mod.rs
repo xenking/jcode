@@ -3,6 +3,7 @@
 
 #[cfg(debug_assertions)]
 mod admin;
+mod amount;
 mod effect;
 mod journal;
 mod outbox;

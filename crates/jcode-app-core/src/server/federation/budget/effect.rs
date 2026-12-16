@@ -67,13 +67,8 @@ impl Effect {
 
     pub(crate) async fn provider(
         session: &str,
-        owns_agent_loop: bool,
         cancelled: impl Future<Output = ()>,
     ) -> Result<Permit> {
-        ensure!(
-            !owns_agent_loop,
-            "a federated seat requires Jcode-controlled request and tool admission"
-        );
         tokio::select! {
             biased;
             () = cancelled => anyhow::bail!("provider request cancelled before federated budget admission"),

@@ -37,28 +37,6 @@ impl Envelope {
             currency_micros,
         }
     }
-
-    pub fn checked_add(self, other: Self) -> Option<Self> {
-        Some(Self::new(
-            self.requests.checked_add(other.requests)?,
-            self.tool_calls.checked_add(other.tool_calls)?,
-            self.runtime_quanta.checked_add(other.runtime_quanta)?,
-            self.currency_micros.checked_add(other.currency_micros)?,
-        ))
-    }
-
-    pub fn checked_sub(self, other: Self) -> Option<Self> {
-        Some(Self::new(
-            self.requests.checked_sub(other.requests)?,
-            self.tool_calls.checked_sub(other.tool_calls)?,
-            self.runtime_quanta.checked_sub(other.runtime_quanta)?,
-            self.currency_micros.checked_sub(other.currency_micros)?,
-        ))
-    }
-
-    pub fn contains(self, other: Self) -> bool {
-        self.checked_sub(other).is_some()
-    }
 }
 
 /// A copy of one reservation, addressed to an already paired seat. Receiving
@@ -78,14 +56,6 @@ pub struct UsageCheckpoint {
     pub debited: Envelope,
     pub settled: Envelope,
     pub unknown: Envelope,
-}
-
-impl UsageCheckpoint {
-    pub fn in_flight(self) -> Option<Envelope> {
-        self.debited
-            .checked_sub(self.settled)?
-            .checked_sub(self.unknown)
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -121,4 +91,51 @@ pub enum BudgetResult {
 pub struct BudgetReceipt {
     pub receipt: Receipt,
     pub result: BudgetResult,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Command, Operation, Request, decode_frame, encode_frame};
+
+    #[test]
+    fn federation_budget_wire_round_trips_all_operations() {
+        let op = OpId::from_bytes([7; 16]);
+        let credit = Credit {
+            id: CreditId(op),
+            seat: SeatId(op),
+            amount: Envelope::REQUEST,
+        };
+        let usage = UsageCheckpoint {
+            sequence: 1,
+            debited: Envelope::REQUEST,
+            settled: Envelope::REQUEST,
+            unknown: Envelope::ZERO,
+        };
+        for action in [
+            BudgetOperation::RequestBudget {
+                seat: credit.seat,
+                amount: Envelope::REQUEST,
+            },
+            BudgetOperation::Credit {
+                credit,
+                request: Some(op),
+            },
+            BudgetOperation::UsageCheckpoint {
+                credit: credit.id,
+                usage,
+            },
+            BudgetOperation::SealCredit {
+                credit: credit.id,
+                usage,
+            },
+        ] {
+            let request = Request::Command(Command {
+                op,
+                body: Operation::Budget(action),
+            });
+            let frame = encode_frame(&request).unwrap();
+            assert_eq!(decode_frame::<Request>(&frame[4..]).unwrap(), request);
+        }
+    }
 }

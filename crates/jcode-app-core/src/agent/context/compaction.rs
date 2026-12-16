@@ -2,7 +2,17 @@ use super::*;
 
 use crate::compaction::{CompactionManager, message_token_estimate};
 use crate::kv_cache_monitor::{MissReason, cache_domain_miss};
+use crate::server::harness_listener::federation::has_budget_binding;
 use crate::session::RequestCacheDomain;
+
+impl Agent {
+    pub(super) fn can_prepare_compaction(&self, route_switch: bool) -> Result<bool> {
+        Ok(!has_budget_binding(self.session.id())?
+            && (route_switch
+                || self.provider.supports_compaction()
+                || self.session.compaction().is_some()))
+    }
+}
 
 /// The outcome of the compaction routing runs before a forced account move.
 #[derive(Debug, PartialEq, Eq)]
