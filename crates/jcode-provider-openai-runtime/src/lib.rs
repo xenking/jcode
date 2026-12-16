@@ -84,32 +84,14 @@ const WEBSOCKET_UPGRADE_REQUIRED_ERROR: StatusCode = StatusCode::UPGRADE_REQUIRE
 const WEBSOCKET_CONNECT_TIMEOUT_SECS: u64 = 8;
 /// Maximum age of a persistent WebSocket connection before forcing reconnect
 const WEBSOCKET_PERSISTENT_MAX_AGE_SECS: u64 = 3000; // 50 min (server limit is 60 min)
-/// Default idle window after which we reconnect instead of reusing the socket.
-///
-/// Raised from the original 90s. Tearing the socket down loses the server-side
-/// `previous_response_id` chain, so the next turn must re-send the full
-/// conversation and relies on OpenAI prefix-hash routing, which frequently
-/// lands on a cold machine (observed zero cache reads). The lightweight
-/// healthcheck ping below (1.5s timeout) is the real liveness probe, so for
-/// typical interactive pauses we prefer to confirm-and-reuse the live socket
-/// and keep the warm cache. Dead/half-closed sockets are still detected by the
-/// ping and reconnect gracefully, and `WEBSOCKET_PERSISTENT_MAX_AGE_SECS` still
-/// caps total connection lifetime. Tunable via
-/// `JCODE_OPENAI_WS_IDLE_RECONNECT_SECS` (0 disables the idle reconnect entirely,
-/// relying solely on the healthcheck + max-age cap).
-const WEBSOCKET_PERSISTENT_IDLE_RECONNECT_SECS_DEFAULT: u64 = 600; // 10 min
 /// If a persistent socket has been idle for a while, send a lightweight ping
 /// before reuse so we can proactively detect half-closed connections.
 const WEBSOCKET_PERSISTENT_HEALTHCHECK_IDLE_SECS: u64 = 15;
-/// Keep an otherwise-idle response chain alive while it remains within the
-/// configured reuse window. OpenAI commonly closes quiet sockets after roughly
-/// 60-90 seconds; waiting until the next user request to ping is therefore too
-/// late and forces a cold full-prompt resend.
+/// Probe otherwise-idle response chains before the peer can close a quiet socket.
 const WEBSOCKET_PERSISTENT_KEEPALIVE_INTERVAL_SECS: u64 = 30;
 
-/// Resolved idle-reconnect threshold (seconds), read once from the environment.
-/// `Some(secs)` means reconnect after that idle duration; `None` means never
-/// force a reconnect on idle alone (healthcheck + max-age still apply).
+/// Opt-in idle-reconnect threshold (seconds), read once from the environment.
+/// By default, liveness and maximum age determine whether to keep the socket.
 static WEBSOCKET_PERSISTENT_IDLE_RECONNECT_SECS: LazyLock<Option<u64>> = LazyLock::new(|| {
     match jcode_env::var("JCODE_OPENAI_WS_IDLE_RECONNECT_SECS") {
         Ok(raw) => match raw.trim().parse::<u64>() {
@@ -128,13 +110,13 @@ static WEBSOCKET_PERSISTENT_IDLE_RECONNECT_SECS: LazyLock<Option<u64>> = LazyLoc
             }
             Err(_) => {
                 jcode_base::logging::info(&format!(
-                    "Warning: invalid JCODE_OPENAI_WS_IDLE_RECONNECT_SECS '{}'; using default {}s",
-                    raw, WEBSOCKET_PERSISTENT_IDLE_RECONNECT_SECS_DEFAULT
+                    "Warning: invalid JCODE_OPENAI_WS_IDLE_RECONNECT_SECS '{}'; idle reconnect remains disabled",
+                    raw
                 ));
-                Some(WEBSOCKET_PERSISTENT_IDLE_RECONNECT_SECS_DEFAULT)
+                None
             }
         },
-        Err(_) => Some(WEBSOCKET_PERSISTENT_IDLE_RECONNECT_SECS_DEFAULT),
+        Err(_) => None,
     }
 });
 const WEBSOCKET_PERSISTENT_HEALTHCHECK_TIMEOUT_MS: u64 = 1500;
@@ -299,8 +281,8 @@ struct PersistentWsState {
     connected_at: Instant,
     last_activity_at: Instant,
     /// Last completed model response. Unlike `last_activity_at`, background
-    /// ping/pong traffic does not advance this, so the configured idle lifetime
-    /// still bounds how long an unused session retains a socket.
+    /// ping/pong traffic does not advance this, so it cannot extend an explicitly
+    /// configured idle lifetime.
     last_response_completed_at: Instant,
     /// Number of messages sent in this conversation chain
     message_count: usize,
