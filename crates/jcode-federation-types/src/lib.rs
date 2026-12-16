@@ -162,6 +162,8 @@ pub enum RefusalKind {
     Unsupported,
     /// The receiver could not store the operation. Retry later.
     Unavailable,
+    /// The receiver has no room to register all attachments in this command.
+    AttachmentQuotaExceeded,
 }
 
 /// A position in the event stream one receiver keeps for one sender.

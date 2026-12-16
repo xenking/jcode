@@ -149,6 +149,22 @@ where
         Ok(Err(reply)) => return reply,
         Err(error) => return unavailable(peer, error.into()),
     }
+    let reserve = {
+        let store = store.clone();
+        let offers = dm.attachments.clone();
+        tokio::task::spawn_blocking(move || store.reserve_registration(&offers)).await
+    };
+    let registration = match reserve {
+        Ok(Ok(Some(registration))) => registration,
+        Ok(Ok(None)) => {
+            return refuse(
+                RefusalKind::AttachmentQuotaExceeded,
+                "the receiver's registered attachment byte quota would be exceeded",
+            );
+        }
+        Ok(Err(error)) => return unavailable(peer, error),
+        Err(error) => return unavailable(peer, error.into()),
+    };
     let mut verified = Vec::with_capacity(dm.attachments.len());
     for attachment in &dm.attachments {
         let fetched = async {
@@ -185,8 +201,7 @@ where
                 }
             }
             for (index, (offer, blob)) in dm.attachments.iter().zip(verified).enumerate() {
-                let file =
-                    store.register_dm_attachment(&dm.message.to, message_id, index, offer, blob)?;
+                let file = registration.register(&dm.message.to, message_id, index, offer, blob)?;
                 if !offer.manifest.media_type.starts_with("image/") {
                     write!(
                         input.message,

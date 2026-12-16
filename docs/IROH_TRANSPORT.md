@@ -43,6 +43,8 @@ Set `relay_only = true` under `[iroh]` to force relay connections. `relay_blob_k
 
 Blob grants admit new pulls for an hour. An admitted pull keeps its source until it finishes or its stream fails. The synchronous DM deadline is still 120 seconds. At the default relay rate that allows at most 7.5 MiB before setup and verification, less in practice.
 
+The receiver reserves space for all attachments before starting a pull. Saved and reserved attachments share a 4 GiB quota. Each file uses at least 4 KiB of that quota. A full receiver refuses attached messages without waking the recipient. Saved attachments are not deleted automatically.
+
 ## Revoke a key
 
 Run `jcode iroh revoke ENDPOINT_ID` on the daemon machine. The running daemon re-reads `peers` and `published` every second and when a peer connects. A revoked key's live connections close, and so do the connections of a key whose role changed. The client sees a lost connection. A missing list allows nobody. A malformed list stops the listener from starting, and if it turns malformed while the daemon runs, every peer is refused until it is fixed.

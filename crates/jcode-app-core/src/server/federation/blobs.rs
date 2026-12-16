@@ -1,4 +1,5 @@
 pub(super) mod dm;
+mod registered;
 mod space;
 mod staging;
 
@@ -8,27 +9,28 @@ mod tests;
 use std::{
     fs::{self, File},
     io::{Read, Seek, SeekFrom, Write},
-    path::{Path, PathBuf},
+    path::Path,
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result, ensure};
 use jcode_federation_types::{
-    AttachmentOffer, DaemonId, MessageId, SessionKey,
+    AttachmentOffer, DaemonId,
     blob::{
         BlobHash, CHUNK_BYTES, Direction, MAX_BYTES, Manifest, ObjectKind, PermitId, Pull,
         TransferPermit,
     },
 };
 
+use registered::{Registered, Registration};
 use space::{RETENTION, Space, payload_file};
 pub use staging::{PartialBlob, VerifiedBlob, chunk_len};
 
 pub struct BlobStore {
     incoming: Arc<Space>,
     outgoing: Arc<Space>,
-    registered: PathBuf,
+    registered: Arc<Registered>,
 }
 
 impl BlobStore {
@@ -36,7 +38,7 @@ impl BlobStore {
         Ok(Self {
             incoming: Space::open(root.join("partial"))?,
             outgoing: Space::open(root.join("offers"))?,
-            registered: root.join("registered"),
+            registered: Registered::open(root.join("registered"))?,
         })
     }
 
@@ -46,20 +48,8 @@ impl BlobStore {
         Ok(())
     }
 
-    fn register_dm_attachment(
-        &self,
-        session: &SessionKey,
-        message: &MessageId,
-        index: usize,
-        offer: &AttachmentOffer,
-        blob: VerifiedBlob,
-    ) -> Result<staging::RegisteredFile> {
-        let path = self
-            .registered
-            .join(session.as_str())
-            .join(message.as_str())
-            .join(format!("{index}-{}-{}", offer.manifest.hash, offer.name));
-        blob.register_file(&path)
+    fn reserve_registration(&self, offers: &[AttachmentOffer]) -> Result<Option<Registration>> {
+        self.registered.reserve(offers)
     }
 
     /// Seal local input before issuing a grant. The listener never reopens

@@ -136,6 +136,59 @@ fn refusal(reply: Reply) -> RefusalKind {
 
 #[cfg(feature = "federation-blobs")]
 #[tokio::test]
+async fn full_registered_quota_refuses_an_attachment_before_pulling() {
+    use jcode_federation_types::{AttachedDirectMessage, AttachmentOffer, blob::ObjectKind};
+
+    let temp = linked_dir();
+    let wakes = FakeWakes::default();
+    let inbox = Arc::new(open(temp.path(), &wakes));
+    let root = temp.path().join("blobs");
+    let stored = root.join("registered/session_fox/fdm_older");
+    std::fs::create_dir_all(&stored).unwrap();
+    std::fs::File::create(stored.join("older.bin"))
+        .unwrap()
+        .set_len(4 << 30)
+        .unwrap();
+    let store = Arc::new(super::blobs::BlobStore::open(&root).unwrap());
+    let (permit, manifest) = store
+        .offer(
+            OWL,
+            ObjectKind::Attachment,
+            "application/octet-stream".into(),
+            1,
+            &b"x"[..],
+        )
+        .unwrap();
+    let command = dm(1, "refuse before contacting the peer");
+    let Operation::DirectMessage(message) = command.body else {
+        panic!("expected a plain DM fixture")
+    };
+    let command = Command {
+        op: command.op,
+        body: Operation::AttachedDirectMessage(AttachedDirectMessage {
+            message,
+            attachments: vec![AttachmentOffer {
+                name: "unpulled.bin".into(),
+                permit,
+                manifest,
+            }],
+        }),
+    };
+    let reply = super::blobs::dm::receive(inbox.clone(), store, OWL, command.clone(), |_| async {
+        panic!("registered quota must be checked before pulling")
+    })
+    .await;
+    assert_eq!(refusal(reply), RefusalKind::AttachmentQuotaExceeded);
+    assert_eq!(
+        refusal(inbox.receipt(OWL, command.op)),
+        RefusalKind::UnknownOp
+    );
+    wakes.run_turns();
+    assert_eq!(wakes.turns(), 0);
+}
+
+#[cfg(feature = "federation-blobs")]
+#[tokio::test]
 async fn attachment_failure_leaves_no_receipt_or_model_input() {
     use jcode_federation_types::{AttachedDirectMessage, AttachmentOffer, blob::ObjectKind};
 
