@@ -3,6 +3,49 @@ use super::*;
 const SOURCE: DaemonId = DaemonId::from_bytes([0x11; 32]);
 const TARGET: DaemonId = DaemonId::from_bytes([0x22; 32]);
 
+#[tokio::test]
+async fn admitted_pull_can_complete_after_the_permits_deadline() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = BlobStore::open(temp.path()).unwrap();
+    let bytes_per_second = 1024;
+    let object = vec![0x5a; (bytes_per_second * RETENTION.as_secs()) as usize + CHUNK_BYTES];
+    let (permit, manifest) = offer(&store, &object);
+    let pull = Pull {
+        permit,
+        object: manifest.id().unwrap(),
+        prefix: 0,
+    };
+    let permit_path = temp
+        .path()
+        .join("offers")
+        .join(permit.to_string())
+        .join("permit.json");
+    let mut grant: TransferPermit =
+        serde_json::from_slice(&fs::read(&permit_path).unwrap()).unwrap();
+    let expired_at = unix_secs().unwrap() - 1;
+    grant.expires_unix_secs = expired_at;
+    crate::storage::write_text_secret(&permit_path, &serde_json::to_string(&grant).unwrap())
+        .unwrap();
+
+    // Open with a test clock. Disk reads then run after the real expiry, with
+    // an object that needs more than RETENTION seconds at the chosen rate.
+    let mut source = store
+        .open_pull_at(TARGET, pull, expired_at - RETENTION.as_secs())
+        .unwrap();
+    let mut received = Vec::new();
+    let mut buffer = vec![0; CHUNK_BYTES];
+    while source.remaining_bytes() > 0 {
+        let len = source.read_chunk(&mut buffer).await.unwrap();
+        received.extend_from_slice(&buffer[..len]);
+    }
+    assert_eq!(received, object);
+    drop(source);
+    assert!(
+        store.open_pull(TARGET, pull).is_err(),
+        "an expired grant cannot open another pull"
+    );
+}
+
 #[test]
 fn completed_deliveries_do_not_consume_partial_staging_entries() {
     let temp = tempfile::tempdir().unwrap();

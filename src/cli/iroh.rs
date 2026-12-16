@@ -222,7 +222,9 @@ async fn accept<F: Inbound>(
     federation: Arc<F>,
 ) {
     let mut clients = JoinSet::new();
-    let relay_pacer = Arc::new(blobs::RelayPacer::default());
+    let relay_pacer = Arc::new(blobs::RelayPacer::new(
+        crate::config::config().iroh.relay_blob_kib_per_sec,
+    ));
     loop {
         tokio::select! {
             Some(_) = clients.join_next(), if !clients.is_empty() => {}

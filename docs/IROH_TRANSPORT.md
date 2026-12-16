@@ -37,7 +37,11 @@ Two daemons that allow each other with `--role daemon` also speak `jcode/federat
 2. On each machine, pair the two sessions. On the Mac: `jcode iroh link LOCAL_SESSION_ID fox@ai-core AI_CORE_ENDPOINT_ID REMOTE_SESSION_ID`. On ai-core, the same pair the other way round, for example `owl@mac`. The address is only how this machine names the other session. A message flows only between two sessions both owners linked. `jcode iroh unlink` removes a pairing.
 3. From the Mac session, `swarm action=message to_session=fox@ai-core message=...` sends it. The tool returns once ai-core has durably accepted the message. The recipient reads it as `DM from owl@mac: ...`, using its own link's address, and its next turn starts with it. If it is busy, the turn starts when the current one ends. If the session is not open on ai-core, the message waits until it is. If ai-core is unreachable, the sender retries the same operation for two minutes and ai-core applies it once.
 
-The pairings live in `$JCODE_HOME/federation/links`, the receipts and queued deliveries under `$JCODE_HOME/federation/inbox/`. A peer daemon cannot start a session, run a tool or read a transcript. Remote messages always wake the recipient and carry text only. Set `relay_only = true` under `[iroh]` to route every connection through the relay.
+The pairings live in `$JCODE_HOME/federation/links`, the receipts and queued deliveries under `$JCODE_HOME/federation/inbox/`. A peer daemon cannot start a session, run a tool or read a transcript. Remote messages always wake the recipient. They accept `[#img_…]` and explicit file shares with `[#file:relative/path]` on Unix.
+
+Set `relay_only = true` under `[iroh]` to force relay connections. `relay_blob_kib_per_sec` limits aggregate outbound blob traffic on relay paths. The default is 64 KiB/s. It applies to public and private relays, but not direct paths. Set it on the sender and restart the listener to pick up changes. Leave room for control traffic when raising it.
+
+Blob grants admit new pulls for an hour. An admitted pull keeps its source until it finishes or its stream fails. The synchronous DM deadline is still 120 seconds. At the default relay rate that allows at most 7.5 MiB before setup and verification, less in practice.
 
 ## Revoke a key
 

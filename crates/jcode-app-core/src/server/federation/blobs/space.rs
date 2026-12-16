@@ -64,6 +64,20 @@ impl Space {
         Ok(())
     }
 
+    /// Pin an already sealed offer without changing its expiry or quota.
+    pub(super) fn pin(self: &Arc<Self>, dir: PathBuf, bytes: u64) -> Result<Reservation> {
+        let mut active = self.active.lock().unwrap_or_else(PoisonError::into_inner);
+        ensure!(
+            !active.contains_key(&dir),
+            "blob transfer already in progress"
+        );
+        active.insert(dir.clone(), bytes);
+        Ok(Reservation {
+            dir,
+            space: self.clone(),
+        })
+    }
+
     fn sweep(&self, active: &HashMap<PathBuf, u64>, except: Option<&Path>) -> Result<(usize, u64)> {
         let mut count = active.len();
         let mut size = active.values().copied().sum::<u64>();

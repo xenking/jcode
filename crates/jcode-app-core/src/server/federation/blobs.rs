@@ -115,6 +115,10 @@ impl BlobStore {
     }
 
     pub fn open_pull(&self, peer: DaemonId, pull: Pull) -> Result<OpenBlob> {
+        self.open_pull_at(peer, pull, unix_secs()?)
+    }
+
+    fn open_pull_at(&self, peer: DaemonId, pull: Pull, now: u64) -> Result<OpenBlob> {
         let dir = self.outgoing.entry(pull.permit.to_string());
         let permit: TransferPermit = serde_json::from_slice(&fs::read(dir.join("permit.json"))?)?;
         let size = permit.byte_ceiling;
@@ -122,7 +126,7 @@ impl BlobStore {
             permit.grantee == peer
                 && permit.object == pull.object
                 && permit.direction == Direction::Pull
-                && permit.expires_unix_secs > unix_secs()?
+                && permit.expires_unix_secs > now
                 && size <= MAX_BYTES,
             "blob permit does not authorize this pull"
         );
@@ -130,7 +134,8 @@ impl BlobStore {
             u64::from(pull.prefix) <= size.div_ceil(CHUNK_BYTES as u64),
             "invalid blob prefix"
         );
-        let mut file = File::open(dir.join("payload"))?;
+        let lease = self.outgoing.pin(dir, size)?;
+        let mut file = File::open(lease.payload())?;
         ensure!(
             file.metadata()?.len() == size,
             "sealed blob size differs from permit"
@@ -140,7 +145,7 @@ impl BlobStore {
         Ok(OpenBlob {
             file: tokio::fs::File::from_std(file),
             bytes: size - offset,
-            expires: permit.expires_unix_secs,
+            _lease: lease,
         })
     }
 
@@ -161,7 +166,7 @@ impl BlobStore {
 pub struct OpenBlob {
     file: tokio::fs::File,
     bytes: u64,
-    expires: u64,
+    _lease: space::Reservation,
 }
 
 impl OpenBlob {
@@ -171,7 +176,6 @@ impl OpenBlob {
 
     pub async fn read_chunk(&mut self, buffer: &mut [u8]) -> Result<usize> {
         use tokio::io::AsyncReadExt;
-        ensure!(unix_secs()? < self.expires, "blob permit expired");
         let len = chunk_len(self.bytes).min(buffer.len());
         self.file.read_exact(&mut buffer[..len]).await?;
         self.bytes -= len as u64;

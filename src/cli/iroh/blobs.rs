@@ -1,4 +1,4 @@
-use std::{sync::Arc, time::Duration};
+use std::{num::NonZeroU32, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, ensure};
 use iroh::{
@@ -21,14 +21,13 @@ use super::frames::{read_frame, write_frame};
 
 const CHUNK_DEADLINE: Duration = Duration::from_secs(6);
 const RELAY_SLICE: usize = 4 * 1024;
-const RELAY_BYTES_PER_SEC: u32 = 64 * 1024;
 
 /// Reserve capacity for control on the relay, without imposing a rate cap
 /// on direct IP paths. The budget is shared by this endpoint's streams.
-#[derive(Default)]
 pub(super) struct RelayPacer {
     next: Mutex<Option<Instant>>,
     transfer: Mutex<()>,
+    bytes_per_second: u64,
 }
 
 fn direct(connection: &Connection) -> bool {
@@ -40,6 +39,14 @@ fn direct(connection: &Connection) -> bool {
 }
 
 impl RelayPacer {
+    pub(super) fn new(kib_per_second: NonZeroU32) -> Self {
+        Self {
+            next: Mutex::default(),
+            transfer: Mutex::default(),
+            bytes_per_second: u64::from(kib_per_second.get()) * 1024,
+        }
+    }
+
     async fn send_blob(
         &self,
         connection: &Connection,
@@ -90,8 +97,10 @@ impl RelayPacer {
             if let Some(next) = *next {
                 sleep_until(next).await;
             }
-            *next =
-                Some(Instant::now() + Duration::from_secs(1) * (len as u32) / RELAY_BYTES_PER_SEC);
+            *next = Some(
+                Instant::now()
+                    + Duration::from_nanos(len as u64 * 1_000_000_000 / self.bytes_per_second),
+            );
             drop(next);
             send.write_all(&data[..len]).await?;
             data = &data[len..];
