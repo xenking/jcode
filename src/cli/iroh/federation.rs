@@ -154,7 +154,11 @@ pub(super) async fn carry_outgoing(
         );
         tokio::spawn(async move {
             let result = carry(&endpoint, &policy, &federation, &pool, peer, &request).await;
-            let _ = reply.send(result);
+            if reply.send(result).is_err() {
+                crate::logging::debug(&format!(
+                    "federation reply from {peer} dropped: the sender stopped waiting"
+                ));
+            }
         });
     }
 }

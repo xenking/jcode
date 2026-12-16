@@ -348,8 +348,14 @@ impl<W: Wakes> Inbox<W> {
     }
 
     fn publish(&self, sender: DaemonId, event: Option<Event>) {
-        if let Some(event) = event {
-            let _ = self.events.send((sender, event));
+        let Some(event) = event else {
+            return;
+        };
+        let cursor = event.cursor;
+        if self.events.send((sender, event)).is_err() {
+            crate::logging::debug(&format!(
+                "federation event {cursor:?} for {sender} waits for replay: no peer is subscribed"
+            ));
         }
     }
 
@@ -377,11 +383,8 @@ fn load_records(dir: &Path) -> Result<Vec<(DaemonId, Record)>> {
     let mut records = Vec::new();
     for entry in entries {
         let entry = entry?;
-        let Some(sender) = entry
-            .file_name()
-            .to_str()
-            .and_then(|name| name.parse::<DaemonId>().ok())
-        else {
+        let name = entry.file_name();
+        let Some(Ok(sender)) = name.to_str().map(str::parse::<DaemonId>) else {
             continue;
         };
         for file in fs::read_dir(entry.path())? {

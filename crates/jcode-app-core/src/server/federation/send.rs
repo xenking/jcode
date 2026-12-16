@@ -40,12 +40,16 @@ pub(super) fn open_outbox() -> mpsc::UnboundedReceiver<Outgoing> {
 /// The link `from_session` uses for `to_session`, if `to_session` is a
 /// remote address like `fox@ai-core` that this daemon has linked for it.
 pub(in crate::server) fn linked_target(from_session: &str, to_session: &str) -> Option<Link> {
-    let address = to_session.trim().parse::<RemoteAddress>().ok()?;
-    let links = Links::path()
-        .and_then(|path| Links::load(&path))
-        .inspect_err(|error| crate::logging::warn(&format!("federation links: {error:#}")))
-        .ok()?;
-    links.outbound(from_session, &address).cloned()
+    let Ok(address) = to_session.trim().parse::<RemoteAddress>() else {
+        return None;
+    };
+    match Links::path().and_then(|path| Links::load(&path)) {
+        Ok(links) => links.outbound(from_session, &address).cloned(),
+        Err(error) => {
+            crate::logging::warn(&format!("federation links: {error:#}"));
+            None
+        }
+    }
 }
 
 pub(in crate::server) async fn send_direct_message(
