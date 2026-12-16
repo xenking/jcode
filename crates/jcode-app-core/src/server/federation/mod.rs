@@ -12,6 +12,7 @@
 //! State lives under `$JCODE_HOME/federation/`: `links`, `inbox/`,
 //! `observed/` and `boot`.
 
+mod budget;
 mod inbox;
 mod links;
 mod observed;
@@ -28,9 +29,14 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+#[cfg(debug_assertions)]
+pub use budget::budget_test;
+pub(crate) use budget::{
+    Effect as BudgetEffect, Permit as BudgetPermit, has_binding as has_budget_binding,
+};
 pub use jcode_federation_types as wire;
 use jcode_federation_types::{
-    Cursor, DaemonId, Event, Hello, Refusal, RefusalKind, Reply, Request,
+    Command, Cursor, DaemonId, Event, Hello, OpId, Refusal, RefusalKind, Reply, Request,
 };
 pub use links::{Link, Links, RemoteAddress};
 pub use send::Outgoing;
@@ -47,6 +53,8 @@ const SETTLE_EVERY: Duration = Duration::from_secs(1);
 pub struct Federation {
     hello: Hello,
     inbox: Arc<Inbox<SessionWakes>>,
+    budget: budget::Budget,
+    commands: Mutex<()>,
     observed: Observed,
     outbox: Mutex<Option<mpsc::UnboundedReceiver<Outgoing>>>,
 }
@@ -70,6 +78,8 @@ impl Federation {
         Ok(Arc::new(Self {
             hello: Hello::new(boot),
             inbox,
+            budget: budget::Budget::start(home)?,
+            commands: Mutex::new(()),
             observed: Observed::new(dir.join("observed")),
             outbox: Mutex::new(Some(send::open_outbox())),
         }))
@@ -84,12 +94,42 @@ impl Federation {
     pub fn handle(&self, peer: DaemonId, request: Request) -> Reply {
         match request {
             Request::Hello(_) => Reply::Hello(self.hello()),
-            Request::Command(command) => self.inbox.command(peer, command),
-            Request::GetReceipt { op } => self.inbox.receipt(peer, op),
+            Request::Command(command) => self.command(peer, command),
+            Request::GetReceipt { op } => self.receipt(peer, op),
             Request::Subscribe { .. } => Reply::Refused(Refusal::new(
                 RefusalKind::Unsupported,
                 "subscribe opens an event stream",
             )),
+        }
+    }
+
+    fn command(&self, peer: DaemonId, command: Command) -> Reply {
+        // One OpId namespace across operation families. Each family commits
+        // its own state and receipt in one write while this lock excludes a
+        // competing claim of the same ID in another store.
+        let _guard = self.commands.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(action) = budget::split(&command) {
+            if matches!(self.inbox.receipt(peer, command.op), Reply::Receipt(_)) {
+                return budget::op_conflict();
+            }
+            return self.budget.command(peer, command, action);
+        }
+        match self.budget.receipt(peer, command.op) {
+            Ok(None) => self.inbox.command(peer, command),
+            Ok(Some(_)) => budget::op_conflict(),
+            Err(error) => budget::unavailable(error),
+        }
+    }
+
+    fn receipt(&self, peer: DaemonId, op: OpId) -> Reply {
+        let message = self.inbox.receipt(peer, op);
+        if matches!(message, Reply::Receipt(_)) {
+            return message;
+        }
+        match self.budget.receipt(peer, op) {
+            Ok(Some(receipt)) => Reply::BudgetReceipt(receipt),
+            Ok(None) => message,
+            Err(error) => budget::unavailable(error),
         }
     }
 

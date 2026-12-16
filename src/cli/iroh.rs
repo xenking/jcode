@@ -59,10 +59,18 @@ pub(crate) enum Command {
     },
     /// Connect to a daemon by ticket or endpoint ID and check its Harness API
     Ping { target: String },
+    #[cfg(debug_assertions)]
+    #[command(hide = true)]
+    BudgetTest { input: String },
 }
 
 pub(super) async fn run(command: Command) -> Result<()> {
     match command {
+        #[cfg(debug_assertions)]
+        Command::BudgetTest { input } => println!(
+            "{}",
+            crate::server::harness_listener::federation::budget_test(&input)?
+        ),
         Command::Identity => {
             let identity = IrohIdentity::load_or_create(&crate::storage::jcode_dir()?)?;
             let id = identity.endpoint_id();

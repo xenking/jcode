@@ -1,0 +1,133 @@
+use super::*;
+
+const W: DaemonId = DaemonId::from_bytes([1; 32]);
+const ROOT: SeatId = SeatId(OpId::from_bytes([1; 16]));
+const PARENT: SeatId = SeatId(OpId::from_bytes([2; 16]));
+const LEAF: SeatId = SeatId(OpId::from_bytes([3; 16]));
+const SIBLING: SeatId = SeatId(OpId::from_bytes([4; 16]));
+
+fn tree() -> BudgetTree {
+    let mut tree = BudgetTree::default();
+    for (seat, parent, cap) in [
+        (ROOT, None, 100),
+        (PARENT, Some(ROOT), 75),
+        (LEAF, Some(PARENT), 60),
+        (SIBLING, Some(ROOT), 60),
+    ] {
+        tree.add_seat(seat, parent, W, units(cap)).unwrap();
+    }
+    tree
+}
+
+fn units(n: u64) -> Envelope {
+    Envelope::new(n, n, n, n)
+}
+
+fn credit(n: u128) -> CreditId {
+    CreditId(OpId::from_bytes(n.to_be_bytes()))
+}
+
+fn checkpoint(seq: u64, settled: u64) -> UsageCheckpoint {
+    UsageCheckpoint {
+        sequence: seq,
+        debited: units(settled),
+        settled: units(settled),
+        unknown: Envelope::ZERO,
+    }
+}
+
+#[test]
+fn shuffled_and_duplicate_checkpoints_do_not_rebill_a_subtree() {
+    let mut tree = tree();
+    let id = credit(1);
+    tree.reserve(id, LEAF, PARENT, units(8), None).unwrap();
+    for (sequence, used) in [(2, 4), (1, 2), (2, 4), (3, 5), (1, 2)] {
+        tree.checkpoint(W, id, checkpoint(sequence, used), false)
+            .unwrap();
+    }
+    assert!(tree.checkpoint(W, id, checkpoint(3, 1), false).is_err());
+    assert!(
+        tree.checkpoint(DaemonId::from_bytes([0; 32]), id, checkpoint(4, 8), false)
+            .is_err()
+    );
+    assert_eq!(tree.balance(ROOT).unwrap().settled, units(5));
+    assert_eq!(tree.balance(PARENT).unwrap().settled, units(5));
+    assert_eq!(tree.balance(ROOT).unwrap().held, units(3));
+}
+
+#[test]
+fn lowering_a_cap_stops_topups_without_freeing_a_hold() {
+    let mut tree = tree();
+    let id = credit(1);
+    tree.reserve(id, LEAF, PARENT, units(30), None).unwrap();
+    tree.set_cap(PARENT, units(20)).unwrap();
+    assert!(
+        tree.reserve(credit(2), LEAF, PARENT, units(1), None)
+            .is_err()
+    );
+    assert_eq!(tree.balance(ROOT).unwrap().held, units(30));
+    tree.checkpoint(W, id, checkpoint(1, 10), true).unwrap();
+    tree.reserve(credit(2), LEAF, PARENT, units(10), None)
+        .unwrap();
+    assert!(
+        tree.reserve(credit(3), PARENT, ROOT, units(1), None)
+            .is_err()
+    );
+}
+
+#[test]
+fn random_interleavings_conserve_every_ancestor_envelope() {
+    let seats = [(PARENT, ROOT), (LEAF, PARENT), (SIBLING, ROOT)];
+    for seed in 0_u64..48 {
+        let mut tree = tree();
+        let mut rng = seed;
+        let mut random = |limit: usize| {
+            rng = rng.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (rng >> 32) as usize % limit
+        };
+        let mut live = Vec::<(CreditId, u64, u64, u64)>::new();
+        for i in 1..500 {
+            if live.is_empty() || random(3) == 0 {
+                let (seat, parent) = seats[random(seats.len())];
+                let amount = 1 + random(10) as u64;
+                let id = credit(i);
+                if tree.reserve(id, seat, parent, units(amount), None).is_ok() {
+                    live.push((id, amount, 0, 0));
+                    assert!(tree.reserve(id, seat, parent, units(amount), None).is_err());
+                }
+            } else {
+                let idx = random(live.len());
+                let (id, amount, used, sequence) = &mut live[idx];
+                *sequence += 1;
+                let seal = random(4) == 0;
+                if !seal && *used < *amount {
+                    *used += 1;
+                }
+                let cp = checkpoint(*sequence, *used);
+                tree.checkpoint(W, *id, cp, seal).unwrap();
+                tree.checkpoint(W, *id, cp, seal).unwrap();
+                if seal {
+                    live.swap_remove(idx);
+                }
+            }
+            for (seat, limit) in [(ROOT, 100), (PARENT, 75), (LEAF, 60), (SIBLING, 60)] {
+                let b = tree.balance(seat).unwrap();
+                let exposure = b.own.checked_add(b.children).unwrap();
+                assert_eq!(Some(units(limit)), exposure.checked_add(b.unused));
+                assert_eq!(
+                    Some(exposure),
+                    b.held
+                        .checked_add(b.settled)
+                        .unwrap()
+                        .checked_add(b.unknown)
+                );
+            }
+            let all_own = [PARENT, LEAF, SIBLING]
+                .into_iter()
+                .fold(Envelope::ZERO, |sum, seat| {
+                    sum.checked_add(tree.balance(seat).unwrap().own).unwrap()
+                });
+            assert_eq!(tree.balance(ROOT).unwrap().children, all_own);
+        }
+    }
+}
