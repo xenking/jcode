@@ -69,12 +69,12 @@ mod comm_worker_control;
 mod configured_name;
 #[path = "server/sessions/state/context_breakdown.rs"]
 mod context_breakdown;
-#[path = "server/services/integrations/shake_tools.rs"]
-mod shake_tools;
 #[path = "server/transport/harness_listener.rs"]
 mod harness_listener;
-use harness_listener::HarnessListener;
+#[path = "server/services/integrations/shake_tools.rs"]
+mod shake_tools;
 use configured_name::normalize_configured_server_name;
+use harness_listener::HarnessListener;
 #[path = "server/diagnostics/commands/debug.rs"]
 mod debug;
 #[path = "server/diagnostics/commands/debug_ambient.rs"]

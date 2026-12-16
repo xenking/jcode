@@ -30,9 +30,9 @@ macro_rules! diag {
 pub mod allocator;
 pub mod background_progress;
 mod capabilities;
+mod remote;
 pub mod search_index;
 pub mod timing;
-mod remote;
 pub use remote::{PublishedSessions, RemoteAccess, run_remote_bridge_stream};
 mod transcribe;
 pub mod translate;
