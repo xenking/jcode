@@ -1,5 +1,6 @@
 //! A queued prompt after Stop: explicit input, so it lifts the Stop fence the
 //! way a sent message does instead of being refused as "Session is stopped".
+//! While the stopped turn is still exiting, explicit input waits for it to exit.
 
 use super::*;
 
@@ -64,6 +65,143 @@ async fn a_prompt_queued_after_stop_starts_a_turn() {
         .await
         .expect("the queued prompt did not start a turn");
     provider.finish_first.notify_one();
+    drop(writer);
+    drop(reader);
+    runtime.shutdown().await;
+    handle.await.unwrap();
+}
+
+/// The incident sequence on one socket: a queued prompt is promoted, the turn
+/// is stopped, and the stopped turn outlives both cancel waits. Queue controls
+/// stay answered throughout. A promotion and a prompt queued while the stopped
+/// turn exits are explicit sends: both start once it has exited, never before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queue_controls_answer_while_a_stopped_turn_cannot_exit() {
+    use serde_json::json;
+    let _lock = crate::storage::lock_test_env();
+    let home = IsolatedReloadRecoveryEnv::new();
+    let provider = TerminalSocketProvider::default();
+    provider.long_tool.store(true, Ordering::SeqCst);
+    let socket = home._runtime.path().join("stuck-stop.sock");
+    let server = crate::server::Server::new_with_paths(
+        Arc::new(provider.clone()),
+        socket.clone(),
+        home._runtime.path().join("stuck-stop-debug.sock"),
+    );
+    let runtime = server.runtime();
+    let handle = runtime.spawn_main_accept_loop(crate::transport::Listener::bind(&socket).unwrap());
+    let (reader, mut writer) = crate::transport::Stream::connect(&socket)
+        .await
+        .unwrap()
+        .into_split();
+    let mut reader = BufReader::new(reader);
+    async fn acked(
+        reader: &mut BufReader<crate::transport::ReadHalf>,
+        writer: &mut crate::transport::WriteHalf,
+        request: serde_json::Value,
+    ) {
+        let want = request["id"].as_u64().unwrap();
+        writer
+            .write_all(format!("{request}\n").as_bytes())
+            .await
+            .unwrap();
+        let reply = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let mut line = String::new();
+                assert!(reader.read_line(&mut line).await.unwrap() > 0);
+                let event: ServerEvent = serde_json::from_str(&line).unwrap();
+                if matches!(&event, ServerEvent::Ack { id } | ServerEvent::Error { id, .. } if *id == want)
+                {
+                    break event;
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("no reply to {request}"));
+        assert!(
+            matches!(reply, ServerEvent::Ack { .. }),
+            "{request}: {reply:?}"
+        );
+    }
+    acked(
+        &mut reader,
+        &mut writer,
+        json!({"type":"subscribe","id":1,"working_dir":home._home.path()}),
+    )
+    .await;
+    let (session_id, agent) = {
+        let sessions = server.handles.sessions.snapshot().await;
+        let (id, agent) = sessions.iter().next().unwrap();
+        (id.clone(), agent.clone())
+    };
+    let tool_started = Arc::new(tokio::sync::Notify::new());
+    let registry = agent.lock().await.registry();
+    registry
+        .register(
+            "bash".into(),
+            Arc::new(NeverReturningTool(tool_started.clone())),
+        )
+        .await;
+    acked(
+        &mut reader,
+        &mut writer,
+        json!({"type":"message","id":2,"content":"first turn"}),
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(5), provider.first_started.notified())
+        .await
+        .unwrap();
+    provider.finish_first.notify_one();
+    tokio::time::timeout(Duration::from_secs(5), tool_started.notified())
+        .await
+        .unwrap();
+    acked(&mut reader, &mut writer, json!({"type":"queue_prompt","id":3,"client_id":"queued","content":"queued during turn","mode":"after_yield"})).await;
+    // Another holder queues for the Agent behind the turn, so the stopped turn
+    // cannot finish its cleanup within either cancel wait.
+    let release = Arc::new(tokio::sync::Notify::new());
+    let holder = tokio::spawn({
+        let agent = agent.clone();
+        let release = release.clone();
+        async move {
+            let _agent = agent.lock().await;
+            release.notified().await;
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    for request in [
+        json!({"type":"interrupt_queued_prompts","id":4,"ids":["queued"]}),
+        json!({"type":"set_queued_prompt_mode","id":5,"client_id":"queued","mode":"queue"}),
+        json!({"type":"cancel","id":6}),
+        json!({"type":"set_queued_prompt_mode","id":7,"client_id":"queued","mode":"queue"}),
+        json!({"type":"queue_prompt","id":8,"client_id":"explicit","content":"sent while stopping","mode":"queue"}),
+        json!({"type":"get_queued_prompts","id":9}),
+    ] {
+        acked(&mut reader, &mut writer, request).await;
+    }
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+    assert!(crate::turn_activity::session_is_stopped(&session_id));
+    release.notify_one();
+    holder.await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let sent = provider.messages.lock().unwrap().iter().flatten().fold(
+                (false, false),
+                |(explicit, promoted), text| {
+                    (
+                        explicit || text.contains("sent while stopping"),
+                        promoted || text.contains("queued during turn"),
+                    )
+                },
+            );
+            if sent == (true, true) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("explicit sends during the stop must start once the stopped turn exits");
+    assert!(!crate::turn_activity::session_is_stopped(&session_id));
     drop(writer);
     drop(reader);
     runtime.shutdown().await;

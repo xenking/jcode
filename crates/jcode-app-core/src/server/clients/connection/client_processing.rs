@@ -615,7 +615,7 @@ pub(super) async fn start_processing_message(
     } else {
         crate::agents_status::load_plan_from_disk(client_session_id);
     }
-    let (start_message_index, pending_queue) = {
+    let (start_message_index, pending_queue, stop_signal) = {
         let mut agent_guard = agent.lock().await;
         if owned_worker {
             agent_guard.tap_inline_output();
@@ -623,6 +623,7 @@ pub(super) async fn start_processing_message(
         (
             agent_guard.message_count(),
             agent_guard.soft_interrupt_queue(),
+            agent_guard.graceful_shutdown_signal(),
         )
     };
     let agent = Arc::clone(agent);
@@ -861,6 +862,10 @@ pub(super) async fn start_processing_message(
         // Drain before releasing ownership: independently spawned fanout tasks
         // must not deliver an old terminal after a newer turn starts.
         events.finish().await;
+        // A cancel can land while this turn is still cleaning up, after its own
+        // signal was unregistered and reset. Nothing else would disarm it, and
+        // the next turn on this agent would then end before its first request.
+        stop_signal.reset();
         drop(turn_lease);
     });
 }

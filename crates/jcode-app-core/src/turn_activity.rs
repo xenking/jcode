@@ -343,6 +343,9 @@ struct State {
     parked_asks_fenced: bool,
     sessions: BTreeMap<String, SessionState>,
     stopping: std::collections::HashSet<std::path::PathBuf>,
+    /// Stopped sessions with explicit input that lifts the Stop once the
+    /// stopped turn has exited.
+    resume_after_exit: BTreeSet<String>,
 }
 
 impl State {
@@ -483,6 +486,37 @@ impl State {
                 })
                 .collect(),
         }
+    }
+
+    /// Lift each deferred Stop whose session has no turn left, returning them.
+    fn lift_exited_resumes(&mut self) -> Vec<String> {
+        let mut lifted = Vec::new();
+        if self.resume_after_exit.is_empty() {
+            return lifted;
+        }
+        self.resume_after_exit.retain(|session_id| {
+            let Ok(path) = stop_path(session_id) else {
+                return false;
+            };
+            if self.stopping.contains(&path)
+                || self
+                    .sessions
+                    .get(session_id)
+                    .is_some_and(|session| !session.participants.is_empty())
+            {
+                return true;
+            }
+            match std::fs::remove_file(&path) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    crate::logging::warn(&format!(
+                        "Cannot lift Stop for {session_id} after its turn exited: {error}"
+                    ));
+                }
+                _ => lifted.push(session_id.clone()),
+            }
+            false
+        });
+        lifted
     }
 }
 
@@ -629,10 +663,14 @@ impl ActivityRegistry {
     }
 
     /// Keep queue writes in stop's quiescence boundary. Unlike a new turn,
-    /// writing deferred input is allowed during a runtime replacement fence.
+    /// writing deferred input is allowed during a runtime replacement fence,
+    /// and explicit input is accepted while it waits to lift a Stop.
     pub(crate) fn admit_queue_delivery(&self, session_id: &str) -> Result<AdmissionGuard> {
         let mut state = self.lock();
-        ensure!(!stop_path(session_id)?.try_exists()?, "Session is stopped");
+        ensure!(
+            state.resume_after_exit.contains(session_id) || !stop_path(session_id)?.try_exists()?,
+            "Session is stopped"
+        );
         Ok(self.insert(&mut state, session_id, Participant::Admission))
     }
 
@@ -649,6 +687,8 @@ impl ActivityRegistry {
             crate::storage::write_json(&path, &session_id)?;
         }
         state.stopping.insert(path.clone());
+        // A newer Stop outranks explicit input sent before it.
+        state.resume_after_exit.remove(session_id);
         Ok(SessionStopGuard {
             registry: self.clone(),
             path,
@@ -674,6 +714,22 @@ impl ActivityRegistry {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(error.into()),
         }
+    }
+
+    /// Lift a Stop for input the user explicitly sent. While the stopped turn
+    /// is still exiting, the Stop is lifted when its last participant releases,
+    /// and `TurnReleased` then dispatches the queue. Returns whether the
+    /// session was stopped.
+    pub(crate) fn resume_after_exit(&self, session_id: &str) -> Result<bool> {
+        let path = stop_path(session_id)?;
+        let mut state = self.lock();
+        if !path.try_exists()? {
+            return Ok(false);
+        }
+        state.resume_after_exit.insert(session_id.to_owned());
+        // An exited turn is lifted now; the caller dispatches the queue itself.
+        state.lift_exited_resumes();
+        Ok(true)
     }
 
     pub(crate) async fn wait_until_idle(&self, session_id: &str) {
@@ -1067,7 +1123,14 @@ pub(crate) struct SessionStopGuard {
 
 impl Drop for SessionStopGuard {
     fn drop(&mut self) {
-        self.registry.lock().stopping.remove(&self.path);
+        let lifted = {
+            let mut state = self.registry.lock();
+            state.stopping.remove(&self.path);
+            state.lift_exited_resumes()
+        };
+        for session_id in lifted {
+            crate::bus::Bus::global().publish(crate::bus::BusEvent::TurnReleased(session_id));
+        }
     }
 }
 
@@ -1101,7 +1164,15 @@ impl Drop for AdmissionGuard {
     fn drop(&mut self) {
         if self.token.is_some() {
             let registry = self.registry.clone();
-            self.release(&mut registry.lock());
+            let lifted = {
+                let mut state = registry.lock();
+                self.release(&mut state);
+                state.lift_exited_resumes()
+            };
+            // Lifting a Stop is a release of its own: the queue may now start.
+            for session_id in lifted {
+                crate::bus::Bus::global().publish(crate::bus::BusEvent::TurnReleased(session_id));
+            }
         }
     }
 }

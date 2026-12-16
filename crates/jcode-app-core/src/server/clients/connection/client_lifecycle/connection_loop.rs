@@ -746,6 +746,7 @@ impl ClientConnection {
             ) {
                 let mut interrupt = false;
                 let mut dispatch_if_idle = false;
+                let mut explicit_send = false;
                 let mut already_delivered = None;
                 let mut removal = None;
                 let mut edit_outcome = None;
@@ -866,16 +867,25 @@ impl ClientConnection {
                         dispatch_if_idle = true;
                         // A queued prompt is a client's explicit input, like a
                         // sent message: it lifts an earlier Stop, which only
-                        // fences automatic turns. A stopped turn still winding
-                        // down keeps the fence, and the enqueue says so.
-                        if (!content.trim().is_empty() || !images.is_empty())
-                            && let Err(error) =
-                                crate::turn_activity::global().resume(&self.client_session_id)
-                        {
-                            crate::logging::info(&format!(
-                                "queued prompt left the session stopped: {error}"
-                            ));
-                        }
+                        // fences automatic turns. While the stopped turn is
+                        // still exiting, the prompt is accepted now and the
+                        // Stop lifts when that turn exits. It is sent now, so
+                        // it starts even while the Stop holds the rest of the
+                        // queue.
+                        let after_stop = (!content.trim().is_empty() || !images.is_empty())
+                            && crate::turn_activity::global()
+                                .resume_after_exit(&self.client_session_id)
+                                .unwrap_or_else(|error| {
+                                    crate::logging::info(&format!(
+                                        "queued prompt left the session stopped: {error}"
+                                    ));
+                                    false
+                                });
+                        let mode = if after_stop {
+                            jcode_agent_runtime::QueuedMessageMode::AfterYield
+                        } else {
+                            mode
+                        };
                         let result = self
                             .session_control
                             .enqueue_user_prompt_with_skill(
@@ -901,6 +911,15 @@ impl ClientConnection {
                                 }
                                 if delivered {
                                     already_delivered = Some((vec![client_id], content));
+                                } else if after_stop
+                                    && let Err(error) = self
+                                        .session_control
+                                        .set_user_prompt_mode(&client_id, mode, true)
+                                {
+                                    // A retry of a prompt already running finds nothing to mark.
+                                    crate::logging::info(&format!(
+                                        "queued prompt after Stop kept its place: {error}"
+                                    ));
                                 }
                             });
                         (id, result)
@@ -922,14 +941,24 @@ impl ClientConnection {
                             }
                         };
                         dispatch_if_idle = true;
+                        // After a Stop, acting on a held prompt is an explicit
+                        // send of it, like "send now", whatever mode it picks.
+                        explicit_send =
+                            crate::turn_activity::session_is_stopped(&self.client_session_id);
+                        let (mode, prioritize) = if explicit_send {
+                            (jcode_agent_runtime::QueuedMessageMode::AfterYield, true)
+                        } else {
+                            (mode, false)
+                        };
                         (
                             id,
                             self.session_control
-                                .set_user_prompt_mode(&client_id, mode, false),
+                                .set_user_prompt_mode(&client_id, mode, prioritize),
                         )
                     }
                     Request::InterruptQueuedPrompt { id, client_id } => {
                         interrupt = true;
+                        explicit_send = true;
                         (
                             id,
                             self.session_control.set_user_prompt_mode(
@@ -943,6 +972,7 @@ impl ClientConnection {
                         let result = self.session_control.interrupt_user_prompts(&ids).map(
                             |(pending, delivered)| {
                                 interrupt = pending;
+                                explicit_send = pending;
                                 if !delivered.is_empty() {
                                     already_delivered = Some((delivered, String::new()));
                                 }
@@ -1079,6 +1109,16 @@ impl ClientConnection {
                                 ServerEvent::QueuedPrompts { id: 0, prompts },
                             )
                             .await;
+                        }
+                        // An explicit send lifts a Stop, at once or when the
+                        // stopped turn exits.
+                        if explicit_send
+                            && let Err(error) = crate::turn_activity::global()
+                                .resume_after_exit(&self.client_session_id)
+                        {
+                            crate::logging::warn(&format!(
+                                "Explicit send left the session stopped: {error}"
+                            ));
                         }
                         self.dispatch_after_queue_change(
                             interrupt,

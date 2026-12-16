@@ -493,6 +493,39 @@ pub(super) async fn fanout_session_event(
         .unwrap_or(0)
 }
 
+/// Snapshot one session's attachments under the shared read lock. Only a closed
+/// sender to prune, or a primary sender to repoint, takes the write lock, once.
+/// Fan-outs run for every turn event of every session, so taking the global
+/// write lock each time queued them all behind one writer.
+async fn member_targets<T>(
+    swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
+    session_id: &str,
+    repoint_primary: bool,
+    snapshot: impl FnOnce(&SwarmMember) -> T,
+) -> Option<T> {
+    {
+        let members = swarm_members.read().await;
+        let member = members.get(session_id)?;
+        let stale = member.event_txs.values().any(|tx| tx.is_closed())
+            || (repoint_primary
+                && member
+                    .event_txs
+                    .values()
+                    .next()
+                    .is_some_and(|first| !first.same_channel(&member.event_tx)));
+        if !stale {
+            return Some(snapshot(member));
+        }
+    }
+    let mut members = swarm_members.write().await;
+    let member = members.get_mut(session_id)?;
+    member.event_txs.retain(|_, tx| !tx.is_closed());
+    if repoint_primary && let Some(tx) = member.event_txs.values().next() {
+        member.event_tx = tx.clone();
+    }
+    Some(snapshot(member))
+}
+
 /// Returns the undelivered event by value (like `send_event_to_targets_recover`)
 /// so callers can fall back without cloning on the hot path.
 #[allow(clippy::result_large_err)]
@@ -502,29 +535,22 @@ async fn fanout_session_event_recover(
     event: ServerEvent,
 ) -> Result<usize, Box<ServerEvent>> {
     super::live_status::observe(session_id, &event);
-    let targets = {
-        let mut members = swarm_members.write().await;
-        let Some(member) = members.get_mut(session_id) else {
-            return Err(Box::new(event));
-        };
-
-        member.event_txs.retain(|_, tx| !tx.is_closed());
+    let Some(targets) = member_targets(swarm_members, session_id, true, |member| {
         crate::stream_batching::note_session_targets(session_id, member.event_txs.keys());
-
         if member.event_txs.is_empty() {
             RecipientSnapshot::One(member.event_tx.clone())
         } else {
-            if let Some((_, tx)) = member.event_txs.iter().next() {
-                member.event_tx = tx.clone();
-            }
             member
                 .event_txs
                 .values()
                 .cloned()
                 .collect::<RecipientSnapshot>()
         }
+    })
+    .await
+    else {
+        return Err(Box::new(event));
     };
-
     send_event_to_targets_recover(targets.as_slice(), event)
 }
 
@@ -533,20 +559,17 @@ pub(super) async fn fanout_live_client_event(
     session_id: &str,
     event: ServerEvent,
 ) -> usize {
-    let targets = {
-        let mut members = swarm_members.write().await;
-        let Some(member) = members.get_mut(session_id) else {
-            return 0;
-        };
-
-        member.event_txs.retain(|_, tx| !tx.is_closed());
+    let Some(targets) = member_targets(swarm_members, session_id, false, |member| {
         member
             .event_txs
             .values()
             .cloned()
             .collect::<RecipientSnapshot>()
+    })
+    .await
+    else {
+        return 0;
     };
-
     send_event_to_targets(targets.as_slice(), event)
 }
 
@@ -558,18 +581,17 @@ pub(super) async fn fanout_peer_client_event(
     exclude_connection_id: &str,
     event: ServerEvent,
 ) -> usize {
-    let targets = {
-        let mut members = swarm_members.write().await;
-        let Some(member) = members.get_mut(session_id) else {
-            return 0;
-        };
-        member.event_txs.retain(|_, tx| !tx.is_closed());
+    let Some(targets) = member_targets(swarm_members, session_id, false, |member| {
         member
             .event_txs
             .iter()
             .filter(|(connection_id, _)| connection_id.as_str() != exclude_connection_id)
             .map(|(_, tx)| tx.clone())
             .collect::<RecipientSnapshot>()
+    })
+    .await
+    else {
+        return 0;
     };
     send_event_to_targets(targets.as_slice(), event)
 }

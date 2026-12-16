@@ -419,6 +419,33 @@ async fn all_closed_attachments_use_only_session_primary_fallback() {
 }
 
 #[tokio::test]
+async fn fanouts_with_nothing_to_prune_share_the_registry_read_lock() {
+    let session_id = "fanout-shared-read";
+    let (mut member, _stale_primary) = swarm_member(session_id);
+    let (live, mut live_rx) = mpsc::unbounded_channel();
+    member.event_tx = live.clone();
+    member.event_txs.insert("client".into(), live);
+    let members = members(member);
+    // Any reader of the roster (status snapshots, other fan-outs) holds this.
+    let _reader = members.read().await;
+    let within = std::time::Duration::from_secs(1);
+    let session_fanout = fanout_session_event(&members, session_id, event("session"));
+    let live_fanout = fanout_live_client_event(&members, session_id, event("live"));
+    let peer_fanout = fanout_peer_client_event(&members, session_id, "origin", event("peer"));
+    for (name, delivered) in [
+        (
+            "session",
+            tokio::time::timeout(within, session_fanout).await,
+        ),
+        ("live", tokio::time::timeout(within, live_fanout).await),
+        ("peer", tokio::time::timeout(within, peer_fanout).await),
+    ] {
+        assert_eq!(delivered, Ok(1), "{name} fan-out waited for the write lock");
+        assert_text(&mut live_rx, name);
+    }
+}
+
+#[tokio::test]
 async fn session_fanout_updates_focus_batching_from_live_targets_without_delaying_delivery() {
     use crate::stream_batching::{self, ConnectionFocusGuard};
     let session_id = "fanout-focus-batching";
