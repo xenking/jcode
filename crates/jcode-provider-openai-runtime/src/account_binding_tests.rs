@@ -98,7 +98,7 @@ async fn codex_catalog_discovery_updates_existing_forks_and_survives_failed_refr
     let _test_session = jcode_env::EnvVarGuard::set("JCODE_TEST_SESSION", "1");
     let _base = jcode_env::EnvVarGuard::set(
         "JCODE_TEST_OPENAI_CATALOG_BASE",
-        &format!(
+        format!(
             "http://{}/backend-api/codex",
             listener.local_addr().unwrap()
         ),
