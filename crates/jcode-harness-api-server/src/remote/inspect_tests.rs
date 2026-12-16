@@ -130,6 +130,33 @@ fn only_replies_to_forwarded_requests_leave_the_gate() {
 }
 
 #[test]
+fn a_limit_keeps_the_most_recently_updated_published_sessions() {
+    let (mut gate, _published) = gate(&["old", "new", "undated"]);
+    forwarded(admit(
+        &mut gate,
+        json!({"v":1,"id":6,"req":"list_sessions","limit":2}),
+    ));
+    let reply = json!({
+        "v":1,"reply_to":6,"ev":"sessions",
+        "sessions":[
+            {"session_id":"undated"},
+            {"session_id":"old","updated_at_ms":100},
+            {"session_id":"private","updated_at_ms":900},
+            {"session_id":"new","updated_at_ms":200},
+        ],
+    });
+    let released: Value =
+        serde_json::from_slice(&gate.release(reply.to_string().as_bytes()).unwrap()).unwrap();
+    let ids: Vec<_> = released["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|session| session["session_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["new", "old"]);
+}
+
+#[test]
 fn a_reused_request_id_cannot_carry_the_private_session_list_out() {
     let (mut gate, _published) = gate(&["public"]);
     forwarded(admit(

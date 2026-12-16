@@ -225,7 +225,12 @@ fn keep_published(
     let is_published = |id: Option<&str>| id.is_some_and(|id| published.contains(id));
     if let Some(Value::Array(sessions)) = reply.get_mut("sessions") {
         sessions.retain(|session| is_published(session["session_id"].as_str()));
-        sessions.truncate(limit.unwrap_or(usize::MAX));
+        if let Some(limit) = limit {
+            // A limit means the most recently updated sessions, as it does
+            // when the bridge pages. Rows without a time sort last.
+            sessions.sort_by_key(|session| std::cmp::Reverse(session["updated_at_ms"].as_i64()));
+            sessions.truncate(limit);
+        }
     }
     if let Some(Value::Object(workers)) = reply.get_mut("workers") {
         workers.retain(|id, _| is_published(Some(id)));
