@@ -126,7 +126,15 @@ impl Delivery {
         tokio::spawn(async move {
             let mut restore = true;
             loop {
-                let next = self.reconcile(restore).await;
+                let retry = self.deliver_limits().await.unwrap_or_else(|error| {
+                    crate::logging::warn(&format!("Worker limit notification failed: {error:#}"));
+                    true
+                });
+                let mut next = self.reconcile(restore).await;
+                if retry {
+                    let deadline = now() + 15;
+                    next = Some(next.unwrap_or(deadline).min(deadline));
+                }
                 restore = false;
                 let timer = async {
                     match next {
@@ -142,6 +150,7 @@ impl Delivery {
                     tokio::select! {
                         _ = stop.cancelled() => return,
                         _ = PENDING_CHANGED.notified() => break,
+                        _ = worker_budget::exhaustion::limit_reached() => break,
                         _ = &mut timer => break,
                         event = events.recv() => match event {
                             Ok(event) if coordinator_lost(&event.event) => break,
@@ -153,6 +162,35 @@ impl Delivery {
                 }
             }
         });
+    }
+
+    pub(in crate::server) async fn deliver_limits(&self) -> Result<bool> {
+        use worker_budget::exhaustion::{acknowledge_hit, pending_limit_hits};
+        let mut retry = false;
+        for (worker, hit) in pending_limit_hits()? {
+            let Some(parent) = self.parent(&worker).await else {
+                continue;
+            };
+            if !self.available(&parent).await {
+                retry = true;
+                continue;
+            }
+            let content = format!(
+                "Worker {worker} reached its limit: {} {}/{}. Check its progress before deciding whether to continue. This is a notification, not an extension request.",
+                hit.resource, hit.used, hit.limit
+            );
+            match self.wake_text(&parent, content, &hit.id, true).await {
+                Ok(true) => acknowledge_hit(&worker, &hit)?,
+                Ok(false) => retry = true,
+                Err(error) => {
+                    crate::logging::warn(&format!(
+                        "Cannot notify {parent} about {worker}: {error:#}"
+                    ));
+                    retry = true;
+                }
+            }
+        }
+        Ok(retry)
     }
 
     async fn reconcile(&self, restore: bool) -> Option<i64> {
@@ -319,7 +357,7 @@ impl Delivery {
                 .is_some_and(|member| !unavailable(&member.status))
     }
 
-    async fn coordinator(&self, worker: &str) -> Result<String> {
+    async fn parent(&self, worker: &str) -> Option<String> {
         let live_parent = self
             .swarm
             .members
@@ -329,7 +367,7 @@ impl Delivery {
             .and_then(|member| member.report_back_to_session_id.clone());
         // A reopened worker can be attached before its live swarm membership
         // has recovered. Use the parent written at spawn, not a caller target.
-        let parent = live_parent
+        live_parent
             .or_else(|| {
                 let saved = crate::session::Session::load_startup_stub(worker).ok()?;
                 if !saved.is_swarm_worker() {
@@ -338,6 +376,12 @@ impl Delivery {
                 saved.parent_id().map(str::to_owned)
             })
             .filter(|parent| parent != worker)
+    }
+
+    async fn coordinator(&self, worker: &str) -> Result<String> {
+        let parent = self
+            .parent(worker)
+            .await
             .context("only a spawned worker can request budget")?;
         if self.available(&parent).await {
             Ok(parent)
@@ -449,6 +493,16 @@ impl Delivery {
         urgent: bool,
     ) -> Result<bool> {
         let content = format!("{}\n{guidance}", serde_json::to_string(&payload)?);
+        self.wake_text(target, content, id, urgent).await
+    }
+
+    async fn wake_text(
+        &self,
+        target: &str,
+        content: String,
+        id: &str,
+        urgent: bool,
+    ) -> Result<bool> {
         if accept_live_wake(
             target,
             &content,

@@ -48,23 +48,43 @@ async fn exhausted_worker_notifies_spawner_without_asking() -> Result<()> {
     let mut child = attached_swarm_member(worker, tx);
     child.report_back_to_session_id = Some(parent.clone());
     let members = Arc::new(RwLock::new(HashMap::from([
-        (parent, coordinator),
+        (parent.clone(), coordinator),
         (worker.to_owned(), child),
     ])));
     let (swarms, history, counter, events) = empty_swarm_status_state();
     let stop = tokio_util::sync::CancellationToken::new();
     let _cancel = stop.clone().drop_guard();
-    Delivery::new(
+    let delivery = Delivery::new(
         &sessions,
         crate::server::live_turn::LiveTurnSwarmContext::new(
             &members, &swarms, &history, &counter, &events,
         ),
         &queues,
         &Arc::new(RwLock::new(HashMap::new())),
-    )
-    .start(events.subscribe(), stop);
+    );
+    let stopped = crate::turn_activity::global().stop(&parent)?;
+    admit_tool(worker, false)?;
+    assert!(delivery.deliver_limits().await?);
+    assert!(
+        !agent
+            .lock()
+            .await
+            .iter_messages()
+            .any(|m| m.content_preview().contains(worker))
+    );
+    drop(stopped);
+    crate::turn_activity::global().resume(&parent)?;
+    delivery.start(events.subscribe(), stop);
     for cap in 1..=2 {
         if cap == 2 {
+            let mut saved = crate::session::Session::create_with_id(
+                worker.to_owned(),
+                Some(parent.clone()),
+                None,
+            );
+            saved.mark_swarm_worker();
+            saved.save()?;
+            members.write().await.remove(worker);
             extend_worker_budget(
                 worker,
                 BudgetDelta {
@@ -72,8 +92,8 @@ async fn exhausted_worker_notifies_spawner_without_asking() -> Result<()> {
                     ..Default::default()
                 },
             )?;
+            admit_tool(worker, false)?;
         }
-        admit_tool(worker, false)?;
         let expected = format!("tool_calls {cap}/{cap}");
         timeout(Duration::from_secs(4), async {
             loop {

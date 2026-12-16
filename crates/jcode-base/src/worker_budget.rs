@@ -9,6 +9,7 @@ use jcode_session_types::{SpawnGrant, SpawnGrantEdit, SpawnLimits};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
+pub mod exhaustion;
 mod owner_grant;
 mod pending;
 mod provider_requests;
@@ -29,6 +30,8 @@ struct Budget {
     limits: SpawnLimits,
     started_at: i64,
     usage: BudgetUsage,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    hits: Vec<exhaustion::LimitHit>,
     pending: Option<BudgetRequest>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pending_baseline: Option<BudgetDelta>,
@@ -217,6 +220,7 @@ fn register(
         limits,
         started_at,
         usage: BudgetUsage::default(),
+        hits: Vec::new(),
         pending: None,
         pending_baseline: None,
         notice: Notice::default(),
@@ -348,8 +352,10 @@ fn update_clock_in(
     clock.accrue(now_ms, budget.pending.is_none());
     change(&mut clock);
     budget.clock = Some(clock);
+    let changed = budget.record_hits(now_ms.div_euclid(1000));
     store(&tx, worker, &budget)?;
     tx.commit()?;
+    exhaustion::committed(changed);
     Ok(Some(budget.runtime_use(now_ms.div_euclid(1000))))
 }
 
@@ -528,6 +534,11 @@ fn admit(db: &mut Connection, worker: &str, reporting: bool, now: i64) -> Result
         if let Some(limit) = limit
             && used >= limit
         {
+            if budget.record_hits(now) {
+                store(&tx, worker, &budget)?;
+                tx.commit()?;
+                exhaustion::committed(true);
+            }
             return Err(Exhausted {
                 resource,
                 used,
@@ -538,8 +549,10 @@ fn admit(db: &mut Connection, worker: &str, reporting: bool, now: i64) -> Result
         }
     }
     budget.usage.tool_calls = budget.usage.tool_calls.saturating_add(1);
+    let changed = budget.record_hits(now);
     store(&tx, worker, &budget)?;
     tx.commit()?;
+    exhaustion::committed(changed);
     Ok(scope)
 }
 
@@ -691,6 +704,7 @@ impl Budget {
             self.limits.runtime_secs = self.limits.runtime_secs.map(|limit| limit.max(used));
         }
         extend(&mut self.limits.runtime_secs, extra.runtime_secs)?;
+        self.discard_obsolete_hits();
         self.usage.warned = false;
         self.denial = None;
         Ok(())

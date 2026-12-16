@@ -74,6 +74,7 @@ fn set_in(
         budget.remember_pending_baseline(now);
         budget.limits.tool_calls = grant.tool_calls;
         budget.limits.runtime_secs = grant.runtime_secs;
+        budget.discard_obsolete_hits();
         resolved = budget.settle_funded_request(&tx, now)?;
         store(&tx, session, &budget)?;
     }
