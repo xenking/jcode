@@ -118,15 +118,17 @@ async fn fable_compacted_plan_stays_at_its_first_wire_position_after_wakes() {
     let dialect = Dialect::Fable;
     let mut agent = Agent::new(Arc::new(dialect), Registry::empty());
     let cutoff = agent.session.message_count();
-    agent.session.adopt_compaction(Some(crate::session::StoredCompactionState {
-        summary_text: "Earlier fixture context".into(),
-        plan_context: Some(String::new()),
-        openai_encrypted_content: None,
-        snapcompact: None,
-        covers_up_to_turn: cutoff,
-        original_turn_count: cutoff,
-        compacted_count: cutoff,
-    }));
+    agent
+        .session
+        .adopt_compaction(Some(crate::session::StoredCompactionState {
+            summary_text: "Earlier fixture context".into(),
+            plan_context: Some(String::new()),
+            openai_encrypted_content: None,
+            snapcompact: None,
+            covers_up_to_turn: cutoff,
+            original_turn_count: cutoff,
+            compacted_count: cutoff,
+        }));
     agent.seed_compaction_from_session();
     let mut todo = crate::todo::TodoItem {
         id: "check".into(),
@@ -148,11 +150,30 @@ async fn fable_compacted_plan_stays_at_its_first_wire_position_after_wakes() {
     ] {
         append_text(&mut agent, Role::User, wake);
         let first = request(&mut agent, dialect).await;
-        assert!(first["items"].to_string().contains("Check the fixture record"));
-        append_text(
-            &mut agent,
+        assert!(
+            first["items"]
+                .to_string()
+                .contains("Check the fixture record")
+        );
+        if todo.status == "completed" {
+            assert!(
+                first["items"]
+                    .to_string()
+                    .contains("1 completed (not listed)")
+            );
+        }
+        agent.add_message(
             Role::Assistant,
-            "I will continue the fixture task.",
+            vec![
+                ContentBlock::AnthropicThinking {
+                    thinking: "Consider the fixture.".into(),
+                    signature: "synthetic-signature".into(),
+                },
+                ContentBlock::Text {
+                    text: "I will continue the fixture task.".into(),
+                    cache_control: None,
+                },
+            ],
         );
         append_text(&mut agent, Role::User, next);
         let second = request(&mut agent, dialect).await;
@@ -169,11 +190,15 @@ async fn fable_compacted_plan_stays_at_its_first_wire_position_after_wakes() {
             "Fable rewrote an earlier wire message after a wake"
         );
         assert_eq!(
-            second["items"]
+            next_items[prefix.len()]["content"][0]["signature"],
+            "synthetic-signature"
+        );
+        assert!(
+            !next_items
+                .last()
+                .unwrap()
                 .to_string()
-                .matches("Check the fixture record")
-                .count(),
-            1
+                .contains("## Current todo plan")
         );
 
         append_text(
@@ -312,7 +337,7 @@ async fn restore_wire(dialect: Dialect, case: &str) {
             }));
         agent.seed_compaction_from_session();
     }
-    let mut before = request(&mut agent, dialect).await;
+    let before = request(&mut agent, dialect).await;
     if case == "snapcompact" {
         assert!(before.to_string().contains("Active decision."));
         assert!(!before.to_string().contains("Late decision"));
@@ -348,9 +373,9 @@ async fn restore_wire(dialect: Dialect, case: &str) {
     );
     restored.restore_session(&id).unwrap();
     append_text(&mut restored, Role::User, "New request after restart.");
-    let mut after = request(&mut restored, dialect).await;
+    let after = request(&mut restored, dialect).await;
     if has_checkpoint {
-        for wire in [&mut before, &mut after] {
+        for wire in [&before, &after] {
             assert_eq!(
                 wire["items"]
                     .to_string()
@@ -359,19 +384,6 @@ async fn restore_wire(dialect: Dialect, case: &str) {
                 1,
                 "{case}: checkpoint plan must occur exactly once"
             );
-            if dialect == Dialect::Anthropic {
-                let items = wire["items"].as_array_mut().unwrap();
-                let content = items.last_mut().unwrap()["content"].as_array_mut().unwrap();
-                assert!(
-                    content.pop().unwrap()["text"]
-                        .as_str()
-                        .unwrap()
-                        .contains("[>] Retain the plan")
-                );
-                if content.is_empty() {
-                    items.pop();
-                }
-            }
         }
     }
     assert_eq!(before["system"], after["system"], "{case}: static system");

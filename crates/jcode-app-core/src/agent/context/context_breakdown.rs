@@ -78,7 +78,7 @@ impl Agent {
             &self.session,
             source,
             compaction::snapcompact_pages_usable(self.provider.supports_image_input(), &model),
-            compaction::openai_native_replay_route(provider, &model),
+            compaction::CompactionReplayFormat::for_route(provider, &model),
         );
         let tools = self.inspect_tool_definitions(&projection.messages).await;
         let (prompt, skills_chars) = self.system_prompt_with_accounting(None, true);
@@ -286,9 +286,10 @@ pub(crate) fn inspect_saved(
         );
         counts.prompt(&prompt, Some(skills_chars));
     }
-    let native = provider
-        .zip(model)
-        .is_some_and(|(provider, model)| compaction::openai_native_replay_route(provider, model));
+    let format = provider.zip(model).map_or_else(
+        compaction::CompactionReplayFormat::default,
+        |(provider, model)| compaction::CompactionReplayFormat::for_route(provider, model),
+    );
     // Saved sessions do not carry the provider's image capability. Only a
     // model policy that explicitly rules pages out makes this projection known.
     let snapcompact_known =
@@ -297,7 +298,7 @@ pub(crate) fn inspect_saved(
         session,
         session.messages_for_provider_uncached(),
         false,
-        native,
+        format,
     );
     counts.messages(session, &projection, snapcompact_known);
     if let Some(tools) = super::tool_replay::saved_context_tools(session) {
@@ -1112,12 +1113,12 @@ impl Agent {
         session: &Session,
         messages: Vec<Message>,
         archive: bool,
-        native: bool,
+        format: compaction::CompactionReplayFormat,
     ) -> CompactionProjection {
         let mut projection = if let Some(state) = session.compaction().as_deref() {
             let mut manager = CompactionManager::new();
             manager.restore_persisted_state(state, messages.len());
-            manager.inspect_provider_messages(session, &messages, archive, native)
+            manager.inspect_provider_messages(session, &messages, archive, format)
         } else {
             CompactionProjection {
                 messages,

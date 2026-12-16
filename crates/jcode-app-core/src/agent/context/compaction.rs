@@ -190,7 +190,7 @@ impl Agent {
         model: &str,
         reason: MissReason,
         supports_archive: bool,
-        accepts_native: bool,
+        replay_format: crate::compaction::CompactionReplayFormat,
         event_tx: Option<&crate::stream_batching::BatchingSender>,
     ) -> Result<SwitchedRouteBudget> {
         let target = cold_route_limit(manager);
@@ -202,7 +202,7 @@ impl Agent {
                 &agent.session,
                 &all,
                 supports_archive,
-                accepts_native,
+                replay_format,
             );
             projected_route_tokens(manager, &Self::bounded_outbound_images(replay.messages))
         };

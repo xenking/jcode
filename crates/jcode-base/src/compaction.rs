@@ -38,6 +38,34 @@ pub struct CompactionProjection {
     pub snapcompact_message_index: Option<usize>,
 }
 
+#[derive(Clone, Copy, Default)]
+pub enum CompactionReplayFormat {
+    #[default]
+    PlainText,
+    AnthropicBoundThinking,
+    OpenAiResponses,
+}
+
+impl CompactionReplayFormat {
+    pub fn for_route(provider: &str, model: &str) -> Self {
+        if openai_native_replay_route(provider, model) {
+            Self::OpenAiResponses
+        } else if matches!(
+            jcode_provider_core::parse_provider_hint(provider),
+            Some(jcode_provider_core::ActiveProvider::Claude)
+        ) && jcode_provider_core::anthropic::anthropic_thinking_always_on(model)
+        {
+            Self::AnthropicBoundThinking
+        } else {
+            Self::PlainText
+        }
+    }
+
+    pub fn accepts_native_summary(self) -> bool {
+        matches!(self, Self::OpenAiResponses)
+    }
+}
+
 pub fn openai_native_replay_route(provider: &str, model: &str) -> bool {
     provider.eq_ignore_ascii_case("openai")
         && model.trim() != jcode_provider_core::CHATGPT_WEB_MODEL

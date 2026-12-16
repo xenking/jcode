@@ -1282,8 +1282,11 @@ impl Agent {
                         &model,
                     );
                 }
-                let accepts_native =
-                    crate::compaction::openai_native_replay_route(self.provider.name(), &model);
+                let replay_format = crate::compaction::CompactionReplayFormat::for_route(
+                    self.provider.name(),
+                    &model,
+                );
+                let accepts_native = replay_format.accepts_native_summary();
                 let supports_archive = crate::compaction::snapcompact_pages_usable(
                     self.provider.supports_image_input(),
                     &model,
@@ -1304,7 +1307,7 @@ impl Agent {
                             &model,
                             reason,
                             supports_archive,
-                            accepts_native,
+                            replay_format,
                             event_tx,
                         )
                         .await?,
@@ -1416,7 +1419,7 @@ impl Agent {
                 let replay = manager.messages_for_api_session(
                     &mut self.session,
                     supports_archive,
-                    accepts_native,
+                    replay_format,
                 );
                 let mut messages = Self::restore_folded_guidance(replay.messages);
                 self.compaction_persist_pending |= replay.appended_plan_update.is_some();
@@ -1460,7 +1463,7 @@ impl Agent {
                     let replay = manager.messages_for_api_session(
                         &mut self.session,
                         supports_archive,
-                        accepts_native,
+                        replay_format,
                     );
                     messages = Self::restore_folded_guidance(replay.messages);
                     if replay.appended_plan_update.is_some() {
