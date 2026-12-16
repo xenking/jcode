@@ -882,8 +882,6 @@ pub struct OpenAIProvider {
     prompt_cache_retention: Option<String>,
     max_output_tokens: Option<u32>,
     reasoning_effort: Arc<StdRwLock<Option<String>>>,
-    model_reasoning_efforts: Arc<StdRwLock<HashMap<String, Vec<String>>>>,
-    model_service_tiers: Arc<StdRwLock<HashMap<String, Vec<String>>>>,
     service_tier: Arc<StdRwLock<Option<String>>>,
     premium_speed: StdRwLock<Option<speed::PremiumSpeed>>,
     native_compaction_mode: OpenAINativeCompactionMode,
@@ -1042,10 +1040,6 @@ impl OpenAIProvider {
             .provider
             .openai_native_compaction_threshold_tokens
             .max(1000);
-        let model_reasoning_efforts =
-            jcode_base::provider::cached_openai_reasoning_efforts_for_scope(&catalog_scope)
-                .unwrap_or_default();
-
         let provider = Self {
             client: jcode_provider_core::shared_http_client(),
             credentials: Arc::new(RwLock::new(credentials)),
@@ -1059,11 +1053,6 @@ impl OpenAIProvider {
             prompt_cache_retention,
             max_output_tokens,
             reasoning_effort: Arc::new(StdRwLock::new(reasoning_effort)),
-            model_reasoning_efforts: Arc::new(StdRwLock::new(model_reasoning_efforts)),
-            model_service_tiers: Arc::new(StdRwLock::new(
-                jcode_base::provider::cached_openai_service_tiers_for_scope(&catalog_scope)
-                    .unwrap_or_default(),
-            )),
             service_tier: Arc::new(StdRwLock::new(None)),
             premium_speed: StdRwLock::new(None),
             native_compaction_mode,
@@ -1080,8 +1069,7 @@ impl OpenAIProvider {
             browser_only: Arc::new(AtomicBool::new(browser_only)),
             continuation_reset_pending: AtomicBool::new(false),
         };
-        provider.revalidate_reasoning_effort();
-        provider.warn_unsupported_service_tier();
+        provider.revalidate_catalog_options();
         provider
     }
 
@@ -1115,7 +1103,7 @@ impl OpenAIProvider {
                     *guard = credentials;
                     self.browser_only.store(false, AtomicOrdering::Release);
                     drop(guard);
-                    self.reload_cached_reasoning_efforts();
+                    self.revalidate_catalog_options();
                 }
                 Err(_) => {
                     jcode_base::logging::info(
@@ -1143,7 +1131,7 @@ impl OpenAIProvider {
                 *guard = credentials;
                 self.browser_only.store(false, AtomicOrdering::Release);
                 drop(guard);
-                self.reload_cached_reasoning_efforts();
+                self.revalidate_catalog_options();
             }
             Err(_) => {
                 anyhow::bail!(
@@ -1173,22 +1161,8 @@ impl OpenAIProvider {
         Ok(())
     }
 
-    fn reload_cached_reasoning_efforts(&self) {
-        let tiers =
-            jcode_base::provider::cached_openai_service_tiers_for_scope(&self.catalog_scope())
-                .unwrap_or_default();
-        *self
-            .model_service_tiers
-            .write()
-            .unwrap_or_else(|p| p.into_inner()) = tiers;
+    fn revalidate_catalog_options(&self) {
         self.warn_unsupported_service_tier();
-        let cached =
-            jcode_base::provider::cached_openai_reasoning_efforts_for_scope(&self.catalog_scope())
-                .unwrap_or_default();
-        match self.model_reasoning_efforts.write() {
-            Ok(mut efforts) => *efforts = cached,
-            Err(poisoned) => *poisoned.into_inner() = cached,
-        }
         self.revalidate_reasoning_effort();
     }
 
@@ -1197,13 +1171,10 @@ impl OpenAIProvider {
             return true;
         }
         let model = jcode_provider_core::model_id::canonical(model);
-        let tiers = self
-            .model_service_tiers
-            .read()
-            .unwrap_or_else(|p| p.into_inner());
-        if let Some(advertised) = tiers
-            .get(&model)
-            .or_else(|| tiers.get(jcode_provider_core::model_id::slash_base(&model)))
+        let catalog = self.current_catalog();
+        if let Some(advertised) = catalog
+            .as_deref()
+            .and_then(|catalog| Self::advertised_service_tiers(catalog, &model))
         {
             return advertised.iter().any(|id| id == tier);
         }
@@ -1357,12 +1328,11 @@ impl OpenAIProvider {
                 vec!["medium", "high", "xhigh", "swarm"]
             };
         }
-        let advertised = self
-            .model_reasoning_efforts
-            .read()
-            .map(|efforts| efforts.get(&model).cloned())
-            .unwrap_or_else(|poisoned| poisoned.into_inner().get(&model).cloned());
-        jcode_provider_core::reasoning::openai_model_efforts(&model, advertised.as_deref())
+        let catalog = self.current_catalog();
+        let advertised = catalog
+            .as_deref()
+            .and_then(|catalog| catalog.reasoning_efforts.get(&model));
+        jcode_provider_core::reasoning::openai_model_efforts(&model, advertised.map(Vec::as_slice))
     }
 
     // Resolve defaults on use, never storing them as user choices across model changes.
@@ -1372,10 +1342,18 @@ impl OpenAIProvider {
             .read()
             .unwrap_or_else(|p| p.into_inner())
             .clone();
-        selected.or_else(|| {
-            jcode_provider_core::reasoning::preferred_openai_effort(&self.efforts_for_model(model))
-                .map(str::to_owned)
-        })
+        if selected
+            .as_deref()
+            .is_some_and(jcode_base::prompt::is_swarm_effort)
+        {
+            return selected;
+        }
+        let efforts = self.efforts_for_model(model);
+        selected
+            .filter(|effort| efforts.contains(&effort.as_str()))
+            .or_else(|| {
+                jcode_provider_core::reasoning::preferred_openai_effort(&efforts).map(str::to_owned)
+            })
     }
 
     fn revalidate_reasoning_effort(&self) {

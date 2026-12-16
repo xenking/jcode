@@ -70,12 +70,8 @@ async fn selected_speed_goes_on_http_for_api_key_and_oauth() {
             let scope = OpenAIProvider::catalog_scope_for(&credentials);
             jcode_base::provider::populate_account_models_for_scope(&scope, vec![model.into()]);
             let provider = OpenAIProvider::new(credentials);
-            provider
-                .model_service_tiers
-                .write()
-                .unwrap()
-                .insert(model.into(), vec!["priority".into(), "ultrafast".into()]);
             provider.set_model(model).unwrap();
+            seed_service_tiers(&provider, &[(model, &["priority", "ultrafast"])]);
             provider.set_reasoning_effort("medium").unwrap();
             provider.set_transport("https").unwrap();
             assert_eq!(

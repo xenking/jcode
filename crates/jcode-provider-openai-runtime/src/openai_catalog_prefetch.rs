@@ -1,10 +1,56 @@
 use super::*;
+use jcode_base::provider::OpenAIModelCatalog;
 
 impl OpenAIProvider {
-    pub(super) async fn prefetch_model_catalog(&self) -> Result<()> {
+    pub(crate) fn scoped_catalog(&self, credentials: &CodexCredentials) -> Arc<OpenAIModelCatalog> {
+        jcode_base::provider::openai_catalog_snapshot_for_scope(
+            &self.selected_catalog_scope_for(credentials),
+        )
+    }
+
+    pub(crate) fn current_catalog(&self) -> Option<Arc<OpenAIModelCatalog>> {
+        // This is a synchronous lookup. Do not guess the account while a
+        // credential writer is changing it.
+        let Ok(credentials) = self.credentials.try_read() else {
+            return None;
+        };
+        Some(self.scoped_catalog(&credentials))
+    }
+
+    pub(crate) fn advertised_service_tiers<'a>(
+        catalog: &'a OpenAIModelCatalog,
+        model: &str,
+    ) -> Option<&'a [String]> {
+        let tiers = &catalog.service_tiers;
+        tiers
+            .get(model)
+            .or_else(|| tiers.get(jcode_provider_core::model_id::slash_base(model)))
+            .map(Vec::as_slice)
+    }
+
+    /// Admit one catalog fetch per credential scope across every fork of this
+    /// runtime. A prefetch waits out a fresh catalog and the retry interval
+    /// after a failure; `force` (explicit refresh) skips both but never
+    /// overlaps a running fetch.
+    pub(super) async fn prefetch_model_catalog(&self, force: bool) -> Result<()> {
         if self.is_browser_only() {
             return Ok(());
         }
+        let scope = self.catalog_scope_async().await;
+        let admitted = if force {
+            jcode_base::provider::begin_forced_openai_model_catalog_refresh_for_scope(&scope)
+        } else {
+            jcode_base::provider::begin_openai_model_catalog_refresh_for_scope(&scope)
+        };
+        if !admitted {
+            return Ok(());
+        }
+        let result = self.fetch_model_catalog().await;
+        jcode_base::provider::finish_openai_model_catalog_refresh_for_scope(&scope);
+        result
+    }
+
+    async fn fetch_model_catalog(&self) -> Result<()> {
         // The loaded credential's *shape* is authoritative for which catalog
         // endpoint to hit, not the requested credential mode. In Auto mode a
         // user with only an OPENAI_API_KEY loads an API-key-shaped credential
@@ -89,20 +135,10 @@ impl OpenAIProvider {
             &scope,
             started,
             catalog,
-            |catalog| {
-                *self
-                    .model_reasoning_efforts
-                    .write()
-                    .unwrap_or_else(|p| p.into_inner()) = catalog.reasoning_efforts.clone();
-                *self
-                    .model_service_tiers
-                    .write()
-                    .unwrap_or_else(|p| p.into_inner()) = catalog.service_tiers.clone();
-            },
+            |_| {},
         );
         drop(credentials);
-        self.warn_unsupported_service_tier();
-        self.revalidate_reasoning_effort();
+        self.revalidate_catalog_options();
         Ok(())
     }
 }

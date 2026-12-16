@@ -69,19 +69,13 @@ impl OpenAIProvider {
             return vec![SpeedOption::standard()];
         }
         let oauth = Self::is_chatgpt_mode(credentials);
-        let tiers = self
-            .model_service_tiers
-            .read()
-            .unwrap_or_else(|p| p.into_inner());
+        let catalog = self.scoped_catalog(credentials);
         let model = jcode_provider_core::model_id::canonical(model);
         let model = model.strip_suffix("[1m]").unwrap_or(&model);
-        let advertised = tiers
-            .get(model)
-            .or_else(|| tiers.get(jcode_provider_core::model_id::slash_base(model)));
         jcode_provider_core::service_tier::openai_speed_options(
             model,
             oauth,
-            advertised.map(Vec::as_slice),
+            Self::advertised_service_tiers(&catalog, model),
         )
     }
 

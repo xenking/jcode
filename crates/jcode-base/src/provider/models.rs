@@ -16,9 +16,9 @@ use catalog_refresh::note_openai_model_catalog_refresh_attempt_for_scope;
 pub use catalog_refresh::{
     begin_anthropic_model_catalog_refresh, begin_anthropic_model_catalog_refresh_for_scope,
     begin_cursor_model_catalog_refresh, begin_forced_anthropic_model_catalog_refresh_for_scope,
-    begin_openai_model_catalog_refresh, begin_openai_model_catalog_refresh_for_scope,
-    finish_anthropic_model_catalog_refresh_for_scope, finish_cursor_model_catalog_refresh,
-    finish_openai_model_catalog_refresh, finish_openai_model_catalog_refresh_for_scope,
+    begin_forced_openai_model_catalog_refresh_for_scope,
+    begin_openai_model_catalog_refresh_for_scope, finish_anthropic_model_catalog_refresh_for_scope,
+    finish_cursor_model_catalog_refresh, finish_openai_model_catalog_refresh_for_scope,
     note_openai_model_catalog_refresh_attempt, should_refresh_anthropic_model_catalog,
     should_refresh_anthropic_model_catalog_for_scope, should_refresh_openai_model_catalog,
     should_refresh_openai_model_catalog_for_scope,
@@ -212,9 +212,9 @@ pub use model_catalog_state::{
     cached_openai_model_ids_for_scope, cached_openai_reasoning_efforts,
     cached_openai_reasoning_efforts_for_scope, cached_openai_service_tiers_for_scope,
     clear_model_unavailable_for_account, clear_model_unavailable_for_scope,
-    openai_catalog_scope_for_credential, persist_anthropic_model_catalog,
-    persist_anthropic_model_catalog_for_scope, persist_openai_model_catalog,
-    persist_openai_model_catalog_for_scope, populate_account_models,
+    openai_catalog_scope_for_credential, openai_catalog_snapshot_for_scope,
+    persist_anthropic_model_catalog, persist_anthropic_model_catalog_for_scope,
+    persist_openai_model_catalog, persist_openai_model_catalog_for_scope, populate_account_models,
     populate_account_models_for_scope, populate_anthropic_models,
     populate_anthropic_models_for_scope, publish_openai_model_catalog_refresh,
     record_model_unavailable_for_account, record_model_unavailable_for_scope,
@@ -1142,6 +1142,9 @@ mod catalog_ownership_tests {
         crate::context_limits::with_cache(|cache| cache.remove(&selected));
     }
 }
+
+#[cfg(test)]
+mod catalog_persistence_tests;
 
 #[cfg(test)]
 mod scoped_refresh_tests {

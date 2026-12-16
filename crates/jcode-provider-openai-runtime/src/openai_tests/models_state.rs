@@ -570,6 +570,8 @@ fn resolve_api_base_precedence_and_validation() {
 async fn speed_uses_the_exact_catalog_and_does_not_follow_a_route_change() {
     use jcode_provider_core::{SpeedAvailability, SpeedMode};
     let _guard = jcode_base::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = EnvVarGuard::set_path("JCODE_HOME", home.path());
     let _base = EnvVarGuard::set("JCODE_OPENAI_API_BASE", "https://api.openai.com/v1");
     let oauth = OpenAIProvider::new(oauth_creds());
     let api = OpenAIProvider::new(api_key_creds("sk-speed-fixture"));
@@ -578,18 +580,42 @@ async fn speed_uses_the_exact_catalog_and_does_not_follow_a_route_change() {
     };
     for provider in [&oauth, &api] {
         *provider.model.try_write().unwrap() = "gpt-6.2-astra".into();
-        *provider.model_service_tiers.write().unwrap() = HashMap::from([
-            ("gpt-6.2-astra".into(), vec!["priority".into()]),
-            ("future-ultra".into(), vec!["ultrafast".into()]),
-        ]);
+        seed_service_tiers(
+            provider,
+            &[
+                ("gpt-6.2-astra", &["priority"]),
+                ("future-ultra", &["ultrafast"]),
+            ],
+        );
     }
-    assert_eq!(availability(&api, "gpt-6-astra", SpeedMode::Ultrafast), SpeedAvailability::Available);
-    assert_eq!(availability(&api, "gpt-6.2-astra", SpeedMode::Ultrafast), SpeedAvailability::Unknown);
-    assert_eq!(availability(&oauth, "gpt-6.2-astra", SpeedMode::Ultrafast), SpeedAvailability::Unavailable);
-    assert_eq!(availability(&oauth, "gpt-6.2-astra[1m]", SpeedMode::Fast), SpeedAvailability::Available);
-    assert_eq!(availability(&oauth, "future-ultra", SpeedMode::Ultrafast), SpeedAvailability::Available);
-    assert_eq!(availability(&oauth, "future-uncatalogued", SpeedMode::Ultrafast), SpeedAvailability::Unknown);
-    assert_eq!(availability(&api, "future-ultra", SpeedMode::Ultrafast), SpeedAvailability::Unavailable);
+    assert_eq!(
+        availability(&api, "gpt-6-astra", SpeedMode::Ultrafast),
+        SpeedAvailability::Available
+    );
+    assert_eq!(
+        availability(&api, "gpt-6.2-astra", SpeedMode::Ultrafast),
+        SpeedAvailability::Unknown
+    );
+    assert_eq!(
+        availability(&oauth, "gpt-6.2-astra", SpeedMode::Ultrafast),
+        SpeedAvailability::Unavailable
+    );
+    assert_eq!(
+        availability(&oauth, "gpt-6.2-astra[1m]", SpeedMode::Fast),
+        SpeedAvailability::Available
+    );
+    assert_eq!(
+        availability(&oauth, "future-ultra", SpeedMode::Ultrafast),
+        SpeedAvailability::Available
+    );
+    assert_eq!(
+        availability(&oauth, "future-uncatalogued", SpeedMode::Ultrafast),
+        SpeedAvailability::Unknown
+    );
+    assert_eq!(
+        availability(&api, "future-ultra", SpeedMode::Ultrafast),
+        SpeedAvailability::Unavailable
+    );
     oauth.set_speed_mode(SpeedMode::Fast).unwrap();
     assert!(oauth.set_speed_mode(SpeedMode::Ultrafast).is_err());
     assert_eq!(oauth.speed_mode(), SpeedMode::Fast);
@@ -604,12 +630,13 @@ async fn speed_uses_the_exact_catalog_and_does_not_follow_a_route_change() {
 #[test]
 fn service_tier_capability_refresh_only_for_unknown_oauth_metadata() {
     let _guard = jcode_base::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = EnvVarGuard::set_path("JCODE_HOME", home.path());
     for (credentials, expected) in [
         (oauth_creds(), true),
         (api_key_creds("sk-refresh-probe"), false),
     ] {
         let provider = OpenAIProvider::new(credentials);
-        provider.model_service_tiers.write().unwrap().clear();
         *provider.model.try_write().unwrap() = "gpt-6-astra[1m]".into();
         assert_eq!(provider.model_capabilities_need_refresh(), expected);
         {
@@ -619,11 +646,7 @@ fn service_tier_capability_refresh_only_for_unknown_oauth_metadata() {
                 "sync probe must not wait for credentials"
             );
         }
-        provider
-            .model_service_tiers
-            .write()
-            .unwrap()
-            .insert("gpt-6-astra".into(), vec![]);
+        seed_service_tiers(&provider, &[("gpt-6-astra", &[])]);
         for model in ["gpt-6-astra", "gpt-6-astra[1m]", "openai/gpt-6-astra"] {
             *provider.model.try_write().unwrap() = model.into();
             assert!(
@@ -887,4 +910,47 @@ fn startup_hydrates_last_good_disk_catalog_before_selecting_default() {
     std::fs::write(path, serde_json::to_vec(&store).unwrap()).unwrap();
     let provider = OpenAIProvider::new(credentials);
     assert_eq!(provider.model(), "gpt-42.7-aurora");
+}
+
+#[tokio::test]
+#[allow(
+    clippy::await_holding_lock,
+    reason = "serializes the process-wide JCODE_HOME and API base across the catalog fetches"
+)]
+async fn failing_catalog_prefetch_is_not_retried_by_every_fork() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let _guard = jcode_base::storage::lock_test_env();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let temp = tempfile::TempDir::new().unwrap();
+    let _home = EnvVarGuard::set_path("JCODE_HOME", temp.path());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _base = EnvVarGuard::set("JCODE_OPENAI_API_BASE", &format!("http://{addr}/v1"));
+    jcode_base::config::invalidate_config_cache();
+    let fetches = Arc::new(AtomicUsize::new(0));
+    let server_fetches = Arc::clone(&fetches);
+    // An undecodable body, as the Codex catalog returned during the storm.
+    let server = tokio::spawn(async move {
+        loop {
+            let (mut tcp, _) = listener.accept().await.unwrap();
+            server_fetches.fetch_add(1, Ordering::SeqCst);
+            let mut buf = [0; 4096];
+            let _ = tcp.read(&mut buf).await;
+            let _ = tcp
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 8\r\nConnection: close\r\n\r\nnot json")
+                .await;
+        }
+    });
+
+    let provider = OpenAIProvider::new(api_key_creds("catalog-retry-storm-key"));
+    for _ in 0..20 {
+        let _ = provider.fork().prefetch_models().await;
+    }
+    server.abort();
+    assert_eq!(
+        fetches.load(Ordering::SeqCst),
+        1,
+        "forks must share one fetch and wait out the retry interval after a failure"
+    );
 }

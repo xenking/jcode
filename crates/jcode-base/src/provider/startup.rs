@@ -639,7 +639,9 @@ impl MultiProvider {
         let Some(provider) = self.openai_provider() else {
             return;
         };
-        if !begin_openai_model_catalog_refresh() {
+        // The runtime's prefetch admits one fetch per scope; this check only
+        // avoids spawning a task on every routes build while the catalog is fresh.
+        if !should_refresh_openai_model_catalog() {
             return;
         }
 
@@ -650,7 +652,6 @@ impl MultiProvider {
                     err
                 ));
             }
-            finish_openai_model_catalog_refresh();
         });
     }
 

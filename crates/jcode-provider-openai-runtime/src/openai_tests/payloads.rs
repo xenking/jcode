@@ -608,12 +608,12 @@ async fn openai_62_defaults_to_low_without_allowing_explicit_none() {
 
 #[tokio::test]
 async fn configured_swarm_root_effort_resolves_without_changing_stored_mode() {
+    let _lock = jcode_base::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = EnvVarGuard::set_path("JCODE_HOME", home.path());
     let provider = OpenAIProvider::new_browser_only();
     *provider.model.write().await = "gpt-5.6".to_string();
-    provider.model_reasoning_efforts.write().unwrap().insert(
-        "gpt-5.6".to_string(),
-        vec!["low".into(), "medium".into(), "high".into(), "xhigh".into()],
-    );
+    seed_model_efforts(&provider, "gpt-5.6", &["low", "medium", "high", "xhigh"]);
     {
         let mode = "swarm";
         provider.set_reasoning_effort(mode).unwrap();
@@ -644,10 +644,7 @@ async fn configured_swarm_root_effort_resolves_without_changing_stored_mode() {
             assert_eq!(provider.reasoning_effort().as_deref(), Some(mode));
         }
     }
-    provider.model_reasoning_efforts.write().unwrap().insert(
-        "gpt-5.6".to_string(),
-        vec!["none".into(), "low".into(), "max".into()],
-    );
+    seed_model_efforts(&provider, "gpt-5.6", &["none", "low", "max"]);
     {
         let mode = "swarm";
         let effort = provider.api_reasoning_effort_with_swarm_root(Some(mode), Some("none"));
@@ -705,10 +702,9 @@ fn configured_swarm_root_effort_reads_real_config() {
     rt.block_on(async {
         *provider.model.write().await = "gpt-5.6".into();
     });
-    provider.model_reasoning_efforts.write().unwrap().insert(
-        "gpt-5.6".into(),
-        vec!["none".into(), "low".into(), "max".into()],
-    );
+    let home = tempfile::tempdir().unwrap();
+    let _home = EnvVarGuard::set_path("JCODE_HOME", home.path());
+    seed_model_efforts(&provider, "gpt-5.6", &["none", "low", "max"]);
     {
         let (mode, expected) = ("swarm", "low");
         provider.set_reasoning_effort(mode).unwrap();
