@@ -120,3 +120,30 @@ pub(in crate::server) async fn claim_live_target_agent(
     info.last_seen = Instant::now();
     Some(target)
 }
+
+/// Whether a resume may supersede the connection that still owns a session
+/// with no published runtime to share. The late rejection in
+/// `handle_resume_session` and the early one in `handle_client_with_peer` must
+/// agree, so both ask here.
+pub(in crate::server) fn may_take_over_unshared_owner(
+    allow_session_takeover: bool,
+    client_has_local_history: bool,
+    incoming_instance_id: Option<&str>,
+    owner_instance_id: Option<&str>,
+) -> bool {
+    let (same, distinct) = match incoming_instance_id.zip(owner_instance_id) {
+        Some((incoming, owner)) => (incoming == owner, incoming != owner),
+        None => (false, false),
+    };
+    allow_session_takeover && (same || (client_has_local_history && !distinct))
+}
+
+pub(in crate::server) fn duplicate_live_attach_error(id: u64, session_id: &str) -> ServerEvent {
+    ServerEvent::Error {
+        id,
+        message: format!(
+            "Session '{session_id}' is already live but could not be shared safely with this connection."
+        ),
+        retry_after_secs: Some(1),
+    }
+}

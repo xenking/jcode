@@ -18,7 +18,8 @@ use super::client_lightweight_control::{
     LightweightControlContext, handle_lightweight_control_request, parse_swarm_spawn_mode,
 };
 use super::client_session::{
-    handle_clear_session, handle_reload, handle_resume_session, handle_subscribe,
+    duplicate_live_attach_error, handle_clear_session, handle_reload, handle_resume_session,
+    handle_subscribe, may_take_over_unshared_owner,
 };
 use super::client_state::{
     handle_get_compacted_history, handle_get_history, handle_get_model_catalog, handle_get_state,
@@ -513,6 +514,43 @@ pub(super) async fn handle_client_with_peer(
         }
         _ => None,
     };
+    // A target another connection still owns, with no published runtime to
+    // share, is refused here: `establish` would otherwise fork a provider and
+    // build a registry and agent for a placeholder that the rejection in
+    // `handle_resume_session` immediately closes again.
+    if let Request::Subscribe {
+        id,
+        target_session_id: Some(target),
+        client_instance_id,
+        client_has_local_history,
+        allow_session_takeover,
+        ..
+    } = &initial_request
+        && !sessions.contains(target).await
+        && (crate::session::session_exists(target) || crate::session::has_reload_handoff(target))
+    {
+        let owner = {
+            let connections = env.client_connections.read().await;
+            connections
+                .values()
+                .find(|info| info.session_id == *target)
+                .cloned()
+        };
+        if let Some(owner) = owner
+            && !may_take_over_unshared_owner(
+                *allow_session_takeover,
+                *client_has_local_history,
+                client_instance_id.as_deref(),
+                owner.client_instance_id.as_deref(),
+            )
+        {
+            crate::logging::warn(&format!(
+                "Rejecting duplicate live attach for session {target} before building a temporary session because {} is already attached",
+                owner.client_id
+            ));
+            return write_direct_event(&writer, &duplicate_live_attach_error(*id, target)).await;
+        }
+    }
     let active_terminal_env = initial_subscribe_terminal_env(&initial_request);
 
     let handshake = Handshake {
