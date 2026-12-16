@@ -58,7 +58,9 @@ fn on_runtime<T: Send + 'static>(
             .await
             .map_err(|error| connect_error(action, error))
             .and_then(|result| result);
-        let _ = tx.send(result);
+        if let Err(error) = tx.send(result) {
+            eprintln!("jcode SDK could not return the iroh result for {action}: {error}");
+        }
     });
     rx.recv().map_err(|error| connect_error(action, error))?
 }

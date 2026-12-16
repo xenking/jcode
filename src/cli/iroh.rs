@@ -90,7 +90,13 @@ pub(super) fn serve(socket: PathBuf) -> BoxFuture<'static, Result<()>> {
             .await
             .context("bind iroh endpoint")?;
         tokio::join!(accept(&endpoint, peers, socket), async {
-            let _ = tokio::time::timeout(Duration::from_secs(10), endpoint.online()).await;
+            if let Err(error) =
+                tokio::time::timeout(Duration::from_secs(10), endpoint.online()).await
+            {
+                crate::logging::warn(&format!(
+                    "iroh relay was not ready when publishing the Harness ticket: {error}"
+                ));
+            }
             crate::logging::info(&format!(
                 "iroh Harness endpoint {} ticket={}",
                 endpoint.id(),
