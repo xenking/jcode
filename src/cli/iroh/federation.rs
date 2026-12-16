@@ -13,18 +13,18 @@ use iroh::{
     Endpoint, EndpointAddr, EndpointId,
     endpoint::{Connection, RecvStream, SendStream},
 };
-use serde::{Serialize, de::DeserializeOwned};
 use tokio::sync::{
     Mutex,
     broadcast::{self, error::RecvError},
 };
 
+use super::frames::{read_frame, write_frame};
 use super::{PeerRole, blobs, policy::Policy};
 use crate::server::harness_listener::federation::{
     Federation, Outgoing,
     wire::{
-        self, Command, Cursor, DaemonId, Event, FEDERATION_ALPN, Operation, Refusal, RefusalKind,
-        Reply, Request,
+        Command, Cursor, DaemonId, Event, FEDERATION_ALPN, Operation, Refusal, RefusalKind, Reply,
+        Request,
     },
 };
 
@@ -80,19 +80,6 @@ impl Inbound for Federation {
 
 pub(super) fn daemon_id(id: EndpointId) -> DaemonId {
     DaemonId::from_bytes(*id.as_bytes())
-}
-
-pub(super) async fn read_frame<T: DeserializeOwned>(recv: &mut RecvStream) -> Result<T> {
-    let mut header = [0; 4];
-    recv.read_exact(&mut header).await?;
-    let mut body = vec![0; wire::frame_len(header)?];
-    recv.read_exact(&mut body).await?;
-    Ok(wire::decode_frame(&body)?)
-}
-
-pub(super) async fn write_frame<T: Serialize>(send: &mut SendStream, value: &T) -> Result<()> {
-    send.write_all(&wire::encode_frame(value)?).await?;
-    Ok(())
 }
 
 /// Answer one stream from an admitted `daemon` peer.

@@ -11,13 +11,13 @@ use tokio::{
 };
 
 pub(super) use crate::server::harness_listener::federation::blobs::BlobStore;
-use crate::server::harness_listener::federation::blobs::{VerifiedBlob, chunk_len};
+use crate::server::harness_listener::federation::blobs::{OpenBlob, VerifiedBlob, chunk_len};
 use crate::server::harness_listener::federation::wire::{
     AttachmentOffer, DaemonId,
     blob::{ALPN, CHUNK_BYTES, Pull, Reply, Request},
 };
 
-use super::federation::{read_frame, write_frame};
+use super::frames::{read_frame, write_frame};
 
 const CHUNK_DEADLINE: Duration = Duration::from_secs(6);
 const RELAY_SLICE: usize = 4 * 1024;
@@ -40,6 +40,40 @@ fn direct(connection: &Connection) -> bool {
 }
 
 impl RelayPacer {
+    async fn send_blob(
+        &self,
+        connection: &Connection,
+        send: &mut SendStream,
+        mut source: OpenBlob,
+    ) -> Result<Option<u64>> {
+        let _relay_slot = if direct(connection) {
+            None
+        } else if let Ok(slot) = self.transfer.try_lock() {
+            Some(slot)
+        } else {
+            timeout(CHUNK_DEADLINE, write_frame(send, &Reply::Refused)).await??;
+            return Ok(None);
+        };
+
+        let bytes = source.remaining_bytes();
+        send.set_priority(-1)?;
+        timeout(
+            CHUNK_DEADLINE,
+            write_frame(send, &Reply::Accepted { bytes }),
+        )
+        .await??;
+        let mut buffer = vec![0; CHUNK_BYTES];
+        while source.remaining_bytes() != 0 {
+            timeout(CHUNK_DEADLINE, async {
+                let len = source.read_chunk(&mut buffer).await?;
+                self.write(connection, send, &buffer[..len]).await
+            })
+            .await
+            .context("blob chunk send deadline")??;
+        }
+        Ok(Some(bytes))
+    }
+
     async fn write(
         &self,
         connection: &Connection,
@@ -99,42 +133,18 @@ async fn serve_request(
         Request::Pull(pull) => {
             let source = tokio::task::spawn_blocking(move || store.open_pull(peer, pull)).await?;
             match source {
-                Ok(mut source) => {
-                    let bytes = source.remaining_bytes();
-                    let _relay_slot = if direct(connection) {
-                        None
-                    } else if let Ok(slot) = pacer.transfer.try_lock() {
-                        Some(slot)
-                    } else {
-                        timeout(CHUNK_DEADLINE, write_frame(send, &Reply::Refused)).await??;
-                        send.finish()?;
-                        return Ok(());
-                    };
-                    send.set_priority(-1)?;
-                    timeout(
-                        CHUNK_DEADLINE,
-                        write_frame(send, &Reply::Accepted { bytes }),
-                    )
-                    .await??;
-                    let mut buffer = vec![0; CHUNK_BYTES];
-                    while source.remaining_bytes() != 0 {
-                        timeout(CHUNK_DEADLINE, async {
-                            let len = source.read_chunk(&mut buffer).await?;
-                            pacer.write(connection, send, &buffer[..len]).await?;
-                            Ok::<_, anyhow::Error>(())
-                        })
-                        .await
-                        .context("blob chunk send deadline")??;
+                Ok(source) => {
+                    if let Some(bytes) = pacer.send_blob(connection, send, source).await? {
+                        crate::logging::event_info(
+                            "FEDERATION_BLOB_SENT",
+                            vec![
+                                ("peer", peer.to_string()),
+                                ("bytes", bytes.to_string()),
+                                ("prefix_chunks", pull.prefix.to_string()),
+                                ("path", selected_path(connection)),
+                            ],
+                        );
                     }
-                    crate::logging::event_info(
-                        "FEDERATION_BLOB_SENT",
-                        vec![
-                            ("peer", peer.to_string()),
-                            ("bytes", bytes.to_string()),
-                            ("prefix_chunks", pull.prefix.to_string()),
-                            ("path", selected_path(connection)),
-                        ],
-                    );
                 }
                 Err(error) => {
                     crate::logging::debug(&format!("blob pull refused for {peer}: {error:#}"));

@@ -3,6 +3,21 @@ use super::*;
 const SOURCE: DaemonId = DaemonId::from_bytes([0x11; 32]);
 const TARGET: DaemonId = DaemonId::from_bytes([0x22; 32]);
 
+#[test]
+fn completed_deliveries_do_not_consume_partial_staging_entries() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = BlobStore::open(temp.path()).unwrap();
+    let (_, manifest) = offer(&store, b"blob");
+    for index in 0..=128u8 {
+        let permit = PermitId::from_bytes([index; 16]);
+        let mut partial = store.stage(SOURCE, permit, manifest.clone()).unwrap();
+        partial.accept(b"blob").unwrap();
+        let path = temp.path().join("registered").join(index.to_string());
+        let registered = partial.verify().unwrap().register_file(&path).unwrap();
+        assert_eq!(fs::read(registered.path()).unwrap(), b"blob");
+    }
+}
+
 fn offer(store: &BlobStore, data: &[u8]) -> (PermitId, Manifest) {
     store
         .offer(

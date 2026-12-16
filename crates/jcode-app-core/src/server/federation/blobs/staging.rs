@@ -122,6 +122,7 @@ impl VerifiedBlob {
             private_dir(parent)?;
         }
         fs::rename(self.lease.payload(), path)?;
+        self.lease.remove_empty_entry()?;
         #[cfg(unix)]
         if let Some(parent) = path.parent() {
             File::open(parent)?.sync_all()?;

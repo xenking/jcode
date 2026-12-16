@@ -15,7 +15,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use jcode_federation_types::{
-    DaemonId,
+    AttachmentOffer, DaemonId, MessageId, SessionKey,
     blob::{
         BlobHash, CHUNK_BYTES, Direction, MAX_BYTES, Manifest, ObjectKind, PermitId, Pull,
         TransferPermit,
@@ -44,6 +44,22 @@ impl BlobStore {
         self.incoming.reap()?;
         self.outgoing.reap()?;
         Ok(())
+    }
+
+    fn register_dm_attachment(
+        &self,
+        session: &SessionKey,
+        message: &MessageId,
+        index: usize,
+        offer: &AttachmentOffer,
+        blob: VerifiedBlob,
+    ) -> Result<staging::RegisteredFile> {
+        let path = self
+            .registered
+            .join(session.as_str())
+            .join(message.as_str())
+            .join(format!("{index}-{}-{}", offer.manifest.hash, offer.name));
+        blob.register_file(&path)
     }
 
     /// Seal local input before issuing a grant. The listener never reopens

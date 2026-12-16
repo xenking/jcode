@@ -20,6 +20,7 @@ use crate::server::harness_listener::federation::{
 mod blobs;
 mod federation;
 use federation::Inbound;
+mod frames;
 mod peers;
 mod policy;
 use peers::{PeerAllowlist, PeerRole};

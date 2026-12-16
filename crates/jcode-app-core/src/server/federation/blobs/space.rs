@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 
 pub(super) const RETENTION: Duration = Duration::from_secs(60 * 60);
 const QUOTA_BYTES: u64 = 2 << 30;
@@ -75,7 +75,10 @@ impl Space {
             }
             let metadata = match dir.join("payload").metadata() {
                 Ok(metadata) => metadata,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => entry.metadata()?,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    fs::remove_dir_all(&dir)?;
+                    continue;
+                }
                 Err(error) => return Err(error.into()),
             };
             if metadata
@@ -105,6 +108,11 @@ impl Reservation {
 
     pub(super) fn permit(&self) -> PathBuf {
         self.dir.join("permit.json")
+    }
+
+    pub(super) fn remove_empty_entry(self) -> Result<()> {
+        fs::remove_dir(&self.dir).context("remove completed blob staging entry")?;
+        Ok(())
     }
 }
 

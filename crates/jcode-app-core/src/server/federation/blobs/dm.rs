@@ -170,10 +170,6 @@ where
             return refuse(RefusalKind::Unsupported, "expected attachments");
         };
         inbox.commit(peer, &command, &dm.message, |address, message_id| {
-            let root = store
-                .registered
-                .join(dm.message.to.as_str())
-                .join(message_id.as_str());
             let mut input = presentation::recipient_input(address, &dm.message);
             for (offer, blob) in dm.attachments.iter().zip(&verified) {
                 let media_type = &offer.manifest.media_type;
@@ -189,8 +185,8 @@ where
                 }
             }
             for (index, (offer, blob)) in dm.attachments.iter().zip(verified).enumerate() {
-                let path = root.join(format!("{index}-{}-{}", offer.manifest.hash, offer.name));
-                let file = blob.register_file(&path)?;
+                let file =
+                    store.register_dm_attachment(&dm.message.to, message_id, index, offer, blob)?;
                 if !offer.manifest.media_type.starts_with("image/") {
                     write!(
                         input.message,
