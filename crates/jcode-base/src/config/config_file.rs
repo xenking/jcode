@@ -80,6 +80,18 @@ impl Config {
         jcode_dir().ok().map(|d| d.join("config.toml"))
     }
 
+    /// Create a default config file with comments
+    pub fn create_default_config_file() -> anyhow::Result<PathBuf> {
+        let path = Self::path().ok_or_else(|| anyhow::anyhow!("No config path"))?;
+
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+
+        std::fs::write(&path, Self::default_config_file_contents())?;
+        Ok(path)
+    }
+
     /// Load config from file, with environment variable overrides
     pub fn load() -> Self {
         let mut config = Self::load_from_file().unwrap_or_default();
