@@ -1,5 +1,53 @@
 use super::*;
 
+pub fn worker_budget_meter(session: &str) -> Result<Option<BudgetMeter>> {
+    let Some(db) = open(false)? else {
+        return Ok(None);
+    };
+    let Some(mut budget) = load(&db, session)? else {
+        return Ok(None);
+    };
+    budget.restore_provider_requests(session)?;
+    Ok(Some(budget.owner_meter(session, Utc::now().timestamp())))
+}
+
+/// An authenticated owner supplies new budget directly, not as a model grant
+/// from another worker. Spawn rights, policy ceilings and counters are untouched.
+pub fn extend_worker_budget(
+    session: &str,
+    extra: BudgetDelta,
+) -> Result<(BudgetMeter, Option<BudgetRequest>)> {
+    let mut db = open(false)?.context("session has no worker budget")?;
+    extend_in(&mut db, session, extra, Utc::now().timestamp())
+}
+
+fn extend_in(
+    db: &mut Connection,
+    session: &str,
+    extra: BudgetDelta,
+    now: i64,
+) -> Result<(BudgetMeter, Option<BudgetRequest>)> {
+    const MAX_EXTENSION: BudgetDelta = BudgetDelta {
+        tool_calls: 10_000,
+        runtime_secs: 86_400,
+        requests: 1_000,
+    };
+    ensure!(
+        extra != BudgetDelta::default() && extra.fits(MAX_EXTENSION),
+        "extension needs a positive amount within 10000 tool calls, 86400 seconds and 1000 provider requests"
+    );
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let mut budget = load(&tx, session)?.context("session has no worker budget")?;
+    budget.restore_provider_requests(session)?;
+    budget.settle(now);
+    budget.remember_pending_baseline(now);
+    budget.apply_extension(extra, now)?;
+    let resolved = budget.settle_funded_request(&tx, now)?;
+    store(&tx, session, &budget)?;
+    tx.commit()?;
+    Ok((budget.owner_meter(session, now), resolved))
+}
+
 pub fn set_spawn_grant(
     session: &str,
     grant: SpawnGrantEdit,
@@ -23,34 +71,10 @@ fn set_in(
         let mut budget = load(&tx, session)?.context("worker budget ledger unavailable")?;
         // The wait for a pending decision ends with this edit and does not count.
         budget.settle(now);
-        if budget.pending.is_some() && budget.pending_baseline.is_none() {
-            budget.pending_baseline = Some(budget.remaining(now));
-        }
+        budget.remember_pending_baseline(now);
         budget.limits.tool_calls = grant.tool_calls;
         budget.limits.runtime_secs = grant.runtime_secs;
-        if let Some(before) = budget.pending_baseline {
-            let after = budget.remaining(now);
-            let added = BudgetDelta {
-                requests: 0,
-                tool_calls: after.tool_calls.saturating_sub(before.tool_calls),
-                runtime_secs: after.runtime_secs.saturating_sub(before.runtime_secs),
-            };
-            if budget
-                .pending
-                .as_ref()
-                .is_some_and(|request| request.extra.fits(added))
-                && let Some(request) = budget.pending.take()
-            {
-                budget.pending_baseline = None;
-                budget.usage.warned = false;
-                budget.denial = None;
-                let outcome = BudgetDecision::Grant {
-                    extra: request.extra,
-                };
-                audit(&tx, &request, Some(&outcome), now)?;
-                resolved = Some(request);
-            }
-        }
+        resolved = budget.settle_funded_request(&tx, now)?;
         store(&tx, session, &budget)?;
     }
     tx.execute_batch("CREATE TABLE IF NOT EXISTS owner_spawn_grants (session TEXT PRIMARY KEY, grant TEXT NOT NULL)")?;
@@ -60,6 +84,60 @@ fn set_in(
     )?;
     tx.commit()?;
     Ok(resolved)
+}
+
+impl Budget {
+    fn owner_meter(&self, session: &str, now: i64) -> BudgetMeter {
+        let mut meter = self.meter(now);
+        if meter.request_limit.is_none()
+            && let Ok(saved) = crate::session::Session::load_startup_stub(session)
+        {
+            let used = u32::try_from(saved.spawn_usage().requests).unwrap_or(u32::MAX);
+            meter.usage.requests = used.saturating_add(self.usage.delegated.requests);
+        }
+        meter
+    }
+
+    fn remember_pending_baseline(&mut self, now: i64) {
+        if self.pending.is_some() && self.pending_baseline.is_none() {
+            self.pending_baseline = Some(self.remaining(now));
+        }
+    }
+
+    fn settle_funded_request(
+        &mut self,
+        db: &Connection,
+        now: i64,
+    ) -> Result<Option<BudgetRequest>> {
+        let Some(before) = self.pending_baseline else {
+            return Ok(None);
+        };
+        let after = self.remaining(now);
+        let added = BudgetDelta {
+            requests: after.requests.saturating_sub(before.requests),
+            tool_calls: after.tool_calls.saturating_sub(before.tool_calls),
+            runtime_secs: after.runtime_secs.saturating_sub(before.runtime_secs),
+        };
+        if !self
+            .pending
+            .as_ref()
+            .is_some_and(|request| request.extra.fits(added))
+        {
+            return Ok(None);
+        }
+        let request = self
+            .pending
+            .take()
+            .context("pending budget request disappeared")?;
+        self.pending_baseline = None;
+        self.usage.warned = false;
+        self.denial = None;
+        let outcome = BudgetDecision::Grant {
+            extra: request.extra,
+        };
+        audit(db, &request, Some(&outcome), now)?;
+        Ok(Some(request))
+    }
 }
 
 pub fn spawn_grant_state(session: &str) -> Result<(Option<SpawnGrantEdit>, Option<SpawnLimits>)> {
@@ -96,6 +174,58 @@ fn load_edit(db: &Connection, session: &str) -> Result<Option<SpawnGrantEdit>> {
 mod tests {
     use super::*;
     use jcode_session_types::SpawnRights;
+
+    #[test]
+    fn owner_extension_is_bounded_and_atomic_across_metered_dimensions() {
+        let mut db = Connection::open_in_memory().unwrap();
+        initialize(&db).unwrap();
+        let limits = SpawnLimits {
+            requests: Some(2),
+            runtime_secs: Some(10),
+            ..Default::default()
+        };
+        register_running(&db, "worker", limits, 5).unwrap();
+        let mut budget = load(&db, "worker").unwrap().unwrap();
+        budget.usage.requests = Some(2);
+        store(&db, "worker", &budget).unwrap();
+
+        for extra in [
+            BudgetDelta::default(),
+            BudgetDelta {
+                requests: 1_001,
+                ..Default::default()
+            },
+            BudgetDelta {
+                requests: 1,
+                tool_calls: 1,
+                ..Default::default()
+            },
+        ] {
+            assert!(extend_in(&mut db, "worker", extra, 15).is_err());
+            assert_eq!(load(&db, "worker").unwrap().unwrap().limits, limits);
+        }
+
+        let extra = BudgetDelta {
+            requests: 1,
+            runtime_secs: 30,
+            ..Default::default()
+        };
+        let (meter, resolved) = extend_in(&mut db, "worker", extra, 15).unwrap();
+        assert!(resolved.is_none());
+        assert_eq!(meter.request_limit, Some(3));
+        assert_eq!(meter.usage.requests, 2);
+        assert_eq!(meter.runtime_secs_limit, Some(40));
+        assert_eq!(meter.usage.runtime_secs, 10);
+        assert_eq!(
+            provider_requests::reserve_in(&mut db, "worker", 0).unwrap(),
+            ProviderRequest::Allowed
+        );
+        assert_eq!(
+            provider_requests::reserve_in(&mut db, "worker", 0).unwrap(),
+            ProviderRequest::Exhausted { used: 3, limit: 3 }
+        );
+        assert!(load_edit(&db, "worker").unwrap().is_none());
+    }
 
     #[test]
     fn owner_edit_settles_a_fully_funded_pending_request() {
