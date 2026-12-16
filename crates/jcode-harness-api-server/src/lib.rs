@@ -32,6 +32,8 @@ pub mod background_progress;
 mod capabilities;
 pub mod search_index;
 pub mod timing;
+mod remote;
+pub use remote::run_remote_bridge_stream;
 mod transcribe;
 pub mod translate;
 mod usage_stats;
@@ -450,7 +452,6 @@ pub async fn run_bridge_stdio_with_cleanup(
         None,
         transcribe::installed(),
         cleanup_on_eof,
-        BridgeOrigin::Local,
     )
     .await
 }
@@ -476,34 +477,6 @@ where
     .await
 }
 
-/// Serve a network client without forwarding a caller-supplied local UI role
-/// to the daemon. The caller must authenticate the remote peer first.
-pub async fn run_remote_bridge_stream<R, W>(
-    read_half: R,
-    write_half: W,
-    legacy_socket: PathBuf,
-) -> Result<()>
-where
-    R: tokio::io::AsyncRead + Unpin,
-    W: tokio::io::AsyncWrite + Unpin,
-{
-    run_bridge_stream_with_cleanup(
-        read_half,
-        write_half,
-        legacy_socket,
-        None,
-        transcribe::installed(),
-        false,
-        BridgeOrigin::Remote,
-    )
-    .await
-}
-
-enum BridgeOrigin {
-    Local,
-    Remote,
-}
-
 async fn run_bridge_stream_inner<R, W>(
     read_half: R,
     write_half: W,
@@ -522,7 +495,6 @@ where
         retiring,
         transcriber,
         false,
-        BridgeOrigin::Local,
     )
     .await
 }
@@ -534,7 +506,6 @@ async fn run_bridge_stream_with_cleanup<R, W>(
     retiring: Option<Arc<AtomicBool>>,
     transcriber: Option<Arc<dyn AudioTranscriber>>,
     cleanup_on_eof: bool,
-    origin: BridgeOrigin,
 ) -> Result<()>
 where
     R: tokio::io::AsyncRead + Unpin,
@@ -557,7 +528,7 @@ where
     // A malformed first frame used to abort the task, closing the connection
     // with no reply at all: the client saw only an EOF and could not tell a
     // protocol mistake from a crashed bridge. Say what was wrong, then close.
-    let mut hello: Value = match serde_json::from_str(line.trim()) {
+    let hello: Value = match serde_json::from_str(line.trim()) {
         Ok(value) => value,
         Err(error) => {
             let frame = ServerFrame::event(ApiEvent::Error {
@@ -568,14 +539,6 @@ where
             return Ok(());
         }
     };
-    if let BridgeOrigin::Remote = origin
-        && let Some(fields) = hello.as_object_mut()
-    {
-        fields.insert(
-            "client".into(),
-            Value::String("jcode-harness-remote".into()),
-        );
-    }
     let reply_to = hello["id"].as_u64().unwrap_or(0);
     if hello["req"] == "retire_bridge"
         && let Some(retiring) = retiring

@@ -9,7 +9,7 @@ pub use jcode_config_types::{
     ColorEdit, CompactionConfig, CompactionMode, CrossProviderFailoverMode, CustomWebSearchConfig,
     CustomWebSearchMethod, DEFAULT_UPDATE_BRANCH, DEFAULT_UPDATE_REPO, DiagramDisplayMode,
     DiagramPanePosition, DiffDisplayMode, DisplayConfig, DisplayPreference, FeatureConfig,
-    GatewayConfig, HookCommands, HooksConfig, KeybindingsConfig, LabelledApiKeyConfig,
+    GatewayConfig, HookCommands, IrohConfig, HooksConfig, KeybindingsConfig, LabelledApiKeyConfig,
     LatexRenderingMode, LaunchHotkeyEntry, LaunchHotkeysConfig, MarkdownSpacingMode, MenubarConfig,
     ModelPromptConfig, ModelPromptMode, NamedProviderAuth, NamedProviderConfig,
     NamedProviderModelConfig, NamedProviderType, NativeScrollbarConfig, NotificationsConfig,
@@ -651,12 +651,6 @@ mod cloud_config_tests {
         }
         assert!(toml::from_str::<Config>("[cloud]\nlocal_access_seconds = -1").is_err());
     }
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct IrohConfig {
-    pub enabled: bool,
 }
 
 /// Main configuration struct
