@@ -785,7 +785,6 @@ fn spawned_working_member_ids_counts_only_the_spawners_working_members() {
         super::spawned_working_member_ids(&members, "coord"),
         vec!["w-queued".to_string(), "w-run".to_string()]
     );
-
 }
 
 #[test]

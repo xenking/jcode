@@ -79,8 +79,7 @@ impl Server {
             };
             if crate::agent::last_turn_message_for_recovery(session.iter_messages()).is_some_and(
                 |message| self::reload_transcript::turn_needs_continuation(session_id, message),
-            )
-            {
+            ) {
                 let Some(reminder) = headless_reload_continuation_message(
                     ReloadContext::peek_for_session(session_id).ok().flatten(),
                 ) else {

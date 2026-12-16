@@ -863,25 +863,39 @@ pub enum StreamEvent {
     },
     /// Correct a completed message using late provider metadata. Only replace
     /// an exact trailing match, preserving earlier messages in the response.
-    TextSuffixReplace { old_text: String, new_text: String },
+    TextSuffixReplace {
+        old_text: String,
+        new_text: String,
+    },
     /// An assistant text message ended within a provider response.
     TextDone,
     /// Tool use started
-    ToolUseStart { id: String, name: String },
+    ToolUseStart {
+        id: String,
+        name: String,
+    },
     /// Tool input delta (JSON fragment)
     ToolInputDelta(String),
     /// Keyed JSON fragment, allowing parallel calls to stream independently.
-    ToolInputDeltaFor { id: String, delta: String },
+    ToolInputDeltaFor {
+        id: String,
+        delta: String,
+    },
     /// Tool use complete
     ToolUseEnd,
     /// Completion of a specific parallel call.
-    ToolUseEndFor { id: String },
+    ToolUseEndFor {
+        id: String,
+    },
     /// Gemini 3 thought signature for the most recent tool call. Emitted right
     /// after the matching `ToolUseStart`/`ToolUseEnd` so the agent loop can
     /// persist it on the `ToolUse` block and replay it on later turns.
     ToolUseSignature(String),
     /// Thought signature for a specific call, including interleaved calls.
-    ToolUseSignatureFor { id: String, signature: String },
+    ToolUseSignatureFor {
+        id: String,
+        signature: String,
+    },
     /// Tool result from provider (provider already executed the tool)
     ToolResult {
         tool_use_id: String,
@@ -912,16 +926,23 @@ pub enum StreamEvent {
     /// Extended thinking ended
     ThinkingEnd,
     /// Extended thinking completed with duration
-    ThinkingDone { duration_secs: f64 },
+    ThinkingDone {
+        duration_secs: f64,
+    },
     /// Message complete (may have stop reason)
-    MessageEnd { stop_reason: Option<String> },
+    MessageEnd {
+        stop_reason: Option<String>,
+    },
     /// A transient transport fault interrupted the stream and the provider is
     /// about to retry the same request from the top. Consumers must discard
     /// any partial output accumulated for the current attempt (text, tool
     /// calls, reasoning) so the replayed stream renders cleanly instead of
     /// duplicating. Only uncommitted drafts may roll back. Generated files,
     /// native actions and tool receipts cannot be discarded or replayed.
-    RetryRollback { attempt: u32, max: u32 },
+    RetryRollback {
+        attempt: u32,
+        max: u32,
+    },
     /// Cumulative provider counters, including billed reasoning in output.
     TokenUsage {
         input_tokens: Option<u64>,
@@ -932,13 +953,19 @@ pub enum StreamEvent {
     /// Subset of cache writes with the longer provider TTL (Claude 1h, OpenAI 12h).
     CacheWriteLongTtlTokens(u64),
     /// Active transport/connection type for this stream
-    ConnectionType { connection: String },
+    ConnectionType {
+        connection: String,
+    },
     /// This completed request opened a new WebSocket after a prior socket reset.
     WebSocketReconnected,
     /// Connection phase update (for status bar transparency)
-    ConnectionPhase { phase: ConnectionPhase },
+    ConnectionPhase {
+        phase: ConnectionPhase,
+    },
     /// Provider-supplied human-readable transport detail for the status line
-    StatusDetail { detail: String },
+    StatusDetail {
+        detail: String,
+    },
     PersistentTurn {
         state: PersistentTurnState,
     },
@@ -968,9 +995,13 @@ pub enum StreamEvent {
     },
     /// Actual model identifier reported by the upstream response. This is
     /// attribution metadata, not a request to change the selected model.
-    ResolvedModel { model: String },
+    ResolvedModel {
+        model: String,
+    },
     /// Upstream provider info (e.g., which provider OpenRouter routed to)
-    UpstreamProvider { provider: String },
+    UpstreamProvider {
+        provider: String,
+    },
     /// Native tool call from a provider bridge that needs execution by jcode
     NativeToolCall {
         request_id: String,

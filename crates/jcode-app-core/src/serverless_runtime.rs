@@ -2110,7 +2110,10 @@ mod tests {
         ])
         .await;
         let error = provider.complete(&[], &[], "", None).await.err().unwrap();
-        assert_eq!(error.downcast_ref::<VaultRouteError>(), Some(&VaultRouteError::RevisionChanged));
+        assert_eq!(
+            error.downcast_ref::<VaultRouteError>(),
+            Some(&VaultRouteError::RevisionChanged)
+        );
         server.await.unwrap();
     }
 

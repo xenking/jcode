@@ -831,10 +831,7 @@ fn style_swarm_await_token(token: &str) -> Style {
     }
 }
 
-pub(super) fn render_compact_swarm_await(
-    content: &str,
-    width: u16,
-) -> Vec<Line<'static>> {
+pub(super) fn render_compact_swarm_await(content: &str, width: u16) -> Vec<Line<'static>> {
     if width == 0 {
         return Vec::new();
     }

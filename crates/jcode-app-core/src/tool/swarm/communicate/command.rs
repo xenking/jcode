@@ -330,7 +330,13 @@ impl SpawnLane {
         // phase). When it does not exist it is created with one todo
         // named after the label, with the prompt as its details. The
         // worker's own todo list is that lane and syncs only it.
-        super::prepare_spawn_lane(session_id, &self.label, self.phase, self.prompt.as_deref(), &self.tasks)
+        super::prepare_spawn_lane(
+            session_id,
+            &self.label,
+            self.phase,
+            self.prompt.as_deref(),
+            &self.tasks,
+        )
     }
 }
 

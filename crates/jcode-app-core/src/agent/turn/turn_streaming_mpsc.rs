@@ -379,7 +379,6 @@ impl Agent {
             drop(messages);
             drop(split_prompt);
 
-
             logging::debug_lazy(|| {
                 format!(
                     "API stream opened in {:.2}s",
@@ -565,7 +564,10 @@ impl Agent {
                     &mut sdk_tool_results,
                 ) {
                     Ok(event) => event,
-                    Err(e) if self.provider.owns_agent_loop() || self.provider.relays_remote_agent_activity() => {
+                    Err(e)
+                        if self.provider.owns_agent_loop()
+                            || self.provider.relays_remote_agent_activity() =>
+                    {
                         attempt.stop();
                         self.finish_attempt(&mut usage_recorder, AttemptEnd::error(&e, true));
                         self.checkpoint_relay_error(&crate::util::format_error_chain(&e));

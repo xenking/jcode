@@ -670,8 +670,7 @@ fn link_worker_lane_locked(
         load_for_update(worker)?
             .into_iter()
             .filter(|todo| {
-                previous
-                    .is_none_or(|previous| previous.lane == lane || !previous.mirrors(todo))
+                previous.is_none_or(|previous| previous.lane == lane || !previous.mirrors(todo))
             })
             .collect()
     } else {

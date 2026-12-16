@@ -1150,12 +1150,23 @@ mod tests {
         updated[1].status = "completed".into();
         crate::todo::save_todos("spawn-worker", &updated).unwrap();
         assert!(assignment_brief("spawn-coordinator", "lane:1:parser", "").is_none());
-        assert!(seed_spawn_lane("spawn-coordinator", "retry", "lane:1:parser", false, None).is_err());
+        assert!(
+            seed_spawn_lane("spawn-coordinator", "retry", "lane:1:parser", false, None).is_err()
+        );
         assert!(!crate::todo::todos_exist("retry").unwrap());
         // A directory at the destination forces the atomic todo save to fail.
         std::fs::create_dir(home.path().join("todos/blocked-worker.json")).unwrap();
         let before = crate::todo::load_todos("spawn-coordinator").unwrap();
-        assert!(seed_spawn_lane("spawn-coordinator", "blocked-worker", "lane:2:parser", false, None).is_err());
+        assert!(
+            seed_spawn_lane(
+                "spawn-coordinator",
+                "blocked-worker",
+                "lane:2:parser",
+                false,
+                None
+            )
+            .is_err()
+        );
         assert_eq!(
             crate::todo::load_todos("spawn-coordinator").unwrap(),
             before
@@ -1169,7 +1180,16 @@ mod tests {
 
         seed_spawn_lane("spawn-coordinator", "first", "lane:2:parser", false, None).unwrap();
         let mut late = crate::todo::load_todos("first").unwrap();
-        assert!(seed_spawn_lane("spawn-coordinator", "blocked-worker", "lane:2:parser", false, None).is_err());
+        assert!(
+            seed_spawn_lane(
+                "spawn-coordinator",
+                "blocked-worker",
+                "lane:2:parser",
+                false,
+                None
+            )
+            .is_err()
+        );
         late[0].status = "in_progress".into();
         crate::todo::save_todos("first", &late).unwrap();
         let owner = &crate::todo::load_todos("spawn-coordinator").unwrap()[2];

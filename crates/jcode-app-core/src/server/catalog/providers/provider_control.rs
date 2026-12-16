@@ -281,7 +281,9 @@ pub(super) fn automatic_target_allowed(agent: &Agent, spec: &str) -> bool {
 
 pub(super) fn automatic_switch_denial(agent: &Agent, spec: &str) -> Option<&'static str> {
     jcode_provider_core::AutomaticFailoverEligibility {
-        automatic_consent: crate::config::Config::load().provider.cross_provider_failover
+        automatic_consent: crate::config::Config::load()
+            .provider
+            .cross_provider_failover
             == crate::config::CrossProviderFailoverMode::Countdown,
         source_pool_member: automatic_failover_source_is_pool_member(agent),
         target_pool_approved: automatic_target_allowed(agent, spec),
@@ -430,8 +432,7 @@ fn apply_set_route(
     let current = agent.provider_model();
     let result = {
         let result = if automatic_failover
-            && let Some(why) =
-                automatic_switch_denial(agent, &selection.routed_model_spec())
+            && let Some(why) = automatic_switch_denial(agent, &selection.routed_model_spec())
         {
             Err(anyhow::anyhow!("Auto-switch canceled: {why}."))
         } else {

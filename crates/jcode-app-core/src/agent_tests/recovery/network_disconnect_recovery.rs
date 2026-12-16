@@ -49,7 +49,9 @@ impl Provider for ScriptedNetworkProvider {
             .unwrap_or_else(|| MockCallScript::SuccessText("fallback done".to_string()));
 
         match script {
-            MockCallScript::Events(events) => Ok(Box::pin(futures::stream::iter(events.into_iter().map(Ok)))),
+            MockCallScript::Events(events) => {
+                Ok(Box::pin(futures::stream::iter(events.into_iter().map(Ok))))
+            }
             MockCallScript::ConnectError(err) => Err(anyhow::anyhow!(err)),
             MockCallScript::ThroughEgress { url } => {
                 let response = jcode_base::egress::transport("openai", None)
@@ -155,9 +157,15 @@ impl Provider for ScriptedNetworkProvider {
         "mock-network"
     }
 
-    fn supports_compaction(&self) -> bool { true }
-    fn owns_agent_loop(&self) -> bool { self.relay }
-    fn relays_remote_agent_activity(&self) -> bool { self.relay }
+    fn supports_compaction(&self) -> bool {
+        true
+    }
+    fn owns_agent_loop(&self) -> bool {
+        self.relay
+    }
+    fn relays_remote_agent_activity(&self) -> bool {
+        self.relay
+    }
 
     fn fork(&self) -> Arc<dyn Provider> {
         Arc::new(Self {
@@ -483,7 +491,8 @@ async fn relay_keeps_completed_tool_round_across_rollback_or_terminal_error() {
             let mut agent = Agent::new(Arc::new(provider), Registry::empty());
             assert_eq!(run_script(&mut agent, streaming).await.is_err(), failed);
             let blocks: Vec<_> = agent
-                .session.iter_messages()
+                .session
+                .iter_messages()
                 .flat_map(|m| m.content.iter())
                 .collect();
             assert_eq!(

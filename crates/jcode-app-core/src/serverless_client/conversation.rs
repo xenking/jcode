@@ -260,7 +260,11 @@ mod tests {
         let gateway = format!("http://{}", listener.local_addr().unwrap());
         let _gateway_setting = jcode_env::EnvVarGuard::set(
             super::super::SERVERLESS_URL_ENV,
-            if feedback { gateway.clone() } else { String::new() },
+            if feedback {
+                gateway.clone()
+            } else {
+                String::new()
+            },
         );
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();

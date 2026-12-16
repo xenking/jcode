@@ -660,7 +660,9 @@ impl Agent {
     /// Performs a synchronous hard compaction and resets provider session state,
     /// allowing the caller to retry the same turn immediately.
     pub(super) fn try_auto_compact_after_context_limit(&mut self, error: &str) -> bool {
-        if self.provider.owns_agent_loop() || crate::network_retry::hosted_turn_stop(error).is_some() {
+        if self.provider.owns_agent_loop()
+            || crate::network_retry::hosted_turn_stop(error).is_some()
+        {
             return false;
         }
         if crate::provider::openai_request::is_openai_encrypted_content_too_large_error(error)
