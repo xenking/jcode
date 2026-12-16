@@ -745,7 +745,7 @@ pub(super) fn clone_session_for_prompt(app: &App) -> anyhow::Result<(String, Str
     // The parent agent keeps ownership of any in-flight request; tell the
     // forked agent so it treats the next prompt as fresh work instead of
     // continuing (and duplicating) the parent's current turn.
-    child.save_fork(&parent_session_id, app.session.display_name())?;
+    crate::todo::save_session_fork(&mut child, &parent_session_id, app.session.display_name())?;
     Ok((child.id().to_owned(), child.display_name().to_string()))
 }
 
