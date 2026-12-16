@@ -89,7 +89,9 @@ impl Agent {
     /// Sessions a user drives. Swarm workers and autonomous runs never get
     /// advice.
     fn skill_advice_eligible(&self) -> bool {
-        !self.session.is_swarm_worker() && !self.session.is_agent_started()
+        !self.session.is_swarm_worker()
+            && !self.session.is_agent_started()
+            && self.can_use_unmetered_provider()
     }
 
     /// Mirror the pinned modes and their declared states into the advice
