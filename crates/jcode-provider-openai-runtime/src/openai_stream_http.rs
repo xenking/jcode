@@ -204,7 +204,8 @@ async fn stream_one(
         request.get("service_tier").and_then(Value::as_str),
     );
     if is_chatgpt_mode
-        && let Some(value) = round.turn_state
+        && let Some(value) = round
+            .turn_state
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .as_ref()

@@ -506,7 +506,7 @@ fn save_fork_inherits_independent_todo_state() -> Result<()> {
     )?;
     update_todo_review_cycle(&parent.id, &[], std::slice::from_ref(&item))?;
     let mut child = Session::create(Some(parent.id.clone()), None);
-    child.save_fork(&parent.id, parent.display_name())?;
+    save_session_fork(&mut child, &parent.id, parent.display_name())?;
     for ((_, source), (_, dest)) in fork_sidecars(&parent.id)?
         .into_iter()
         .zip(fork_sidecars(&child.id)?)

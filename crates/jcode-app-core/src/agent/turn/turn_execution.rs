@@ -19,7 +19,8 @@ impl Agent {
 
     /// Run a single turn with the given user message
     pub async fn run_once(&mut self, user_message: &str) -> Result<()> {
-        self.run_once_with_attachments(user_message, Vec::new()).await
+        self.run_once_with_attachments(user_message, Vec::new())
+            .await
     }
 
     pub async fn run_once_with_attachments(
@@ -69,7 +70,8 @@ impl Agent {
         user_message: &str,
         display_role: Option<crate::session::StoredDisplayRole>,
     ) -> Result<String> {
-        self.run_once_capture_observed(user_message, display_role, None).await
+        self.run_once_capture_observed(user_message, display_role, None)
+            .await
     }
 
     pub(crate) async fn run_once_capture_observed(
@@ -78,7 +80,8 @@ impl Agent {
         display_role: Option<crate::session::StoredDisplayRole>,
         status: Option<&crate::server::CaptureStatus>,
     ) -> Result<String> {
-        self.capture_with_attachments(user_message, Vec::new(), display_role, status).await
+        self.capture_with_attachments(user_message, Vec::new(), display_role, status)
+            .await
     }
 
     pub async fn run_once_capture_with_attachments(
@@ -86,7 +89,8 @@ impl Agent {
         user_message: &str,
         attachments: Vec<(String, String)>,
     ) -> Result<String> {
-        self.capture_with_attachments(user_message, attachments, None, None).await
+        self.capture_with_attachments(user_message, attachments, None, None)
+            .await
     }
 
     async fn capture_with_attachments(
@@ -106,7 +110,13 @@ impl Agent {
         self.announce_late_mcp_tools().await;
         self.announce_late_skills();
         self.append_user_context_message_with_display_role(
-            user_message, attachments, display_role, false, None, None, None,
+            user_message,
+            attachments,
+            display_role,
+            false,
+            None,
+            None,
+            None,
         )?;
         if trace_enabled() {
             eprintln!("[trace] session_id {}", self.session.id());

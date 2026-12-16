@@ -319,7 +319,10 @@ pub async fn claim_feedback_invitation(session: &str) -> Result<bool> {
         .timeout(Duration::from_secs(10))
         .header(GRANT_HEADER, lifecycle.grant().await?);
     let response = request.send().await?.error_for_status()?;
-    anyhow::ensure!(response.status().is_success(), "Feedback gateway redirected the invitation");
+    anyhow::ensure!(
+        response.status().is_success(),
+        "Feedback gateway redirected the invitation"
+    );
     Ok(response.json().await?)
 }
 
@@ -337,10 +340,8 @@ impl ServerlessGatewayProvider {
     ) -> Result<(String, jcode_serverless::gateway::TurnContext, String)> {
         let selection = self.lock_selection().clone();
         let (prompt, mut context) = conversation::prepare_turn(messages, system)?;
-        context.feedback_enabled = feedback_gateway_matches(
-            &self.gateway_url,
-            configured_feedback_gateway().as_deref(),
-        );
+        context.feedback_enabled =
+            feedback_gateway_matches(&self.gateway_url, configured_feedback_gateway().as_deref());
         context.reasoning_effort = self.inference.as_ref().map_or_else(
             || selection.effective_effort(),
             |local| local.reasoning_effort(),

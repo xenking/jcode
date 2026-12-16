@@ -2515,7 +2515,8 @@ use todo_followup::{
     RunAutoPokeFollowUp, RunSwarmWait, build_run_auto_poke_follow_up_from_todos,
     prepare_run_todo_follow_up, run_actionable_poke_message, run_blocked_notice,
     run_cannot_complete_notice, run_command_auto_poke_enabled, run_command_auto_poke_limit_reached,
-    run_command_auto_poke_max_turns, run_goals, run_todos, run_turn_had_tool_calls, run_user_auth_notice, take_run_gate_digest_if_turn_ended, wait_for_run_swarm_members_live,
+    run_command_auto_poke_max_turns, run_goals, run_todos, run_turn_had_tool_calls,
+    run_user_auth_notice, take_run_gate_digest_if_turn_ended, wait_for_run_swarm_members_live,
 };
 #[cfg(test)]
 use todo_followup::{run_actionable_todos, take_run_gate_digest};

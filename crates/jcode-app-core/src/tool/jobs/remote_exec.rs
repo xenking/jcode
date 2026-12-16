@@ -245,12 +245,12 @@ pub fn register_session_worker(
 
 #[path = "remote_exec/environments.rs"]
 mod environments;
+use environments::env_hint;
 pub use environments::{
     DEFAULT_ENV_NAME, EnvStatus, EnvWaitOutcome, LOCAL_ENV_NAME,
     attach_named_session_worker_stream, attach_session_worker_stream, list_envs, switch_env,
     unregister_session_worker, wait_for_env,
 };
-use environments::env_hint;
 
 #[path = "remote_exec/policy.rs"]
 mod policy;

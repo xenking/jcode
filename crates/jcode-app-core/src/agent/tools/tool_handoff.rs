@@ -147,10 +147,7 @@ pub(crate) async fn execute_with_background_budget(
     );
     let work = crate::runtime_activity::spawn_session(&session_id, async move {
         crate::tool::mcp_approval::PREPARED
-            .scope(
-                std::cell::RefCell::new(prepared),
-                run,
-            )
+            .scope(std::cell::RefCell::new(prepared), run)
             .await
     })
     .ok_or_else(|| anyhow::anyhow!("Session transfer in progress; tool not accepted"))?;
@@ -233,9 +230,18 @@ async fn wait_for_started_tool(
             }
         };
     }
-    Ok(crate::tool::ToolOutput::new(adopt_tool_call(
-        &name, display_name, &ctx.session_id, &ctx.tool_call_id, &reason, work,
-    ).await).with_metadata(serde_json::json!({"background": true})))
+    Ok(crate::tool::ToolOutput::new(
+        adopt_tool_call(
+            &name,
+            display_name,
+            &ctx.session_id,
+            &ctx.tool_call_id,
+            &reason,
+            work,
+        )
+        .await,
+    )
+    .with_metadata(serde_json::json!({"background": true})))
 }
 
 pub(super) async fn adopt_tool_call(

@@ -1,9 +1,9 @@
 use super::{Agent, STREAM_KEEPALIVE_PONG_ID};
 use crate::logging;
-use crate::network_retry::INFERENCE_NO_REPLAY;
 use crate::message::{
     ContentBlock, Message, Role, StreamEvent, TokenFamily, ToolCall, ToolDefinition,
 };
+use crate::network_retry::INFERENCE_NO_REPLAY;
 use crate::protocol::ServerEvent;
 use crate::stream_batching::UnbatchedSender;
 use crate::turn_cancel_registry::ActiveTurnGuard;
@@ -262,24 +262,32 @@ impl Agent {
         if !results.is_empty() {
             self.checkpoint_receipts(text, calls, results)?;
         }
-        let item = if self.provider.owns_agent_loop() || self.provider.relays_remote_agent_activity() {
-            match item {
-                Ok(StreamEvent::Error { message, retry_after_secs }) => {
-                    Err(super::StreamError::new(message, retry_after_secs).into())
+        let item =
+            if self.provider.owns_agent_loop() || self.provider.relays_remote_agent_activity() {
+                match item {
+                    Ok(StreamEvent::Error {
+                        message,
+                        retry_after_secs,
+                    }) => Err(super::StreamError::new(message, retry_after_secs).into()),
+                    other => other,
                 }
-                other => other,
-            }
-        } else {
-            item
-        };
+            } else {
+                item
+            };
         if (committed || self.provider.handles_tools_internally())
             && !self.provider.relays_remote_agent_activity()
         {
             match item {
                 Err(error) => return Err(error.context(INFERENCE_NO_REPLAY)),
-                Ok(StreamEvent::Error { message, retry_after_secs }) => {
-                    return Err(anyhow::Error::from(super::StreamError::new(message, retry_after_secs))
-                        .context(INFERENCE_NO_REPLAY));
+                Ok(StreamEvent::Error {
+                    message,
+                    retry_after_secs,
+                }) => {
+                    return Err(anyhow::Error::from(super::StreamError::new(
+                        message,
+                        retry_after_secs,
+                    ))
+                    .context(INFERENCE_NO_REPLAY));
                 }
                 Ok(StreamEvent::RetryRollback { .. }) => anyhow::bail!(
                     "{}: rejected rollback after execution",

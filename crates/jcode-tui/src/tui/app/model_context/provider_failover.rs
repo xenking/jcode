@@ -73,7 +73,8 @@ impl App {
         self.invalidate_model_picker_cache();
         let active_model = self.provider.model();
         self.update_context_limit_for_model(&active_model, None);
-        self.session.record_model_switch(self.provider.as_ref(), model_request);
+        self.session
+            .record_model_switch(self.provider.as_ref(), model_request);
         let mut route = self.session.route();
         route.model = Some(active_model.clone());
         self.session.apply_route(route);
@@ -303,7 +304,8 @@ impl App {
             // associate its text with a different image.
             self.input = crate::tui::attachment::remap(&restored, |kind, index| {
                 let slot = image_indices.get(index).copied().flatten()?;
-                (crate::tui::attachment::kind(&self.pending_images[slot - 1].0) == kind).then_some(slot)
+                (crate::tui::attachment::kind(&self.pending_images[slot - 1].0) == kind)
+                    .then_some(slot)
             });
             self.cursor_pos = self.input.len();
         } else if !restored.is_empty() && self.input != restored {

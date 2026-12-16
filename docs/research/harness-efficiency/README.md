@@ -171,7 +171,7 @@ Not checked: the other 38 literature sources beyond the worker's own pass, the p
 - `usage-measurement.md`: 30-day census of sessions and the request ledger.
 - `scripts/measure_sessions.py`: the rerunnable measurement.
 - `prior-discussions.md`: earlier decisions, measurements and open questions.
-- `literature.md`: primary sources, in Russian.
+- `literature.md`: primary sources, measured results, and the proposed jcode evaluation protocol.
 - `industry-harnesses.md`: how 12 harnesses handle models, prompts and tools.
 
 ## Gaps

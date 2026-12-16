@@ -114,11 +114,7 @@ impl App {
                     Vec::new(),
                     None,
                     crate::prompt::SplitSystemPrompt {
-                        static_part: self
-                            .session
-                            .system_prompt()
-                            .unwrap_or("")
-                            .to_owned(),
+                        static_part: self.session.system_prompt().unwrap_or("").to_owned(),
                         dynamic_part: String::new(),
                     },
                 )
@@ -152,8 +148,11 @@ impl App {
             let cache_signature_len = provider_messages.len();
             if let Some(pending) = &memory_pending {
                 provider_messages.push(
-                    Message::user(&format!("<system-reminder>\n{}\n</system-reminder>", pending.prompt))
-                        .into_request_only(),
+                    Message::user(&format!(
+                        "<system-reminder>\n{}\n</system-reminder>",
+                        pending.prompt
+                    ))
+                    .into_request_only(),
                 );
             }
             let request_messages = if crate::config::config().features.message_timestamps {
@@ -197,7 +196,8 @@ impl App {
                 )
             };
             let api_start = Instant::now();
-            let mut attempt_clock = jcode_session_types::AttemptClock::new(api_start, chrono::Utc::now());
+            let mut attempt_clock =
+                jcode_session_types::AttemptClock::new(api_start, chrono::Utc::now());
             let mut attempt_timings = Vec::new();
             let mut stream = open_stream();
             let mut text_content = String::new();
@@ -212,7 +212,8 @@ impl App {
             let provider_name = provider.name().to_string();
             let store_reasoning_content =
                 crate::provider::stores_reasoning_content_for_context(&provider_name);
-            let mut reasoning = crate::message::TurnReasoning::new(&provider_name, store_reasoning_content);
+            let mut reasoning =
+                crate::message::TurnReasoning::new(&provider_name, store_reasoning_content);
             // Provider-executed tool items (e.g. native web search), stored
             // verbatim at their position in the response for exact replay.
             let mut provider_native_items =
@@ -903,9 +904,10 @@ impl App {
             };
 
             let timing = attempt_clock.finish(Instant::now(), None);
-            self.streaming.streaming_output_tps_milli = call_usage.output_tokens.and_then(|output| {
-                jcode_session_types::output_tps_milli(output, timing.active_stream_ms)
-            });
+            self.streaming.streaming_output_tps_milli =
+                call_usage.output_tokens.and_then(|output| {
+                    jcode_session_types::output_tps_milli(output, timing.active_stream_ms)
+                });
             self.streaming.attempt_timing = Some(timing.clone());
             attempt_timings.push(timing);
             let stored_usage = crate::session::StoredTokenUsage {
@@ -987,7 +989,12 @@ impl App {
                     timestamp: Some(chrono::Utc::now()),
                     tool_duration_ms: None,
                 });
-                let message_id = self.session.add_message_ext(Role::Assistant, content_clone, None, Some(stored_usage));
+                let message_id = self.session.add_message_ext(
+                    Role::Assistant,
+                    content_clone,
+                    None,
+                    Some(stored_usage),
+                );
                 let _ = self.session.save();
                 Some(message_id)
             } else {
@@ -1053,8 +1060,8 @@ impl App {
                 // Had tool calls - only display text that came AFTER the last tool
                 // (text before each tool was already committed in ToolUseEnd handler)
                 if !self.streaming.streaming_text.is_empty() {
-                    let content =
-                        self.collapse_reasoning_for_commit(self.streaming.streaming_text.to_string());
+                    let content = self
+                        .collapse_reasoning_for_commit(self.streaming.streaming_text.to_string());
                     if !content.trim().is_empty() {
                         self.push_display_message(DisplayMessage {
                             role: "assistant".to_string(),
@@ -1155,7 +1162,8 @@ impl App {
                         Some(&mut bus_receiver),
                         |app| view.draw(app),
                         None,
-                        crate::local_usage::Surface::Tui.scope(registry.execute(&tool_name, tool_input, ctx)),
+                        crate::local_usage::Surface::Tui
+                            .scope(registry.execute(&tool_name, tool_input, ctx)),
                     )
                     .await?
                 else {

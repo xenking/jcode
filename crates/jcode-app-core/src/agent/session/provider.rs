@@ -975,7 +975,8 @@ impl Agent {
         let route = Self::resolved_model_route(self.provider.as_ref(), model, self.session.route());
         if self.provider.name() == "serverless" {
             self.session.apply_route(route);
-            self.session.record_model_switch(self.provider.as_ref(), model);
+            self.session
+                .record_model_switch(self.provider.as_ref(), model);
         } else {
             self.session.apply_route_with_failover(route, false);
         }

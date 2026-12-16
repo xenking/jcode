@@ -1213,13 +1213,6 @@ impl Session {
             .unwrap_or(&self.id)
     }
 
-    /// Finish every user fork with both the inherited transcript and its independent plan.
-    pub fn save_fork(&mut self, parent_id: &str, parent_name: &str) -> anyhow::Result<()> {
-        self.append_fork_notice(parent_id, parent_name);
-        self.save()?;
-        crate::todo::copy_fork_todo_state(parent_id, &self.id)
-    }
-
     /// Mark this session as a canary tester
     pub fn set_canary(&mut self, build_hash: &str) {
         self.is_canary = true;

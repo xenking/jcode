@@ -211,7 +211,13 @@ impl Tool for BatchTool {
                 let stopped = &stopped;
                 async move {
                     if stopped.load(Ordering::Acquire) {
-                        return (i, tool_name, Err(anyhow::anyhow!("Skipped: a previous subcall lost its worker receipt")));
+                        return (
+                            i,
+                            tool_name,
+                            Err(anyhow::anyhow!(
+                                "Skipped: a previous subcall lost its worker receipt"
+                            )),
+                        );
                     }
                     let started = Instant::now();
                     ledger.dispatched(
@@ -318,11 +324,14 @@ impl Tool for BatchTool {
 
         let mut result = ToolOutput::new(output);
         result.images = images;
-        let result = codemode_ledger::attach(result, ledger.summary(if uncertain.is_empty() {
-            CodemodeStatus::Success
-        } else {
-            CodemodeStatus::Error
-        }));
+        let result = codemode_ledger::attach(
+            result,
+            ledger.summary(if uncertain.is_empty() {
+                CodemodeStatus::Success
+            } else {
+                CodemodeStatus::Error
+            }),
+        );
         if !uncertain.is_empty() {
             return Err(super::remote_exec::UnknownToolOutcome::new(format!(
                 "Missing batch receipts for {}. Successful subcalls: {success_count}. Do not repeat the batch.",

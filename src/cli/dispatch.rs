@@ -1221,12 +1221,12 @@ fn print_provider_test_coverage_report(report: &str, colorize: bool) {
 }
 
 mod server_lifecycle;
+pub(crate) use server_lifecycle::spawn_owned_server;
 #[cfg(test)]
 use server_lifecycle::{
     ServerLifetime, serve_subcommand_args, server_is_running_at,
     should_detect_cli_bootstrap_credentials, wait_for_reloading_server,
 };
-pub(crate) use server_lifecycle::spawn_owned_server;
 use server_lifecycle::{
     await_serverless_startup, run_server_keepalive, spawn_server_with_executable,
     wait_for_existing_reload_server,

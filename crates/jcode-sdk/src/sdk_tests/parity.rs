@@ -63,6 +63,7 @@ const CAPABILITIES: &[Capability] = &[
     cap("queue_prompt", "queuePrompt"),
     cap("queue_prompt_with_reminder", "queuePromptWithReminder"),
     cap("queue_prompt_with_skill", "queuePromptWithSkill"),
+    cap("queue_skill_invocation", "queueSkillInvocation"),
     cap("set_queued_prompt_mode", "setQueuedPromptMode"),
     cap("interrupt_queued_prompt", "interruptQueuedPrompt"),
     cap("interrupt_queued_prompts", "interruptQueuedPrompts"),

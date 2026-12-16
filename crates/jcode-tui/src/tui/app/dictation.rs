@@ -510,17 +510,10 @@ fn shell_command(command: &str) -> Command {
     {
         let mut cmd = jcode_env::tokio_command("sh");
         cmd.arg("-lc").arg(command);
-        let setup = || {
-            // The shell cannot trap SIGINT inherited as SIG_IGN.
-            // SAFETY: signal is async-signal-safe and runs only in the child.
-            if unsafe { libc::signal(libc::SIGINT, libc::SIG_DFL) } == libc::SIG_ERR {
-                return Err(std::io::Error::last_os_error());
-            }
-            jcode_sys::setsid()
-        };
+        // The shell cannot trap SIGINT inherited as SIG_IGN.
         // SAFETY: the hook only calls async-signal-safe functions.
         unsafe {
-            cmd.pre_exec(setup);
+            cmd.pre_exec(jcode_sys::start_interruptible_session);
         }
         cmd
     }

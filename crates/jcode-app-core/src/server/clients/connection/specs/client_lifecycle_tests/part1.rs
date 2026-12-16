@@ -1015,7 +1015,7 @@ fn reload_starting_rejects_new_turn_without_spawning_processing_task() {
 
         start_processing_message(
             ProcessingMessage {
-            inline_html: false,
+                inline_html: false,
                 attachment_data: None,
                 queued_client_id: None,
                 jarvis_voice: false,
@@ -1257,7 +1257,7 @@ async fn terminal_done_then_immediate_message_reconciles_finished_turn() {
     for (id, content) in [(1, "first turn"), (2, "acceptance back on laptop")] {
         request_tx
             .send(ProcessingMessage {
-            inline_html: false,
+                inline_html: false,
                 attachment_data: None,
                 queued_client_id: None,
                 jarvis_voice: false,

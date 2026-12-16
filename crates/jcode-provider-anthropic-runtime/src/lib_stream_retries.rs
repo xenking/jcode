@@ -117,9 +117,7 @@ pub(super) async fn run_stream_with_retries(
         if tx.is_closed() {
             return;
         }
-        if attempt > 0 && !direct_transport.tenant
-            && !std::mem::take(&mut switching_to_standard)
-        {
+        if attempt > 0 && !direct_transport.tenant && !std::mem::take(&mut switching_to_standard) {
             // Exponential backoff with jitter: ~1s, ~2s, ~4s
             let delay = jcode_provider_core::retry_after::retry_delay(
                 attempt,
