@@ -39,8 +39,8 @@ impl Server {
                 }
             })
             .await;
-        if listener_spawned {
-            let _ = listener_runtime.spawn_gateway_accept_loop(client_rx).await;
+        if listener_spawned && !listener_runtime.spawn_gateway_accept_loop(client_rx).await {
+            crate::logging::debug("Gateway accept loop not started: the server is shutting down");
         }
     }
 }
