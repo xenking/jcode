@@ -121,6 +121,7 @@ async fn send_remote(
             command: "swarm_message".into(),
             data: serde_json::json!({
                 "status": "sent",
+                "outcome": "delivered",
                 "external_target": link.address.to_string(),
                 "message_id": receipt.message.to_string(),
             }),

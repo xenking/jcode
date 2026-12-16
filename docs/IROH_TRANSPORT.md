@@ -41,7 +41,9 @@ The pairings live in `$JCODE_HOME/federation/links`, the receipts and queued del
 
 Set `relay_only = true` under `[iroh]` to force relay connections. `relay_blob_kib_per_sec` limits aggregate outbound blob traffic on relay paths. The default is 64 KiB/s. It applies to public and private relays, but not direct paths. Set it on the sender and restart the listener to pick up changes. Leave room for control traffic when raising it.
 
-Blob grants admit new pulls for an hour. An admitted pull keeps its source until it finishes or its stream fails. The synchronous DM deadline is still 120 seconds. At the default relay rate that allows at most 7.5 MiB before setup and verification, less in practice.
+Blob grants admit new pulls for an hour. An admitted pull keeps its source until it finishes or its stream fails. The receiver allows up to 110 seconds for preparation and pulling. At 64 KiB/s, a relay can carry at most 6.875 MiB in 110 seconds, less after setup. The receiver refuses a larger declared attachment set before pulling. Wait for a direct path or send a smaller extract or commit range.
+
+A receipt confirms the inbox write, not that the model turn finished. A refusal means the inbox did not commit the message. If the receipt might have been lost, the tool reports `delivery unknown` and shows the operation ID. Do not resend the same content as a new message. The tool does not report late receipt recovery to the sending session.
 
 The receiver reserves space for all attachments before starting a pull. Saved and reserved attachments share a 4 GiB quota. Each file uses at least 4 KiB of that quota. A full receiver refuses attached messages without waking the recipient. Saved attachments are not deleted automatically.
 

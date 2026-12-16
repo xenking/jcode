@@ -161,9 +161,13 @@ impl<W: Wakes> Inbox<W> {
                 "send image markers with their attachments",
             ));
         }
-        self.commit(sender, &command, message, |address, _| {
-            Ok(presentation::recipient_input(address, message))
-        })
+        self.commit(
+            sender,
+            &command,
+            message,
+            || None,
+            |address, _| Ok(presentation::recipient_input(address, message)),
+        )
     }
 
     #[cfg(feature = "federation-blobs")]
@@ -195,6 +199,7 @@ impl<W: Wakes> Inbox<W> {
         sender: DaemonId,
         command: &Command,
         message: &DirectMessage,
+        commit_refusal: impl Fn() -> Option<Reply>,
         input: impl FnOnce(&RemoteAddress, &MessageId) -> Result<LiveTurnInput>,
     ) -> Reply {
         let op = command.op;
@@ -208,6 +213,9 @@ impl<W: Wakes> Inbox<W> {
             Ok(address) => address,
             Err(reply) => return reply,
         };
+        if let Some(reply) = commit_refusal() {
+            return reply;
+        }
         let message_id = MessageId::derive(sender, op);
         let input = match input(&address, &message_id) {
             Ok(input) => input,
@@ -236,12 +244,12 @@ impl<W: Wakes> Inbox<W> {
             queued: false,
             settled: None,
         };
+        if let Some(reply) = commit_refusal() {
+            return reply;
+        }
         if let Err(error) = self.write(sender, &record) {
             crate::logging::error(&format!("federation inbox commit failed: {error:#}"));
-            return Reply::Refused(Refusal::new(
-                RefusalKind::Unavailable,
-                "the receiver could not store the message",
-            ));
+            return Reply::OutcomeUnknown { op };
         }
         log.last = record.accepted;
         // Publish under the lock that allocated the cursor, so live events

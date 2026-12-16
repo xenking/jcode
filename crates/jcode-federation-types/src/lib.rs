@@ -48,6 +48,10 @@ pub enum Reply {
     Receipt(Receipt),
     /// Nothing was stored. The same command may be sent again later.
     Refused(Refusal),
+    /// The storage operation failed without proving that the write did not land.
+    OutcomeUnknown {
+        op: OpId,
+    },
     Event(Event),
 }
 
@@ -79,6 +83,10 @@ impl Hello {
 pub struct Command {
     pub op: OpId,
     pub body: Operation,
+    /// Time left on this attempt, after allowing time for its reply.
+    /// Receipts bind only `body`, so a retry may have a smaller budget.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull_timeout_ms: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -164,6 +172,10 @@ pub enum RefusalKind {
     Unavailable,
     /// The receiver has no room to register all attachments in this command.
     AttachmentQuotaExceeded,
+    /// The declared attachment set cannot fit on the selected relay path.
+    AttachmentRelayLimit,
+    /// Preparing required attachments did not finish before the commit deadline.
+    AttachmentDeadlineExceeded,
 }
 
 /// A position in the event stream one receiver keeps for one sender.
@@ -266,6 +278,7 @@ mod tests {
         let request = Request::Command(Command {
             op: OpId::from_bytes([1; 16]),
             body: dm("hello"),
+            pull_timeout_ms: None,
         });
         let frame = encode_frame(&request).unwrap();
         let len = frame_len(frame[..4].try_into().unwrap()).unwrap();

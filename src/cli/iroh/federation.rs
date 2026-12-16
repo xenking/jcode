@@ -5,7 +5,7 @@
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex as SyncMutex},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, anyhow, ensure};
@@ -17,14 +17,17 @@ use tokio::sync::{
     Mutex,
     broadcast::{self, error::RecvError},
 };
+use tokio::time::Instant as AsyncInstant;
 
 use super::frames::{read_frame, write_frame};
 use super::{PeerRole, blobs, policy::Policy};
 use crate::server::harness_listener::federation::{
     Federation, Outgoing,
+    blobs::AttachmentAttempt,
     wire::{
         Command, Cursor, DaemonId, Event, FEDERATION_ALPN, Operation, Refusal, RefusalKind, Reply,
         Request,
+        blob::{MAX_PULL_TIME, REPLY_MARGIN},
     },
 };
 
@@ -39,6 +42,7 @@ pub(super) trait Inbound: Send + Sync + 'static {
         _peer: DaemonId,
         _command: Command,
         _endpoint: Endpoint,
+        _attempt: AttachmentAttempt,
     ) -> impl Future<Output = Reply> + Send {
         std::future::ready(Reply::Refused(Refusal::new(
             RefusalKind::Unsupported,
@@ -63,10 +67,18 @@ impl Inbound for Federation {
         Federation::handle(self, peer, request)
     }
 
-    async fn attached(&self, peer: DaemonId, command: Command, endpoint: Endpoint) -> Reply {
+    async fn attached(
+        &self,
+        peer: DaemonId,
+        command: Command,
+        endpoint: Endpoint,
+        attempt: AttachmentAttempt,
+    ) -> Reply {
         let fetcher = blobs::Fetcher::new(endpoint, self.blob_store(), peer);
-        self.receive_attached(peer, command, |offer| fetcher.pull(offer))
-            .await
+        self.receive_attached(peer, command, attempt, fetcher.limits(), |offer| {
+            fetcher.pull(offer)
+        })
+        .await
     }
 
     fn events_after(
@@ -97,7 +109,20 @@ pub(super) async fn serve_stream<F: Inbound>(
         Request::Command(command)
             if matches!(command.body, Operation::AttachedDirectMessage(_)) =>
         {
-            let reply = federation.attached(peer, command, endpoint).await;
+            let budget = command
+                .pull_timeout_ms
+                .map_or(MAX_PULL_TIME, |ms| Duration::from_millis(u64::from(ms)));
+            let (attempt, _response) = AttachmentAttempt::open(budget);
+            let reply = tokio::select! {
+                biased;
+                stopped = send.stopped() => {
+                    if let Err(error) = stopped {
+                        crate::logging::debug(&format!("attached message stream from {peer} closed: {error}"));
+                    }
+                    return Ok(());
+                }
+                reply = federation.attached(peer, command, endpoint, attempt) => reply,
+            };
             write_frame(&mut send, &reply).await?;
             send.finish()?;
             Ok(())
@@ -168,6 +193,7 @@ pub(super) async fn carry_outgoing(
     while let Some(Outgoing {
         peer,
         request,
+        reply_deadline,
         mut reply,
     }) = outbox.recv().await
     {
@@ -179,7 +205,7 @@ pub(super) async fn carry_outgoing(
         );
         tokio::spawn(async move {
             tokio::select! {
-                result = carry(&endpoint, &policy, &federation, &pool, peer, &request) => {
+                result = carry(&endpoint, &policy, &federation, &pool, peer, request, reply_deadline) => {
                     if reply.send(result).is_err() {
                         crate::logging::debug(&format!(
                             "federation reply from {peer} dropped: the sender stopped waiting"
@@ -198,7 +224,8 @@ async fn carry(
     federation: &Arc<Federation>,
     pool: &Pool,
     peer: DaemonId,
-    request: &Request,
+    mut request: Request,
+    reply_deadline: AsyncInstant,
 ) -> Result<Reply> {
     let id = EndpointId::from_bytes(peer.as_bytes()).context("invalid daemon ID")?;
     ensure!(
@@ -217,7 +244,16 @@ async fn carry(
             }
         }
     };
-    let result = exchange(&connection, request).await;
+    if let Request::Command(command) = &mut request
+        && matches!(command.body, Operation::AttachedDirectMessage(_))
+    {
+        let budget = reply_deadline
+            .saturating_duration_since(AsyncInstant::now())
+            .saturating_sub(REPLY_MARGIN)
+            .min(MAX_PULL_TIME);
+        command.pull_timeout_ms = Some(budget.as_millis() as u32);
+    }
+    let result = exchange(&connection, &request).await;
     if result.is_err() {
         connection.close(0u32.into(), b"request failed");
     }

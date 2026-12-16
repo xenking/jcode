@@ -1,3 +1,4 @@
+mod attempt;
 pub(super) mod dm;
 mod registered;
 mod space;
@@ -23,6 +24,7 @@ use jcode_federation_types::{
     },
 };
 
+pub use attempt::{AttachmentAttempt, AttachmentResponse};
 use registered::{Registered, Registration};
 use space::{RETENTION, Space, payload_file};
 pub use staging::{PartialBlob, VerifiedBlob, chunk_len};

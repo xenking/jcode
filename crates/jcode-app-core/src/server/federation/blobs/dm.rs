@@ -7,7 +7,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use jcode_federation_types::{
     AttachedDirectMessage, AttachmentOffer, Command, DaemonId, DirectMessage, Operation, Refusal,
     RefusalKind, Reply,
-    blob::{MAX_BYTES, ObjectKind},
+    blob::{MAX_BYTES, ObjectKind, TransferLimits},
 };
 
 use crate::{
@@ -20,7 +20,7 @@ use super::super::{
     inbox::{Inbox, Wakes},
     presentation,
 };
-use super::{BlobStore, VerifiedBlob};
+use super::{AttachmentAttempt, BlobStore, VerifiedBlob, attempt};
 
 const MAX_ATTACHMENTS: usize = 8;
 
@@ -91,7 +91,7 @@ pub(in super::super) fn seal(
     }))
 }
 
-fn validate(attachments: &[AttachmentOffer]) -> Result<()> {
+fn validate(attachments: &[AttachmentOffer]) -> Result<u64> {
     ensure!(
         !attachments.is_empty() && attachments.len() <= MAX_ATTACHMENTS,
         "invalid DM attachment count"
@@ -119,7 +119,7 @@ fn validate(attachments: &[AttachmentOffer]) -> Result<()> {
         total += manifest.bytes;
     }
     ensure!(total <= MAX_BYTES, "DM attachment byte ceiling exceeded");
-    Ok(())
+    Ok(total)
 }
 
 pub(in super::super) async fn receive<W: Wakes, F>(
@@ -127,6 +127,8 @@ pub(in super::super) async fn receive<W: Wakes, F>(
     store: Arc<BlobStore>,
     peer: DaemonId,
     command: Command,
+    attempt: AttachmentAttempt,
+    limits: impl Future<Output = Result<TransferLimits>>,
     mut pull: impl FnMut(AttachmentOffer) -> F,
 ) -> Reply
 where
@@ -135,9 +137,12 @@ where
     let Operation::AttachedDirectMessage(dm) = &command.body else {
         return refuse(RefusalKind::Unsupported, "expected attachments");
     };
-    if let Err(error) = validate(&dm.attachments) {
-        return Reply::Refused(Refusal::new(RefusalKind::Unsupported, error.to_string()));
-    }
+    let total = match validate(&dm.attachments) {
+        Ok(total) => total,
+        Err(error) => {
+            return Reply::Refused(Refusal::new(RefusalKind::Unsupported, error.to_string()));
+        }
+    };
     let preflight = {
         let inbox = inbox.clone();
         let command = command.clone();
@@ -149,70 +154,84 @@ where
         Ok(Err(reply)) => return reply,
         Err(error) => return unavailable(peer, error.into()),
     }
-    let reserve = {
-        let store = store.clone();
-        let offers = dm.attachments.clone();
-        tokio::task::spawn_blocking(move || store.reserve_registration(&offers)).await
-    };
-    let registration = match reserve {
-        Ok(Ok(Some(registration))) => registration,
-        Ok(Ok(None)) => {
-            return refuse(
-                RefusalKind::AttachmentQuotaExceeded,
-                "the receiver's registered attachment byte quota would be exceeded",
-            );
-        }
-        Ok(Err(error)) => return unavailable(peer, error),
-        Err(error) => return unavailable(peer, error.into()),
-    };
-    let mut verified = Vec::with_capacity(dm.attachments.len());
-    for attachment in &dm.attachments {
-        let fetched = async {
-            let blob = pull(attachment.clone()).await?;
-            ensure!(
-                blob.matches(peer, attachment.permit, attachment.manifest.id()?),
-                "downloaded object differs from attachment offer"
-            );
-            Ok(blob)
-        }
-        .await;
-        match fetched {
-            Ok(blob) => verified.push(blob),
-            Err(error) => return unavailable(peer, error),
-        }
+    if let Some(reply) = attempt.commit_refusal() {
+        return reply;
     }
+    let (registration, verified) = match tokio::time::timeout_at(attempt.deadline(), async {
+        let offers = dm.attachments.clone();
+        let registration = tokio::task::spawn_blocking(move || store.reserve_registration(&offers))
+            .await.map_err(|error| unavailable(peer, error.into()))?
+            .map_err(|error| unavailable(peer, error))?
+            .ok_or_else(|| refuse(RefusalKind::AttachmentQuotaExceeded,
+                "the receiver's registered attachment byte quota would be exceeded"))?;
+        let limits = limits.await.map_err(|error| unavailable(peer, error))?;
+        if let Some(reply) = attempt.commit_refusal() {
+            return Err(reply);
+        }
+        let remaining = attempt.deadline().saturating_duration_since(tokio::time::Instant::now());
+        let budget = limits.relay_budget(remaining);
+        if !limits.direct && total > budget {
+            return Err(Reply::Refused(Refusal::new(RefusalKind::AttachmentRelayLimit, format!(
+                "This DM declares {total} attachment bytes, but the relay can send at most {budget} bytes before the deadline. Wait for a direct path or send a smaller extract or commit range."
+            ))));
+        }
+        let mut verified = Vec::with_capacity(dm.attachments.len());
+        for attachment in &dm.attachments {
+            if let Some(reply) = attempt.commit_refusal() {
+                return Err(reply);
+            }
+            let fetched = async {
+                let blob = pull(attachment.clone()).await?;
+                ensure!(blob.matches(peer, attachment.permit, attachment.manifest.id()?), "downloaded object differs from attachment offer");
+                Ok(blob)
+            }.await.map_err(|error| unavailable(peer, error))?;
+            verified.push(fetched);
+        }
+        Ok((registration, verified))
+    }).await {
+        Ok(Ok(prepared)) => prepared,
+        Ok(Err(reply)) => return reply,
+        Err(_) => return attempt::expired(),
+    };
     match tokio::task::spawn_blocking(move || {
         let Operation::AttachedDirectMessage(dm) = &command.body else {
             return refuse(RefusalKind::Unsupported, "expected attachments");
         };
-        inbox.commit(peer, &command, &dm.message, |address, message_id| {
-            let mut input = presentation::recipient_input(address, &dm.message);
-            for (offer, blob) in dm.attachments.iter().zip(&verified) {
-                let media_type = &offer.manifest.media_type;
-                if media_type.starts_with("image/") {
-                    let bytes = blob.read()?;
-                    ensure!(
-                        sniff_provider_media_type(&bytes) == Some(media_type),
-                        "DM image bytes do not match their declared type"
-                    );
-                    input
-                        .images
-                        .push((media_type.clone(), STANDARD.encode(bytes)));
+        inbox.commit(
+            peer,
+            &command,
+            &dm.message,
+            || attempt.commit_refusal(),
+            |address, message_id| {
+                let mut input = presentation::recipient_input(address, &dm.message);
+                for (offer, blob) in dm.attachments.iter().zip(&verified) {
+                    let media_type = &offer.manifest.media_type;
+                    if media_type.starts_with("image/") {
+                        let bytes = blob.read()?;
+                        ensure!(
+                            sniff_provider_media_type(&bytes) == Some(media_type),
+                            "DM image bytes do not match their declared type"
+                        );
+                        input
+                            .images
+                            .push((media_type.clone(), STANDARD.encode(bytes)));
+                    }
                 }
-            }
-            for (index, (offer, blob)) in dm.attachments.iter().zip(verified).enumerate() {
-                let file = registration.register(&dm.message.to, message_id, index, offer, blob)?;
-                if !offer.manifest.media_type.starts_with("image/") {
-                    write!(
-                        input.message,
-                        "\n\n[Attached file: {:?}, {} bytes]",
-                        file.path(),
-                        offer.manifest.bytes
-                    )?;
+                for (index, (offer, blob)) in dm.attachments.iter().zip(verified).enumerate() {
+                    let file =
+                        registration.register(&dm.message.to, message_id, index, offer, blob)?;
+                    if !offer.manifest.media_type.starts_with("image/") {
+                        write!(
+                            input.message,
+                            "\n\n[Attached file: {:?}, {} bytes]",
+                            file.path(),
+                            offer.manifest.bytes
+                        )?;
+                    }
                 }
-            }
-            Ok(input)
-        })
+                Ok(input)
+            },
+        )
     })
     .await
     {

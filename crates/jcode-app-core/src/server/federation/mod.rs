@@ -98,12 +98,23 @@ impl Federation {
         &self,
         peer: DaemonId,
         command: wire::Command,
+        attempt: blobs::AttachmentAttempt,
+        limits: impl std::future::Future<Output = Result<wire::blob::TransferLimits>>,
         pull: impl FnMut(wire::AttachmentOffer) -> F,
     ) -> Reply
     where
         F: std::future::Future<Output = Result<blobs::VerifiedBlob>>,
     {
-        blobs::dm::receive(self.inbox.clone(), self.blobs.clone(), peer, command, pull).await
+        blobs::dm::receive(
+            self.inbox.clone(),
+            self.blobs.clone(),
+            peer,
+            command,
+            attempt,
+            limits,
+            pull,
+        )
+        .await
     }
 
     pub fn hello(&self) -> Hello {

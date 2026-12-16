@@ -14,12 +14,11 @@ pub(super) use crate::server::harness_listener::federation::blobs::BlobStore;
 use crate::server::harness_listener::federation::blobs::{OpenBlob, VerifiedBlob, chunk_len};
 use crate::server::harness_listener::federation::wire::{
     AttachmentOffer, DaemonId,
-    blob::{ALPN, CHUNK_BYTES, Pull, Reply, Request},
+    blob::{ALPN, CHUNK_BYTES, Pull, Reply, Request, STREAM_HEADROOM, TransferLimits},
 };
 
 use super::frames::{read_frame, write_frame};
 
-const CHUNK_DEADLINE: Duration = Duration::from_secs(6);
 const RELAY_SLICE: usize = 4 * 1024;
 
 /// Reserve capacity for control on the relay, without imposing a rate cap
@@ -27,7 +26,7 @@ const RELAY_SLICE: usize = 4 * 1024;
 pub(super) struct RelayPacer {
     next: Mutex<Option<Instant>>,
     transfer: Mutex<()>,
-    bytes_per_second: u64,
+    kib_per_second: NonZeroU32,
 }
 
 fn direct(connection: &Connection) -> bool {
@@ -38,12 +37,27 @@ fn direct(connection: &Connection) -> bool {
         .is_some_and(|path| path.remote_addr().is_ip())
 }
 
+fn chunk_deadline(limits: TransferLimits, bytes: usize) -> Duration {
+    if limits.direct {
+        STREAM_HEADROOM
+    } else {
+        STREAM_HEADROOM.max(limits.relay_time(bytes) + Duration::from_secs(2))
+    }
+}
+
 impl RelayPacer {
     pub(super) fn new(kib_per_second: NonZeroU32) -> Self {
         Self {
             next: Mutex::default(),
             transfer: Mutex::default(),
-            bytes_per_second: u64::from(kib_per_second.get()) * 1024,
+            kib_per_second,
+        }
+    }
+
+    fn limits(&self, connection: &Connection) -> TransferLimits {
+        TransferLimits {
+            direct: direct(connection),
+            relay_kib_per_sec: self.kib_per_second,
         }
     }
 
@@ -58,20 +72,22 @@ impl RelayPacer {
         } else if let Ok(slot) = self.transfer.try_lock() {
             Some(slot)
         } else {
-            timeout(CHUNK_DEADLINE, write_frame(send, &Reply::Refused)).await??;
+            timeout(STREAM_HEADROOM, write_frame(send, &Reply::Refused)).await??;
             return Ok(None);
         };
 
         let bytes = source.remaining_bytes();
         send.set_priority(-1)?;
         timeout(
-            CHUNK_DEADLINE,
+            STREAM_HEADROOM,
             write_frame(send, &Reply::Accepted { bytes }),
         )
         .await??;
         let mut buffer = vec![0; CHUNK_BYTES];
         while source.remaining_bytes() != 0 {
-            timeout(CHUNK_DEADLINE, async {
+            let budget =
+                chunk_deadline(self.limits(connection), chunk_len(source.remaining_bytes()));
+            timeout(budget, async {
                 let len = source.read_chunk(&mut buffer).await?;
                 self.write(connection, send, &buffer[..len]).await
             })
@@ -88,7 +104,8 @@ impl RelayPacer {
         mut data: &[u8],
     ) -> Result<()> {
         while !data.is_empty() {
-            if direct(connection) {
+            let limits = self.limits(connection);
+            if limits.direct {
                 send.write_all(data).await?;
                 return Ok(());
             }
@@ -97,10 +114,7 @@ impl RelayPacer {
             if let Some(next) = *next {
                 sleep_until(next).await;
             }
-            *next = Some(
-                Instant::now()
-                    + Duration::from_nanos(len as u64 * 1_000_000_000 / self.bytes_per_second),
-            );
+            *next = Some(Instant::now() + limits.relay_time(len));
             drop(next);
             send.write_all(&data[..len]).await?;
             data = &data[len..];
@@ -134,11 +148,18 @@ async fn serve_request(
     send: &mut SendStream,
     recv: &mut RecvStream,
 ) -> Result<()> {
-    let request = timeout(CHUNK_DEADLINE, read_frame::<Request>(recv))
+    let request = timeout(STREAM_HEADROOM, read_frame::<Request>(recv))
         .await
         .context("blob request deadline")??;
     match request {
-        Request::Ping => timeout(CHUNK_DEADLINE, write_frame(send, &Reply::Pong)).await??,
+        Request::Ping => timeout(STREAM_HEADROOM, write_frame(send, &Reply::Pong)).await??,
+        Request::Limits => {
+            timeout(
+                STREAM_HEADROOM,
+                write_frame(send, &Reply::Limits(pacer.limits(connection))),
+            )
+            .await??
+        }
         Request::Pull(pull) => {
             let source = tokio::task::spawn_blocking(move || store.open_pull(peer, pull)).await?;
             match source {
@@ -157,7 +178,7 @@ async fn serve_request(
                 }
                 Err(error) => {
                     crate::logging::debug(&format!("blob pull refused for {peer}: {error:#}"));
-                    timeout(CHUNK_DEADLINE, write_frame(send, &Reply::Refused)).await??;
+                    timeout(STREAM_HEADROOM, write_frame(send, &Reply::Refused)).await??;
                 }
             }
         }
@@ -181,7 +202,12 @@ pub(super) struct Fetcher {
     endpoint: Endpoint,
     store: Arc<BlobStore>,
     peer: DaemonId,
-    connection: OnceCell<Connection>,
+    connection: OnceCell<BlobConnection>,
+}
+
+struct BlobConnection {
+    connection: Connection,
+    limits: TransferLimits,
 }
 
 impl Fetcher {
@@ -194,21 +220,38 @@ impl Fetcher {
         }
     }
 
-    pub(super) async fn pull(&self, offer: AttachmentOffer) -> Result<VerifiedBlob> {
+    pub(super) async fn limits(&self) -> Result<TransferLimits> {
+        self.connection().await.map(|route| route.limits)
+    }
+
+    async fn connection(&self) -> Result<&BlobConnection> {
         let peer = self.peer;
-        let connection = self
-            .connection
+        self.connection
             .get_or_try_init(|| async {
                 let id = EndpointId::from_bytes(peer.as_bytes())?;
                 let connection = timeout(
-                    CHUNK_DEADLINE,
+                    STREAM_HEADROOM,
                     self.endpoint.connect(EndpointAddr::new(id), ALPN),
                 )
                 .await
                 .context("blob connection deadline")??;
-                Ok::<_, anyhow::Error>(connection)
+                let mut limits = peer_limits(&connection).await?;
+                // Dialing may first use the relay while iroh probes direct paths.
+                // Do not open a bulk stream while this classification is pending.
+                if !limits.direct || !direct(&connection) {
+                    tokio::time::sleep(Duration::from_millis(350)).await;
+                    limits = peer_limits(&connection).await?;
+                }
+                limits.direct &= direct(&connection);
+                Ok(BlobConnection { connection, limits })
             })
-            .await?;
+            .await
+    }
+
+    pub(super) async fn pull(&self, offer: AttachmentOffer) -> Result<VerifiedBlob> {
+        let peer = self.peer;
+        let route = self.connection().await?;
+        let connection = &route.connection;
         let (permit, object) = (offer.permit, offer.manifest.id()?);
         let store = self.store.clone();
         let mut stage =
@@ -221,7 +264,7 @@ impl Fetcher {
         };
         let expected = stage.remaining_bytes();
         let started = Instant::now();
-        let mut recv = timeout(CHUNK_DEADLINE, async {
+        let mut recv = timeout(STREAM_HEADROOM, async {
             let (mut send, mut recv) = connection.open_bi().await?;
             write_frame(&mut send, &Request::Pull(pull)).await?;
             send.finish()?;
@@ -237,9 +280,14 @@ impl Fetcher {
         let mut buffer = vec![0; CHUNK_BYTES];
         while stage.remaining_bytes() != 0 {
             let len = chunk_len(stage.remaining_bytes());
-            timeout(CHUNK_DEADLINE, recv.read_exact(&mut buffer[..len]))
-                .await
-                .context("blob chunk receive deadline")??;
+            let mut limits = route.limits;
+            limits.direct &= direct(connection);
+            timeout(
+                chunk_deadline(limits, len),
+                recv.read_exact(&mut buffer[..len]),
+            )
+            .await
+            .context("blob chunk receive deadline")??;
             (stage, buffer) = tokio::task::spawn_blocking(move || {
                 stage.accept(&buffer[..len])?;
                 Ok::<_, anyhow::Error>((stage, buffer))
@@ -247,7 +295,7 @@ impl Fetcher {
             .await??;
         }
         ensure!(
-            timeout(CHUNK_DEADLINE, recv.read(&mut buffer[..1]))
+            timeout(STREAM_HEADROOM, recv.read(&mut buffer[..1]))
                 .await??
                 .is_none(),
             "unexpected extra blob bytes"
@@ -265,4 +313,18 @@ impl Fetcher {
         );
         Ok(verified)
     }
+}
+
+async fn peer_limits(connection: &Connection) -> Result<TransferLimits> {
+    timeout(STREAM_HEADROOM, async {
+        let (mut send, mut recv) = connection.open_bi().await?;
+        write_frame(&mut send, &Request::Limits).await?;
+        send.finish()?;
+        match read_frame::<Reply>(&mut recv).await? {
+            Reply::Limits(limits) => Ok(limits),
+            other => anyhow::bail!("expected blob transfer limits, got {other:?}"),
+        }
+    })
+    .await
+    .context("blob limits deadline")?
 }

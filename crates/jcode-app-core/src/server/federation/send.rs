@@ -3,15 +3,20 @@
 //! the same operation until the receiver answers with a receipt or a refusal.
 
 use std::{
+    fmt,
     sync::{Mutex, PoisonError},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow};
 use jcode_federation_types::{
-    Command, DaemonId, DirectMessage, OpId, Operation, Receipt, RefusalKind, Reply, Request,
+    Command, DaemonId, DirectMessage, OpId, Operation, Receipt, Refusal, RefusalKind, Reply,
+    Request,
 };
-use tokio::sync::{mpsc, oneshot};
+use tokio::{
+    sync::{mpsc, oneshot},
+    time::Instant,
+};
 
 use super::{Link, Links, RemoteAddress};
 
@@ -20,6 +25,7 @@ use super::{Link, Links, RemoteAddress};
 pub struct Outgoing {
     pub peer: DaemonId,
     pub request: Request,
+    pub reply_deadline: Instant,
     pub reply: oneshot::Sender<Result<Reply>>,
 }
 
@@ -28,6 +34,43 @@ pub struct Outgoing {
 const SEND_DEADLINE: Duration = Duration::from_secs(120);
 const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(20);
 const RETRY_PAUSE: Duration = Duration::from_millis(500);
+
+#[derive(Debug)]
+struct DeliveryUnknown(OpId);
+
+impl fmt::Display for DeliveryUnknown {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "delivery unknown (operation {}). Do not resend the same content as a new message.",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for DeliveryUnknown {}
+
+#[derive(Debug)]
+struct DeliveryRefused(Refusal);
+
+impl fmt::Display for DeliveryRefused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "delivery refused. Nothing was committed. A new send is safe. {}",
+            self.0.detail
+        )
+    }
+}
+
+impl std::error::Error for DeliveryRefused {}
+
+fn failed_send(op: OpId, missing_reply: bool, refusal: Option<Refusal>) -> anyhow::Error {
+    match refusal.filter(|_| !missing_reply) {
+        Some(refusal) => DeliveryRefused(refusal).into(),
+        None => DeliveryUnknown(op).into(),
+    }
+}
 
 #[derive(Clone)]
 struct Outbox {
@@ -98,20 +141,26 @@ pub(in crate::server) async fn send_direct_message(
     let command = Command {
         op: OpId::from_bytes(uuid::Uuid::new_v4().into_bytes()),
         body,
+        pull_timeout_ms: None,
     };
     let payload = command.body.digest()?;
     let request = Request::Command(command.clone());
     jcode_federation_types::encode_frame(&request)?;
     let started = Instant::now();
     let mut attempts = 0u32;
+    let mut missing_reply = false;
     loop {
         attempts += 1;
         let sent = Instant::now();
         let wait = attempt_timeout.min(SEND_DEADLINE.saturating_sub(started.elapsed()));
-        let outcome = tokio::time::timeout(wait, outbox.request(link.daemon, request.clone()))
-            .await
-            .unwrap_or_else(|_| Err(anyhow!("no reply within {wait:?}")));
-        let error = match outcome {
+        let deadline = sent + wait;
+        let outcome = tokio::time::timeout_at(
+            deadline,
+            outbox.request(link.daemon, request.clone(), deadline),
+        )
+        .await
+        .unwrap_or_else(|_| Err(anyhow!("no reply within {wait:?}")));
+        let (error, refusal) = match outcome {
             Ok(Reply::Receipt(receipt))
                 if receipt.op == command.op && receipt.payload == payload =>
             {
@@ -129,17 +178,30 @@ pub(in crate::server) async fn send_direct_message(
                 return Ok(receipt);
             }
             Ok(Reply::Refused(refusal)) if refusal.kind != RefusalKind::Unavailable => {
-                bail!("{} refused the message: {}", link.address, refusal.detail)
+                return Err(failed_send(command.op, missing_reply, Some(refusal)));
             }
-            Ok(Reply::Refused(refusal)) => anyhow!(refusal.detail),
-            Ok(other) => bail!("{} sent an unexpected reply: {other:?}", link.address),
-            Err(error) => error,
+            Ok(Reply::Refused(refusal)) => (anyhow!(refusal.detail.clone()), Some(refusal)),
+            Ok(Reply::OutcomeUnknown { op }) if op == command.op => {
+                missing_reply = true;
+                (
+                    anyhow!("{} could not confirm the inbox write", link.address),
+                    None,
+                )
+            }
+            Ok(other) => {
+                missing_reply = true;
+                (
+                    anyhow!("{} sent an unexpected reply: {other:?}", link.address),
+                    None,
+                )
+            }
+            Err(error) => {
+                missing_reply = true;
+                (error, None)
+            }
         };
         if started.elapsed() + RETRY_PAUSE >= SEND_DEADLINE {
-            return Err(error.context(format!(
-                "could not reach {} after {attempts} attempts",
-                link.address
-            )));
+            return Err(failed_send(command.op, missing_reply, refusal));
         }
         crate::logging::event_warn(
             "FEDERATION_SEND",
@@ -156,17 +218,41 @@ pub(in crate::server) async fn send_direct_message(
 }
 
 impl Outbox {
-    async fn request(&self, peer: DaemonId, request: Request) -> Result<Reply> {
+    async fn request(
+        &self,
+        peer: DaemonId,
+        request: Request,
+        reply_deadline: Instant,
+    ) -> Result<Reply> {
         let (reply, answer) = oneshot::channel();
         self.sender
             .send(Outgoing {
                 peer,
                 request,
+                reply_deadline,
                 reply,
             })
             .map_err(|_| anyhow!("the iroh listener has stopped"))?;
         answer
             .await
             .context("the iroh listener dropped the request")?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lost_reply_stays_unknown_even_after_another_attempt_is_refused() {
+        let op = OpId::from_bytes([0x25; 16]);
+        let refusal = Refusal::new(RefusalKind::AttachmentDeadlineExceeded, "pull timed out");
+        let definite = failed_send(op, false, Some(refusal.clone()));
+        assert!(definite.is::<DeliveryRefused>());
+        let unknown = failed_send(op, true, Some(refusal));
+        assert_eq!(unknown.downcast_ref::<DeliveryUnknown>().unwrap().0, op);
+        let message = unknown.to_string();
+        assert!(message.contains("delivery unknown") && message.contains(&op.to_string()));
+        assert!(message.contains("Do not resend"));
     }
 }
