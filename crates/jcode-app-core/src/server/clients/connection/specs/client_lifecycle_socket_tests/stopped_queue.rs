@@ -171,9 +171,11 @@ async fn queue_controls_answer_while_a_stopped_turn_cannot_exit() {
     for request in [
         json!({"type":"interrupt_queued_prompts","id":4,"ids":["queued"]}),
         json!({"type":"set_queued_prompt_mode","id":5,"client_id":"queued","mode":"queue"}),
+        json!({"type":"queue_prompt","id":60,"client_id":"explicit","content":"sent while stopping","mode":"queue"}),
         json!({"type":"cancel","id":6}),
         json!({"type":"set_queued_prompt_mode","id":7,"client_id":"queued","mode":"queue"}),
         json!({"type":"queue_prompt","id":8,"client_id":"explicit","content":"sent while stopping","mode":"queue"}),
+        json!({"type":"queue_prompt","id":80,"client_id":"explicit","content":"sent while stopping","mode":"queue"}),
         json!({"type":"get_queued_prompts","id":9}),
     ] {
         acked(&mut reader, &mut writer, request).await;

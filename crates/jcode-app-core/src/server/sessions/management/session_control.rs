@@ -371,7 +371,11 @@ impl SessionControlHandle {
                     && existing.active_skill == active_skill
                     && existing.system_reminder == system_reminder
                     && existing.author == author
-                    && (existing.mode == mode || existing.mode.is_in_flight()),
+                    // A lost Ack can be retried after the server promoted this prompt.
+                    && (existing.mode == mode
+                        || existing.mode.is_in_flight()
+                        || (existing.urgent
+                            && existing.mode == jcode_agent_runtime::QueuedMessageMode::AfterYield)),
                 "client_id already belongs to another prompt"
             );
             return Ok(false);

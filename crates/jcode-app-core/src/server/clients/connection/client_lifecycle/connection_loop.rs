@@ -881,11 +881,6 @@ impl ClientConnection {
                                     ));
                                     false
                                 });
-                        let mode = if after_stop {
-                            jcode_agent_runtime::QueuedMessageMode::AfterYield
-                        } else {
-                            mode
-                        };
                         let result = self
                             .session_control
                             .enqueue_user_prompt_with_skill(
@@ -914,7 +909,11 @@ impl ClientConnection {
                                 } else if after_stop
                                     && let Err(error) = self
                                         .session_control
-                                        .set_user_prompt_mode(&client_id, mode, true)
+                                        .set_user_prompt_mode(
+                                            &client_id,
+                                            jcode_agent_runtime::QueuedMessageMode::AfterYield,
+                                            true,
+                                        )
                                 {
                                     // A retry of a prompt already running finds nothing to mark.
                                     crate::logging::info(&format!(
