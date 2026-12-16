@@ -141,7 +141,6 @@ async fn agent_todo_delta_keeps_first_snapshot_and_opens_exact_previous_version(
         .await
         .is_err()
     );
-
 }
 
 #[tokio::test]
@@ -154,9 +153,12 @@ async fn last_todo_completes_without_future_work() {
     tool.execute(json!({"add":[item(json!({}))]}), context())
         .await
         .unwrap();
-    tool.execute(json!({"update":[{"name":"Deploy", "status":"completed"}]}), context())
-        .await
-        .unwrap();
+    tool.execute(
+        json!({"update":[{"name":"Deploy", "status":"completed"}]}),
+        context(),
+    )
+    .await
+    .unwrap();
     let todos = load_todos(SESSION).unwrap();
     assert_eq!(todos.len(), 1);
     assert_eq!(todos[0].status, "completed");

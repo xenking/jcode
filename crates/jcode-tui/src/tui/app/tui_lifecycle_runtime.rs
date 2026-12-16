@@ -431,7 +431,8 @@ impl App {
                         });
                     }
                     Ok(restore) => {
-                        self.session.sync_account_failover_from(self.provider.as_ref());
+                        self.session
+                            .sync_account_failover_from(self.provider.as_ref());
                         if let Some(healed) = restore.healed_route {
                             self.session.apply_route(crate::session::Route {
                                 provider_key: healed.provider_key,

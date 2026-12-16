@@ -95,7 +95,10 @@ fn active_mode_feed_summarizes_injected_instructions_and_skips_reassertion() {
     let mut session = Session::create_with_id("mode-feed".into(), None, None);
     let mode = |names: &[&str]| {
         Session::render_pinned_skill_announcement(
-            &names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>(),
+            &names
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect::<Vec<_>>(),
             |_| Some("PRIVATE_MODE_INSTRUCTIONS".into()),
         )
         .unwrap()

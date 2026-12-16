@@ -150,7 +150,10 @@ impl Client {
     async fn registration(&mut self, enabled: bool) -> u64 {
         let request = self.receive_request().await;
         let Request::ConfigureTools { id, tools } = request else {
-            panic!("expected ConfigureTools, got {}", serde_json::to_string(&request).unwrap());
+            panic!(
+                "expected ConfigureTools, got {}",
+                serde_json::to_string(&request).unwrap()
+            );
         };
         assert_eq!(self.remote.local_tools_request, Some((id, enabled)));
         if enabled {

@@ -163,7 +163,7 @@ fn skill_description_clips_to_the_byte_limit_with_ellipsis() {
 
 #[test]
 fn skill_description_clipping_is_utf8_safe() {
-    assert_eq!(clip_skill_description(&"ж".repeat(10), 8), "жж…");
+    assert_eq!(clip_skill_description(&"é".repeat(10), 8), "éé…");
     assert_eq!(clip_skill_description("abc def ghi", 8), "abc d…");
 }
 
@@ -171,7 +171,7 @@ fn skill_description_clipping_is_utf8_safe() {
 fn full_and_split_prompt_builders_use_the_same_one_line_skill_descriptions() {
     let skills = vec![SkillInfo {
         name: "example".to_string(),
-        description: format!("First line\n\t{}", "д".repeat(SKILL_DESC_MAX_BYTES + 20)),
+        description: format!("First line\n\t{}", "é".repeat(SKILL_DESC_MAX_BYTES + 20)),
     }];
     let expected = build_available_skills_section(&skills).expect("skills section");
 
@@ -197,7 +197,7 @@ fn skill_catalog_shares_byte_budget_and_keeps_the_complete_index_discoverable() 
         (0..count)
             .map(|index| SkillInfo {
                 name: format!("skill-{index:04}"),
-                description: "описание ".repeat(30),
+                description: "description café ".repeat(30),
             })
             .collect::<Vec<_>>()
     };

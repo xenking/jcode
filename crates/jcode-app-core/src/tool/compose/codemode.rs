@@ -506,10 +506,12 @@ impl Tool for CodemodeTool {
         if uncertain.load(Ordering::Acquire) {
             return Err(super::remote_exec::UnknownToolOutcome::new(
                 "A codemode subcall lost its receipt. Do not rerun the script.",
-            ).with_partial(codemode_ledger::attach(
+            )
+            .with_partial(codemode_ledger::attach(
                 ToolOutput::new(report),
                 ledger.summary(CodemodeStatus::Error),
-            )).into());
+            ))
+            .into());
         }
         if let Err(error) = store_result {
             return Err(StoreError {

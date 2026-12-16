@@ -291,7 +291,9 @@ impl Drop for CaptureStatus {
         // The next owner need not wait for the child once cleanup is complete.
         #[cfg(unix)]
         if let Err(error) = jcode_sys::flock(&self.lease, libc::LOCK_UN) {
-            crate::logging::warn(&format!("Could not release the Jarvis capture lease: {error}"));
+            crate::logging::warn(&format!(
+                "Could not release the Jarvis capture lease: {error}"
+            ));
         }
     }
 }
