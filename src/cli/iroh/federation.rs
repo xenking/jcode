@@ -193,7 +193,11 @@ pub(super) async fn carry_outgoing(
         tokio::spawn(async move {
             tokio::select! {
                 result = carry(&endpoint, &policy, &federation, &pool, peer, &request) => {
-                    let _ = reply.send(result);
+                    if reply.send(result).is_err() {
+                        crate::logging::debug(&format!(
+                            "federation reply from {peer} dropped: the sender stopped waiting"
+                        ));
+                    }
                 }
                 () = reply.closed() => {}
             }

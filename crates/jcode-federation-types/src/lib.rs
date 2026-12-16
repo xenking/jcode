@@ -222,10 +222,10 @@ impl std::error::Error for FrameError {}
 /// Length prefix and JSON body of one frame.
 pub fn encode_frame<T: Serialize>(value: &T) -> Result<Vec<u8>, FrameError> {
     let body = serde_json::to_vec(value).map_err(FrameError::Json)?;
-    let len = u32::try_from(body.len())
-        .ok()
-        .filter(|_| body.len() <= MAX_FRAME_BYTES)
-        .ok_or(FrameError::TooLarge(body.len()))?;
+    if body.len() > MAX_FRAME_BYTES {
+        return Err(FrameError::TooLarge(body.len()));
+    }
+    let len = u32::try_from(body.len()).map_err(|_| FrameError::TooLarge(body.len()))?;
     let mut frame = Vec::with_capacity(4 + body.len());
     frame.extend_from_slice(&len.to_be_bytes());
     frame.extend_from_slice(&body);
