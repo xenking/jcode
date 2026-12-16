@@ -69,9 +69,12 @@ mod comm_worker_control;
 mod configured_name;
 #[path = "server/sessions/state/context_breakdown.rs"]
 mod context_breakdown;
+#[path = "server/transport/harness_listener.rs"]
+mod harness_listener;
 #[path = "server/services/integrations/shake_tools.rs"]
 mod shake_tools;
 use configured_name::normalize_configured_server_name;
+use harness_listener::HarnessListener;
 #[path = "server/diagnostics/commands/debug.rs"]
 mod debug;
 #[path = "server/diagnostics/commands/debug_ambient.rs"]
@@ -167,6 +170,8 @@ mod runtime_ssh_host;
 #[path = "server/runtime_support/remote/runtime_ssh_loops.rs"]
 mod runtime_ssh_loops;
 pub(crate) use runtime_ssh_loops::todo_reminders_enabled;
+#[path = "server/transport/gateway_listener.rs"]
+mod gateway_listener;
 #[path = "server/runtime_support/remote/runtime_ssh_sessions.rs"]
 mod runtime_ssh_sessions;
 #[path = "server/runtime_support/control/runtime_upgrade.rs"]
@@ -175,6 +180,8 @@ mod runtime_upgrade;
 mod session_notifications;
 #[path = "server/transport/socket/socket.rs"]
 mod socket;
+#[cfg(test)]
+use gateway_listener::gateway_owner;
 #[path = "server/execution/spawn/spawn_model_selection.rs"]
 mod spawn_model_selection;
 #[path = "server/execution/spawn/spawn_policy.rs"]
@@ -836,8 +843,6 @@ pub(super) struct ServerHandles {
     pub(in crate::server) swarm_mutation_runtime: SwarmMutationRuntime,
 }
 
-type HarnessListener = fn(PathBuf) -> futures::future::BoxFuture<'static, Result<()>>;
-
 pub struct Server {
     handles: ServerHandles,
     socket_path: PathBuf,
@@ -970,12 +975,6 @@ impl Server {
         self
     }
 
-    /// Run an extra Harness listener only while this daemon owns its socket.
-    pub fn with_harness_listener(mut self, listener: HarnessListener) -> Self {
-        self.harness_listener = Some(listener);
-        self
-    }
-
     /// Get the server identity
     pub fn identity(&self) -> &ServerIdentity {
         &self.handles.identity
@@ -1083,16 +1082,7 @@ impl Server {
         self.spawn_registry_metadata_publisher(registry_info);
 
         self.spawn_gateway(runtime.clone()).await;
-        if let Some(listen) = self.harness_listener {
-            let socket = self.socket_path.clone();
-            runtime
-                .spawn_background_task(async move {
-                    if let Err(error) = listen(socket).await {
-                        crate::logging::error(&format!("Harness listener failed: {error:#}"));
-                    }
-                })
-                .await;
-        }
+        self.spawn_harness_listener(&runtime).await;
 
         // Startup recovery can be expensive in multi-session reloads. Run it
         // only after the replacement daemon is already accepting reconnects.
@@ -1390,57 +1380,6 @@ impl Server {
         }
         Ok(())
     }
-
-    /// The runtime owns the gateway listener and client accept loop.
-    async fn spawn_gateway(&self, runtime: ServerRuntime) {
-        let config = self
-            .gateway_config_override
-            .clone()
-            .unwrap_or_else(|| crate::config::config().gateway.clone());
-
-        if !config.enabled {
-            return;
-        }
-        let explicit = self.gateway_config_override.is_some()
-            || jcode_env::var_os("JCODE_GATEWAY_ENABLED").is_some();
-        if !gateway_owner(explicit, self::socket::is_shared_socket(&self.socket_path)) {
-            crate::logging::debug(
-                "Gateway not started: only the shared-socket daemon binds the configured gateway",
-            );
-            return;
-        }
-
-        let (client_tx, client_rx) =
-            tokio::sync::mpsc::unbounded_channel::<crate::gateway::GatewayClient>();
-
-        let listener_runtime = runtime.clone();
-        let daemon_socket = self.socket_path.clone();
-        let bridge = self.harness_bridge;
-        let (gateway_bind_addr, gateway_port) = (config.bind_addr.clone(), config.port);
-        let listener_spawned = runtime
-            .spawn_background_task(async move {
-                if let Err(e) =
-                    crate::gateway::run_gateway(config, client_tx, daemon_socket, bridge).await
-                {
-                    crate::logging::error(&format!(
-                        "Gateway failed to listen on {}:{}: {}",
-                        gateway_bind_addr, gateway_port, e
-                    ));
-                }
-            })
-            .await;
-        if listener_spawned {
-            let _ = listener_runtime.spawn_gateway_accept_loop(client_rx).await;
-        }
-    }
-}
-
-/// Only the daemon on the shared socket binds the `[gateway]` from config: every
-/// secondary server (test, seat, private socket) reads the same config and would
-/// fight the shared daemon for its port. An explicit override or
-/// `JCODE_GATEWAY_ENABLED` opts a secondary server in.
-fn gateway_owner(explicit: bool, shared_socket: bool) -> bool {
-    explicit || shared_socket
 }
 
 pub use crate::server_client::Client;

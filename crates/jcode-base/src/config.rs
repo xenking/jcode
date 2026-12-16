@@ -9,7 +9,7 @@ pub use jcode_config_types::{
     ColorEdit, CompactionConfig, CompactionMode, CrossProviderFailoverMode, CustomWebSearchConfig,
     CustomWebSearchMethod, DEFAULT_UPDATE_BRANCH, DEFAULT_UPDATE_REPO, DiagramDisplayMode,
     DiagramPanePosition, DiffDisplayMode, DisplayConfig, DisplayPreference, FeatureConfig,
-    GatewayConfig, HookCommands, HooksConfig, KeybindingsConfig, LabelledApiKeyConfig,
+    GatewayConfig, HookCommands, HooksConfig, IrohConfig, KeybindingsConfig, LabelledApiKeyConfig,
     LatexRenderingMode, LaunchHotkeyEntry, LaunchHotkeysConfig, MarkdownSpacingMode, MenubarConfig,
     ModelPromptConfig, ModelPromptMode, NamedProviderAuth, NamedProviderConfig,
     NamedProviderModelConfig, NamedProviderType, NativeScrollbarConfig, NotificationsConfig,
@@ -637,27 +637,7 @@ impl Default for CloudConfig {
 }
 
 #[cfg(test)]
-mod cloud_config_tests {
-    use super::*;
-
-    #[test]
-    fn cloud_access_defaults_and_overrides() {
-        let defaults: Config = toml::from_str("").unwrap();
-        assert_eq!(defaults.cloud.local_access_seconds, 86400);
-        for seconds in [0, 900, 172800] {
-            let config: Config =
-                toml::from_str(&format!("[cloud]\nlocal_access_seconds = {seconds}")).unwrap();
-            assert_eq!(config.cloud.local_access_seconds, seconds);
-        }
-        assert!(toml::from_str::<Config>("[cloud]\nlocal_access_seconds = -1").is_err());
-    }
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct IrohConfig {
-    pub enabled: bool,
-}
+mod cloud_config_tests;
 
 /// Main configuration struct
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
