@@ -1,23 +1,5 @@
 [
   {
-    "path": "crates/jcode-base/src/prompt_tests.rs",
-    "sha256": "12e06d8cc87648941b37a6dfbc7986f5462b609d57bc8bee28f38a6bb0723924",
-    "count": 1,
-    "reason": "Upstream master uses this exact text to test character-aware skill description clipping."
-  },
-  {
-    "path": "crates/jcode-base/src/prompt_tests.rs",
-    "sha256": "8bd7f1aeadc4c9394a7c34f65221bb87c5af9566169e195a75871d1f3de4cf59",
-    "count": 1,
-    "reason": "Upstream master uses this exact text to test character-aware skill description clipping."
-  },
-  {
-    "path": "crates/jcode-base/src/prompt_tests.rs",
-    "sha256": "c16abc1c4e80bb9ebf55908b94f6005dca54a194ddecaa3763a4002884590a97",
-    "count": 1,
-    "reason": "Upstream master uses this exact text to test character-aware skill description clipping."
-  },
-  {
     "path": "crates/jcode-harness-api-server/src/search_index.rs",
     "sha256": "3e8f87eb37a42415575fe07ffa7f02189c2f5abbe5a1699d85287b1ce2627a80",
     "count": 1,
