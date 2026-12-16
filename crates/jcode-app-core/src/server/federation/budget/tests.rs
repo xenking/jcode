@@ -1,4 +1,5 @@
 use jcode_federation_types::budget::{Credit, CreditId, Envelope, SeatId, UsageCheckpoint};
+use jcode_federation_types::{Request, decode_frame, encode_frame};
 use rusqlite::params;
 
 use super::*;
@@ -66,6 +67,47 @@ async fn federation_budget_latency_fixture() -> Result<()> {
     assert_eq!(usage.unknown, Envelope::ZERO);
     println!("F4B_LATENCY count=200 debit_ns={debit} settle_ns={settle} provider_ns={provider}");
     Ok(())
+}
+
+#[test]
+fn federation_budget_wire_round_trips_all_operations() {
+    let op = OpId::from_bytes([7; 16]);
+    let credit = Credit {
+        id: CreditId(op),
+        seat: SeatId(op),
+        amount: Envelope::REQUEST,
+    };
+    let usage = UsageCheckpoint {
+        sequence: 1,
+        debited: Envelope::REQUEST,
+        settled: Envelope::REQUEST,
+        unknown: Envelope::ZERO,
+    };
+    for action in [
+        BudgetOperation::RequestBudget {
+            seat: credit.seat,
+            amount: Envelope::REQUEST,
+        },
+        BudgetOperation::Credit {
+            credit,
+            request: Some(op),
+        },
+        BudgetOperation::UsageCheckpoint {
+            credit: credit.id,
+            usage,
+        },
+        BudgetOperation::SealCredit {
+            credit: credit.id,
+            usage,
+        },
+    ] {
+        let request = Request::Command(Command {
+            op,
+            body: Operation::Budget(action),
+        });
+        let frame = encode_frame(&request).unwrap();
+        assert_eq!(decode_frame::<Request>(&frame[4..]).unwrap(), request);
+    }
 }
 
 fn executor(home: &Path) -> Store {
