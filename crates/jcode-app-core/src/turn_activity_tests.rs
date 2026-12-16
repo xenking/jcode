@@ -1,5 +1,47 @@
 use super::*;
 
+#[test]
+fn explicit_queue_resume_waits_for_persistence_even_if_the_turn_exits() {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path().as_os_str());
+    let activity = ActivityRegistry::default();
+    let session = "queue-stop-transaction";
+    let turn = activity.admit_turn(session).unwrap();
+    drop(activity.stop(session).unwrap());
+
+    let (write, after_stop) = activity.admit_queue_write(session, true).unwrap();
+    assert!(after_stop);
+    drop(turn);
+    assert!(activity.admit_turn(session).is_err());
+    assert!(activity.admit_queue_delivery(session).is_err());
+    drop(write);
+    assert!(session_is_stopped(session));
+
+    let (write, _) = activity.admit_queue_write(session, true).unwrap();
+    assert!(write.commit_queue_resume(session));
+    assert!(activity.admit_turn(session).is_err());
+    drop(write);
+    assert!(activity.admit_turn(session).is_ok());
+}
+
+#[test]
+fn a_newer_stop_revokes_a_pending_queue_resume() {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path().as_os_str());
+    let activity = ActivityRegistry::default();
+    let session = "queue-stop-revocation";
+    drop(activity.stop(session).unwrap());
+    let (write, after_stop) = activity.admit_queue_write(session, true).unwrap();
+    assert!(after_stop);
+    drop(activity.stop(session).unwrap());
+
+    assert!(!write.commit_queue_resume(session));
+    drop(write);
+    assert!(activity.admit_turn(session).is_err());
+}
+
 impl ActivityRegistry {
     /// Pause new turns until the returned hold drops. Running turns, queued
     /// prompts and stops are unaffected. Fails if a hold is already active.

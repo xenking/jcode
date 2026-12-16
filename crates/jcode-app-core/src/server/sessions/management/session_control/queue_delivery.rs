@@ -1,0 +1,125 @@
+use super::*;
+use jcode_agent_runtime::QueuedMessageMode;
+
+impl SessionControlHandle {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Keep queue insertion aligned with the request payload"
+    )]
+    pub(in crate::server) fn enqueue_user_prompt_with_skill(
+        &self,
+        client_id: String,
+        content: String,
+        images: Vec<(String, String)>,
+        mode: QueuedMessageMode,
+        system_reminder: Option<String>,
+        active_skill: Option<String>,
+        attachments: Vec<jcode_session_types::Attachment>,
+        author: Option<jcode_session_types::MessageAuthor>,
+        resume_stopped: bool,
+    ) -> anyhow::Result<bool> {
+        anyhow::ensure!(
+            self.queue_available,
+            "session queue unavailable while reconnecting"
+        );
+        anyhow::ensure!(!client_id.trim().is_empty(), "client_id must not be empty");
+        let has_message = !content.trim().is_empty() || !images.is_empty();
+        let has_input = has_message || !attachments.is_empty();
+        let (delivery, after_stop) = crate::turn_activity::global()
+            .admit_queue_write(&self.session_id, resume_stopped && has_message)?;
+        if !has_input
+            && let Some(reminder) = system_reminder.as_deref()
+            && super::super::reload_recovery::is_delivered_continuation(&self.session_id, reminder)?
+        {
+            return Ok(true);
+        }
+
+        let mut queue = self
+            .soft_interrupt_queue
+            .lock()
+            .map_err(|_| anyhow::anyhow!("queue lock poisoned"))?;
+        let index = queue
+            .iter()
+            .position(|message| message.client_id.as_deref() == Some(&client_id));
+        let delivered = if let Some(index) = index {
+            let existing = &queue[index];
+            anyhow::ensure!(
+                existing.content == content
+                    && existing.images == images
+                    && existing.attachments == attachments
+                    && existing.active_skill == active_skill
+                    && existing.system_reminder == system_reminder
+                    && existing.author == author
+                    // A lost Ack can be retried after the server promoted this prompt.
+                    && (existing.mode == mode
+                        || existing.mode.is_in_flight()
+                        || (existing.urgent && existing.mode == QueuedMessageMode::AfterYield)),
+                "client_id already belongs to another prompt"
+            );
+            false
+        } else {
+            // The durable receipt prevents a retry from creating a second turn.
+            self.user_prompt_was_delivered(&client_id)?
+        };
+        if has_input {
+            super::super::reload_recovery::supersede(&self.session_id)?;
+        }
+
+        if let Some(index) = index {
+            let existing = &queue[index];
+            if after_stop
+                && existing.source == SoftInterruptSource::User
+                && !existing.mode.is_in_flight()
+                && (index != 0
+                    || !existing.urgent
+                    || existing.mode != QueuedMessageMode::AfterYield)
+            {
+                let previous = queue.clone();
+                let mut prompt = queue.remove(index);
+                prompt.mode = QueuedMessageMode::AfterYield;
+                prompt.urgent = true;
+                queue.insert(0, prompt);
+                if let Err(error) = crate::soft_interrupt_store::overwrite(&self.session_id, &queue)
+                {
+                    *queue = previous;
+                    return Err(error);
+                }
+            }
+        } else if !delivered {
+            let index = if after_stop { 0 } else { queue.len() };
+            queue.insert(
+                index,
+                SoftInterruptMessage {
+                    attachments,
+                    active_skill,
+                    system_reminder,
+                    content,
+                    images,
+                    urgent: after_stop,
+                    source: SoftInterruptSource::User,
+                    author,
+                    mode: if after_stop {
+                        QueuedMessageMode::AfterYield
+                    } else {
+                        mode
+                    },
+                    client_id: Some(client_id),
+                    editing_by: None,
+                },
+            );
+            if let Err(error) = crate::soft_interrupt_store::overwrite(&self.session_id, &queue) {
+                queue.remove(index);
+                return Err(error);
+            }
+        }
+        drop(queue);
+
+        if has_input && (!after_stop || delivery.commit_queue_resume(&self.session_id)) {
+            crate::server::runtime_ssh_loops::set_user_stopped(&self.session_id, false);
+        }
+        if index.is_none() && !delivered && !after_stop && mode == QueuedMessageMode::Steer {
+            self.wake_blocking_waits(true, SoftInterruptSource::User);
+        }
+        Ok(delivered)
+    }
+}

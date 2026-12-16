@@ -4,6 +4,43 @@
 
 use super::*;
 
+async fn reject_conflicting_prompt(
+    reader: &mut BufReader<crate::transport::ReadHalf>,
+    writer: &mut crate::transport::WriteHalf,
+    client_id: &str,
+) {
+    let request = serde_json::json!({
+        "type": "queue_prompt", "id": 90, "client_id": client_id,
+        "content": "different prompt", "mode": "queue"
+    });
+    writer
+        .write_all(format!("{request}\n").as_bytes())
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let mut line = String::new();
+            assert!(reader.read_line(&mut line).await.unwrap() > 0);
+            let event: ServerEvent = serde_json::from_str(&line).unwrap();
+            match event {
+                ServerEvent::Error {
+                    id: 90, message, ..
+                } => {
+                    assert!(
+                        message.contains("client_id already belongs to another prompt"),
+                        "{message}"
+                    );
+                    break;
+                }
+                ServerEvent::Ack { id: 90 } => panic!("conflicting prompt was accepted"),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("rejected queue prompt did not reply");
+}
+
 #[tokio::test]
 async fn a_prompt_queued_after_stop_starts_a_turn() {
     use serde_json::json;
@@ -56,9 +93,34 @@ async fn a_prompt_queued_after_stop_starts_a_turn() {
     )
     .await;
     until(&mut reader, |e| matches!(e, ServerEvent::Done { id: 1 })).await;
+    let (session_id, agent) = {
+        let sessions = server.handles.sessions.snapshot().await;
+        let (id, agent) = sessions.iter().next().unwrap();
+        (id.clone(), agent.clone())
+    };
+    {
+        let agent = agent.lock().await;
+        crate::server::SessionControlHandle::new(
+            &session_id,
+            agent.soft_interrupt_queue(),
+            agent.background_tool_signal(),
+            agent.graceful_shutdown_signal(),
+        )
+        .enqueue_user_prompt(
+            "held".into(),
+            "held before Stop".into(),
+            Vec::new(),
+            jcode_agent_runtime::QueuedMessageMode::Queue,
+            None,
+        )
+        .unwrap();
+    }
     // Stop with nothing running still fences the next automatic turn.
     send(&mut writer, json!({"type":"cancel","id":2})).await;
     until(&mut reader, |e| matches!(e, ServerEvent::Ack { id: 2 })).await;
+    assert!(crate::turn_activity::session_is_stopped(&session_id));
+    reject_conflicting_prompt(&mut reader, &mut writer, "held").await;
+    assert!(crate::turn_activity::session_is_stopped(&session_id));
     send(&mut writer, json!({"type":"queue_prompt","id":3,"client_id":"after-stop","content":"continue","mode":"after_yield"})).await;
     until(&mut reader, |e| matches!(e, ServerEvent::Ack { id: 3 })).await;
     tokio::time::timeout(Duration::from_secs(10), provider.first_started.notified())
@@ -77,6 +139,15 @@ async fn a_prompt_queued_after_stop_starts_a_turn() {
 /// turn exits are explicit sends: both start once it has exited, never before.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn queue_controls_answer_while_a_stopped_turn_cannot_exit() {
+    stopped_turn_queue_controls(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rejected_prompt_cannot_lift_stop_when_turn_exits() {
+    stopped_turn_queue_controls(false).await;
+}
+
+async fn stopped_turn_queue_controls(accept_explicit_input: bool) {
     use serde_json::json;
     let _lock = crate::storage::lock_test_env();
     let home = IsolatedReloadRecoveryEnv::new();
@@ -173,6 +244,29 @@ async fn queue_controls_answer_while_a_stopped_turn_cannot_exit() {
         json!({"type":"set_queued_prompt_mode","id":5,"client_id":"queued","mode":"queue"}),
         json!({"type":"queue_prompt","id":60,"client_id":"explicit","content":"sent while stopping","mode":"queue"}),
         json!({"type":"cancel","id":6}),
+    ] {
+        acked(&mut reader, &mut writer, request).await;
+    }
+    if !accept_explicit_input {
+        reject_conflicting_prompt(&mut reader, &mut writer, "explicit").await;
+        assert!(crate::turn_activity::session_is_stopped(&session_id));
+        release.notify_one();
+        holder.await.unwrap();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            crate::turn_activity::global().wait_until_idle(&session_id),
+        )
+        .await
+        .expect("stopped turn did not exit");
+        assert!(crate::turn_activity::session_is_stopped(&session_id));
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+        drop(writer);
+        drop(reader);
+        runtime.shutdown().await;
+        handle.await.unwrap();
+        return;
+    }
+    for request in [
         json!({"type":"set_queued_prompt_mode","id":7,"client_id":"queued","mode":"queue"}),
         json!({"type":"queue_prompt","id":8,"client_id":"explicit","content":"sent while stopping","mode":"queue"}),
         json!({"type":"queue_prompt","id":80,"client_id":"explicit","content":"sent while stopping","mode":"queue"}),

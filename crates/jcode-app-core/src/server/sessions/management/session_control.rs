@@ -13,6 +13,9 @@ use std::sync::{Arc, LazyLock, Mutex as StdMutex};
 use super::session_manager;
 use super::state::*;
 
+#[path = "session_control/queue_delivery.rs"]
+mod queue_delivery;
+
 /// Handles created while the agent is locked still need its background-tool
 /// signal. Register it when building a full handle so cancel-only handles can
 /// find it by session ID without waiting for the turn to finish.
@@ -279,6 +282,7 @@ impl SessionControlHandle {
             None,
             Vec::new(),
             None,
+            false,
         )
     }
 
@@ -307,93 +311,6 @@ impl SessionControlHandle {
                     return Ok(true);
                 }
             }
-        }
-        Ok(false)
-    }
-
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "Keep queue insertion aligned with the request payload"
-    )]
-    pub(super) fn enqueue_user_prompt_with_skill(
-        &self,
-        client_id: String,
-        content: String,
-        images: Vec<(String, String)>,
-        mode: jcode_agent_runtime::QueuedMessageMode,
-        system_reminder: Option<String>,
-        active_skill: Option<String>,
-        attachments: Vec<jcode_session_types::Attachment>,
-        author: Option<jcode_session_types::MessageAuthor>,
-    ) -> anyhow::Result<bool> {
-        anyhow::ensure!(
-            self.queue_available,
-            "session queue unavailable while reconnecting"
-        );
-        anyhow::ensure!(!client_id.trim().is_empty(), "client_id must not be empty");
-        let _delivery = crate::turn_activity::global().admit_queue_delivery(&self.session_id)?;
-        if content.trim().is_empty()
-            && images.is_empty()
-            && attachments.is_empty()
-            && let Some(reminder) = system_reminder.as_deref()
-            && super::reload_recovery::is_delivered_continuation(&self.session_id, reminder)?
-        {
-            return Ok(true);
-        }
-        if !content.trim().is_empty() || !images.is_empty() || !attachments.is_empty() {
-            super::reload_recovery::supersede(&self.session_id)?;
-            crate::server::runtime_ssh_loops::set_user_stopped(&self.session_id, false);
-        }
-        let mut queue = self
-            .soft_interrupt_queue
-            .lock()
-            .map_err(|_| anyhow::anyhow!("queue lock poisoned"))?;
-        if let Some(existing) = queue
-            .iter()
-            .find(|message| message.client_id.as_deref() == Some(&client_id))
-        {
-            anyhow::ensure!(
-                existing.content == content
-                    && existing.images == images
-                    && existing.attachments == attachments
-                    && existing.active_skill == active_skill
-                    && existing.system_reminder == system_reminder
-                    && existing.author == author
-                    // A lost Ack can be retried after the server promoted this prompt.
-                    && (existing.mode == mode
-                        || existing.mode.is_in_flight()
-                        || (existing.urgent
-                            && existing.mode == jcode_agent_runtime::QueuedMessageMode::AfterYield)),
-                "client_id already belongs to another prompt"
-            );
-            return Ok(false);
-        }
-        // The input can have been committed immediately before a lost ack.
-        // Its receipt is part of the durable session history, so a retry must
-        // never create a second turn even when the queue no longer contains it.
-        if self.user_prompt_was_delivered(&client_id)? {
-            return Ok(true);
-        }
-        queue.push(SoftInterruptMessage {
-            attachments,
-            active_skill,
-            system_reminder,
-            content,
-            images,
-            urgent: false,
-            source: SoftInterruptSource::User,
-            author,
-            mode,
-            client_id: Some(client_id),
-            editing_by: None,
-        });
-        if let Err(error) = crate::soft_interrupt_store::overwrite(&self.session_id, &queue) {
-            queue.pop();
-            return Err(error);
-        }
-        drop(queue);
-        if mode == jcode_agent_runtime::QueuedMessageMode::Steer {
-            self.wake_blocking_waits(true, SoftInterruptSource::User);
         }
         Ok(false)
     }

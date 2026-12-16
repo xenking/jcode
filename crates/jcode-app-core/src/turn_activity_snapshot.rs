@@ -15,7 +15,9 @@ impl SessionState {
         self.participants
             .values()
             .all(|p| match p {
-                Participant::Admission => !std::mem::replace(&mut admission, true),
+                Participant::Admission | Participant::QueueResume => {
+                    !std::mem::replace(&mut admission, true)
+                }
                 Participant::Execution => !std::mem::replace(&mut execution, true),
                 Participant::Tool { call: owned, .. } => owned == call,
                 Participant::AskWait { .. } => true,
@@ -38,7 +40,7 @@ impl SessionState {
                 })?;
         for participant in self.participants.values() {
             match participant {
-                Participant::Admission => admissions += 1,
+                Participant::Admission | Participant::QueueResume => admissions += 1,
                 Participant::Execution => executions += 1,
                 Participant::Tool {
                     name,

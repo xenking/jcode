@@ -124,22 +124,6 @@ impl ClientConnection {
                     other => other,
                 };
                 dispatch_if_idle = true;
-                // A queued prompt is a client's explicit input, like a
-                // sent message: it lifts an earlier Stop, which only
-                // fences automatic turns. While the stopped turn is
-                // still exiting, the prompt is accepted now and the
-                // Stop lifts when that turn exits. It is sent now, so
-                // it starts even while the Stop holds the rest of the
-                // queue.
-                let after_stop = (!content.trim().is_empty() || !images.is_empty())
-                    && crate::turn_activity::global()
-                        .resume_after_exit(&self.client_session_id)
-                        .unwrap_or_else(|error| {
-                            crate::logging::info(&format!(
-                                "queued prompt left the session stopped: {error}"
-                            ));
-                            false
-                        });
                 let result = self
                     .session_control
                     .enqueue_user_prompt_with_skill(
@@ -151,6 +135,7 @@ impl ClientConnection {
                         active_skill,
                         attachments,
                         author,
+                        true,
                     )
                     .map(|delivered| {
                         if let Some(name) = run_skill
@@ -163,17 +148,6 @@ impl ClientConnection {
                         }
                         if delivered {
                             already_delivered = Some((vec![client_id], content));
-                        } else if after_stop
-                            && let Err(error) = self.session_control.set_user_prompt_mode(
-                                &client_id,
-                                jcode_agent_runtime::QueuedMessageMode::AfterYield,
-                                true,
-                            )
-                        {
-                            // A retry of a prompt already running finds nothing to mark.
-                            crate::logging::info(&format!(
-                                "queued prompt after Stop kept its place: {error}"
-                            ));
                         }
                     });
                 (id, result)

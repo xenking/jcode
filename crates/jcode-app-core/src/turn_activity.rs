@@ -140,6 +140,7 @@ impl ActivitySnapshot {
 #[derive(Clone, Debug)]
 enum Participant {
     Admission,
+    QueueResume,
     Execution,
     Tool {
         name: String,
@@ -545,12 +546,32 @@ impl ActivityRegistry {
     /// writing deferred input is allowed during a runtime replacement fence,
     /// and explicit input is accepted while it waits to lift a Stop.
     pub(crate) fn admit_queue_delivery(&self, session_id: &str) -> Result<AdmissionGuard> {
+        self.admit_queue_write(session_id, false)
+            .map(|(guard, _)| guard)
+    }
+
+    /// An explicit write can reserve delivery while stopped without opening admission.
+    pub(crate) fn admit_queue_write(
+        &self,
+        session_id: &str,
+        explicit: bool,
+    ) -> Result<(AdmissionGuard, bool)> {
         let mut state = self.lock();
+        let stopped = stop_path(session_id)?.try_exists()?;
+        if stopped && explicit {
+            return Ok((
+                self.insert(&mut state, session_id, Participant::QueueResume),
+                true,
+            ));
+        }
         ensure!(
-            state.resume_after_exit.contains(session_id) || !stop_path(session_id)?.try_exists()?,
+            !stopped || state.resume_after_exit.contains(session_id),
             "Session is stopped"
         );
-        Ok(self.insert(&mut state, session_id, Participant::Admission))
+        Ok((
+            self.insert(&mut state, session_id, Participant::Admission),
+            false,
+        ))
     }
 
     pub(crate) fn stop(&self, session_id: &str) -> Result<SessionStopGuard> {
@@ -568,6 +589,13 @@ impl ActivityRegistry {
         state.stopping.insert(path.clone());
         // A newer Stop outranks explicit input sent before it.
         state.resume_after_exit.remove(session_id);
+        if let Some(session) = state.sessions.get_mut(session_id) {
+            for participant in session.participants.values_mut() {
+                if matches!(participant, Participant::QueueResume) {
+                    *participant = Participant::Admission;
+                }
+            }
+        }
         Ok(SessionStopGuard {
             registry: self.clone(),
             path,
@@ -1021,6 +1049,20 @@ pub struct AdmissionGuard {
 }
 
 impl AdmissionGuard {
+    /// Schedule the lift after persistence, only if no newer Stop revoked it.
+    /// The write still counts as a participant until this guard is dropped.
+    pub(crate) fn commit_queue_resume(&self, session_id: &str) -> bool {
+        let mut state = self.registry.lock();
+        let pending = self
+            .token
+            .and_then(|token| state.sessions.get(session_id)?.participants.get(&token));
+        if !matches!(pending, Some(Participant::QueueResume)) {
+            return false;
+        }
+        state.resume_after_exit.insert(session_id.to_owned());
+        true
+    }
+
     fn release(&mut self, state: &mut State) {
         let Some(token) = self.token.take() else {
             return;
