@@ -19,6 +19,7 @@ members = [
     "crates/jcode-ambient-types",
     "crates/jcode-auth-types",
     "crates/jcode-embedding",
+    "crates/jcode-federation-types",
     "crates/jcode-gateway-types",
     "crates/jcode-import-core",
     "crates/jcode-pdf",

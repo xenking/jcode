@@ -1,0 +1,15 @@
+[package]
+name = "jcode-federation-types"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# The daemon-to-daemon wire protocol. No daemon, transport or runtime
+# dependencies, so either side of a link and its tests can use it alone.
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+
+[lints]
+workspace = true
