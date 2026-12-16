@@ -13,7 +13,9 @@ pub(super) use skill_suggestion_row::{draw_skill_suggestion, skill_suggestion_he
 #[path = "ui_input_status_rendering.rs"]
 mod status_rendering;
 pub(super) use status_rendering::last_response_age_for_footer;
-pub(super) use status_rendering::{build_notification_spans, composer_text_hint, draw_input, draw_status};
+pub(super) use status_rendering::{
+    build_notification_spans, composer_text_hint, draw_input, draw_status,
+};
 
 use super::inline_interactive_ui::format_elapsed;
 use super::selection_highlight::highlight_line_selection;
@@ -336,7 +338,10 @@ pub(super) fn wrapped_input_line_count(
 
 pub(super) fn pending_prompt_count(app: &dyn TuiState) -> usize {
     let pending_count = if app.is_processing() {
-        app.pending_soft_interrupts().iter().filter(|msg| !msg.is_empty()).count()
+        app.pending_soft_interrupts()
+            .iter()
+            .filter(|msg| !msg.is_empty())
+            .count()
     } else {
         0
     };
@@ -505,8 +510,7 @@ pub(super) fn draw_queued_aligned(
                 Span::raw(" "),
             ];
             let hint = " [↑ edit]";
-            let remaining = width
-                .saturating_sub(spans.iter().map(Span::width).sum::<usize>());
+            let remaining = width.saturating_sub(spans.iter().map(Span::width).sum::<usize>());
             let hint_span = Span::styled(hint, Style::default().fg(dim_color()));
             if visible == 1 && pending_count > 1 && app.server_queued_prompts().is_empty() {
                 let more = Span::styled(format!(" +{}", pending_count - 1), msg_style);
@@ -527,7 +531,11 @@ pub(super) fn draw_queued_aligned(
         })
         .collect();
 
-    let alignment = if app.centered_mode() { Alignment::Center } else { alignment };
+    let alignment = if app.centered_mode() {
+        Alignment::Center
+    } else {
+        alignment
+    };
     for (row, (line, width)) in lines.into_iter().enumerate() {
         frame.render_widget(
             Paragraph::new(line).alignment(alignment),

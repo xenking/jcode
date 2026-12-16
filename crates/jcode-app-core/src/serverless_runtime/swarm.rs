@@ -461,7 +461,10 @@ impl Tool for HostedTool {
         // Hosted workers all use the submitting environment; never promise a
         // worktree or read-only checkout the gateway will not enforce.
         if let Some(isolation) = input.get("isolation") {
-            ensure!(isolation == "shared", "hosted workers require shared isolation");
+            ensure!(
+                isolation == "shared",
+                "hosted workers require shared isolation"
+            );
         } else {
             input["isolation"] = "shared".into();
         }

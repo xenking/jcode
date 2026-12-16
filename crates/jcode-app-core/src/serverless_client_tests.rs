@@ -9,7 +9,10 @@ async fn feedback_invitation_only_contacts_explicit_gateway() {
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let foreign = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let _url = jcode_env::EnvVarGuard::set(SERVERLESS_URL_ENV, format!("http://{}", listener.local_addr().unwrap()));
+    let _url = jcode_env::EnvVarGuard::set(
+        SERVERLESS_URL_ENV,
+        format!("http://{}", listener.local_addr().unwrap()),
+    );
     let grant = format!("tenant:openai:{}.synthetic", now_unix_s() + 3600);
     let _grant = jcode_env::EnvVarGuard::set(SERVERLESS_GRANT_ENV, &grant);
     let _provider = jcode_env::EnvVarGuard::set(SERVERLESS_PROVIDER_ENV, "openai");
@@ -37,7 +40,11 @@ async fn feedback_invitation_only_contacts_explicit_gateway() {
     assert!(claim_feedback_invitation("feedback-fixture").await.unwrap());
     assert!(claim_feedback_invitation("feedback-fixture").await.is_err());
     server.await.unwrap();
-    assert!(tokio::time::timeout(Duration::from_millis(50), foreign.accept()).await.is_err());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), foreign.accept())
+            .await
+            .is_err()
+    );
 }
 
 use jcode_serverless::auth_proxy::TenantGrantSigner;

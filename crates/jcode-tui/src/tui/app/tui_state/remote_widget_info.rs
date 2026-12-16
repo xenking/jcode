@@ -395,5 +395,4 @@ impl App {
             WidgetProviderKind::Unknown => crate::tui::info_widget::AuthMethod::Unknown,
         }
     }
-
 }

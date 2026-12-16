@@ -43,7 +43,9 @@ fn sdk_system_prompt_append_is_session_local_static_and_cleared() {
             .unwrap()
             .contains(suffix)
     );
-    agent.session.set_system_prompt(Some("Explicit override".into()));
+    agent
+        .session
+        .set_system_prompt(Some("Explicit override".into()));
     let split = agent.build_system_prompt_split(Some("do not add memory to override"));
     assert_eq!(split.static_part, format!("Explicit override\n\n{suffix}"));
     assert!(split.dynamic_part.is_empty());

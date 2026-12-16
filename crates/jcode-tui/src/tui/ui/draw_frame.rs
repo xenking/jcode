@@ -327,7 +327,8 @@ pub(super) fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
     let input_height = base_input_height + hint_line_height;
     let queued_height = pending_count
         .saturating_sub(usize::from(queue_hint.is_some()))
-        .min(usize::from(chat_area.height.saturating_sub(input_height))) as u16;
+        .min(usize::from(chat_area.height.saturating_sub(input_height)))
+        as u16;
 
     if let Some(ref mut capture) = debug_capture {
         capture.step("prepare_messages");
@@ -796,7 +797,11 @@ pub(super) fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
             queued_area,
             user_count + 1,
             Alignment::Left,
-            if shared_hint_row { queue_hint.unwrap_or(0) } else { 0 },
+            if shared_hint_row {
+                queue_hint.unwrap_or(0)
+            } else {
+                0
+            },
         );
     }
 

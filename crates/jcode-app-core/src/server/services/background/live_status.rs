@@ -119,7 +119,12 @@ impl Projection {
             }
             ServerEvent::TextDelta { .. } => self.stream("streaming", now),
             ServerEvent::ReasoningDelta { .. } => self.stream("thinking", now),
-            ServerEvent::TokenUsage { input, output, output_tps_milli, .. } => {
+            ServerEvent::TokenUsage {
+                input,
+                output,
+                output_tps_milli,
+                ..
+            } => {
                 self.usage(Some(*input), Some(*output), now);
                 self.value.output_tps_milli = output_tps_milli.or(self.value.output_tps_milli);
             }

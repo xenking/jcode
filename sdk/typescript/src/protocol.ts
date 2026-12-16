@@ -818,7 +818,7 @@ export type ApiRequest =
       /** Opaque id echoed in `soft_interrupt_injected` and accepted by a filtered cancel. */
       client_id?: string;
     }
-  | { req: "queue_prompt"; session_id: string; client_id: string; content: string; images?: ImageAttachment[]; attachments?: Attachment[]; mode: QueuedPromptMode; author?: MessageAuthor; system_reminder?: string; active_skill?: string }
+  | { req: "queue_prompt"; session_id: string; client_id: string; content: string; images?: ImageAttachment[]; attachments?: Attachment[]; mode: QueuedPromptMode; author?: MessageAuthor; system_reminder?: string; active_skill?: string; run_skill?: string }
   | { req: "edit_queued_prompt"; session_id: string; client_id: string; prompt_id: string; content: string; images?: ImageAttachment[]; attachments?: Attachment[] }
   | { req: "set_queued_prompt_editing"; session_id: string; client_id: string; prompt_id: string; editing: boolean }
   | { req: "set_queued_prompt_mode"; session_id: string; client_id: string; mode: QueuedPromptMode }
@@ -1373,6 +1373,13 @@ export type ApiEvent =
   | { ev: "speed_mode_changed"; session_id: string; speed_mode: SpeedMode; speed_options: SpeedOption[] }
   | { ev: "speed_mode_reported"; session_id: string; requested: SpeedMode | null; actual: SpeedMode }
   | { ev: "provider_status_detail"; session_id: string; detail: string }
+  | {
+      ev: "persistent_turn";
+      session_id: string;
+      state:
+        | { mode: "persistent"; started_at: string; deadline: string }
+        | { mode: "fell_back_to_max" };
+    }
   | { ev: "credential_updated"; provider: string; configured: boolean }
   | {
       ev: "file_content";
@@ -1559,6 +1566,7 @@ export const KNOWN_EVENT_KINDS = [
   "speed_mode_changed",
   "speed_mode_reported",
   "provider_status_detail",
+  "persistent_turn",
   "credential_updated",
   "file_content",
   "file_references",

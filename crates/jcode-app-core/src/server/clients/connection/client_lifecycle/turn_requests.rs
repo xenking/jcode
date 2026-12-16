@@ -367,7 +367,9 @@ impl ClientConnection {
                 };
                 start_processing_message(
                     ProcessingMessage {
-                        inline_html: crate::tool::inline_html::advertised(self.connection_client_name.as_deref()),
+                        inline_html: crate::tool::inline_html::advertised(
+                            self.connection_client_name.as_deref(),
+                        ),
                         attachment_data,
                         jarvis_voice,
                         resume_cache_pause,
@@ -580,7 +582,9 @@ impl ClientConnection {
                     let accepted_content = content.clone();
                     start_processing_message(
                         ProcessingMessage {
-                        inline_html: crate::tool::inline_html::advertised(self.connection_client_name.as_deref()),
+                            inline_html: crate::tool::inline_html::advertised(
+                                self.connection_client_name.as_deref(),
+                            ),
                             attachment_data: None,
                             jarvis_voice,
                             resume_cache_pause: false,

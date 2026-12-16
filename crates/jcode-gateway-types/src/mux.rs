@@ -95,10 +95,19 @@ impl Route {
         // Bursts can fill the queue while a reader is still consuming it.
         // Wait for capacity without increasing either queue limit.
         tokio::time::timeout(BACKPRESSURE_TIMEOUT, async {
-            let Ok(permit) = Arc::clone(bytes).acquire_many_owned(frame.len() as u32).await else {
+            let Ok(permit) = Arc::clone(bytes)
+                .acquire_many_owned(frame.len() as u32)
+                .await
+            else {
                 return false;
             };
-            let _ = self.inbound.send(Incoming { frame, _bytes: permit }).await;
+            let _ = self
+                .inbound
+                .send(Incoming {
+                    frame,
+                    _bytes: permit,
+                })
+                .await;
             true
         })
         .await

@@ -286,7 +286,10 @@ mod tests {
         }
         relay.set_model("openai-oauth@a:gpt-future").unwrap();
         let mut missing = agent.session_for_split().clone();
-        missing.apply_route(crate::session::Route { model: None, ..missing.route() });
+        missing.apply_route(crate::session::Route {
+            model: None,
+            ..missing.route()
+        });
         let err = missing.enable_account_failover(relay.as_ref()).unwrap_err();
         assert!(err.to_string().contains("Select a serverless model"));
         assert!(!relay.automatic_account_failover());
@@ -388,7 +391,9 @@ mod tests {
     async fn serverless_persistent_default_keeps_explicit_resume_effort() {
         let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
         let provider = std::sync::Arc::new(gateway());
-        provider.set_model("openai-oauth@personal:gpt-6.3-astra").unwrap();
+        provider
+            .set_model("openai-oauth@personal:gpt-6.3-astra")
+            .unwrap();
         assert_eq!(provider.reasoning_effort().as_deref(), Some("persistent"));
 
         let mut session = crate::session::Session::create(None, None);
@@ -405,7 +410,10 @@ mod tests {
         session.save_prepared().unwrap();
         let session = crate::session::Session::load(session.id()).unwrap();
         let _agent = crate::agent::Agent::new_with_session(
-            provider.clone(), crate::tool::Registry::empty(), session, None,
+            provider.clone(),
+            crate::tool::Registry::empty(),
+            session,
+            None,
         );
         assert_eq!(provider.reasoning_effort().as_deref(), Some("high"));
     }

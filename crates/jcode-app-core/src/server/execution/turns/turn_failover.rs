@@ -10,8 +10,8 @@
 //! pool, the target must be pool-approved, and `cross_provider_failover` must
 //! be in countdown (automatic) mode.
 
-use super::routing_turn::{self, error_wants_failover};
 use super::provider_control::{automatic_switch_denial, automatic_target_allowed};
+use super::routing_turn::{self, error_wants_failover};
 use super::turn_execution::MessageTurn;
 use crate::agent::Agent;
 use crate::protocol::ServerEvent;

@@ -71,17 +71,19 @@ impl Provider for CopilotApiProvider {
             created_at: self.created_at,
         };
 
-        tokio::spawn(jcode_provider_core::RequestScope::capture().run(async move {
-            provider
-                .stream_request(
-                    copilot_auth::COPILOT_API_BASE,
-                    canonical_payload,
-                    uses_responses_api,
-                    is_user_initiated,
-                    tx,
-                )
-                .await;
-        }));
+        tokio::spawn(
+            jcode_provider_core::RequestScope::capture().run(async move {
+                provider
+                    .stream_request(
+                        copilot_auth::COPILOT_API_BASE,
+                        canonical_payload,
+                        uses_responses_api,
+                        is_user_initiated,
+                        tx,
+                    )
+                    .await;
+            }),
+        );
 
         Ok(Box::pin(ReceiverStream::new(rx)))
     }

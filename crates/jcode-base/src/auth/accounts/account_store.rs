@@ -561,7 +561,7 @@ mod tests {
         for result in [first, second] {
             let error = result
                 .expect("a waiter was stranded after the lock became free")
-                .expect_err("opening the unsafe lock directory must fail");
+                .expect_err("opening the untrusted lock directory must fail");
             assert!(error.to_string().contains("Unsafe account store directory"));
         }
         std::fs::set_permissions(home.path(), std::fs::Permissions::from_mode(0o700)).unwrap();

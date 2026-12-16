@@ -154,9 +154,15 @@ async fn swarm_parallelism_reminder_waits_for_five_minutes_and_a_spare_lane() {
     silent(&mut agent, &tools);
     tokio::time::advance(Duration::from_secs(1)).await;
     silent(&mut agent, &[]);
-    agent.session.apply_lineage(crate::session::Lineage { parent_id: Some("parent".into()), ..agent.session.lineage() });
+    agent.session.apply_lineage(crate::session::Lineage {
+        parent_id: Some("parent".into()),
+        ..agent.session.lineage()
+    });
     silent(&mut agent, &tools);
-    agent.session.apply_lineage(crate::session::Lineage { parent_id: None, ..agent.session.lineage() });
+    agent.session.apply_lineage(crate::session::Lineage {
+        parent_id: None,
+        ..agent.session.lineage()
+    });
     count.store(2, Ordering::Relaxed);
     silent(&mut agent, &tools);
     count.store(1, Ordering::Relaxed);

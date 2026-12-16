@@ -712,7 +712,8 @@ pub(super) fn finish_turn(app: &mut App) {
             final_response.then_some(crate::tui::rex::TurnOutcome::Done)
         },
     );
-    let followup_scheduled = !stopped && app.schedule_turn_end_followups_after_response(final_response);
+    let followup_scheduled =
+        !stopped && app.schedule_turn_end_followups_after_response(final_response);
     if !followup_scheduled {
         app.clear_visible_turn_started();
         if !app.pending_queued_dispatch && app.queued_messages.is_empty() {

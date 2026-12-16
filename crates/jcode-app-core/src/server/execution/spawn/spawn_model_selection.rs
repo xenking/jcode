@@ -107,7 +107,9 @@ pub(super) async fn resolve_coordinator_spawn_identity(
                 .filter(|model| !Session::is_placeholder_model(model)),
             provider_key: agent_guard.session_provider_key(),
             route_api_method: agent_guard.session_route_api_method(),
-            allow_account_failover: Agent::read_session(&agent_guard, |session| session.allow_account_failover),
+            allow_account_failover: Agent::read_session(&agent_guard, |session| {
+                session.allow_account_failover
+            }),
             is_canary: agent_guard.is_canary(),
         };
     }
@@ -117,7 +119,10 @@ pub(super) async fn resolve_coordinator_spawn_identity(
     match Session::load_startup_stub(req_session_id) {
         Ok(session) => {
             let identity = CoordinatorSpawnIdentity {
-                model: session.model().filter(|model| !Session::is_placeholder_model(model)).map(str::to_owned),
+                model: session
+                    .model()
+                    .filter(|model| !Session::is_placeholder_model(model))
+                    .map(str::to_owned),
                 provider_key: session.provider_key().map(str::to_owned),
                 route_api_method: session.route_api_method().map(str::to_owned),
                 allow_account_failover: session.allow_account_failover,
