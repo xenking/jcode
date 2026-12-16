@@ -570,6 +570,8 @@ fn resolve_api_base_precedence_and_validation() {
 async fn speed_uses_the_exact_catalog_and_does_not_follow_a_route_change() {
     use jcode_provider_core::{SpeedAvailability, SpeedMode};
     let _guard = jcode_base::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = EnvVarGuard::set_path("JCODE_HOME", home.path());
     let _base = EnvVarGuard::set("JCODE_OPENAI_API_BASE", "https://api.openai.com/v1");
     let oauth = OpenAIProvider::new(oauth_creds());
     let api = OpenAIProvider::new(api_key_creds("sk-speed-fixture"));
@@ -578,18 +580,42 @@ async fn speed_uses_the_exact_catalog_and_does_not_follow_a_route_change() {
     };
     for provider in [&oauth, &api] {
         *provider.model.try_write().unwrap() = "gpt-6.2-astra".into();
-        *provider.model_service_tiers.write().unwrap() = HashMap::from([
-            ("gpt-6.2-astra".into(), vec!["priority".into()]),
-            ("future-ultra".into(), vec!["ultrafast".into()]),
-        ]);
+        seed_service_tiers(
+            provider,
+            &[
+                ("gpt-6.2-astra", &["priority"]),
+                ("future-ultra", &["ultrafast"]),
+            ],
+        );
     }
-    assert_eq!(availability(&api, "gpt-6-astra", SpeedMode::Ultrafast), SpeedAvailability::Available);
-    assert_eq!(availability(&api, "gpt-6.2-astra", SpeedMode::Ultrafast), SpeedAvailability::Unknown);
-    assert_eq!(availability(&oauth, "gpt-6.2-astra", SpeedMode::Ultrafast), SpeedAvailability::Unavailable);
-    assert_eq!(availability(&oauth, "gpt-6.2-astra[1m]", SpeedMode::Fast), SpeedAvailability::Available);
-    assert_eq!(availability(&oauth, "future-ultra", SpeedMode::Ultrafast), SpeedAvailability::Available);
-    assert_eq!(availability(&oauth, "future-uncatalogued", SpeedMode::Ultrafast), SpeedAvailability::Unknown);
-    assert_eq!(availability(&api, "future-ultra", SpeedMode::Ultrafast), SpeedAvailability::Unavailable);
+    assert_eq!(
+        availability(&api, "gpt-6-astra", SpeedMode::Ultrafast),
+        SpeedAvailability::Available
+    );
+    assert_eq!(
+        availability(&api, "gpt-6.2-astra", SpeedMode::Ultrafast),
+        SpeedAvailability::Unknown
+    );
+    assert_eq!(
+        availability(&oauth, "gpt-6.2-astra", SpeedMode::Ultrafast),
+        SpeedAvailability::Unavailable
+    );
+    assert_eq!(
+        availability(&oauth, "gpt-6.2-astra[1m]", SpeedMode::Fast),
+        SpeedAvailability::Available
+    );
+    assert_eq!(
+        availability(&oauth, "future-ultra", SpeedMode::Ultrafast),
+        SpeedAvailability::Available
+    );
+    assert_eq!(
+        availability(&oauth, "future-uncatalogued", SpeedMode::Ultrafast),
+        SpeedAvailability::Unknown
+    );
+    assert_eq!(
+        availability(&api, "future-ultra", SpeedMode::Ultrafast),
+        SpeedAvailability::Unavailable
+    );
     oauth.set_speed_mode(SpeedMode::Fast).unwrap();
     assert!(oauth.set_speed_mode(SpeedMode::Ultrafast).is_err());
     assert_eq!(oauth.speed_mode(), SpeedMode::Fast);
@@ -604,12 +630,13 @@ async fn speed_uses_the_exact_catalog_and_does_not_follow_a_route_change() {
 #[test]
 fn service_tier_capability_refresh_only_for_unknown_oauth_metadata() {
     let _guard = jcode_base::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = EnvVarGuard::set_path("JCODE_HOME", home.path());
     for (credentials, expected) in [
         (oauth_creds(), true),
         (api_key_creds("sk-refresh-probe"), false),
     ] {
         let provider = OpenAIProvider::new(credentials);
-        provider.model_service_tiers.write().unwrap().clear();
         *provider.model.try_write().unwrap() = "gpt-6-astra[1m]".into();
         assert_eq!(provider.model_capabilities_need_refresh(), expected);
         {
@@ -619,11 +646,7 @@ fn service_tier_capability_refresh_only_for_unknown_oauth_metadata() {
                 "sync probe must not wait for credentials"
             );
         }
-        provider
-            .model_service_tiers
-            .write()
-            .unwrap()
-            .insert("gpt-6-astra".into(), vec![]);
+        seed_service_tiers(&provider, &[("gpt-6-astra", &[])]);
         for model in ["gpt-6-astra", "gpt-6-astra[1m]", "openai/gpt-6-astra"] {
             *provider.model.try_write().unwrap() = model.into();
             assert!(

@@ -58,6 +58,206 @@ fn save_account(label: &str, token: &str, refresh: &str, identity: &str) -> Stri
 }
 
 #[tokio::test]
+#[allow(
+    clippy::await_holding_lock,
+    reason = "isolates the fixture's JCODE_HOME and catalog base"
+)]
+async fn codex_catalog_discovery_updates_existing_forks_and_survives_failed_refresh() {
+    use jcode_provider_core::{SpeedAvailability, SpeedMode};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::sync::oneshot;
+
+    // Saved account labels are reused across test homes, but fetch admission is process-wide.
+    const CHILD: &str = "JCODE_TEST_CODEX_CATALOG_CHILD";
+    if jcode_env::var(CHILD).as_deref() != Ok("1") {
+        let output = jcode_env::command(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                concat!(
+                    "account_binding_tests::",
+                    "codex_catalog_discovery_updates_existing_forks_and_survives_failed_refresh"
+                ),
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    const FUTURE: &str = "gpt-99.7-catalog-future";
+    let _lock = jcode_base::storage::lock_test_env();
+    let _sandbox = AccountSandbox::new();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let _test_session = jcode_env::EnvVarGuard::set("JCODE_TEST_SESSION", "1");
+    let _base = jcode_env::EnvVarGuard::set(
+        "JCODE_TEST_OPENAI_CATALOG_BASE",
+        &format!(
+            "http://{}/backend-api/codex",
+            listener.local_addr().unwrap()
+        ),
+    );
+    let label = save_account(
+        "catalog-future",
+        "fixture-access",
+        "fixture-refresh",
+        "fixture-id",
+    );
+    let provider =
+        OpenAIProvider::new(jcode_base::auth::codex::load_credentials_for_account(&label).unwrap());
+    provider.set_oauth_account(Some(&label)).unwrap();
+    let fetching = provider.fork();
+    let in_flight = provider.fork();
+    let fresh = provider.fork();
+
+    let (request_started, started) = oneshot::channel();
+    let (release, release_response) = oneshot::channel();
+    let server = tokio::spawn(async move {
+        let model = |slug, effort, tiers| {
+            serde_json::json!({"slug": slug, "supported_reasoning_levels": [
+                {"effort": effort, "description": "Fixture capability"}
+            ], "service_tiers": tiers})
+        };
+        let one = serde_json::json!({"models": [
+            model(FUTURE, "low", serde_json::json!([{"id": "priority"}]))
+        ]});
+        let two = serde_json::json!({"models": [
+            model(FUTURE, "high", serde_json::json!([]))
+        ]});
+        let mut first = Some((request_started, release_response));
+        for body in [one.to_string(), two.to_string(), "not json".into()] {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut socket = BufReader::new(socket);
+            let mut request = String::new();
+            socket.read_line(&mut request).await.unwrap();
+            assert_eq!(
+                request.trim_end(),
+                "GET /backend-api/codex/models?client_version=1.0.0 HTTP/1.1"
+            );
+            if let Some((started, release)) = first.take() {
+                started.send(()).unwrap();
+                release.await.unwrap();
+            }
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket
+                .get_mut()
+                .write_all(response.as_bytes())
+                .await
+                .unwrap();
+        }
+    });
+
+    assert!(
+        !fresh
+            .available_models_display()
+            .iter()
+            .any(|model| model == FUTURE)
+    );
+    let mut task = tokio::spawn(async move { fetching.prefetch_models().await });
+    tokio::select! {
+        result = &mut task => panic!("catalog returned before the loopback request: {result:?}"),
+        result = tokio::time::timeout(std::time::Duration::from_secs(5), started) => {
+            result.expect("catalog did not reach loopback").unwrap();
+        }
+    }
+    in_flight.prefetch_models().await.unwrap();
+    assert!(
+        !in_flight
+            .available_models_display()
+            .iter()
+            .any(|model| model == FUTURE)
+    );
+    release.send(()).unwrap();
+    task.await.unwrap().unwrap();
+    fresh.prefetch_models().await.unwrap();
+
+    let assert_capabilities = |runtime: &dyn Provider, effort, speed| {
+        assert!(
+            runtime
+                .available_models_display()
+                .iter()
+                .any(|model| model == FUTURE)
+        );
+        runtime.set_model(FUTURE).unwrap();
+        assert_eq!(runtime.available_efforts(), [effort, "swarm"]);
+        assert_eq!(
+            runtime
+                .speed_options(FUTURE)
+                .iter()
+                .find(|option| option.mode == SpeedMode::Fast)
+                .unwrap()
+                .availability,
+            speed
+        );
+        let routes = jcode_base::provider::simplified_model_routes_for_picker(
+            "openai",
+            FUTURE,
+            runtime.available_models_display(),
+        );
+        let route = routes
+            .iter()
+            .find(|route| {
+                route.model == FUTURE
+                    && route.available
+                    && jcode_provider_core::oauth_account_label(&route.api_method)
+                        == Some(label.as_str())
+            })
+            .unwrap();
+        assert_eq!(
+            route.reasoning_efforts.as_deref(),
+            Some(&[effort.to_owned()][..])
+        );
+        assert_eq!(
+            route
+                .speed_options
+                .iter()
+                .find(|option| option.mode == SpeedMode::Fast)
+                .unwrap()
+                .availability,
+            speed
+        );
+    };
+    for runtime in [&*in_flight, &*fresh] {
+        assert_capabilities(runtime, "low", SpeedAvailability::Available);
+    }
+    in_flight.set_reasoning_effort("low").unwrap();
+    jcode_base::bus::reset_models_updated_publish_state_for_tests();
+    let mut updates = jcode_base::bus::Bus::global().subscribe();
+    let refresh = fresh.refresh_model_catalog().await.unwrap();
+    assert_eq!((refresh.models_added, refresh.models_removed), (0, 0));
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while !matches!(
+            updates.recv().await.unwrap(),
+            jcode_base::bus::BusEvent::ModelsUpdated
+        ) {}
+    })
+    .await
+    .expect("capability-only refresh must notify long-lived sessions");
+    assert_eq!(
+        in_flight.reasoning_effort(),
+        None,
+        "the removed explicit effort must no longer be sent"
+    );
+    for runtime in [&*in_flight, &*fresh] {
+        assert_capabilities(runtime, "high", SpeedAvailability::Unavailable);
+    }
+    assert!(in_flight.refresh_model_catalog().await.is_err());
+    server.await.unwrap();
+    for runtime in [&*in_flight, &*fresh] {
+        assert_capabilities(runtime, "high", SpeedAvailability::Unavailable);
+    }
+}
+
+#[tokio::test]
 async fn cloud_import_replaces_live_daemon_cached_bearer() {
     let _lock = jcode_base::storage::lock_test_env();
     let _sandbox = AccountSandbox::new();
@@ -177,15 +377,11 @@ async fn unbound_catalog_follows_loaded_credentials_across_global_switch_reload_
     assert_eq!(provider.service_tier().as_deref(), Some("ultrafast"));
     for active in [&eligible, &ineligible] {
         jcode_base::auth::codex::set_active_account(active).unwrap();
-        provider.reload_cached_reasoning_efforts();
         let fork = provider.fork();
         assert_eq!(provider.catalog_scope(), eligible);
-        assert_eq!(
-            provider.model_reasoning_efforts.read().unwrap().get(model),
-            Some(&vec!["high".to_string()])
-        );
         for runtime in [&provider as &dyn Provider, fork.as_ref()] {
             assert_eq!(runtime.oauth_account_label(), None);
+            assert_eq!(runtime.available_efforts(), ["high", "swarm"]);
             assert_eq!(runtime.available_service_tiers(), vec!["ultrafast", "flex"]);
             assert_eq!(runtime.service_tier().as_deref(), Some("ultrafast"));
         }
@@ -328,11 +524,14 @@ async fn oauth_account_binding_survives_global_switch_refresh_and_fork() {
         Some(work.as_str())
     );
 
-    provider
-        .model_reasoning_efforts
-        .write()
-        .unwrap()
-        .insert("personal-only".into(), vec!["max".into()]);
+    jcode_base::provider::persist_openai_model_catalog_for_scope(
+        &personal,
+        &jcode_base::provider::OpenAIModelCatalog {
+            available_models: vec!["personal-only".into()],
+            reasoning_efforts: HashMap::from([("personal-only".into(), vec!["max".into()])]),
+            ..Default::default()
+        },
+    );
     let fork = provider.fork();
     assert_eq!(
         fork.oauth_account_label().as_deref(),
@@ -343,9 +542,9 @@ async fn oauth_account_binding_survives_global_switch_refresh_and_fork() {
         .unwrap();
     assert!(
         provider
-            .model_reasoning_efforts
-            .read()
+            .current_catalog()
             .unwrap()
+            .reasoning_efforts
             .contains_key("personal-only")
     );
     assert_eq!(

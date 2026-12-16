@@ -212,9 +212,9 @@ pub use model_catalog_state::{
     cached_openai_model_ids_for_scope, cached_openai_reasoning_efforts,
     cached_openai_reasoning_efforts_for_scope, cached_openai_service_tiers_for_scope,
     clear_model_unavailable_for_account, clear_model_unavailable_for_scope,
-    openai_catalog_scope_for_credential, persist_anthropic_model_catalog,
-    persist_anthropic_model_catalog_for_scope, persist_openai_model_catalog,
-    persist_openai_model_catalog_for_scope, populate_account_models,
+    openai_catalog_scope_for_credential, openai_catalog_snapshot_for_scope,
+    persist_anthropic_model_catalog, persist_anthropic_model_catalog_for_scope,
+    persist_openai_model_catalog, persist_openai_model_catalog_for_scope, populate_account_models,
     populate_account_models_for_scope, populate_anthropic_models,
     populate_anthropic_models_for_scope, publish_openai_model_catalog_refresh,
     record_model_unavailable_for_account, record_model_unavailable_for_scope,
@@ -935,39 +935,6 @@ mod catalog_ownership_tests {
     }
 
     #[test]
-    fn refreshing_an_unchanged_catalog_does_not_rewrite_the_cache() {
-        let _home = CatalogTestHome::new();
-        let file_name = "unchanged-catalog-persistence.json";
-        let path = model_catalog_cache_path(file_name).unwrap();
-        let fetched = benchmark_snapshot(3);
-        let persist = |models: &[String], observed_at_unix_secs: u64| {
-            persist_scoped_model_catalog(
-                file_name,
-                "oauth::account",
-                models,
-                &fetched.context_limits,
-                &fetched.reasoning_efforts,
-                &fetched.service_tiers,
-                system_time_from_unix_secs(observed_at_unix_secs),
-            );
-        };
-        persist(&fetched.models, 1_000);
-        let before = std::fs::read(&path).unwrap();
-        persist(&fetched.models, 2_000);
-        assert_eq!(
-            std::fs::read(&path).unwrap(),
-            before,
-            "a new observed_at alone must not rewrite the cache"
-        );
-
-        let changed = vec!["future-model".to_string()];
-        persist(&changed, 3_000);
-        let store = load_persisted_model_catalog_store(file_name).unwrap();
-        assert_eq!(store.scopes["oauth::account"].models, changed);
-        assert_eq!(store.scopes["oauth::account"].observed_at_unix_secs, 3_000);
-    }
-
-    #[test]
     fn anthropic_snapshot_records_model_specific_reasoning_efforts() {
         let _home = CatalogTestHome::new();
         let catalog = AnthropicModelCatalog {
@@ -1175,6 +1142,9 @@ mod catalog_ownership_tests {
         crate::context_limits::with_cache(|cache| cache.remove(&selected));
     }
 }
+
+#[cfg(test)]
+mod catalog_persistence_tests;
 
 #[cfg(test)]
 mod scoped_refresh_tests {

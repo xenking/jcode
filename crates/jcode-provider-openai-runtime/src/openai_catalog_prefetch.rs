@@ -1,6 +1,33 @@
 use super::*;
+use jcode_base::provider::OpenAIModelCatalog;
 
 impl OpenAIProvider {
+    pub(crate) fn scoped_catalog(&self, credentials: &CodexCredentials) -> Arc<OpenAIModelCatalog> {
+        jcode_base::provider::openai_catalog_snapshot_for_scope(
+            &self.selected_catalog_scope_for(credentials),
+        )
+    }
+
+    pub(crate) fn current_catalog(&self) -> Option<Arc<OpenAIModelCatalog>> {
+        // This is a synchronous lookup. Do not guess the account while a
+        // credential writer is changing it.
+        let Ok(credentials) = self.credentials.try_read() else {
+            return None;
+        };
+        Some(self.scoped_catalog(&credentials))
+    }
+
+    pub(crate) fn advertised_service_tiers<'a>(
+        catalog: &'a OpenAIModelCatalog,
+        model: &str,
+    ) -> Option<&'a [String]> {
+        let tiers = &catalog.service_tiers;
+        tiers
+            .get(model)
+            .or_else(|| tiers.get(jcode_provider_core::model_id::slash_base(model)))
+            .map(Vec::as_slice)
+    }
+
     /// Admit one catalog fetch per credential scope across every fork of this
     /// runtime. A prefetch waits out a fresh catalog and the retry interval
     /// after a failure; `force` (explicit refresh) skips both but never
@@ -16,10 +43,6 @@ impl OpenAIProvider {
             jcode_base::provider::begin_openai_model_catalog_refresh_for_scope(&scope)
         };
         if !admitted {
-            // Another fork fetched this scope recently or is fetching it now.
-            // Model lists are process-wide.
-            // ponytail: this fork keeps its reasoning/tier maps until its own
-            // forced refresh; share them per scope if stale efforts show up.
             return Ok(());
         }
         let result = self.fetch_model_catalog().await;
@@ -112,20 +135,10 @@ impl OpenAIProvider {
             &scope,
             started,
             catalog,
-            |catalog| {
-                *self
-                    .model_reasoning_efforts
-                    .write()
-                    .unwrap_or_else(|p| p.into_inner()) = catalog.reasoning_efforts.clone();
-                *self
-                    .model_service_tiers
-                    .write()
-                    .unwrap_or_else(|p| p.into_inner()) = catalog.service_tiers.clone();
-            },
+            |_| {},
         );
         drop(credentials);
-        self.warn_unsupported_service_tier();
-        self.revalidate_reasoning_effort();
+        self.revalidate_catalog_options();
         Ok(())
     }
 }

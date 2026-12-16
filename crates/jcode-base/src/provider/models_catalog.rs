@@ -201,6 +201,24 @@ pub async fn fetch_openai_model_catalog(
     access_token: &str,
     account_label: Option<&str>,
 ) -> Result<OpenAIModelCatalog> {
+    #[cfg(any(test, feature = "test-support"))]
+    if jcode_env::var("JCODE_TEST_SESSION").as_deref() == Ok("1")
+        && let Ok(base) = jcode_env::var("JCODE_TEST_OPENAI_CATALOG_BASE")
+    {
+        let url = reqwest::Url::parse(&base)?;
+        anyhow::ensure!(
+            url.scheme() == "http"
+                && url.host_str() == Some("127.0.0.1")
+                && url.port().is_some()
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.query().is_none()
+                && url.fragment().is_none(),
+            "OpenAI OAuth catalog fixture must use an explicit loopback URL"
+        );
+        let url = format!("{}/models?client_version=1.0.0", base.trim_end_matches('/'));
+        return fetch_openai_model_catalog_at(&url, access_token, account_label).await;
+    }
     fetch_openai_model_catalog_at(OPENAI_CODEX_MODELS_URL, access_token, account_label).await
 }
 

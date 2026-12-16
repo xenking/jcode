@@ -86,7 +86,7 @@ impl Provider for OpenAIProvider {
         }
         drop(credentials);
         self.reset_responses_effort_timeline("OpenAI account changed");
-        self.reload_cached_reasoning_efforts();
+        self.revalidate_catalog_options();
         Ok(())
     }
 
@@ -1125,24 +1125,17 @@ impl Provider for OpenAIProvider {
     }
 
     fn model_capabilities_need_refresh(&self) -> bool {
-        if self.is_browser_only()
-            || !self
-                .credentials
-                .try_read()
-                .is_ok_and(|creds| Self::is_chatgpt_mode(&creds))
-        {
+        let Ok(credentials) = self.credentials.try_read() else {
+            return false;
+        };
+        if self.is_browser_only() || !Self::is_chatgpt_mode(&credentials) {
             return false;
         }
         let model = jcode_provider_core::model_id::canonical(&self.model());
         if is_chatgpt_web_model(&model) {
             return false;
         }
-        let tiers = self
-            .model_service_tiers
-            .read()
-            .unwrap_or_else(|p| p.into_inner());
-        !tiers.contains_key(&model)
-            && !tiers.contains_key(jcode_provider_core::model_id::slash_base(&model))
+        Self::advertised_service_tiers(&self.scoped_catalog(&credentials), &model).is_none()
     }
 
     async fn prefetch_models(&self) -> Result<()> {
@@ -1472,18 +1465,6 @@ impl Provider for OpenAIProvider {
                     .map(|guard| guard.clone())
                     .unwrap_or_else(|poisoned| poisoned.into_inner().clone()),
             )),
-            model_reasoning_efforts: Arc::new(StdRwLock::new(
-                self.model_reasoning_efforts
-                    .read()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .clone(),
-            )),
-            model_service_tiers: Arc::new(StdRwLock::new(
-                self.model_service_tiers
-                    .read()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .clone(),
-            )),
             premium_speed: StdRwLock::new(None),
             service_tier: Arc::new(StdRwLock::new(
                 self.service_tier
@@ -1514,7 +1495,7 @@ impl Provider for OpenAIProvider {
             *guard = credentials;
             self.browser_only.store(false, AtomicOrdering::Release);
             drop(guard);
-            self.reload_cached_reasoning_efforts();
+            self.revalidate_catalog_options();
         }
 
         self.clear_persistent_ws("credentials invalidated").await;

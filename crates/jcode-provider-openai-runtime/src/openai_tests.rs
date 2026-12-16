@@ -304,20 +304,12 @@ fn openai_credential_mode_runtime_provider_identity_round_trips() {
 
 #[tokio::test]
 async fn openai_available_efforts_follow_active_model_catalog_metadata() {
+    let _lock = jcode_base::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = EnvVarGuard::set_path("JCODE_HOME", home.path());
     let provider = OpenAIProvider::new_browser_only();
     *provider.model.write().await = "gpt-5.6".to_string();
-    provider
-        .model_reasoning_efforts
-        .write()
-        .expect("reasoning effort catalog lock")
-        .insert(
-            "gpt-5.6".to_string(),
-            vec![
-                "minimal".to_string(),
-                "medium".to_string(),
-                "max".to_string(),
-            ],
-        );
+    seed_model_efforts(&provider, "gpt-5.6", &["minimal", "medium", "max"]);
 
     assert_eq!(
         provider.available_efforts(),
@@ -337,14 +329,7 @@ async fn openai_available_efforts_follow_active_model_catalog_metadata() {
         Some("max")
     );
 
-    provider
-        .model_reasoning_efforts
-        .write()
-        .expect("reasoning effort catalog lock")
-        .insert(
-            "gpt-5.6".to_string(),
-            vec!["low".to_string(), "high".to_string(), "xhigh".to_string()],
-        );
+    seed_model_efforts(&provider, "gpt-5.6", &["low", "high", "xhigh"]);
     assert_eq!(
         provider
             .api_reasoning_effort_with_swarm_root(Some("swarm"), Some("max"))
@@ -359,14 +344,7 @@ async fn openai_available_efforts_follow_active_model_catalog_metadata() {
     provider
         .set_reasoning_effort("xhigh")
         .expect("advertised effort should be accepted");
-    provider
-        .model_reasoning_efforts
-        .write()
-        .expect("reasoning effort catalog lock")
-        .insert(
-            "gpt-5.5".to_string(),
-            vec!["low".to_string(), "high".to_string()],
-        );
+    seed_model_efforts(&provider, "gpt-5.5", &["low", "high"]);
     *provider.model.write().await = "gpt-5.5".to_string();
     provider.revalidate_reasoning_effort();
     assert_eq!(
@@ -380,6 +358,39 @@ async fn openai_available_efforts_follow_active_model_catalog_metadata() {
         "the fallback model should report its own effective catalog default"
     );
     assert!(provider.set_reasoning_effort("typo").is_err());
+}
+
+fn seed_model_efforts(provider: &OpenAIProvider, model: &str, efforts: &[&str]) {
+    jcode_base::provider::persist_openai_model_catalog_for_scope(
+        &provider.catalog_scope(),
+        &jcode_base::provider::OpenAIModelCatalog {
+            available_models: vec![model.into()],
+            reasoning_efforts: HashMap::from([(
+                model.into(),
+                efforts.iter().map(|effort| (*effort).into()).collect(),
+            )]),
+            ..Default::default()
+        },
+    );
+}
+
+fn seed_service_tiers(provider: &OpenAIProvider, entries: &[(&str, &[&str])]) {
+    jcode_base::provider::persist_openai_model_catalog_for_scope(
+        &provider.catalog_scope(),
+        &jcode_base::provider::OpenAIModelCatalog {
+            available_models: vec![provider.model()],
+            service_tiers: entries
+                .iter()
+                .map(|(model, tiers)| {
+                    (
+                        (*model).into(),
+                        tiers.iter().map(|tier| (*tier).into()).collect(),
+                    )
+                })
+                .collect(),
+            ..Default::default()
+        },
+    );
 }
 
 #[test]

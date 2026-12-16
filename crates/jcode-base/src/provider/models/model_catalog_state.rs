@@ -1,4 +1,20 @@
 use super::*;
+use std::sync::{Arc, LazyLock, RwLock};
+
+type OpenAICatalogSnapshots = HashMap<Option<PathBuf>, HashMap<String, Arc<OpenAIModelCatalog>>>;
+
+static OPENAI_CATALOG_SNAPSHOTS: LazyLock<RwLock<OpenAICatalogSnapshots>> =
+    LazyLock::new(Default::default);
+
+fn openai_catalog_storage_path() -> Option<PathBuf> {
+    match model_catalog_cache_path(OPENAI_MODEL_CATALOG_CACHE_FILE) {
+        Ok(path) => Some(path),
+        Err(err) => {
+            crate::logging::debug(&format!("OpenAI catalog will stay in memory: {err:#}"));
+            None
+        }
+    }
+}
 
 pub(crate) fn normalize_model_id(model: &str) -> String {
     jcode_provider_core::model_id::canonical(model)
@@ -304,9 +320,41 @@ pub fn cached_openai_model_ids_for_scope(scope: &str) -> Option<Vec<String>> {
         })
 }
 
-/// Return model-specific OpenAI reasoning capabilities for the active account
-/// from its scoped disk snapshot. Live refreshes update provider-local state
-/// directly; this keeps startup exact before the first refresh completes.
+/// Shared by live runtimes for this credential, with the last good disk
+/// snapshot as the initial value until an in-process refresh publishes.
+pub fn openai_catalog_snapshot_for_scope(scope: &str) -> Arc<OpenAIModelCatalog> {
+    let path = openai_catalog_storage_path();
+    if let Some(snapshot) = OPENAI_CATALOG_SNAPSHOTS
+        .read()
+        .unwrap_or_else(|err| err.into_inner())
+        .get(&path)
+        .and_then(|scopes| scopes.get(scope))
+    {
+        return Arc::clone(snapshot);
+    }
+
+    let initial = load_persisted_model_catalog_store(OPENAI_MODEL_CATALOG_CACHE_FILE)
+        .and_then(|mut store| store.scopes.remove(scope))
+        .map_or_else(OpenAIModelCatalog::default, |persisted| {
+            OpenAIModelCatalog {
+                available_models: persisted.models,
+                context_limits: persisted.context_limits,
+                reasoning_efforts: persisted.reasoning_efforts,
+                service_tiers: persisted.service_tiers,
+            }
+        });
+    Arc::clone(
+        OPENAI_CATALOG_SNAPSHOTS
+            .write()
+            .unwrap_or_else(|err| err.into_inner())
+            .entry(path)
+            .or_default()
+            .entry(scope.to_owned())
+            .or_insert_with(|| Arc::new(initial)),
+    )
+}
+
+/// Return model-specific OpenAI reasoning capabilities for the active account.
 pub fn cached_openai_reasoning_efforts() -> Option<HashMap<String, Vec<String>>> {
     cached_openai_reasoning_efforts_for_scope(&current_openai_account_scope())
 }
@@ -379,6 +427,16 @@ pub fn persist_openai_model_catalog(catalog: &OpenAIModelCatalog) {
 }
 
 pub fn persist_openai_model_catalog_for_scope(scope: &str, catalog: &OpenAIModelCatalog) {
+    if catalog.available_models.is_empty() {
+        return;
+    }
+    let path = openai_catalog_storage_path();
+    OPENAI_CATALOG_SNAPSHOTS
+        .write()
+        .unwrap_or_else(|err| err.into_inner())
+        .entry(path)
+        .or_default()
+        .insert(scope.to_owned(), Arc::new(catalog.clone()));
     persist_scoped_model_catalog(
         OPENAI_MODEL_CATALOG_CACHE_FILE,
         scope,
@@ -407,13 +465,20 @@ pub fn publish_openai_model_catalog_refresh(
     if published.get(scope).is_some_and(|last| *last > started) {
         return;
     }
+    let previous = openai_catalog_snapshot_for_scope(scope);
+    let capabilities_changed = previous.reasoning_efforts != catalog.reasoning_efforts
+        || previous.service_tiers != catalog.service_tiers;
     update_runtime(&catalog);
     persist_openai_model_catalog_for_scope(scope, &catalog);
     published.insert(scope.to_owned(), started);
     if !catalog.context_limits.is_empty() {
         populate_context_limits(catalog.context_limits);
     }
-    populate_account_models_for_scope(scope, catalog.available_models);
+    populate_account_models_with_capabilities(
+        scope,
+        catalog.available_models,
+        capabilities_changed,
+    );
 }
 
 pub fn persist_anthropic_model_catalog(catalog: &AnthropicModelCatalog) {
@@ -456,6 +521,14 @@ pub fn populate_anthropic_models(slugs: Vec<String>) {
 }
 
 pub fn populate_account_models_for_scope(scope: &str, slugs: Vec<String>) {
+    populate_account_models_with_capabilities(scope, slugs, false);
+}
+
+fn populate_account_models_with_capabilities(
+    scope: &str,
+    slugs: Vec<String>,
+    capabilities_changed: bool,
+) {
     if !slugs.is_empty() {
         let mut normalized = HashSet::new();
         for slug in slugs {
@@ -480,7 +553,7 @@ pub fn populate_account_models_for_scope(scope: &str, slugs: Vec<String>) {
         if changed {
             log_available_models("Account", scope, &OPENAI_MODEL_CATALOG_SERVICE);
         }
-        if changed || cleared {
+        if changed || cleared || capabilities_changed {
             crate::bus::Bus::global().publish_models_updated();
         }
     }
