@@ -541,6 +541,7 @@ impl Agent {
                                         crate::session::tool_result_for_display(
                                             self.session.id(),
                                             &tc.name,
+                                            &tc.input,
                                             content,
                                         )
                                         .into_owned(),

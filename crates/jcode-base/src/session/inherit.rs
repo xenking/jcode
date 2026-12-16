@@ -74,7 +74,7 @@ impl std::ops::BitOr for Inherit {
 }
 
 impl Session {
-    /// Copy the transcript and the immutable todo snapshots it references.
+    /// Copy the transcript and the immutable display snapshots it references.
     pub fn inherit_messages(&mut self, parent: &Session) -> anyhow::Result<()> {
         super::render::todo_receipt::link_inherited_snapshots(parent, self)?;
         self.replace_messages(parent.messages.clone());

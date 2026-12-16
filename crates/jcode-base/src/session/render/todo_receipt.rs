@@ -1,9 +1,16 @@
 use crate::message::ContentBlock;
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use jcode_task_types::TodoItem;
 use serde::Deserialize;
 use serde_json::{Value, value::RawValue};
-use std::{borrow::Cow, collections::HashSet, fs, io::Read};
+use sha2::{Digest, Sha256};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+    fs,
+    io::Read,
+    path::Path,
+};
 
 use super::super::{Session, tool_result_dir};
 
@@ -12,6 +19,8 @@ use super::super::{Session, tool_result_dir};
 mod skill_receipt_tests;
 
 const MAX_SNAPSHOT_BYTES: u64 = 2 * 1024 * 1024;
+const RESULT_RECEIPT_PREFIX: &str = "Result stored (";
+const SKILL_UNAVAILABLE: &str = "Skill snapshot unavailable for this session.";
 
 #[derive(Deserialize)]
 struct Receipt {
@@ -26,10 +35,20 @@ struct Snapshot {
     goals: Option<Box<RawValue>>,
 }
 
-/// Expand a model-only todo receipt for clients, using the immutable snapshot
-/// from that write, not the current plan. The receipt itself stays in history
-/// for provider replay. Missing snapshots leave the original result visible.
-pub fn tool_result_for_display<'a>(session: &str, name: &str, content: &'a str) -> Cow<'a, str> {
+/// Resolve display snapshots without changing the stored outputs used for provider replay.
+pub fn tool_result_for_display<'a>(
+    session: &str,
+    name: &str,
+    input: &Value,
+    content: &'a str,
+) -> Cow<'a, str> {
+    if is_skill_load(name, input)
+        && let Some(receipt) = content.strip_prefix(RESULT_RECEIPT_PREFIX)
+    {
+        return SkillReceipt::parse(receipt)
+            .and_then(|receipt| receipt.load(session).ok())
+            .map_or(Cow::Borrowed(SKILL_UNAVAILABLE), Cow::Owned);
+    }
     if name == "todo" {
         match receipt_snapshot(content).and_then(|parts| {
             parts.map_or(Ok(None), |(digest, updates)| {
@@ -46,6 +65,130 @@ pub fn tool_result_for_display<'a>(session: &str, name: &str, content: &'a str) 
     Cow::Borrowed(content)
 }
 
+fn is_skill_load(name: &str, input: &Value) -> bool {
+    matches!(name, "skill_manage" | "skill" | "Skill")
+        && input
+            .get("action")
+            .is_none_or(|action| action.as_str() == Some("load"))
+}
+
+struct SkillReceipt<'a> {
+    digest: &'a str,
+    bytes: u64,
+}
+
+impl<'a> SkillReceipt<'a> {
+    fn parse(receipt: &'a str) -> Option<Self> {
+        let (bytes, tail) = receipt.split_once(" bytes)")?;
+        let bytes = bytes.parse::<u64>().ok()?;
+        if !(1..=MAX_SNAPSHOT_BYTES).contains(&bytes) {
+            return None;
+        }
+        let handle = if let Some(notice) = tail.strip_prefix(": ") {
+            // Preview fragments are optional and never determine the displayed body.
+            let first_line = notice.lines().next()?;
+            first_line
+                .strip_suffix(". Use read_result.")
+                .unwrap_or(first_line)
+        } else {
+            #[derive(Deserialize)]
+            struct Legacy<'a> {
+                handle: &'a str,
+                bytes: u64,
+                #[serde(rename = "type")]
+                kind: &'a str,
+            }
+            let json = tail.strip_prefix(". Use read_result.\n")?;
+            if json.len() > 4096 {
+                return None;
+            }
+            let legacy: Legacy<'_> = serde_json::from_str(json).ok()?;
+            if legacy.bytes != bytes || legacy.kind != "text" {
+                return None;
+            }
+            legacy.handle
+        };
+        let digest = handle
+            .strip_prefix("result:")
+            .filter(|hash| valid_digest(hash))?;
+        Some(Self { digest, bytes })
+    }
+
+    fn load(&self, session: &str) -> Result<String> {
+        let directory = tool_result_dir(session)?;
+        let file = open_skill_artifact(&directory, self.digest)?;
+        let metadata = file.metadata()?;
+        ensure!(
+            metadata.is_file() && metadata.len() == self.bytes,
+            "invalid skill snapshot size or file type"
+        );
+        let mut bytes = Vec::with_capacity(self.bytes as usize);
+        file.take(self.bytes + 1).read_to_end(&mut bytes)?;
+        ensure!(
+            bytes.len() as u64 == self.bytes
+                && format!("{:x}", Sha256::digest(&bytes)) == self.digest,
+            "invalid skill snapshot content"
+        );
+        let text = String::from_utf8(bytes)?;
+        ensure!(
+            text.strip_prefix("## Skill: ")
+                .and_then(|text| text.split_once("\n\n**Base directory**: "))
+                .is_some_and(|(_, wrapped)| wrapped.contains("\n\n")),
+            "not a skill load result"
+        );
+        Ok(text)
+    }
+}
+
+#[cfg(unix)]
+fn open_skill_artifact(directory: &Path, digest: &str) -> Result<fs::File> {
+    use std::ffi::CString;
+    use std::os::unix::{ffi::OsStrExt, fs::OpenOptionsExt};
+
+    let directory_flags = libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    let root = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(directory_flags)
+        .open(
+            directory
+                .parent()
+                .context("missing tool result directory parent")?,
+        )?;
+    let session = CString::new(
+        directory
+            .file_name()
+            .context("missing session directory")?
+            .as_bytes(),
+    )?;
+    let session = jcode_sys::openat(&root, &session, libc::O_RDONLY | directory_flags, 0)?;
+    let digest = CString::new(digest)?;
+    Ok(jcode_sys::openat(
+        &session,
+        &digest,
+        libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
+        0,
+    )?)
+}
+
+#[cfg(not(unix))]
+fn open_skill_artifact(directory: &Path, digest: &str) -> Result<fs::File> {
+    let root = directory
+        .parent()
+        .context("missing tool result directory parent")?;
+    let path = directory.join(digest);
+    ensure!(
+        fs::symlink_metadata(root)?.is_dir()
+            && fs::symlink_metadata(directory)?.is_dir()
+            && fs::symlink_metadata(&path)?.is_file(),
+        "invalid skill snapshot path"
+    );
+    Ok(fs::File::open(path)?)
+}
+
+fn valid_digest(digest: &str) -> bool {
+    digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 fn receipt_snapshot(content: &str) -> Result<Option<(String, &str)>> {
     let Some((receipt, tail)) = content
         .strip_prefix("Todo delta:\n")
@@ -59,7 +202,7 @@ fn receipt_snapshot(content: &str) -> Result<Option<(String, &str)>> {
     let Receipt { snapshot } = serde_json::from_str(receipt)?;
     Ok(snapshot
         .strip_prefix("result:")
-        .filter(|digest| digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .filter(|digest| valid_digest(digest))
         .map(|digest| (digest.to_owned(), updates)))
 }
 
@@ -67,7 +210,11 @@ pub(in crate::session) fn link_inherited_snapshots(
     parent: &Session,
     child: &Session,
 ) -> Result<()> {
-    let mut todo_calls = HashSet::new();
+    enum SnapshotKind {
+        Todo,
+        Skill,
+    }
+    let mut calls = HashMap::new();
     let mut linked = HashSet::new();
     for block in parent
         .iter_messages_from(0)
@@ -75,33 +222,51 @@ pub(in crate::session) fn link_inherited_snapshots(
     {
         match block {
             ContentBlock::ToolUse { id, name, .. } if name == "todo" => {
-                todo_calls.insert(id.as_str());
+                calls.insert(id.as_str(), SnapshotKind::Todo);
+            }
+            ContentBlock::ToolUse {
+                id, name, input, ..
+            } if is_skill_load(name, input) => {
+                calls.insert(id.as_str(), SnapshotKind::Skill);
             }
             ContentBlock::ToolResult {
                 tool_use_id,
                 content,
+                is_error,
                 ..
-            } if todo_calls.contains(tool_use_id.as_str()) => {
-                let Ok(Some((digest, _))) = receipt_snapshot(content) else {
+            } if !is_error.unwrap_or(false) => {
+                let digest = match calls.get(tool_use_id.as_str()) {
+                    Some(SnapshotKind::Todo) => receipt_snapshot(content)
+                        .ok()
+                        .flatten()
+                        .map(|(digest, _)| Cow::Owned(digest)),
+                    Some(SnapshotKind::Skill) => content
+                        .strip_prefix(RESULT_RECEIPT_PREFIX)
+                        .and_then(SkillReceipt::parse)
+                        .filter(|receipt| receipt.load(parent.id()).is_ok())
+                        .map(|receipt| Cow::Borrowed(receipt.digest)),
+                    None => None,
+                };
+                let Some(digest) = digest else {
                     continue;
                 };
                 if !linked.insert(digest.clone()) {
                     continue;
                 }
-                let source = tool_result_dir(parent.id())?.join(&digest);
+                let source = tool_result_dir(parent.id())?.join(digest.as_ref());
                 match fs::symlink_metadata(&source) {
                     Ok(meta) if meta.is_file() => {}
                     Ok(_) => continue,
                     Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-                    Err(err) => return Err(err).context("inspect inherited todo snapshot"),
+                    Err(err) => return Err(err).context("inspect inherited tool snapshot"),
                 }
                 let target = tool_result_dir(child.id())?;
                 fs::create_dir_all(&target)?;
                 // Each child owns its link even if the parent is later pruned.
-                match fs::hard_link(source, target.join(digest)) {
+                match fs::hard_link(source, target.join(digest.as_ref())) {
                     Ok(()) => {}
                     Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
-                    Err(err) => return Err(err).context("link inherited todo snapshot"),
+                    Err(err) => return Err(err).context("link inherited tool snapshot"),
                 }
             }
             _ => {}

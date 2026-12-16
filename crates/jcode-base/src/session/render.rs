@@ -908,8 +908,12 @@ fn render_messages_and_images_internal(
                         tool_duration_ms: msg.tool_duration_ms,
                         is_error: is_error.unwrap_or(false),
                         role: "tool".to_string(),
-                        content: tool_result_for_display(&session.id, &tool.name, content)
-                            .into_owned(),
+                        content: if is_error.unwrap_or(false) {
+                            content.clone()
+                        } else {
+                            tool_result_for_display(&session.id, &tool.name, &tool.input, content)
+                                .into_owned()
+                        },
                         tool_data: Some(tool),
                         stored_index: Some(stored_index),
                         timestamp_ms: msg_timestamp_ms,
