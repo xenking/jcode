@@ -66,6 +66,16 @@ pub fn setsid() -> io::Result<()> {
     }
 }
 
+/// Restore default SIGINT handling and start a new session in a forked child.
+/// Both operations are async-signal-safe for use in `pre_exec`.
+pub fn start_interruptible_session() -> io::Result<()> {
+    // SAFETY: the signal and disposition are valid constants, with no callback.
+    if unsafe { libc::signal(libc::SIGINT, libc::SIG_DFL) } == libc::SIG_ERR {
+        return Err(io::Error::last_os_error());
+    }
+    setsid()
+}
+
 /// Send `signal` to the calling thread. Async-signal-safe.
 #[inline]
 pub fn raise(signal: i32) {
@@ -209,5 +219,22 @@ mod tests {
         // SAFETY: the closure only calls the async-signal-safe setsid.
         unsafe { command.pre_exec(setsid) };
         assert!(command.status().unwrap().success());
+    }
+
+    #[test]
+    fn interruptible_session_restores_default_sigint_in_child() {
+        use std::os::unix::process::{CommandExt, ExitStatusExt};
+        let mut command = std::process::Command::new("sh");
+        command.args(["-c", "kill -INT \"$$\"; exit 42"]);
+        // SAFETY: only async-signal-safe operations run in the child hook.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::signal(libc::SIGINT, libc::SIG_IGN) == libc::SIG_ERR {
+                    return Err(io::Error::last_os_error());
+                }
+                start_interruptible_session()
+            });
+        }
+        assert_eq!(command.status().unwrap().signal(), Some(libc::SIGINT));
     }
 }
