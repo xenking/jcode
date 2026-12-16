@@ -121,21 +121,53 @@ impl VerifiedBlob {
         if let Some(parent) = path.parent() {
             private_dir(parent)?;
         }
-        fs::rename(self.lease.payload(), path)?;
-        self.lease.remove_empty_entry()?;
-        #[cfg(unix)]
-        if let Some(parent) = path.parent() {
-            File::open(parent)?.sync_all()?;
-        }
-        Ok(RegisteredFile(path.to_owned()))
+        fs::hard_link(self.lease.payload(), path)?;
+        Ok(RegisteredFile {
+            path: path.to_owned(),
+            staged: self.lease,
+        })
     }
 }
 
-pub(super) struct RegisteredFile(PathBuf);
+pub(super) struct RegisteredFile {
+    path: PathBuf,
+    staged: Reservation,
+}
 
 impl RegisteredFile {
+    #[cfg(test)]
     pub(super) fn path(&self) -> &Path {
-        &self.0
+        &self.path
+    }
+
+    pub(super) fn sync(&self) -> Result<()> {
+        #[cfg(unix)]
+        if let Some(parent) = self.path.parent() {
+            File::open(parent)?.sync_all()?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn complete(self) -> Result<()> {
+        fs::remove_file(self.staged.payload())?;
+        self.staged.remove_empty_entry()
+    }
+
+    pub(super) fn rollback(self) -> Result<()> {
+        fs::remove_file(&self.path)?;
+        self.sync()?;
+        if let Some(parent) = self.path.parent() {
+            match fs::remove_dir(parent) {
+                Ok(()) => {}
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::DirectoryNotEmpty | std::io::ErrorKind::NotFound
+                    ) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(())
     }
 }
 

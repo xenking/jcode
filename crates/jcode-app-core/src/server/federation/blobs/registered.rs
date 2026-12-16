@@ -5,7 +5,7 @@ use std::{
 };
 
 use anyhow::Result;
-use jcode_federation_types::{AttachmentOffer, MessageId, SessionKey};
+use jcode_federation_types::{AttachmentOffer, MessageId, Reply, SessionKey};
 
 use super::{
     space::private_dir,
@@ -53,6 +53,8 @@ impl Registered {
         Ok(Some(Registration {
             registry: self.clone(),
             charge,
+            key: uuid::Uuid::new_v4(),
+            files: Vec::new(),
         }))
     }
 }
@@ -60,24 +62,49 @@ impl Registered {
 pub(super) struct Registration {
     registry: Arc<Registered>,
     charge: u64,
+    key: uuid::Uuid,
+    files: Vec<RegisteredFile>,
 }
 
 impl Registration {
     pub(super) fn register(
-        &self,
+        &mut self,
         session: &SessionKey,
         message: &MessageId,
         index: usize,
         offer: &AttachmentOffer,
         blob: VerifiedBlob,
-    ) -> Result<RegisteredFile> {
+    ) -> Result<PathBuf> {
         let path = self
             .registry
             .root
             .join(session.as_str())
             .join(message.as_str())
-            .join(format!("{index}-{}-{}", offer.manifest.hash, offer.name));
-        blob.register_file(&path)
+            .join(format!(
+                "{index}-{}-{}-{}",
+                offer.manifest.hash, self.key, offer.name
+            ));
+        let file = blob.register_file(&path)?;
+        let synced = file.sync();
+        self.files.push(file);
+        synced?;
+        Ok(path)
+    }
+
+    pub(super) fn finish(mut self, reply: &Reply) {
+        for file in self.files.drain(..) {
+            let result = match reply {
+                Reply::Receipt(_) => file.complete(),
+                Reply::Refused(_) => file.rollback(),
+                // The inbox write may have landed. Keep the file it could reference.
+                _ => continue,
+            };
+            if let Err(error) = result {
+                crate::logging::warn(&format!(
+                    "federation attachment registration cleanup: {error:#}"
+                ));
+            }
+        }
     }
 }
 

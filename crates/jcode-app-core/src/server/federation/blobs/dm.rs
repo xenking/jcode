@@ -20,7 +20,7 @@ use super::super::{
     inbox::{Inbox, Wakes},
     presentation,
 };
-use super::{AttachmentAttempt, BlobStore, VerifiedBlob, attempt};
+use super::{AttachmentAttempt, BlobStore, VerifiedBlob, attempt, registered::Registration};
 
 const MAX_ATTACHMENTS: usize = 8;
 
@@ -193,51 +193,82 @@ where
         Ok(Err(reply)) => return reply,
         Err(_) => return attempt::expired(),
     };
+    let op = command.op;
     match tokio::task::spawn_blocking(move || {
-        let Operation::AttachedDirectMessage(dm) = &command.body else {
-            return refuse(RefusalKind::Unsupported, "expected attachments");
-        };
-        inbox.commit(
-            peer,
-            &command,
-            &dm.message,
-            || attempt.commit_refusal(),
-            |address, message_id| {
-                let mut input = presentation::recipient_input(address, &dm.message);
-                for (offer, blob) in dm.attachments.iter().zip(&verified) {
-                    let media_type = &offer.manifest.media_type;
-                    if media_type.starts_with("image/") {
-                        let bytes = blob.read()?;
-                        ensure!(
-                            sniff_provider_media_type(&bytes) == Some(media_type),
-                            "DM image bytes do not match their declared type"
-                        );
-                        input
-                            .images
-                            .push((media_type.clone(), STANDARD.encode(bytes)));
-                    }
-                }
-                for (index, (offer, blob)) in dm.attachments.iter().zip(verified).enumerate() {
-                    let file =
-                        registration.register(&dm.message.to, message_id, index, offer, blob)?;
-                    if !offer.manifest.media_type.starts_with("image/") {
-                        write!(
-                            input.message,
-                            "\n\n[Attached file: {:?}, {} bytes]",
-                            file.path(),
-                            offer.manifest.bytes
-                        )?;
-                    }
-                }
-                Ok(input)
-            },
-        )
+        commit_verified(&inbox, peer, command, registration, verified, || {
+            attempt.commit_refusal()
+        })
     })
     .await
     {
         Ok(reply) => reply,
-        Err(error) => unavailable(peer, error.into()),
+        Err(error) => {
+            crate::logging::error(&format!(
+                "federation attachment commit task for {op}: {error:#}"
+            ));
+            Reply::OutcomeUnknown { op }
+        }
     }
+}
+
+pub(super) fn commit_verified<W: Wakes>(
+    inbox: &Inbox<W>,
+    peer: DaemonId,
+    command: Command,
+    mut registration: Registration,
+    verified: Vec<VerifiedBlob>,
+    commit_refusal: impl Fn() -> Option<Reply>,
+) -> Reply {
+    let Operation::AttachedDirectMessage(dm) = &command.body else {
+        return refuse(RefusalKind::Unsupported, "expected attachments");
+    };
+    let images = match verified_images(&dm.attachments, &verified) {
+        Ok(images) => images,
+        Err(error) => return unavailable(peer, error),
+    };
+    let reply = inbox.commit(
+        peer,
+        &command,
+        &dm.message,
+        commit_refusal,
+        |address, message_id| {
+            let mut input = presentation::recipient_input(address, &dm.message);
+            input.images = images;
+            for (index, (offer, blob)) in dm.attachments.iter().zip(verified).enumerate() {
+                let path = registration.register(&dm.message.to, message_id, index, offer, blob)?;
+                if !offer.manifest.media_type.starts_with("image/") {
+                    write!(
+                        input.message,
+                        "\n\n[Attached file: {:?}, {} bytes]",
+                        path, offer.manifest.bytes
+                    )?;
+                }
+            }
+            Ok(input)
+        },
+    );
+    registration.finish(&reply);
+    reply
+}
+
+fn verified_images(
+    offers: &[AttachmentOffer],
+    blobs: &[VerifiedBlob],
+) -> Result<Vec<(String, String)>> {
+    offers
+        .iter()
+        .zip(blobs)
+        .filter(|(offer, _)| offer.manifest.media_type.starts_with("image/"))
+        .map(|(offer, blob)| {
+            let media_type = &offer.manifest.media_type;
+            let bytes = blob.read()?;
+            ensure!(
+                sniff_provider_media_type(&bytes) == Some(media_type),
+                "DM image bytes do not match their declared type"
+            );
+            Ok((media_type.clone(), STANDARD.encode(bytes)))
+        })
+        .collect()
 }
 
 fn unavailable(peer: DaemonId, error: anyhow::Error) -> Reply {

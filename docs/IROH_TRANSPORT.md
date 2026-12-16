@@ -45,7 +45,9 @@ Blob grants admit new pulls for an hour. An admitted pull keeps its source until
 
 A receipt confirms the inbox write, not that the model turn finished. A refusal means the inbox did not commit the message. If the receipt might have been lost, the tool reports `delivery unknown` and shows the operation ID. Do not resend the same content as a new message. The tool does not report late receipt recovery to the sending session.
 
-The receiver reserves space for all attachments before starting a pull. Saved and reserved attachments share a 4 GiB quota. Each file uses at least 4 KiB of that quota. A full receiver refuses attached messages without waking the recipient. Saved attachments are not deleted automatically.
+The receiver reserves space for all attachments before starting a pull. Saved and reserved attachments share a 4 GiB quota. Each file uses at least 4 KiB of that quota. A full receiver refuses attached messages without waking the recipient. After a pre-commit refusal, the receiver removes only the files published by that attempt and keeps the verified staging bytes for a retry.
+
+Saved attachments are not deleted automatically. A process crash between file publication and the inbox write can leave an unreferenced file that counts toward the quota. Startup cleanup of those files is outside F3a.
 
 ## Revoke a key
 

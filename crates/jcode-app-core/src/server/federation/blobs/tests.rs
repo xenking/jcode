@@ -3,6 +3,123 @@ use super::*;
 const SOURCE: DaemonId = DaemonId::from_bytes([0x11; 32]);
 const TARGET: DaemonId = DaemonId::from_bytes([0x22; 32]);
 
+#[test]
+fn a_refusal_at_the_inbox_boundary_restores_staging_and_releases_registered_quota() {
+    use super::super::{
+        Link, Links,
+        inbox::{Delivery, Inbox, Progress, Wakes},
+    };
+    use jcode_federation_types::{
+        AttachedDirectMessage, Command, DirectMessage, MessageId, OpId, Operation, RefusalKind,
+        Reply, SessionKey,
+    };
+
+    struct NoWake;
+    impl Wakes for NoWake {
+        fn session_exists(&self, _: &SessionKey) -> bool {
+            true
+        }
+        fn wake(&self, _: &Delivery) -> Result<()> {
+            panic!("refused command must never wake")
+        }
+        fn progress(&self, _: &Delivery) -> Result<Progress> {
+            Ok(Progress::Missing)
+        }
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let store = BlobStore::open(temp.path()).unwrap();
+    let links = temp.path().join("links");
+    let from: SessionKey = "session_sender".parse().unwrap();
+    let to: SessionKey = "session_receiver".parse().unwrap();
+    Links::link(
+        &links,
+        Link {
+            local: to.clone(),
+            remote: from.clone(),
+            daemon: SOURCE,
+            address: "sender@mac".parse().unwrap(),
+        },
+    )
+    .unwrap();
+    let inbox = Inbox::open(temp.path().join("inbox"), links, NoWake).unwrap();
+    let op = OpId::from_bytes([7; 16]);
+    let registered = temp.path().join("registered");
+    let previous = registered.join("session_receiver/previous");
+    fs::create_dir_all(&previous).unwrap();
+    File::create(previous.join("existing.bin"))
+        .unwrap()
+        .set_len(registered::BYTE_CEILING - 4096)
+        .unwrap();
+    let new_dir = registered
+        .join(to.as_str())
+        .join(MessageId::derive(SOURCE, op).as_str());
+    let (permit, manifest) = offer(&store, b"blob");
+    let offer = AttachmentOffer {
+        name: "required.bin".into(),
+        permit,
+        manifest,
+    };
+    let mut stage = store.stage(SOURCE, permit, offer.manifest.clone()).unwrap();
+    stage.accept(b"blob").unwrap();
+    let registration = store
+        .reserve_registration(std::slice::from_ref(&offer))
+        .unwrap()
+        .unwrap();
+    let command = Command {
+        op,
+        body: Operation::AttachedDirectMessage(AttachedDirectMessage {
+            message: DirectMessage {
+                from,
+                to,
+                text: "never publish".into(),
+                tldr: None,
+            },
+            attachments: vec![offer.clone()],
+        }),
+        pull_timeout_ms: None,
+    };
+
+    let published = || match fs::read_dir(&new_dir) {
+        Ok(mut entries) => entries.next().is_some(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => panic!("cannot inspect registration: {error}"),
+    };
+    let reply = super::dm::commit_verified(
+        &inbox,
+        SOURCE,
+        command,
+        registration,
+        vec![stage.verify().unwrap()],
+        || published().then(super::attempt::expired),
+    );
+    assert!(
+        matches!(reply, Reply::Refused(refusal) if refusal.kind == RefusalKind::AttachmentDeadlineExceeded)
+    );
+    assert!(
+        matches!(inbox.receipt(SOURCE, op), Reply::Refused(refusal) if refusal.kind == RefusalKind::UnknownOp)
+    );
+    assert!(!published(), "late refusal left a permanent attachment");
+    assert!(
+        !new_dir.exists(),
+        "late refusal left an empty publication directory"
+    );
+    assert!(
+        store
+            .reserve_registration(std::slice::from_ref(&offer))
+            .unwrap()
+            .is_some(),
+        "refused object is still charged"
+    );
+    assert_eq!(
+        store
+            .stage(SOURCE, permit, offer.manifest)
+            .unwrap()
+            .prefix(),
+        1
+    );
+}
+
 #[tokio::test]
 async fn admitted_pull_can_complete_after_the_permits_deadline() {
     let temp = tempfile::tempdir().unwrap();
@@ -58,6 +175,7 @@ fn completed_deliveries_do_not_consume_partial_staging_entries() {
         let path = temp.path().join("registered").join(index.to_string());
         let registered = partial.verify().unwrap().register_file(&path).unwrap();
         assert_eq!(fs::read(registered.path()).unwrap(), b"blob");
+        registered.complete().unwrap();
     }
 }
 
@@ -88,6 +206,7 @@ fn wrong_chunk_never_resolves_to_a_usable_file() {
     let path = temp.path().join("registered").join("file");
     let registered = verified.register_file(&path).unwrap();
     assert_eq!(fs::read(registered.path()).unwrap(), b"confirmed data");
+    registered.complete().unwrap();
 }
 
 #[tokio::test]
