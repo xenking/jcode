@@ -6,9 +6,21 @@ use serde_json::Value;
 use std::{io::Cursor, path::PathBuf, time::Duration};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, BufReader};
 
+mod inspect;
+pub use inspect::PublishedSessions;
+
 /// The client name the daemon sees for every network peer, whatever the peer
 /// claims, so a peer never becomes the local owner UI.
 const REMOTE_CLIENT: &str = "jcode-harness-remote";
+
+/// What an authenticated network peer may do. Neither kind is the local owner UI.
+pub enum RemoteAccess {
+    /// The owner's own device: the full Harness API as a remote client.
+    Full,
+    /// Another daemon: `hello`, `ping`, and `list_sessions` limited to the
+    /// published sessions. Every other request gets `permission_denied`.
+    Inspect(PublishedSessions),
+}
 
 /// Serve a network client without forwarding a caller-supplied local UI role
 /// to the daemon. The caller must authenticate the remote peer first.
@@ -16,12 +28,30 @@ pub async fn run_remote_bridge_stream<R, W>(
     read_half: R,
     write_half: W,
     legacy_socket: PathBuf,
+    access: RemoteAccess,
 ) -> Result<()>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let mut reader = BufReader::new(read_half);
+    let reader = BufReader::new(read_half);
+    match access {
+        RemoteAccess::Full => run_full(reader, write_half, legacy_socket).await,
+        RemoteAccess::Inspect(published) => {
+            inspect::run(reader, write_half, legacy_socket, published).await
+        }
+    }
+}
+
+async fn run_full<R, W>(
+    mut reader: BufReader<R>,
+    write_half: W,
+    legacy_socket: PathBuf,
+) -> Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
     let mut line = String::new();
     tokio::time::timeout(Duration::from_secs(5), read_frame(&mut reader, &mut line))
         .await

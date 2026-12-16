@@ -33,7 +33,7 @@ mod capabilities;
 pub mod search_index;
 pub mod timing;
 mod remote;
-pub use remote::run_remote_bridge_stream;
+pub use remote::{PublishedSessions, RemoteAccess, run_remote_bridge_stream};
 mod transcribe;
 pub mod translate;
 mod usage_stats;

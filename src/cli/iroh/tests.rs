@@ -3,10 +3,16 @@ use futures::FutureExt;
 use iroh::{RelayMode, SecretKey, endpoint::Builder};
 use jcode_sdk::{IrohConnection, IrohTransport};
 use serde_json::{Value, json};
+use std::path::Path;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::{UnixListener, UnixStream},
 };
+
+fn policy(dir: &Path, peers: &str) -> Arc<Policy> {
+    std::fs::write(dir.join("peers"), peers).unwrap();
+    Arc::new(Policy::load(dir).unwrap())
+}
 
 fn loopback() -> Builder {
     Endpoint::builder(presets::Minimal)
@@ -59,11 +65,12 @@ async fn allowed_peer_uses_two_api_streams_without_claiming_the_owner_role() {
     let socket = temp.path().join("daemon.sock");
     let daemon = UnixListener::bind(&socket).unwrap();
     let key = SecretKey::generate();
-    let peers = PeerAllowlist::parse(&format!("{} test peer\n", key.public())).unwrap();
+    // A line without a role predates roles and grants the owner-device role.
+    let policy = policy(temp.path(), &format!("{} test peer\n", key.public()));
     let (endpoint, addr) = listener().await;
     let accepts = tokio::spawn({
         let endpoint = endpoint.clone();
-        async move { accept(&endpoint, peers, socket).await }
+        async move { listen(&endpoint, policy, socket).await }
     });
     let client = tokio::task::spawn_blocking(move || {
         let connection = IrohConnection::dial(loopback().secret_key(key), addr).unwrap();
@@ -111,9 +118,10 @@ async fn unlisted_peer_is_closed_without_sending_an_api_frame() {
     let socket = temp.path().join("daemon.sock");
     let daemon = UnixListener::bind(&socket).unwrap();
     let (endpoint, addr) = listener().await;
+    let policy = policy(temp.path(), "");
     let accepts = tokio::spawn({
         let endpoint = endpoint.clone();
-        async move { accept(&endpoint, PeerAllowlist::default(), socket).await }
+        async move { listen(&endpoint, policy, socket).await }
     });
     let client = loopback().bind().await.unwrap();
     let reason = tokio::time::timeout(Duration::from_secs(5), async {
@@ -140,7 +148,161 @@ fn malformed_allowlist_lines_are_rejected() {
         format!("{id} \n"),
         format!("{id} label\0\n"),
         format!("{id} laptop\n{id} duplicate\n"),
+        format!("{id} role=admin laptop\n"),
+        format!("{id} role=daemon\n"),
+        format!("{id} role=daemon role=daemon x\n"),
     ] {
         assert!(PeerAllowlist::parse(&text).is_err(), "accepted {text:?}");
     }
+}
+
+/// A fake daemon that answers capability probes and reports every other frame.
+fn fake_daemon(listener: UnixListener) -> tokio::sync::mpsc::UnboundedReceiver<Value> {
+    let (frames, received) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let frames = frames.clone();
+            tokio::spawn(async move {
+                let mut stream = BufReader::new(stream);
+                let mut line = String::new();
+                while stream.read_line(&mut line).await.unwrap_or(0) > 0 {
+                    let frame: Value = serde_json::from_str(&line).unwrap();
+                    line.clear();
+                    if frame["type"] == "ping" {
+                        write_frame(&mut stream, json!({"type":"pong","id":frame["id"]})).await;
+                    } else {
+                        let _ = frames.send(frame);
+                    }
+                }
+            });
+        }
+    });
+    received
+}
+
+fn connect(key: SecretKey, addr: EndpointAddr) -> jcode_sdk::Result<JcodeClient> {
+    let connection = IrohConnection::dial(loopback().secret_key(key), addr)?;
+    JcodeClient::connect_with(
+        Box::new(IrohTransport::open(connection)?),
+        ConnectOptions {
+            client_name: "jcode-iroh-test".into(),
+            request_timeout: Some(Duration::from_secs(3)),
+            ..Default::default()
+        },
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn daemon_peer_lists_nothing_and_is_refused_on_mutation() {
+    let temp = tempfile::tempdir().unwrap();
+    let socket = temp.path().join("daemon.sock");
+    let mut daemon = fake_daemon(UnixListener::bind(&socket).unwrap());
+    let key = SecretKey::generate();
+    let policy = policy(
+        temp.path(),
+        &format!("{} role=daemon ai-core\n", key.public()),
+    );
+    let (endpoint, addr) = listener().await;
+    let accepts = tokio::spawn({
+        let endpoint = endpoint.clone();
+        async move { listen(&endpoint, policy, socket).await }
+    });
+    tokio::task::spawn_blocking(move || {
+        let client = connect(key, addr).unwrap();
+        client.ping().unwrap();
+        assert!(client.list_sessions().unwrap().is_empty());
+        let refused = client.create_session(None).unwrap_err();
+        assert_eq!(
+            refused.kind,
+            jcode_sdk::ErrorKind::Harness(jcode_sdk::api::ErrorCode::PermissionDenied),
+            "{refused}"
+        );
+        // The refusal is an answer, not a dropped connection.
+        client.ping().unwrap();
+    })
+    .await
+    .unwrap();
+    assert!(
+        daemon.try_recv().is_err(),
+        "a refused request reached the daemon"
+    );
+    endpoint.close().await;
+    accepts.await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn revoking_or_changing_a_role_closes_live_connections() {
+    let temp = tempfile::tempdir().unwrap();
+    let socket = temp.path().join("daemon.sock");
+    let _daemon = fake_daemon(UnixListener::bind(&socket).unwrap());
+    let [revoked, demoted, kept] = std::array::from_fn(|_| SecretKey::generate());
+    let peers = format!(
+        "{} laptop\n{} role=owner-device desktop\n{} role=daemon ai-core\n",
+        revoked.public(),
+        demoted.public(),
+        kept.public()
+    );
+    let policy = policy(temp.path(), &peers);
+    let (endpoint, addr) = listener().await;
+    let accepts = tokio::spawn({
+        let endpoint = endpoint.clone();
+        async move { listen(&endpoint, policy, socket).await }
+    });
+    let dir = temp.path().to_owned();
+    tokio::task::spawn_blocking(move || {
+        let ids = (revoked.public(), demoted.public());
+        let clients = [revoked, demoted, kept].map(|key| connect(key, addr.clone()).unwrap());
+        for client in &clients {
+            client.ping().unwrap();
+        }
+        assert!(PeerAllowlist::revoke(&dir, ids.0).unwrap());
+        PeerAllowlist::allow(&dir, ids.1, "desktop", PeerRole::Daemon).unwrap();
+        // The running listener notices within its reload period.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        for client in &clients[..2] {
+            let error = loop {
+                match client.ping() {
+                    Err(error) => break error,
+                    Ok(()) if std::time::Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    Ok(()) => panic!("a revoked connection still answers"),
+                }
+            };
+            assert!(
+                !matches!(error.kind, jcode_sdk::ErrorKind::Harness(_)),
+                "closure must look like a lost connection: {error}"
+            );
+        }
+        clients[2].ping().unwrap();
+    })
+    .await
+    .unwrap();
+    endpoint.close().await;
+    accepts.await.unwrap();
+}
+
+#[test]
+fn role_less_lines_read_as_owner_devices_and_edits_keep_them() {
+    let temp = tempfile::tempdir().unwrap();
+    let [old, new] = std::array::from_fn(|_| SecretKey::generate().public());
+    std::fs::write(temp.path().join("peers"), format!("{old} Work laptop\n")).unwrap();
+    let peers = PeerAllowlist::load(&temp.path().join("peers")).unwrap();
+    assert_eq!(peers.role(old), Some(PeerRole::OwnerDevice));
+
+    PeerAllowlist::allow(temp.path(), new, "ai-core", PeerRole::Daemon).unwrap();
+    let text = std::fs::read_to_string(temp.path().join("peers")).unwrap();
+    assert!(
+        text.contains(&format!("{old} role=owner-device Work laptop\n")),
+        "{text}"
+    );
+    let peers = PeerAllowlist::parse(&text).unwrap();
+    assert_eq!(peers.role(old), Some(PeerRole::OwnerDevice));
+    assert_eq!(peers.role(new), Some(PeerRole::Daemon));
+
+    assert!(PeerAllowlist::revoke(temp.path(), old).unwrap());
+    assert!(!PeerAllowlist::revoke(temp.path(), old).unwrap());
+    let peers = PeerAllowlist::load(&temp.path().join("peers")).unwrap();
+    assert_eq!(peers.role(old), None);
+    assert_eq!(peers.role(new), Some(PeerRole::Daemon));
 }
