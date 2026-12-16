@@ -999,6 +999,10 @@ port = 7643
 # Bind address (0.0.0.0 for LAN/Tailscale reachability)
 bind_addr = "0.0.0.0"
 
+[iroh]
+# Enable the public-key Harness listener (requires a build with the iroh feature).
+enabled = false
+
 [session]
 # Hibernate idle caches without interrupting active work. Set to 0 to disable.
 # Environment override: JCODE_HIBERNATION_IDLE_SECS

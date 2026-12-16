@@ -219,6 +219,8 @@ jcode-voice = { path = "crates/jcode-voice" }
 jcode-companion = { path = "crates/jcode-companion" }
 # The executable installs the stream bridge for the gateway on every platform.
 jcode-harness-api-server = { path = "crates/jcode-harness-api-server" }
+iroh = { workspace = true, optional = true }
+iroh-tickets = { workspace = true, optional = true }
 # `jcode provider-doctor` / provider diagnostics; sits downstream of jcode-base
 # so doctor edits do not rebuild the base -> app-core -> tui spine.
 jcode-provider-doctor = { path = "crates/jcode-provider-doctor" }
@@ -242,6 +244,7 @@ tempfile = "3"
 # Memory recall uses Jev Decisions and needs no local inference stack.
 # Keep embeddings opt-in for historical benchmarks/debugging only.
 default = ["pdf", "bedrock", "jemalloc-prof"]
+iroh = ["dep:iroh", "dep:iroh-tickets", "jcode-sdk/iroh"]
 dev-bins = ["jcode-tui/dev-bins"]
 jemalloc = [
     "dep:tikv-jemallocator",

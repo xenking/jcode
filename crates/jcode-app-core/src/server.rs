@@ -836,12 +836,15 @@ pub(super) struct ServerHandles {
     pub(in crate::server) swarm_mutation_runtime: SwarmMutationRuntime,
 }
 
+type HarnessListener = fn(PathBuf) -> futures::future::BoxFuture<'static, Result<()>>;
+
 pub struct Server {
     handles: ServerHandles,
     socket_path: PathBuf,
     debug_socket_path: PathBuf,
     gateway_config_override: Option<crate::gateway::GatewayConfig>,
     harness_bridge: Option<crate::gateway::HarnessBridge>,
+    harness_listener: Option<HarnessListener>,
     live_before_restart: HashSet<String>,
     running_before_restart: HashSet<String>,
     swarm_restore_completed_at: Instant,
@@ -939,6 +942,7 @@ impl Server {
             debug_socket_path: debug_socket_path(),
             gateway_config_override: None,
             harness_bridge: None,
+            harness_listener: None,
             live_before_restart,
             running_before_restart,
             swarm_restore_completed_at,
@@ -963,6 +967,12 @@ impl Server {
 
     pub fn with_harness_bridge(mut self, bridge: crate::gateway::HarnessBridge) -> Self {
         self.harness_bridge = Some(bridge);
+        self
+    }
+
+    /// Run an extra Harness listener only while this daemon owns its socket.
+    pub fn with_harness_listener(mut self, listener: HarnessListener) -> Self {
+        self.harness_listener = Some(listener);
         self
     }
 
@@ -1073,6 +1083,16 @@ impl Server {
         self.spawn_registry_metadata_publisher(registry_info);
 
         self.spawn_gateway(runtime.clone()).await;
+        if let Some(listen) = self.harness_listener {
+            let socket = self.socket_path.clone();
+            runtime
+                .spawn_background_task(async move {
+                    if let Err(error) = listen(socket).await {
+                        crate::logging::error(&format!("Harness listener failed: {error:#}"));
+                    }
+                })
+                .await;
+        }
 
         // Startup recovery can be expensive in multi-session reloads. Run it
         // only after the replacement daemon is already accepting reconnects.

@@ -4160,6 +4160,8 @@ dependencies = [
  "futures",
  "global-hotkey",
  "hex",
+ "iroh",
+ "iroh-tickets",
  "jcode-build-meta",
  "jcode-companion",
  "jcode-docs-data",

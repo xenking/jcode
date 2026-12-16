@@ -18,6 +18,11 @@ pub async fn run() -> Result<()> {
     // must not harden credential files or create configuration/telemetry state.
     let mut args = Args::parse();
     worktree_launch::prepare(&mut args)?;
+    #[cfg(feature = "iroh")]
+    if let Some(Command::Iroh { action }) = args.command {
+        anyhow::ensure!(args.ssh.is_none(), "iroh does not support --ssh");
+        return super::iroh::run(action).await;
+    }
     // Data belongs to the executable, not to the application/TUI dependency
     // chain. Every entrypoint using this startup path gets version-matched docs.
     crate::register_bundled_docs();

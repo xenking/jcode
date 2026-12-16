@@ -240,6 +240,13 @@ pub(crate) enum Command {
         action: ServerCommand,
     },
 
+    /// Pair with a Jcode daemon by public key
+    #[cfg(feature = "iroh")]
+    Iroh {
+        #[command(subcommand)]
+        action: super::iroh::Command,
+    },
+
     /// Connect to a running server
     Connect,
 

@@ -653,6 +653,12 @@ mod cloud_config_tests {
     }
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IrohConfig {
+    pub enabled: bool,
+}
+
 /// Main configuration struct
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -750,6 +756,9 @@ pub struct Config {
 
     /// WebSocket gateway configuration (for iOS/web clients)
     pub gateway: GatewayConfig,
+
+    /// Public-key Harness API listener (requires the `iroh` build feature).
+    pub iroh: IrohConfig,
 
     /// Compaction configuration
     pub compaction: CompactionConfig,
