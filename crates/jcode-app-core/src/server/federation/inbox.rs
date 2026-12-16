@@ -48,8 +48,8 @@ pub(super) enum Progress {
     Delivered,
     /// The session is mid-turn, so its live transcript cannot be read yet.
     Busy,
-    /// The session stopped. Its queued wakes were discarded.
-    Stopped,
+    /// The session stopped or was deleted, so no turn will take the message.
+    Gone,
     /// Neither queued nor delivered: the wake was never queued or was lost.
     Missing,
 }
@@ -150,7 +150,12 @@ impl<W: Wakes> Inbox<W> {
     /// Apply a command from an authenticated sender at most once.
     pub(super) fn command(&self, sender: DaemonId, command: Command) -> Reply {
         let Command { op, body } = command;
-        let payload = body.digest();
+        let payload = match body.digest() {
+            Ok(payload) => payload,
+            Err(error) => {
+                return Reply::Refused(Refusal::new(RefusalKind::Unsupported, error.to_string()));
+            }
+        };
         let Operation::DirectMessage(message) = body;
         let mut senders = self.lock();
         let log = senders.entry(sender).or_default();
@@ -269,7 +274,7 @@ impl<W: Wakes> Inbox<W> {
         for (sender, op, delivery, queued) in pending {
             let outcome = match self.wakes.progress(&delivery) {
                 Ok(Progress::Delivered) => Some(Outcome::Delivered),
-                Ok(Progress::Stopped) => Some(Outcome::Dropped),
+                Ok(Progress::Gone) => Some(Outcome::Dropped),
                 Ok(Progress::Missing) if queued => Some(Outcome::Dropped),
                 Ok(Progress::Missing) => {
                     self.queue(sender, op, &delivery);

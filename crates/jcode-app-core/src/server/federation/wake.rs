@@ -45,11 +45,13 @@ impl Wakes for SessionWakes {
     }
 
     fn progress(&self, delivery: &Delivery) -> Result<Progress> {
-        if crate::wake_store::wake_path(delivery.message.as_str())?.try_exists()? {
-            return Ok(Progress::Queued);
-        }
         let session = delivery.session.as_str();
         let id = delivery.message.as_str();
+        let wake = crate::wake_store::wake_path(id)?;
+        let exists = self.session_exists(&delivery.session);
+        if exists && wake.try_exists()? {
+            return Ok(Progress::Queued);
+        }
         if crate::session::session_path(session)?.try_exists()?
             && has_receipt(crate::session::Session::load(session)?.iter_messages(), id)?
         {
@@ -66,8 +68,10 @@ impl Wakes for SessionWakes {
                 return Ok(Progress::Delivered);
             }
         }
-        if crate::turn_activity::session_is_stopped(session) {
-            return Ok(Progress::Stopped);
+        if !exists {
+            // Stopped or deleted: nothing will ever take this wake.
+            crate::wake_store::remove(&wake)?;
+            return Ok(Progress::Gone);
         }
         Ok(Progress::Missing)
     }

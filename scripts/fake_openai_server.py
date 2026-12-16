@@ -718,6 +718,11 @@ class H(BaseHTTPRequestHandler):
                     "label": "verify-child", "prompt": "[e2e:child] Acknowledge.",
                     "spawn_mode": "headless",
                 })}}]
+        elif CONTROL and (match := re.search(r"federation-ping (hold_[a-z0-9_]+)", " ".join(
+                text_of(m) for m in msgs[-2:] if m.get("role") == "user"))):
+            # Hold the recipient's turn that took a federation DM as input.
+            if not self.hold(match.group(1)):
+                return
         elif CONTROL and req.get("tools") and (match := re.search(
                 r"\[e2e:federation-dm:([A-Za-z0-9_.-]+@[A-Za-z0-9_.-]+):([a-z0-9_]+)\]", prompt)):
             # Send one direct message to a session on another daemon.

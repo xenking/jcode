@@ -62,6 +62,7 @@ pub(in crate::server) async fn send_direct_message(
             tldr,
         }),
     };
+    let payload = command.body.digest()?;
     let started = Instant::now();
     let mut attempts = 0u32;
     loop {
@@ -74,7 +75,9 @@ pub(in crate::server) async fn send_direct_message(
         .await
         .unwrap_or_else(|_| Err(anyhow!("no reply within {ATTEMPT_TIMEOUT:?}")));
         let error = match outcome {
-            Ok(Reply::Receipt(receipt)) if receipt.op == command.op => {
+            Ok(Reply::Receipt(receipt))
+                if receipt.op == command.op && receipt.payload == payload =>
+            {
                 crate::logging::event_info(
                     "FEDERATION_SEND",
                     vec![

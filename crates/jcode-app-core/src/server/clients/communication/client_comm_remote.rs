@@ -6,8 +6,8 @@ use crate::protocol::{CommDeliveryMode, ServerEvent};
 use crate::server::client_writer::send_client_event_best_effort;
 use crate::server::harness_listener::federation::{Link, linked_target, send_direct_message};
 use crate::server::{
-    ClientConnectionInfo, SessionAgents, SessionInterruptQueues, SwarmEvent, SwarmMember,
-    client_comm_message,
+    ClientConnectionInfo, SessionAgents, SessionInterruptQueues, SwarmEvent, SwarmEventType,
+    SwarmMember, client_comm_message, record_swarm_event_for_session, truncate_detail,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -47,7 +47,28 @@ pub(in crate::server) async fn handle_comm_message(
         .then(|| linked_target(&from_session, to_session.as_deref()?))
         .flatten();
     if let Some(link) = remote {
-        send_remote(id, link, message, delivery, tldr, client_event_tx).await;
+        let sent = send_remote(id, &link, &message, delivery, tldr, client_event_tx).await;
+        if sent {
+            // Keep the swarm's own history of what this session sent.
+            jcode_base::swarm_traffic::record(
+                &from_session,
+                &link.address.to_string(),
+                false,
+                &message,
+            );
+            record_swarm_event_for_session(
+                &from_session,
+                SwarmEventType::Notification {
+                    notification_type: "remote_dm".into(),
+                    message: truncate_detail(&format!("to {}: {message}", link.address), 220),
+                },
+                swarm_members,
+                event_history,
+                event_counter,
+                swarm_event_tx,
+            )
+            .await;
+        }
         return;
     }
     client_comm_message::handle_comm_message(
@@ -76,27 +97,28 @@ pub(in crate::server) async fn handle_comm_message(
     .await;
 }
 
+/// Send and answer the request. Returns whether the receiver accepted it.
 async fn send_remote(
     id: u64,
-    link: Link,
-    message: String,
+    link: &Link,
+    message: &str,
     delivery: Option<CommDeliveryMode>,
     tldr: Option<String>,
     client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
-) {
+) -> bool {
     // A DM wakes its recipient unless `delivery` says otherwise, as locally.
     let result = if delivery.is_some_and(|mode| mode != CommDeliveryMode::Wake) {
         Err(anyhow::anyhow!(
             "A message to {} always wakes its recipient. Omit delivery or use delivery=wake.",
             link.address
         ))
-    } else if crate::session::image_catalog::contains_markers(&message) {
+    } else if crate::session::image_catalog::contains_markers(message) {
         Err(anyhow::anyhow!(
             "Images cannot be sent to {} yet. Describe them in text.",
             link.address
         ))
     } else {
-        send_direct_message(&link, message, tldr).await
+        send_direct_message(link, message.to_owned(), tldr).await
     };
     let event = match result {
         Ok(receipt) => ServerEvent::RuntimeCommandResult {
@@ -124,4 +146,5 @@ async fn send_remote(
             "client_comm_remote: Done",
         );
     }
+    done
 }

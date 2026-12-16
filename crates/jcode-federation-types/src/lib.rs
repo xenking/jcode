@@ -89,8 +89,10 @@ pub enum Operation {
 impl Operation {
     /// The digest a receipt binds to its operation ID. Field order is fixed by
     /// the types, so both daemons compute the same bytes.
-    pub fn digest(&self) -> Digest {
-        Digest::of(&serde_json::to_vec(self).unwrap_or_default())
+    pub fn digest(&self) -> Result<Digest, FrameError> {
+        serde_json::to_vec(self)
+            .map(|bytes| Digest::of(&bytes))
+            .map_err(FrameError::Json)
     }
 }
 
@@ -176,7 +178,8 @@ pub enum EventKind {
     MessageDelivered {
         message: MessageId,
     },
-    /// The recipient session stopped before the message reached it.
+    /// The recipient session stopped or was deleted before the message
+    /// reached it.
     MessageDropped {
         message: MessageId,
     },
@@ -259,8 +262,8 @@ mod tests {
 
     #[test]
     fn digest_binds_the_payload() {
-        assert_eq!(dm("a").digest(), dm("a").digest());
-        assert_ne!(dm("a").digest(), dm("b").digest());
+        assert_eq!(dm("a").digest().unwrap(), dm("a").digest().unwrap());
+        assert_ne!(dm("a").digest().unwrap(), dm("b").digest().unwrap());
     }
 
     #[test]
