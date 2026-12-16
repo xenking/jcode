@@ -571,7 +571,10 @@ where
     if let BridgeOrigin::Remote = origin
         && let Some(fields) = hello.as_object_mut()
     {
-        fields.insert("client".into(), Value::String("jcode-harness-remote".into()));
+        fields.insert(
+            "client".into(),
+            Value::String("jcode-harness-remote".into()),
+        );
     }
     let reply_to = hello["id"].as_u64().unwrap_or(0);
     if hello["req"] == "retire_bridge"

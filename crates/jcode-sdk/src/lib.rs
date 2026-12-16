@@ -206,6 +206,8 @@ pub use client::{
 };
 pub use diagnostics::{SocketState, Stage, describe_disconnect, explain, human_duration};
 pub use errors::{Error, ErrorKind, PairedFailure, Result};
+#[cfg(feature = "iroh")]
+pub use iroh::{IROH_HARNESS_ALPN, IrohConnection, IrohIdentity, IrohTransport};
 pub use jcode_applet_types as applet;
 pub use jcode_harness_api::{
     ApprovalChoice, AskAnswer, AskOption, AskQuestion, AskResponse, PendingAwait, SessionEditStats,
@@ -224,8 +226,6 @@ pub use launch::{
     LaunchOptions, LaunchedInstance, WakeMode, ensure_runtime, inherit_credentials,
     launch_instance, socket_accepts, user_app_config_dir, user_jcode_home, wait_for_socket,
 };
-#[cfg(feature = "iroh")]
-pub use iroh::{IROH_HARNESS_ALPN, IrohConnection, IrohIdentity, IrohTransport};
 #[cfg(feature = "ssh-native")]
 pub use native_ssh::{NativeSshKey, NativeSshOptions, NativeSshTransport};
 pub use paired_harness::{PairedHarness, pair_harness};
