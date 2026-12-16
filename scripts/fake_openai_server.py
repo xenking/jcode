@@ -718,6 +718,19 @@ class H(BaseHTTPRequestHandler):
                     "label": "verify-child", "prompt": "[e2e:child] Acknowledge.",
                     "spawn_mode": "headless",
                 })}}]
+        elif CONTROL and req.get("tools") and (match := re.search(
+                r"\[e2e:federation-dm:([A-Za-z0-9_.-]+@[A-Za-z0-9_.-]+):([a-z0-9_]+)\]", prompt)):
+            # Send one direct message to a session on another daemon.
+            address, token = match.groups()
+            if not has_tool_result:
+                tool_calls = [{"id": f"call_federation_dm_{token}", "type": "function", "function": {
+                    "name": "swarm", "arguments": json.dumps({
+                        "action": "message", "to_session": address,
+                        "message": f"federation-ping {token}", "intent": "Federation DM fixture",
+                    })}}]
+            else:
+                reply = next(text_of(m) for m in reversed(msgs) if m.get("role") == "tool")
+                text = f"FEDERATION_SENT {token} {reply}"
         elif CONTROL and (match := re.search(r"\[e2e:hold:([a-z0-9_-]+)\]", prompt)):
             if not self.hold(match.group(1)):
                 return
