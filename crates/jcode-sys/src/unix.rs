@@ -226,15 +226,15 @@ mod tests {
         use std::os::unix::process::{CommandExt, ExitStatusExt};
         let mut command = std::process::Command::new("sh");
         command.args(["-c", "kill -INT \"$$\"; exit 42"]);
+        let child_setup = || {
+            // SAFETY: SIG_IGN is a valid disposition and installs no callback.
+            if unsafe { libc::signal(libc::SIGINT, libc::SIG_IGN) } == libc::SIG_ERR {
+                return Err(io::Error::last_os_error());
+            }
+            start_interruptible_session()
+        };
         // SAFETY: only async-signal-safe operations run in the child hook.
-        unsafe {
-            command.pre_exec(|| {
-                if libc::signal(libc::SIGINT, libc::SIG_IGN) == libc::SIG_ERR {
-                    return Err(io::Error::last_os_error());
-                }
-                start_interruptible_session()
-            });
-        }
+        unsafe { command.pre_exec(child_setup) };
         assert_eq!(command.status().unwrap().signal(), Some(libc::SIGINT));
     }
 }
