@@ -73,6 +73,9 @@ async fn setup() -> (Agent, tokio_mpsc::Sender<Result<StreamEvent>>, InputLog) {
 #[path = "tool_receipts.rs"]
 mod receipts;
 
+#[path = "skill_result_display.rs"]
+mod skill_result_display;
+
 async fn setup_with(
     sender: Option<crate::provider::NativeToolResultSender>,
     sdk: bool,

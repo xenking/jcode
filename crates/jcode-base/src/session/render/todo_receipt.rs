@@ -7,6 +7,10 @@ use std::{borrow::Cow, collections::HashSet, fs, io::Read};
 
 use super::super::{Session, tool_result_dir};
 
+#[cfg(test)]
+#[path = "skill_receipt_tests.rs"]
+mod skill_receipt_tests;
+
 const MAX_SNAPSHOT_BYTES: u64 = 2 * 1024 * 1024;
 
 #[derive(Deserialize)]
