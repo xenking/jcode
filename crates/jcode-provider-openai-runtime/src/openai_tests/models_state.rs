@@ -247,11 +247,12 @@ async fn persistent_ws_response_idle_expiry_ignores_recent_ping_activity() {
 }
 
 #[tokio::test]
-async fn persistent_ws_background_keepalive_round_trips_and_answers_server_ping() {
+async fn persistent_ws_background_keepalive_survives_long_tool_wait() {
     let (mut state, server, ping_notify, pong_notify) =
         test_persistent_ws_state_with_ping_notify().await;
     state.last_activity_at =
         Instant::now() - Duration::from_secs(WEBSOCKET_PERSISTENT_HEALTHCHECK_IDLE_SECS + 1);
+    state.last_response_completed_at = Instant::now() - Duration::from_secs(680);
     let connection_started_at = state.connected_at;
     let persistent_ws = Arc::new(Mutex::new(Some(state)));
 
