@@ -156,7 +156,12 @@ impl<W: Wakes> Inbox<W> {
                 return Reply::Refused(Refusal::new(RefusalKind::Unsupported, error.to_string()));
             }
         };
-        let Operation::DirectMessage(message) = body;
+        let Operation::DirectMessage(message) = body else {
+            return Reply::Refused(Refusal::new(
+                RefusalKind::Unsupported,
+                "not a direct message",
+            ));
+        };
         let mut senders = self.lock();
         let log = senders.entry(sender).or_default();
         if let Some(record) = log.records.get(&op) {

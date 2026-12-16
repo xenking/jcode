@@ -10,6 +10,7 @@
 //! The authenticated connection, never a field in a frame, says which daemon
 //! sent a request.
 
+pub mod budget;
 mod ids;
 mod replay;
 
@@ -45,6 +46,7 @@ pub enum Request {
 pub enum Reply {
     Hello(Hello),
     Receipt(Receipt),
+    BudgetReceipt(budget::BudgetReceipt),
     /// Nothing was stored. The same command may be sent again later.
     Refused(Refusal),
     Event(Event),
@@ -84,6 +86,7 @@ pub struct Command {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Operation {
     DirectMessage(DirectMessage),
+    Budget(budget::BudgetOperation),
 }
 
 impl Operation {
