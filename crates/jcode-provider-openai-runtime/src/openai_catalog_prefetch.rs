@@ -1,10 +1,33 @@
 use super::*;
 
 impl OpenAIProvider {
-    pub(super) async fn prefetch_model_catalog(&self) -> Result<()> {
+    /// Admit one catalog fetch per credential scope across every fork of this
+    /// runtime. A prefetch waits out a fresh catalog and the retry interval
+    /// after a failure; `force` (explicit refresh) skips both but never
+    /// overlaps a running fetch.
+    pub(super) async fn prefetch_model_catalog(&self, force: bool) -> Result<()> {
         if self.is_browser_only() {
             return Ok(());
         }
+        let scope = self.catalog_scope_async().await;
+        let admitted = if force {
+            jcode_base::provider::begin_forced_openai_model_catalog_refresh_for_scope(&scope)
+        } else {
+            jcode_base::provider::begin_openai_model_catalog_refresh_for_scope(&scope)
+        };
+        if !admitted {
+            // Another fork fetched this scope recently or is fetching it now.
+            // Model lists are process-wide.
+            // ponytail: this fork keeps its reasoning/tier maps until its own
+            // forced refresh; share them per scope if stale efforts show up.
+            return Ok(());
+        }
+        let result = self.fetch_model_catalog().await;
+        jcode_base::provider::finish_openai_model_catalog_refresh_for_scope(&scope);
+        result
+    }
+
+    async fn fetch_model_catalog(&self) -> Result<()> {
         // The loaded credential's *shape* is authoritative for which catalog
         // endpoint to hit, not the requested credential mode. In Auto mode a
         // user with only an OPENAI_API_KEY loads an API-key-shaped credential

@@ -224,6 +224,17 @@ pub(super) fn persist_scoped_model_catalog(
         .lock()
         .unwrap_or_else(|err| err.into_inner());
     let mut store = load_persisted_model_catalog_store(file_name).unwrap_or_default();
+    // Most refreshes return the catalog already on disk. A new observed_at
+    // alone is not worth a write: every fork's refresh landing here kept the
+    // tmp/.bak/rename cycle running for an unchanged file.
+    if store.scopes.get(scope).is_some_and(|stored| {
+        stored.models == models
+            && stored.context_limits == *context_limits
+            && stored.reasoning_efforts == *reasoning_efforts
+            && stored.service_tiers == *service_tiers
+    }) {
+        return;
+    }
     let view = borrowed_catalog_store(
         &mut store,
         scope,

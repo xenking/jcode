@@ -888,3 +888,46 @@ fn startup_hydrates_last_good_disk_catalog_before_selecting_default() {
     let provider = OpenAIProvider::new(credentials);
     assert_eq!(provider.model(), "gpt-42.7-aurora");
 }
+
+#[tokio::test]
+#[allow(
+    clippy::await_holding_lock,
+    reason = "serializes the process-wide JCODE_HOME and API base across the catalog fetches"
+)]
+async fn failing_catalog_prefetch_is_not_retried_by_every_fork() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let _guard = jcode_base::storage::lock_test_env();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let temp = tempfile::TempDir::new().unwrap();
+    let _home = EnvVarGuard::set_path("JCODE_HOME", temp.path());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _base = EnvVarGuard::set("JCODE_OPENAI_API_BASE", &format!("http://{addr}/v1"));
+    jcode_base::config::invalidate_config_cache();
+    let fetches = Arc::new(AtomicUsize::new(0));
+    let server_fetches = Arc::clone(&fetches);
+    // An undecodable body, as the Codex catalog returned during the storm.
+    let server = tokio::spawn(async move {
+        loop {
+            let (mut tcp, _) = listener.accept().await.unwrap();
+            server_fetches.fetch_add(1, Ordering::SeqCst);
+            let mut buf = [0; 4096];
+            let _ = tcp.read(&mut buf).await;
+            let _ = tcp
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 8\r\nConnection: close\r\n\r\nnot json")
+                .await;
+        }
+    });
+
+    let provider = OpenAIProvider::new(api_key_creds("catalog-retry-storm-key"));
+    for _ in 0..20 {
+        let _ = provider.fork().prefetch_models().await;
+    }
+    server.abort();
+    assert_eq!(
+        fetches.load(Ordering::SeqCst),
+        1,
+        "forks must share one fetch and wait out the retry interval after a failure"
+    );
+}

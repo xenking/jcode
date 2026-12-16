@@ -221,19 +221,20 @@ use self::dispatch::CompletionMode;
 
 mod session_restore;
 pub use self::models::begin_forced_anthropic_model_catalog_refresh_for_scope;
+pub use self::models::begin_forced_openai_model_catalog_refresh_for_scope;
 pub use self::models::{
     AccountModelAvailability, AccountModelAvailabilityState, AnthropicModelCatalog,
     ModelCatalogHttpStatus, OpenAIModelCatalog, anthropic_catalog_scope_for_route,
     begin_anthropic_model_catalog_refresh, begin_anthropic_model_catalog_refresh_for_scope,
-    begin_openai_model_catalog_refresh, cached_anthropic_model_ids,
-    cached_anthropic_model_ids_for_scope, cached_openai_model_ids, cached_openai_reasoning_efforts,
-    clear_all_model_unavailability_for_account, clear_model_unavailable_for_account,
-    context_limit_for_model, context_limit_for_model_with_provider, fetch_anthropic_model_catalog,
+    cached_anthropic_model_ids, cached_anthropic_model_ids_for_scope, cached_openai_model_ids,
+    cached_openai_reasoning_efforts, clear_all_model_unavailability_for_account,
+    clear_model_unavailable_for_account, context_limit_for_model,
+    context_limit_for_model_with_provider, fetch_anthropic_model_catalog,
     fetch_anthropic_model_catalog_oauth, fetch_openai_api_key_model_catalog,
     fetch_openai_context_limits, fetch_openai_model_catalog,
-    finish_anthropic_model_catalog_refresh_for_scope, finish_openai_model_catalog_refresh,
-    format_account_model_availability_detail, get_best_available_openai_model,
-    is_model_available_for_account, is_transient_model_access_message, known_anthropic_model_ids,
+    finish_anthropic_model_catalog_refresh_for_scope, format_account_model_availability_detail,
+    get_best_available_openai_model, is_model_available_for_account,
+    is_transient_model_access_message, known_anthropic_model_ids,
     known_anthropic_model_ids_for_scope, known_openai_model_ids, model_availability_for_account,
     model_unavailability_detail_for_account, note_openai_model_catalog_refresh_attempt,
     openai_platform_api_key_configured, persist_anthropic_model_catalog,
