@@ -111,8 +111,8 @@ fn unhex<const N: usize>(text: &str, what: &'static str) -> Result<[u8; N], Inva
         _ => Err(InvalidId(what)),
     };
     let mut out = [0; N];
-    for (byte, pair) in out.iter_mut().zip(digits.chunks_exact(2)) {
-        *byte = nibble(pair[0])? << 4 | nibble(pair[1])?;
+    for (byte, [high, low]) in out.iter_mut().zip(digits.as_chunks::<2>().0) {
+        *byte = nibble(*high)? << 4 | nibble(*low)?;
     }
     Ok(out)
 }

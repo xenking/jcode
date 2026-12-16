@@ -1,16 +1,23 @@
 use std::{fs::OpenOptions, path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result};
+use futures::FutureExt;
 use futures::future::BoxFuture;
 use iroh::{
     Endpoint, EndpointAddr, EndpointId,
-    endpoint::{Connection, QuicTransportConfig, presets},
+    endpoint::{Connection, QuicTransportConfig, RecvStream, SendStream, presets},
 };
 use iroh_tickets::endpoint::EndpointTicket;
 use jcode_harness_api_server::{RemoteAccess, run_remote_bridge_stream};
 use jcode_sdk::{ConnectOptions, IROH_HARNESS_ALPN, IrohIdentity, JcodeClient};
 use tokio::{sync::watch, task::JoinSet};
 
+use crate::server::harness_listener::federation::{
+    Federation, Link, Links, RemoteAddress, wire::FEDERATION_ALPN,
+};
+
+mod federation;
+use federation::Inbound;
 mod peers;
 mod policy;
 use peers::{PeerAllowlist, PeerRole};
@@ -33,6 +40,23 @@ pub(crate) enum Command {
     },
     /// Remove an endpoint ID and close its live connections
     Revoke { endpoint_id: EndpointId },
+    /// Pair a local session with a session on another daemon for direct messages.
+    /// The other daemon's owner links the same pair the other way round
+    Link {
+        /// Session ID on this machine
+        local_session: String,
+        /// How this machine names the remote session, such as fox@ai-core
+        address: String,
+        /// The remote daemon's endpoint ID, allowed here with `--role daemon`
+        endpoint_id: EndpointId,
+        /// Session ID on the remote daemon
+        remote_session: String,
+    },
+    /// Remove a pairing made with `link`
+    Unlink {
+        local_session: String,
+        address: String,
+    },
     /// Connect to a daemon by ticket or endpoint ID and check its Harness API
     Ping { target: String },
 }
@@ -62,6 +86,35 @@ pub(super) async fn run(command: Command) -> Result<()> {
                 println!("{endpoint_id} was not allowed.");
             }
         }
+        Command::Link {
+            local_session,
+            address,
+            endpoint_id,
+            remote_session,
+        } => {
+            let address: RemoteAddress = address.parse()?;
+            Links::link(
+                &Links::path()?,
+                Link {
+                    local: local_session.parse()?,
+                    address: address.clone(),
+                    daemon: federation::daemon_id(endpoint_id),
+                    remote: remote_session.parse()?,
+                },
+            )?;
+            println!("Linked {local_session} with {address}.");
+        }
+        Command::Unlink {
+            local_session,
+            address,
+        } => {
+            let address: RemoteAddress = address.parse()?;
+            if Links::unlink(&Links::path()?, &local_session.parse()?, &address)? {
+                println!("Unlinked {local_session} from {address}.");
+            } else {
+                println!("{local_session} was not linked with {address}.");
+            }
+        }
         Command::Ping { target } => {
             tokio::task::spawn_blocking(move || {
                 let client = JcodeClient::connect_iroh(
@@ -85,7 +138,10 @@ fn peers_dir() -> Result<PathBuf> {
     Ok(crate::storage::jcode_dir()?.join("iroh"))
 }
 
-pub(super) fn serve(socket: PathBuf) -> BoxFuture<'static, Result<()>> {
+pub(super) fn serve(
+    socket: PathBuf,
+    federation: Arc<Federation>,
+) -> BoxFuture<'static, Result<()>> {
     Box::pin(async move {
         let home = crate::storage::jcode_dir()?;
         let identity = IrohIdentity::load_or_create(&home)?;
@@ -99,9 +155,13 @@ pub(super) fn serve(socket: PathBuf) -> BoxFuture<'static, Result<()>> {
             .try_lock()
             .context("another daemon owns this iroh listener")?;
         let policy = Arc::new(Policy::load(&dir)?);
-        let endpoint = Endpoint::builder(presets::N0)
+        let mut builder = Endpoint::builder(presets::N0);
+        if crate::config::config().iroh.relay_only {
+            builder = builder.clear_ip_transports();
+        }
+        let endpoint = builder
             .secret_key(identity.into_secret_key())
-            .alpns(vec![IROH_HARNESS_ALPN.to_vec()])
+            .alpns(vec![IROH_HARNESS_ALPN.to_vec(), FEDERATION_ALPN.to_vec()])
             .transport_config(
                 QuicTransportConfig::builder()
                     .max_idle_timeout(Some(Duration::from_secs(10).try_into()?))
@@ -110,7 +170,7 @@ pub(super) fn serve(socket: PathBuf) -> BoxFuture<'static, Result<()>> {
             .bind()
             .await
             .context("bind iroh endpoint")?;
-        tokio::join!(listen(&endpoint, policy, socket), async {
+        let published = async {
             if let Err(error) =
                 tokio::time::timeout(Duration::from_secs(10), endpoint.online()).await
             {
@@ -123,20 +183,37 @@ pub(super) fn serve(socket: PathBuf) -> BoxFuture<'static, Result<()>> {
                 endpoint.id(),
                 EndpointTicket::new(endpoint.addr()),
             ));
-        });
+        };
+        let serve = async {
+            tokio::select! {
+                () = listen(&endpoint, Arc::clone(&policy), socket, Arc::clone(&federation)) => {}
+                () = federation::carry_outgoing(endpoint.clone(), policy, federation) => {}
+            }
+        };
+        tokio::join!(serve, published);
         Ok(())
     })
 }
 
 /// Accept peers and follow allowlist changes until the endpoint closes.
-async fn listen(endpoint: &Endpoint, policy: Arc<Policy>, socket: PathBuf) {
+async fn listen<F: Inbound>(
+    endpoint: &Endpoint,
+    policy: Arc<Policy>,
+    socket: PathBuf,
+    federation: Arc<F>,
+) {
     tokio::select! {
-        () = accept(endpoint, Arc::clone(&policy), socket) => {}
+        () = accept(endpoint, Arc::clone(&policy), socket, federation) => {}
         () = policy.follow() => {}
     }
 }
 
-async fn accept(endpoint: &Endpoint, policy: Arc<Policy>, socket: PathBuf) {
+async fn accept<F: Inbound>(
+    endpoint: &Endpoint,
+    policy: Arc<Policy>,
+    socket: PathBuf,
+    federation: Arc<F>,
+) {
     let mut clients = JoinSet::new();
     loop {
         tokio::select! {
@@ -145,6 +222,7 @@ async fn accept(endpoint: &Endpoint, policy: Arc<Policy>, socket: PathBuf) {
                 let Some(incoming) = incoming else { break };
                 let policy = Arc::clone(&policy);
                 let socket = socket.clone();
+                let federation = Arc::clone(&federation);
                 clients.spawn(async move {
                     let Ok(connection) = incoming.await else { return };
                     // Read the files now so a key revoked a moment ago is
@@ -155,20 +233,55 @@ async fn accept(endpoint: &Endpoint, policy: Arc<Policy>, socket: PathBuf) {
                         connection.close(1u32.into(), b"peer not allowed");
                         return;
                     };
-                    serve_peer(connection, role, peers, &policy, socket).await;
+                    if connection.alpn() == FEDERATION_ALPN {
+                        if role != PeerRole::Daemon {
+                            connection.close(3u32.into(), b"federation needs the daemon role");
+                            return;
+                        }
+                        let peer = federation::daemon_id(connection.remote_id());
+                        serve_peer(connection, role, peers, |send, recv| {
+                            federation::serve_stream(peer, Arc::clone(&federation), send, recv)
+                                .map(|result| {
+                                    if let Err(error) = result {
+                                        crate::logging::debug(&format!(
+                                            "iroh federation stream ended: {error:#}"
+                                        ));
+                                    }
+                                })
+                                .boxed()
+                        })
+                        .await;
+                        return;
+                    }
+                    serve_peer(connection, role, peers, |send, recv| {
+                        let access = match role {
+                            PeerRole::OwnerDevice => RemoteAccess::Full,
+                            PeerRole::Daemon => RemoteAccess::Inspect(policy.published()),
+                        };
+                        run_remote_bridge_stream(recv, send, socket.clone(), access)
+                            .map(|result| {
+                                if let Err(error) = result {
+                                    crate::logging::debug(&format!(
+                                        "iroh Harness stream ended: {error:#}"
+                                    ));
+                                }
+                            })
+                            .boxed()
+                    })
+                    .await;
                 });
             }
         }
     }
 }
 
-/// Serve one connection while its key keeps the role it was admitted with.
+/// Serve one connection's streams while its key keeps the role it was
+/// admitted with.
 async fn serve_peer(
     connection: Connection,
     role: PeerRole,
     mut peers: watch::Receiver<Arc<PeerAllowlist>>,
-    policy: &Policy,
-    socket: PathBuf,
+    serve_stream: impl Fn(SendStream, RecvStream) -> BoxFuture<'static, ()>,
 ) {
     let id = connection.remote_id();
     let mut streams = JoinSet::new();
@@ -183,16 +296,7 @@ async fn serve_peer(
             }
             stream = connection.accept_bi() => {
                 let Ok((send, recv)) = stream else { break };
-                let access = match role {
-                    PeerRole::OwnerDevice => RemoteAccess::Full,
-                    PeerRole::Daemon => RemoteAccess::Inspect(policy.published()),
-                };
-                let socket = socket.clone();
-                streams.spawn(async move {
-                    if let Err(error) = run_remote_bridge_stream(recv, send, socket, access).await {
-                        crate::logging::debug(&format!("iroh Harness stream ended: {error:#}"));
-                    }
-                });
+                streams.spawn(serve_stream(send, recv));
             }
         }
     }

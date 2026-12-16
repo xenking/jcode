@@ -1,0 +1,280 @@
+use std::{
+    collections::BTreeMap,
+    path::Path,
+    sync::{Arc, Mutex},
+};
+
+use anyhow::{Result, bail};
+use jcode_federation_types::{
+    Command, Cursor, DaemonId, DirectMessage, EventKind, EventOrder, OpId, Operation, RefusalKind,
+    Reply, SessionKey,
+};
+
+use super::inbox::{Delivery, Inbox, Progress, Wakes};
+use super::{Link, Links};
+
+/// The session runtime as the inbox sees it: a durable wake queue keyed by
+/// message ID and a transcript that records each turn's message ID.
+#[derive(Default)]
+struct Runtime {
+    /// Message ID to turn input.
+    queued: BTreeMap<String, String>,
+    transcript: Vec<(String, String)>,
+    /// Make the next `wake` fail, as a crash right after the commit would.
+    crash_before_wake: bool,
+}
+
+#[derive(Clone, Default)]
+struct FakeWakes(Arc<Mutex<Runtime>>);
+
+impl FakeWakes {
+    fn runtime(&self) -> std::sync::MutexGuard<'_, Runtime> {
+        self.0.lock().unwrap()
+    }
+
+    /// What the deferred-wake queue does: one turn per queued ID whose input
+    /// the transcript does not hold yet.
+    fn run_turns(&self) {
+        let mut runtime = self.runtime();
+        for (id, input) in std::mem::take(&mut runtime.queued) {
+            if runtime.transcript.iter().all(|(turn, _)| *turn != id) {
+                runtime.transcript.push((id, input));
+            }
+        }
+    }
+
+    fn turns(&self) -> usize {
+        self.runtime().transcript.len()
+    }
+}
+
+impl Wakes for FakeWakes {
+    fn session_exists(&self, session: &SessionKey) -> bool {
+        session.as_str() == "session_fox"
+    }
+
+    fn wake(&self, delivery: &Delivery) -> Result<()> {
+        let mut runtime = self.runtime();
+        if std::mem::take(&mut runtime.crash_before_wake) {
+            bail!("daemon stopped before the wake was queued");
+        }
+        runtime
+            .queued
+            .insert(delivery.message.to_string(), delivery.input.message.clone());
+        Ok(())
+    }
+
+    fn progress(&self, delivery: &Delivery) -> Result<Progress> {
+        let runtime = self.runtime();
+        let id = delivery.message.as_str();
+        Ok(if runtime.queued.contains_key(id) {
+            Progress::Queued
+        } else if runtime.transcript.iter().any(|(turn, _)| turn == id) {
+            Progress::Delivered
+        } else {
+            Progress::Missing
+        })
+    }
+}
+
+const OWL: DaemonId = DaemonId::from_bytes([1; 32]);
+const STRANGER: DaemonId = DaemonId::from_bytes([2; 32]);
+
+fn key(text: &str) -> SessionKey {
+    text.parse().unwrap()
+}
+
+fn open(dir: &Path, wakes: &FakeWakes) -> Inbox<FakeWakes> {
+    Inbox::open(dir.join("inbox"), dir.join("links"), wakes.clone()).unwrap()
+}
+
+fn linked_dir() -> tempfile::TempDir {
+    let temp = tempfile::tempdir().unwrap();
+    Links::link(
+        &temp.path().join("links"),
+        Link {
+            local: key("session_fox"),
+            address: "owl@mac".parse().unwrap(),
+            daemon: OWL,
+            remote: key("session_owl"),
+        },
+    )
+    .unwrap();
+    temp
+}
+
+fn dm(op: u8, text: &str) -> Command {
+    Command {
+        op: OpId::from_bytes([op; 16]),
+        body: Operation::DirectMessage(DirectMessage {
+            from: key("session_owl"),
+            to: key("session_fox"),
+            text: text.into(),
+            tldr: None,
+        }),
+    }
+}
+
+fn receipt(reply: Reply) -> jcode_federation_types::Receipt {
+    match reply {
+        Reply::Receipt(receipt) => receipt,
+        other => panic!("expected a receipt, got {other:?}"),
+    }
+}
+
+fn refusal(reply: Reply) -> RefusalKind {
+    match reply {
+        Reply::Refused(refusal) => refusal.kind,
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_repeated_op_returns_the_same_receipt_and_has_one_effect() {
+    let temp = linked_dir();
+    let wakes = FakeWakes::default();
+    let inbox = open(temp.path(), &wakes);
+    let first = receipt(inbox.command(OWL, dm(1, "hello fox")));
+    assert_eq!(receipt(inbox.command(OWL, dm(1, "hello fox"))), first);
+    wakes.run_turns();
+    assert_eq!(receipt(inbox.command(OWL, dm(1, "hello fox"))), first);
+    wakes.run_turns();
+    assert_eq!(wakes.turns(), 1, "one message, one turn");
+    assert_eq!(
+        refusal(inbox.command(OWL, dm(1, "something else"))),
+        RefusalKind::OpConflict
+    );
+    assert_eq!(
+        receipt(inbox.receipt(OWL, first.op)),
+        first,
+        "a lost answer is recovered by GetReceipt with the same ID"
+    );
+
+    // The receipt is durable: a restarted daemon still answers the retry.
+    drop(inbox);
+    let inbox = open(temp.path(), &wakes);
+    assert_eq!(receipt(inbox.command(OWL, dm(1, "hello fox"))), first);
+    inbox.settle();
+    wakes.run_turns();
+    assert_eq!(wakes.turns(), 1);
+}
+
+#[test]
+fn the_receipt_binds_the_operation_to_its_sender() {
+    let temp = linked_dir();
+    let wakes = FakeWakes::default();
+    let inbox = open(temp.path(), &wakes);
+    receipt(inbox.command(OWL, dm(1, "hello fox")));
+    assert_eq!(
+        refusal(inbox.command(STRANGER, dm(1, "hello fox"))),
+        RefusalKind::NotVisible,
+        "the same op from an unlinked daemon is a new, refused command"
+    );
+    assert_eq!(
+        refusal(inbox.receipt(STRANGER, OpId::from_bytes([1; 16]))),
+        RefusalKind::UnknownOp
+    );
+    let mut unknown_target = dm(2, "hi");
+    let Operation::DirectMessage(message) = &mut unknown_target.body;
+    message.to = key("session_cat");
+    assert_eq!(
+        refusal(inbox.command(OWL, unknown_target)),
+        RefusalKind::NotVisible
+    );
+    assert!(
+        !temp
+            .path()
+            .join("inbox")
+            .join(STRANGER.to_string())
+            .exists(),
+        "a refusal stores nothing"
+    );
+}
+
+#[test]
+fn a_restart_between_the_inbox_write_and_the_wake_gives_one_input_and_one_wake() {
+    let temp = linked_dir();
+    let wakes = FakeWakes::default();
+    wakes.runtime().crash_before_wake = true;
+    let inbox = open(temp.path(), &wakes);
+    let accepted = receipt(inbox.command(OWL, dm(1, "hello fox")));
+    wakes.run_turns();
+    assert_eq!(wakes.turns(), 0, "the wake never got queued");
+
+    // Restart: the record is the only trace, and recovery queues the wake.
+    drop(inbox);
+    let inbox = open(temp.path(), &wakes);
+    assert_eq!(inbox.settle(), 1);
+    wakes.run_turns();
+    assert_eq!(inbox.settle(), 0, "delivered and retired");
+    // A sender retry and further recovery passes change nothing.
+    assert_eq!(receipt(inbox.command(OWL, dm(1, "hello fox"))), accepted);
+    drop(inbox);
+    let inbox = open(temp.path(), &wakes);
+    assert_eq!(inbox.settle(), 0);
+    wakes.run_turns();
+    assert_eq!(wakes.turns(), 1);
+}
+
+#[test]
+fn a_restart_after_the_wake_was_queued_does_not_queue_a_second_turn() {
+    let temp = linked_dir();
+    let wakes = FakeWakes::default();
+    let inbox = open(temp.path(), &wakes);
+    receipt(inbox.command(OWL, dm(1, "hello fox")));
+    drop(inbox);
+    let inbox = open(temp.path(), &wakes);
+    assert_eq!(inbox.settle(), 1, "queued, not yet delivered");
+    wakes.run_turns();
+    // A turn whose input reached the transcript is never queued again, even
+    // if the record was not retired before a crash.
+    drop(inbox);
+    let inbox = open(temp.path(), &wakes);
+    assert_eq!(inbox.settle(), 0);
+    wakes.run_turns();
+    assert_eq!(wakes.turns(), 1);
+}
+
+#[test]
+fn events_replay_after_a_cursor_and_land_in_order() {
+    let temp = linked_dir();
+    let wakes = FakeWakes::default();
+    let inbox = open(temp.path(), &wakes);
+    receipt(inbox.command(OWL, dm(1, "one")));
+    receipt(inbox.command(OWL, dm(2, "two")));
+    wakes.run_turns();
+    inbox.settle();
+    let (all, _) = inbox.events_after(OWL, Cursor(0));
+    let cursors: Vec<u64> = all.iter().map(|event| event.cursor.0).collect();
+    assert_eq!(cursors, [1, 2, 3, 4]);
+    assert!(matches!(all[0].kind, EventKind::MessageAccepted { .. }));
+    assert!(matches!(all[3].kind, EventKind::MessageDelivered { .. }));
+    assert!(inbox.events_after(STRANGER, Cursor(0)).0.is_empty());
+
+    // The sender sees them shuffled and duplicated, and applies each once.
+    let mut order = EventOrder::after(Cursor(1));
+    let mut applied = Vec::new();
+    for event in [&all[3], &all[1], &all[0], &all[3], &all[2]] {
+        applied.extend(order.accept(event.clone()));
+    }
+    assert_eq!(applied, all[1..]);
+
+    // Cursors continue across a restart.
+    drop(inbox);
+    let inbox = open(temp.path(), &wakes);
+    receipt(inbox.command(OWL, dm(3, "three")));
+    let (after, _) = inbox.events_after(OWL, Cursor(4));
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].cursor, Cursor(5));
+}
+
+#[test]
+fn the_recipient_reads_the_address_from_its_own_link() {
+    let temp = linked_dir();
+    let wakes = FakeWakes::default();
+    let inbox = open(temp.path(), &wakes);
+    receipt(inbox.command(OWL, dm(1, "hello fox")));
+    wakes.run_turns();
+    let (_, input) = wakes.runtime().transcript[0].clone();
+    assert_eq!(input, "DM from owl@mac: hello fox");
+}

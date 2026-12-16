@@ -5,7 +5,10 @@ pub(super) use super::client_comm_channels::{
 pub(super) use super::client_comm_context::{
     handle_comm_list, handle_comm_read, handle_comm_share,
 };
-pub(super) use super::client_comm_message::handle_comm_message;
+pub(super) use client_comm_remote::handle_comm_message;
+
+#[path = "client_comm_remote.rs"]
+mod client_comm_remote;
 
 #[cfg(test)]
 #[path = "client_comm_tests.rs"]

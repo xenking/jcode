@@ -95,7 +95,7 @@ pub(super) fn parameters() -> Value {
             },
             "to_session": {
                 "type": "string",
-                "description": "Use ID or unique name from list; summary needs one ID."
+                "description": "Use ID or unique name from list, or name@machine for a linked remote session; summary needs one ID."
             },
             "effort": {
                 "type": "string",

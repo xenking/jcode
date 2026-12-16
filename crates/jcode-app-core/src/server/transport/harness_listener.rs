@@ -1,15 +1,20 @@
-//! A Harness listener beside the local socket, such as iroh. It runs only
-//! while this daemon owns its socket.
+//! A network listener beside the local socket, such as iroh. It carries the
+//! Harness API and daemon federation, and runs only while this daemon owns
+//! its socket.
 
-use super::{Server, ServerRuntime};
+#[path = "../federation/mod.rs"]
+pub mod federation;
+
+use super::{Server, ServerRuntime, live_turn::LiveTurnSwarmContext};
 use anyhow::Result;
+use federation::Federation;
 use futures::future::BoxFuture;
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
-pub(super) type HarnessListener = fn(PathBuf) -> BoxFuture<'static, Result<()>>;
+pub(super) type HarnessListener = fn(PathBuf, Arc<Federation>) -> BoxFuture<'static, Result<()>>;
 
 impl Server {
-    /// Run an extra Harness listener only while this daemon owns its socket.
+    /// Run an extra network listener only while this daemon owns its socket.
     pub fn with_harness_listener(mut self, listener: HarnessListener) -> Self {
         self.harness_listener = Some(listener);
         self
@@ -19,10 +24,27 @@ impl Server {
         let Some(listen) = self.harness_listener else {
             return;
         };
+        let handles = &self.handles;
+        let swarm = LiveTurnSwarmContext::new(
+            &handles.swarm_state.members,
+            &handles.swarm_state.swarms_by_id,
+            &handles.event_history,
+            &handles.event_counter,
+            &handles.swarm_event_tx,
+        );
+        let federation = match crate::storage::jcode_dir()
+            .and_then(|home| Federation::open(&home, Arc::clone(&handles.sessions), swarm))
+        {
+            Ok(federation) => federation,
+            Err(error) => {
+                crate::logging::error(&format!("Federation state failed to open: {error:#}"));
+                return;
+            }
+        };
         let socket = self.socket_path.clone();
         runtime
             .spawn_background_task(async move {
-                if let Err(error) = listen(socket).await {
+                if let Err(error) = listen(socket, federation).await {
                     crate::logging::error(&format!("Harness listener failed: {error:#}"));
                 }
             })

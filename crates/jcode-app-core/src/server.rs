@@ -70,7 +70,7 @@ mod configured_name;
 #[path = "server/sessions/state/context_breakdown.rs"]
 mod context_breakdown;
 #[path = "server/transport/harness_listener.rs"]
-mod harness_listener;
+pub mod harness_listener;
 #[path = "server/services/integrations/shake_tools.rs"]
 mod shake_tools;
 use configured_name::normalize_configured_server_name;

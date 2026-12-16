@@ -4261,6 +4261,7 @@ dependencies = [
  "jcode-core",
  "jcode-docs-data",
  "jcode-env",
+ "jcode-federation-types",
  "jcode-harness-api",
  "jcode-harness-api-server",
  "jcode-import-core",
