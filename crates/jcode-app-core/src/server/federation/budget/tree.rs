@@ -185,8 +185,8 @@ impl BudgetTree {
         );
         match (request, target.pending) {
             (Some(id), Some(pending)) => ensure!(
-                id == pending.id && pending.amount == amount,
-                "grant must match the pending extension"
+                id == pending.id && amount.contains(pending.amount),
+                "grant must cover the pending extension"
             ),
             (None, None) => (),
             _ => anyhow::bail!("extension request changed"),

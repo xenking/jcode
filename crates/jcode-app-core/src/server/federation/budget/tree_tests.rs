@@ -81,6 +81,30 @@ fn lowering_a_cap_stops_topups_without_freeing_a_hold() {
 }
 
 #[test]
+fn parent_can_fund_more_than_the_blocked_effect_without_exceeding_its_cap() {
+    let mut tree = tree();
+    let request = OpId::from_bytes([7; 16]);
+    tree.request(W, LEAF, request, units(2)).unwrap();
+    assert!(
+        tree.reserve(credit(1), LEAF, PARENT, units(1), Some(request))
+            .is_err()
+    );
+    assert!(
+        tree.reserve(credit(1), LEAF, PARENT, units(61), Some(request))
+            .is_err()
+    );
+    let grant = tree
+        .reserve(credit(1), LEAF, PARENT, units(5), Some(request))
+        .unwrap();
+    assert_eq!(grant.amount, units(5));
+    assert_eq!(tree.balance(PARENT).unwrap().unused, units(70));
+    assert!(
+        tree.reserve(credit(2), LEAF, PARENT, units(5), Some(request))
+            .is_err()
+    );
+}
+
+#[test]
 fn random_interleavings_conserve_every_ancestor_envelope() {
     let seats = [(PARENT, ROOT), (LEAF, PARENT), (SIBLING, ROOT)];
     for seed in 0_u64..48 {
