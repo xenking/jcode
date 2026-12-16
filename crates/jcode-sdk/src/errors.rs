@@ -154,6 +154,7 @@ impl ErrorKind {
                 }
                 jcode_harness_api::ErrorCode::TranscriptionTimeout => "transcription_timeout",
                 jcode_harness_api::ErrorCode::AudioTooLarge => "audio_too_large",
+                jcode_harness_api::ErrorCode::PermissionDenied => "permission_denied",
             },
         }
     }

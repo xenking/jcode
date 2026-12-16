@@ -304,7 +304,8 @@ export type ErrorCode =
   | "transcription_not_configured"
   | "transcription_unavailable"
   | "transcription_timeout"
-  | "audio_too_large";
+  | "audio_too_large"
+  | "permission_denied";
 
 /** Cumulative built-in file-tool changes, not net worktree diff. */
 export interface SessionEditStats {
