@@ -1,7 +1,7 @@
 use super::*;
 use futures::FutureExt;
 use iroh::{RelayMode, SecretKey, endpoint::Builder};
-use jcode_sdk::IrohConnection;
+use jcode_sdk::{IrohConnection, IrohTransport};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -72,13 +72,15 @@ async fn allowed_peer_uses_two_api_streams_without_claiming_the_owner_role() {
             request_timeout: Some(Duration::from_secs(3)),
             ..Default::default()
         };
-        let first = connection.connect_client(options()).unwrap();
+        let first_transport = IrohTransport::open(connection.clone()).unwrap();
+        let first = JcodeClient::connect_with(Box::new(first_transport), options()).unwrap();
         first.ping().unwrap();
         assert_eq!(
             first.attach_session("iroh-test").unwrap().session_id,
             "iroh-test"
         );
-        let second = connection.connect_client(options()).unwrap();
+        let second_transport = IrohTransport::open(connection).unwrap();
+        let second = JcodeClient::connect_with(Box::new(second_transport), options()).unwrap();
         drop(first);
         second.ping().unwrap();
     });

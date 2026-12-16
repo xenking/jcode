@@ -14,7 +14,7 @@ An iroh-enabled Jcode can reach `jcode serve` without Tailscale, SSH, or the Web
    ```
 
 4. Start or restart `jcode serve`. Run `jcode iroh identity` on that machine to get its ID and an ID-only ticket. Both use iroh address lookup. If lookup is slow or unavailable, use the `ticket=` value from the daemon log. It includes the addresses known at startup.
-5. On the client, run `jcode iroh ping SERVER_ENDPOINT_ID`, or pass the server ticket instead. `pong` confirms the Harness handshake and ping. Rust callers use `jcode_sdk::JcodeClient::connect_iroh(target, options)` with the SDK's `iroh` feature. Use `IrohConnection` to open independent API clients on one QUIC connection.
+5. On the client, run `jcode iroh ping SERVER_ENDPOINT_ID`, or pass the server ticket instead. `pong` confirms the Harness handshake and ping. Rust callers use `jcode_sdk::JcodeClient::connect_iroh(target, options)` with the SDK's `iroh` feature. To share one `IrohConnection`, pass a separate `IrohTransport` to `JcodeClient::connect_with` for each API client.
 
 Use the same `JCODE_HOME` for `iroh identity` and the client, and the same server home for `iroh allow` and `serve`. If you try both roles on one machine, use two separate homes so the two endpoints have different keys.
 

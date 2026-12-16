@@ -106,13 +106,6 @@ impl IrohConnection {
             })
         })
     }
-
-    /// Open an independent Harness API client on this connection. This blocks.
-    pub fn connect_client(&self, mut options: ConnectOptions) -> Result<JcodeClient> {
-        options.socket_path = Some(std::path::PathBuf::new());
-        options.ensure_runtime = false;
-        JcodeClient::connect_with(Box::new(IrohTransport::open(self.clone())?), options)
-    }
 }
 
 /// A single bidirectional stream on an [`IrohConnection`].
@@ -185,7 +178,10 @@ impl Transport for IrohTransport {
 impl JcodeClient {
     /// Connect to a `jcode serve` peer by ticket or endpoint ID, without an
     /// external process or a local runtime. Use a blocking thread from async code.
-    pub fn connect_iroh(target: &str, options: ConnectOptions) -> Result<Self> {
-        IrohConnection::connect(target)?.connect_client(options)
+    pub fn connect_iroh(target: &str, mut options: ConnectOptions) -> Result<Self> {
+        options.socket_path = Some(std::path::PathBuf::new());
+        options.ensure_runtime = false;
+        let transport = IrohTransport::open(IrohConnection::connect(target)?)?;
+        Self::connect_with(Box::new(transport), options)
     }
 }
