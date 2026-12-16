@@ -537,15 +537,26 @@ impl Agent {
                                         tool_use_id,
                                         content,
                                         ..
-                                    } if tool_use_id == &tc.id => Some(
-                                        crate::session::tool_result_for_display(
-                                            self.session.id(),
-                                            &tc.name,
-                                            &tc.input,
-                                            content,
-                                        )
-                                        .into_owned(),
-                                    ),
+                                    } if tool_use_id == &tc.id => {
+                                        // The gateway relay feeds ToolDone back into provider history.
+                                        // Keep its raw result and preserve existing todo card behavior.
+                                        if tc.name != "todo"
+                                            && jcode_serverless::gateway::live_event_reporter()
+                                                .is_some()
+                                        {
+                                            Some(content.clone())
+                                        } else {
+                                            Some(
+                                                crate::session::tool_result_for_display(
+                                                    self.session.id(),
+                                                    &tc.name,
+                                                    &tc.input,
+                                                    content,
+                                                )
+                                                .into_owned(),
+                                            )
+                                        }
+                                    }
                                     _ => None,
                                 })
                             })
