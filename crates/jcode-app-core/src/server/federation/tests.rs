@@ -178,6 +178,146 @@ fn attached_dm(store: &super::blobs::BlobStore, files: &[&[u8]]) -> Command {
 }
 
 #[cfg(feature = "federation-blobs")]
+async fn receive_file(
+    inbox: Arc<Inbox<FakeWakes>>,
+    store: Arc<super::blobs::BlobStore>,
+    command: Command,
+    bytes: Option<&[u8]>,
+) -> Reply {
+    let (attempt, _response) =
+        super::blobs::AttachmentAttempt::open(std::time::Duration::from_secs(10));
+    super::blobs::dm::receive(
+        inbox,
+        store.clone(),
+        OWL,
+        command,
+        attempt,
+        std::future::ready(Ok(limits(true))),
+        |offer| {
+            let store = store.clone();
+            async move {
+                let bytes = bytes.expect("an already claimed operation must not pull");
+                let mut staged = store.stage(OWL, offer.permit, offer.manifest)?;
+                staged.accept(bytes)?;
+                staged.verify()
+            }
+        },
+    )
+    .await
+}
+
+#[cfg(feature = "federation-blobs")]
+#[tokio::test]
+async fn a_repeated_op_with_different_attachments_is_refused_before_pulling() {
+    let temp = linked_dir();
+    let wakes = FakeWakes::default();
+    let inbox = Arc::new(open(temp.path(), &wakes));
+    let store = Arc::new(super::blobs::BlobStore::open(&temp.path().join("blobs")).unwrap());
+    let original = attached_dm(&store, &[b"first"]);
+    let changed = attached_dm(&store, &[b"other"]);
+    assert_eq!(changed.op, original.op);
+    let first = receipt(receive_file(inbox, store.clone(), original.clone(), Some(b"first")).await);
+    wakes.run_turns();
+
+    let reopened = Arc::new(open(temp.path(), &wakes));
+    let replay = receive_file(reopened.clone(), store.clone(), original, None).await;
+    assert_eq!(receipt(replay), first);
+    let conflict = receive_file(reopened.clone(), store, changed, None).await;
+    assert_eq!(refusal(conflict), RefusalKind::OpConflict);
+    assert_eq!(receipt(reopened.receipt(OWL, first.op)), first);
+    assert!(wakes.runtime().queued.is_empty());
+    wakes.run_turns();
+    assert_eq!(wakes.turns(), 1);
+}
+
+#[cfg(feature = "federation-blobs")]
+#[tokio::test]
+async fn a_budget_bound_seat_can_wake_with_a_file_without_debiting_the_pull() {
+    use jcode_federation_types::budget::{BudgetOperation, Credit, CreditId, Envelope};
+
+    let temp = linked_dir();
+    super::register_bound_session(temp.path(), "session_fox");
+    let db = rusqlite::Connection::open(temp.path().join("federation/budgets.sqlite3")).unwrap();
+    db.execute(
+        "UPDATE bindings SET root=?1 WHERE session='session_fox'",
+        [OWL.to_string()],
+    )
+    .unwrap();
+    let seat: String = db
+        .query_row(
+            "SELECT seat FROM bindings WHERE session='session_fox'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let wakes = FakeWakes::default();
+    let budget = Arc::new(super::budget::Budget::start(temp.path()).unwrap());
+    let inbox = Arc::new(open(temp.path(), &wakes).with_budget(budget.clone()));
+    let store = Arc::new(super::blobs::BlobStore::open(&temp.path().join("blobs")).unwrap());
+    let command = attached_dm(&store, &[b"funded seat attachment"]);
+    let grant = |op| {
+        let action = BudgetOperation::Credit {
+            credit: Credit {
+                id: CreditId(op),
+                seat: jcode_federation_types::budget::SeatId(seat.parse().unwrap()),
+                amount: Envelope {
+                    requests: 1,
+                    tool_calls: 1,
+                    ..Envelope::ZERO
+                },
+            },
+            request: None,
+        };
+        inbox.apply_budget(OWL, op, || {
+            budget.command(
+                OWL,
+                Command {
+                    op,
+                    body: Operation::Budget(action),
+                    pull_timeout_ms: None,
+                },
+                action,
+            )
+        })
+    };
+    let credit_op = OpId::from_bytes([2; 16]);
+    assert!(matches!(grant(credit_op), Reply::BudgetReceipt(_)));
+    let totals = || -> (String, String, u64) {
+        db.query_row(
+            "SELECT amount, usage, (SELECT COUNT(*) FROM debits) FROM credits",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap()
+    };
+    let before = totals();
+    let mut conflicting = command.clone();
+    conflicting.op = credit_op;
+    let reply = receive_file(inbox.clone(), store.clone(), conflicting, None).await;
+    assert_eq!(refusal(reply), RefusalKind::OpConflict);
+    let accepted = receipt(
+        receive_file(
+            inbox.clone(),
+            store,
+            command,
+            Some(b"funded seat attachment"),
+        )
+        .await,
+    );
+    assert_eq!(refusal(grant(accepted.op)), RefusalKind::OpConflict);
+    wakes.run_turns();
+    assert_eq!(wakes.turns(), 1);
+    let runtime = wakes.runtime();
+    let (_, file) = runtime.transcript[0]
+        .1
+        .split_once("[Attached file: \"")
+        .unwrap();
+    let (file, _) = file.split_once('"').unwrap();
+    assert_eq!(std::fs::read(file).unwrap(), b"funded seat attachment");
+    assert_eq!(totals(), before);
+}
+
+#[cfg(feature = "federation-blobs")]
 #[tokio::test]
 async fn relay_refuses_an_oversized_set_before_pulling() {
     let temp = linked_dir();
