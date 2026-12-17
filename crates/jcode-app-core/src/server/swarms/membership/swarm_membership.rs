@@ -26,3 +26,5 @@ pub(super) async fn remove_member_and_record_departure(
         });
     }
 }
+#[path = "swarm_feature.rs"]
+pub(super) mod feature;

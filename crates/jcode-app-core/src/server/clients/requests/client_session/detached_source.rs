@@ -2,6 +2,62 @@
 
 use super::*;
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "clearing a seat retires native registries and publishes its departure"
+)]
+pub(super) async fn retire_cleared_membership(
+    old_session_id: &str,
+    swarm: Option<String>,
+    name: Option<String>,
+    swarms_by_id: &Arc<RwLock<HashMap<String, HashSet<String>>>>,
+    file_touch: &FileTouchService,
+    channels: &ChannelSubscriptions,
+    channels_by_session: &ChannelSubscriptions,
+    plans: &Arc<RwLock<HashMap<String, VersionedPlan>>>,
+    history: &Arc<RwLock<std::collections::VecDeque<SwarmEvent>>>,
+    counter: &Arc<std::sync::atomic::AtomicU64>,
+    events: &broadcast::Sender<SwarmEvent>,
+) {
+    if let Some(swarm) = &swarm {
+        let mut roster = swarms_by_id.write().await;
+        if let Some(seats) = roster.get_mut(swarm) {
+            seats.remove(old_session_id);
+            if seats.is_empty() {
+                roster.remove(swarm);
+            }
+        }
+    }
+    file_touch.clear_session(old_session_id).await;
+    remove_session_channel_subscriptions(old_session_id, channels, channels_by_session).await;
+    if let Some(swarm) = swarm {
+        remove_plan_participant(&swarm, old_session_id, plans).await;
+        record_departure(old_session_id, swarm, name, history, counter, events).await;
+    }
+}
+
+async fn record_departure(
+    session: &str,
+    swarm: String,
+    name: Option<String>,
+    history: &Arc<RwLock<std::collections::VecDeque<SwarmEvent>>>,
+    counter: &Arc<std::sync::atomic::AtomicU64>,
+    events: &broadcast::Sender<SwarmEvent>,
+) {
+    crate::server::record_swarm_event(
+        history,
+        counter,
+        events,
+        session.to_owned(),
+        name,
+        Some(swarm),
+        crate::server::SwarmEventType::MemberChange {
+            action: "left".into(),
+        },
+    )
+    .await;
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(in crate::server) async fn cleanup_detached_source_session_if_unused(
     old_session_id: &str,
@@ -18,6 +74,9 @@ pub(in crate::server) async fn cleanup_detached_source_session_if_unused(
     channel_subscriptions_by_session: &ChannelSubscriptions,
     swarm_plans: &Arc<RwLock<HashMap<String, VersionedPlan>>>,
     swarm_coordinators: &Arc<RwLock<HashMap<String, String>>>,
+    history: &Arc<RwLock<std::collections::VecDeque<SwarmEvent>>>,
+    counter: &Arc<std::sync::atomic::AtomicU64>,
+    events: &broadcast::Sender<SwarmEvent>,
 ) {
     unregister_session_event_sender(swarm_members, old_session_id, client_connection_id).await;
 
@@ -52,13 +111,13 @@ pub(in crate::server) async fn cleanup_detached_source_session_if_unused(
     .await;
     file_touch.clear_session(old_session_id).await;
 
-    let removed_swarm_id = {
+    let departed = {
         let mut members = swarm_members.write().await;
         members
             .remove(old_session_id)
-            .and_then(|member| member.swarm_id)
+            .and_then(|member| member.swarm_id.map(|swarm| (swarm, member.friendly_name)))
     };
-    if let Some(swarm_id) = removed_swarm_id {
+    if let Some((swarm_id, name)) = departed {
         remove_session_from_swarm(
             old_session_id,
             &swarm_id,
@@ -68,6 +127,7 @@ pub(in crate::server) async fn cleanup_detached_source_session_if_unused(
             swarm_plans,
         )
         .await;
+        record_departure(old_session_id, swarm_id, name, history, counter, events).await;
     }
 }
 

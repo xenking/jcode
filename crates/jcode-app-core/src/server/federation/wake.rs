@@ -14,8 +14,25 @@ use crate::server::live_turn::{
 };
 
 pub(super) struct SessionWakes {
-    pub sessions: SessionAgents,
-    pub swarm: LiveTurnSwarmContext,
+    sessions: SessionAgents,
+    swarm: LiveTurnSwarmContext,
+    // A blocking settle must not outlive the governance store's writer lock.
+    _governance_lease: Option<std::fs::File>,
+}
+
+impl SessionWakes {
+    pub(super) fn new(sessions: SessionAgents, swarm: LiveTurnSwarmContext) -> Self {
+        Self {
+            sessions,
+            swarm,
+            _governance_lease: None,
+        }
+    }
+
+    pub(super) fn with_governance_lease(mut self, lease: std::fs::File) -> Self {
+        self._governance_lease = Some(lease);
+        self
+    }
 }
 
 impl Wakes for SessionWakes {

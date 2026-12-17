@@ -15,6 +15,7 @@
 #[cfg(feature = "federation-blobs")]
 pub mod blobs;
 mod budget;
+pub mod governance;
 mod inbox;
 mod links;
 mod observed;
@@ -61,6 +62,7 @@ const SETTLE_EVERY: Duration = Duration::from_secs(1);
 pub struct Federation {
     hello: Hello,
     roster: Arc<roster::Roster>,
+    governance: Option<Arc<governance::Governance>>,
     inbox: Arc<Inbox<SessionWakes>>,
     budget: Arc<budget::Budget>,
     observed: Observed,
@@ -76,6 +78,7 @@ impl Federation {
         home: &Path,
         handles: &crate::server::ServerHandles,
         swarm: crate::server::live_turn::LiveTurnSwarmContext,
+        governance: Option<Arc<governance::Governance>>,
         stop_hosted: roster::HostedStop,
     ) -> Result<Arc<Self>> {
         let dir = home.join("federation");
@@ -84,10 +87,7 @@ impl Federation {
         let inbox = Inbox::open(
             dir.join("inbox"),
             dir.join("links"),
-            SessionWakes {
-                sessions: Arc::clone(&handles.sessions),
-                swarm,
-            },
+            SessionWakes::new(Arc::clone(&handles.sessions), swarm),
         )?
         .with_roster(Arc::clone(&roster));
         #[cfg(feature = "federation-blobs")]
@@ -107,6 +107,7 @@ impl Federation {
         Ok(Arc::new(Self {
             hello: Hello::new(boot),
             roster,
+            governance,
             inbox,
             budget,
             observed: Observed::new(dir.join("observed")),
@@ -147,6 +148,10 @@ impl Federation {
 
     pub fn hello(&self) -> Hello {
         self.hello.clone()
+    }
+
+    pub fn governance(&self) -> Option<Arc<governance::Governance>> {
+        self.governance.clone()
     }
 
     pub fn roster_bindings(&self) -> Vec<(DaemonId, SeatBinding)> {
