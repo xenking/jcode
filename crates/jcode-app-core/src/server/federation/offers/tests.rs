@@ -756,3 +756,40 @@ fn runtime_provider_effort_caps_apply_to_compatible_profiles() {
     .unwrap();
     assert_eq!(placement.effort.as_deref(), Some("low"));
 }
+
+#[test]
+fn requester_and_executor_pools_are_intersected() {
+    let table = fake_table(&[("gpt-5.5", &["high"])], &["read"]);
+    let ask = PlacementRequest {
+        model: Some("openai-compatible:gpt-5.5".into()),
+        ..PlacementRequest::default()
+    };
+    let mut agents = AgentsConfig::default();
+    agents
+        .swarm_pool
+        .insert("openai-compatible:gpt-5.5".into(), vec!["low".into()]);
+    let refusal = resolve(
+        &agents,
+        &OwnerPolicy::default(),
+        &GrantConstraints::open(),
+        &table,
+        &ask,
+    )
+    .unwrap_err();
+    assert_eq!(refusal.cause, PlacementCause::EffortUnsupported);
+    assert!(
+        refusal.detail.contains("both R's pool"),
+        "{}",
+        refusal.detail
+    );
+    let shared = fake_table(&[("gpt-5.5", &["low", "high"])], &["read"]);
+    let placement = resolve(
+        &agents,
+        &OwnerPolicy::default(),
+        &GrantConstraints::open(),
+        &shared,
+        &ask,
+    )
+    .unwrap();
+    assert_eq!(placement.effort.as_deref(), Some("low"));
+}

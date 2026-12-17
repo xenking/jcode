@@ -389,8 +389,10 @@ fn resolve_effort(
         (None, Some(w)) => Some(w),
         (None, None) => None,
     };
-    let lowered = crate::agent::provider::capped_worker_effort(
-        &capped_agents,
+    let mut cap_agents = capped_agents;
+    cap_agents.swarm_pool.clear();
+    let base = crate::agent::provider::capped_worker_effort(
+        &cap_agents,
         Some(offer.route.provider()),
         runtime_name,
         offer.route.model(),
@@ -408,22 +410,47 @@ fn resolve_effort(
             available.clone(),
         )
     })?;
-    let lowered = if offer.efforts.is_empty() {
-        lowered
-    } else {
-        crate::agent::provider::pool_effort(&offer.efforts, &lowered, &[], cap_rank).ok_or_else(
-            || {
-                refuse(
+    let base = crate::prompt::swarm_root_reasoning_effort(&base)
+        .unwrap_or(&base)
+        .to_owned();
+    let r_pool = agents
+        .swarm_pool_efforts(offer.route.provider(), offer.route.model())
+        .or_else(|| agents.swarm_pool_efforts(runtime_name, offer.route.model()));
+    let w_levels = (!offer.efforts.is_empty()).then_some(offer.efforts.as_slice());
+    let lowered = match (r_pool, w_levels) {
+        (Some(r_levels), Some(w_levels)) => {
+            let allowed: Vec<String> = w_levels
+                .iter()
+                .filter(|level| {
+                    r_levels
+                        .iter()
+                        .any(|r_level| r_level.eq_ignore_ascii_case(level))
+                })
+                .cloned()
+                .collect();
+            if allowed.is_empty() {
+                return Err(refuse(
                     PlacementCause::EffortUnsupported,
                     format!(
-                        "effort {lowered:?} cannot be placed on {}: W permits {}.",
+                        "no effort is permitted by both R's pool ({}) and W's pool ({}) for {}",
+                        r_levels.join(", "),
+                        w_levels.join(", "),
                         offer.route,
-                        list_or_none(&offer.efforts),
                     ),
                     available.clone(),
-                )
-            },
-        )?
+                ));
+            }
+            choose_pool_effort(&allowed, &base, cap_rank, offer, available)?
+        }
+        (Some(r_levels), None) => {
+            let allowed: Vec<String> = r_levels
+                .iter()
+                .map(|level| level.trim().to_ascii_lowercase())
+                .collect();
+            choose_pool_effort(&allowed, &base, cap_rank, offer, available)?
+        }
+        (None, Some(w_levels)) => choose_pool_effort(w_levels, &base, cap_rank, offer, available)?,
+        (None, None) => base,
     };
     if let Some(cap) = grant.effort_cap.as_deref() {
         let cap_rank = jcode_provider_core::reasoning_effort_rank(cap).ok_or_else(|| {
@@ -470,6 +497,26 @@ fn tool_permitted(owner: &OwnerPolicy, grant: &GrantConstraints, name: &str) -> 
         .exclude_tools
         .iter()
         .any(|entry| canonical_tool(entry) == name)
+}
+
+fn choose_pool_effort(
+    allowed: &[String],
+    wanted: &str,
+    cap_rank: Option<u8>,
+    offer: &RouteOffer,
+    available: &RouteAvailability,
+) -> Result<String, PlacementRefusal> {
+    crate::agent::provider::pool_effort(allowed, wanted, &[], cap_rank).ok_or_else(|| {
+        refuse(
+            PlacementCause::EffortUnsupported,
+            format!(
+                "effort {wanted:?} cannot be placed on {}: permitted efforts are {}.",
+                offer.route,
+                list_or_none(allowed),
+            ),
+            available.clone(),
+        )
+    })
 }
 
 fn canonical_tool(name: &str) -> String {
