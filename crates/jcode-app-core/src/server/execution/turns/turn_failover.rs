@@ -677,7 +677,12 @@ async fn retry_turn_with_model_fallbacks(
         policy,
     )
     .await;
-    let served = capture_transcript_model(scope.agent).or(model_in);
+    let attempted = scope.agent.has_turn_failover();
+    let served = if attempted {
+        capture_transcript_model(scope.agent).or(model_in)
+    } else {
+        model_in
+    };
     (result, served)
 }
 

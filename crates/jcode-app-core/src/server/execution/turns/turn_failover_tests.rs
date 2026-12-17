@@ -1524,3 +1524,57 @@ fn swarm_worker_never_sends_a_request_outside_the_spawn_allowlist() {
 }
 
 include!("../routing/worker_wake_failover_tests.rs");
+
+#[test]
+fn empty_model_fallbacks_keep_the_captured_serving_model() {
+    let _guard = crate::storage::lock_test_env();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let home = tempfile::tempdir().unwrap();
+            let prev = jcode_env::var_os("JCODE_HOME");
+            crate::env::set_var("JCODE_HOME", home.path());
+            crate::config::Config::invalidate_cache();
+            let governance =
+                crate::server::harness_listener::federation::governance::observe_for_test;
+            let reset =
+                crate::server::harness_listener::federation::governance::reset_observation_for_test;
+            reset();
+            let provider: Arc<dyn Provider> = Arc::new(OpusOnlyProvider);
+            let registry = crate::tool::Registry::empty();
+            let session = crate::session::Session::create_with_id(
+                "empty_model_fallbacks_model".into(),
+                None,
+                None,
+            );
+            let mut agent = Agent::new_with_session(provider, registry, session, None);
+            let session_id = agent.session_id().to_owned();
+            governance(&session_id);
+            let lease = agent.claim_server_turn().unwrap();
+            let (tx, _rx) = mpsc::unbounded_channel();
+            let (result, model) = retry_turn_with_model_fallbacks(
+                &mut agent,
+                &lease,
+                Err(anyhow::anyhow!("HTTP 429: usage_limit_reached")),
+                0,
+                None,
+                tx,
+                WorkerFallbackPolicy {
+                    fallbacks: &[],
+                    allowed_models: &[],
+                },
+                Some("served-fallback".to_owned()),
+            )
+            .await;
+            reset();
+            if let Some(prev) = prev {
+                crate::env::set_var("JCODE_HOME", prev);
+            } else {
+                crate::env::remove_var("JCODE_HOME");
+            }
+            assert!(result.is_err());
+            assert_eq!(model.as_deref(), Some("served-fallback"));
+        });
+}

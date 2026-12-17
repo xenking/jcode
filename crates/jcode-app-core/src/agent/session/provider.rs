@@ -843,6 +843,10 @@ impl Agent {
         Ok(())
     }
 
+    pub(crate) fn has_turn_failover(&self) -> bool {
+        self.turn_failover.is_some()
+    }
+
     pub(crate) fn finish_turn_failover(&mut self) -> bool {
         let Some(state) = self.turn_failover.take() else {
             return false;

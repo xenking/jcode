@@ -283,6 +283,29 @@ pub(super) fn reset_for_test() {
     OBSERVED_ACTIVE.store(0, Ordering::Release);
 }
 
+#[cfg(test)]
+pub(super) fn observe_test_seat(session: &str) {
+    let mut guard = observed_lock();
+    let inserted = guard
+        .seats
+        .insert(
+            session.to_owned(),
+            ObservedSeat {
+                swarm: SwarmId(OpId::from_bytes([0; 16])),
+                native: "native".to_owned(),
+                seat: SeatId(OpId::from_bytes([0; 16])),
+                active: true,
+                transcript: Weak::new(),
+                turn: None,
+                activated_mid_turn: false,
+            },
+        )
+        .is_none();
+    if inserted {
+        OBSERVED_ACTIVE.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
 fn set_active(entry: &mut ObservedSeat, active: bool) {
     let before = entry.active || entry.turn.is_some();
     entry.active = active;

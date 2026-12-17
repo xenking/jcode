@@ -47,6 +47,16 @@ pub(crate) use transcript::{
     turn_finished,
 };
 
+#[cfg(test)]
+pub(crate) fn observe_for_test(session: &str) {
+    transcript::observe_test_seat(session);
+}
+
+#[cfg(test)]
+pub(crate) fn reset_observation_for_test() {
+    transcript::reset_for_test();
+}
+
 pub struct Governance {
     store: Store,
     writes: Mutex<()>,
@@ -208,8 +218,7 @@ impl Governance {
             }
             let mut batch_full = false;
             if let Some(native) = transcript_native {
-                let seats = self.transcript_seats(swarm, &native).await;
-                transcript::observe_seats(&self.transcript, swarm, &native, &seats);
+                self.observe_transcript_seats(swarm, &native).await;
                 let items =
                     self.transcript
                         .deliver(swarm, &mut transcript_positions, DELIVERY_BATCH);
@@ -392,9 +401,12 @@ impl Governance {
         }))
     }
 
-    async fn transcript_seats(&self, swarm: SwarmId, native: &str) -> Vec<(SeatId, String)> {
+    /// Snapshot the bound seats and apply them while the membership read lock
+    /// is held, so a concurrent departure cannot be overwritten by a stale
+    /// snapshot.
+    async fn observe_transcript_seats(&self, swarm: SwarmId, native: &str) {
         let members = self.swarm.members.read().await;
-        members
+        let seats: Vec<(SeatId, String)> = members
             .values()
             .filter(|member| member.swarm_id.as_deref() == Some(native))
             .map(|member| {
@@ -403,7 +415,8 @@ impl Governance {
                     member.session_id.clone(),
                 )
             })
-            .collect()
+            .collect();
+        transcript::observe_seats(&self.transcript, swarm, native, &seats);
     }
 }
 
