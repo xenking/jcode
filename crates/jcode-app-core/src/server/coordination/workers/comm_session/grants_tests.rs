@@ -235,7 +235,15 @@ async fn admit_cell(inputs: &Inputs, provider: Arc<dyn Provider>) -> Result<Opti
         grant: None,
     };
     let members = RwLock::new(members);
-    admit(requester, &members, &config, Some(request), None, &prepared).await
+    admit(
+        requester,
+        &members,
+        &config,
+        Some(request),
+        None,
+        &super::GrantTarget::from_prepared(&prepared),
+    )
+    .await
 }
 
 struct FirstTurn {

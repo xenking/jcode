@@ -39,13 +39,51 @@ pub(super) fn was_spawned(session_id: &str) -> bool {
     Session::load_startup_stub(session_id).is_ok_and(|session| session.is_swarm_worker())
 }
 
+/// The route, model and effort a spawn grant is checked against. Local spawns
+/// fill this from the resolved worker; remote spawns use the destination's
+/// requested model without restoring it on the coordinator's provider.
+pub(super) struct GrantTarget {
+    pub(super) route: String,
+    pub(super) model: String,
+    pub(super) effort: Option<String>,
+}
+
+impl GrantTarget {
+    pub(super) fn from_prepared(
+        prepared: &crate::server::premium_spawn::PreparedSwarmWorker,
+    ) -> Self {
+        Self {
+            route: prepared
+                .provider_key
+                .clone()
+                .unwrap_or_else(|| prepared.provider.name().to_string()),
+            model: prepared.model.clone(),
+            effort: prepared.effort.clone(),
+        }
+    }
+
+    pub(super) fn for_remote(
+        provider: &dyn crate::provider::Provider,
+        model: Option<&str>,
+        effort: Option<&str>,
+    ) -> Self {
+        Self {
+            route: provider.name().to_string(),
+            model: model.map(str::to_owned).unwrap_or_else(|| provider.model()),
+            effort: effort
+                .map(str::to_owned)
+                .or_else(|| provider.reasoning_effort()),
+        }
+    }
+}
+
 pub(super) async fn admit(
     session_id: &str,
     members: &RwLock<HashMap<String, SwarmMember>>,
     config: &AgentsConfig,
     request: Option<SpawnGrant>,
     profile: Option<String>,
-    prepared: &crate::server::premium_spawn::PreparedSwarmWorker,
+    target: &GrantTarget,
 ) -> Result<Option<SpawnGrant>> {
     let (parent, ancestry_depth, committed, agents_at_level, is_headless) = {
         let members = members.read().await;
@@ -198,10 +236,7 @@ pub(super) async fn admit(
         crate::tool::can_delegate_tool(&selection, tool)
     })?;
     granted_tools::freeze_selection(&mut effective, selection);
-    let route = prepared
-        .provider_key
-        .as_deref()
-        .unwrap_or_else(|| prepared.provider.name());
+    let route = target.route.as_str();
     let mut model_policy = parent.as_ref().map(|grant| grant.model_policy.clone());
     let admitted_models = parent
         .as_ref()
@@ -237,9 +272,9 @@ pub(super) async fn admit(
         ],
         level.effort_cap.as_deref(),
     )?;
-    spawn_model_policy::check_route(&effective.model_policy, route, &prepared.model)
-        .map_err(|_| GrantError::Model(format!("{route}:{}", prepared.model)))?;
-    spawn_model_policy::check_effort(&effective.model_policy, prepared.effort.as_deref())?;
+    spawn_model_policy::check_route(&effective.model_policy, route, &target.model)
+        .map_err(|_| GrantError::Model(format!("{route}:{}", target.model)))?;
+    spawn_model_policy::check_effort(&effective.model_policy, target.effort.as_deref())?;
     if let Some(approval) = approval {
         approval
             .authorize(session_id, is_headless, config.nesting.as_ref())

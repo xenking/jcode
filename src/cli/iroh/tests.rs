@@ -632,9 +632,6 @@ fn spawn_request(kind: &str) -> wire::Request {
             label: None,
             address: "fox@w".into(),
             coordinator_address: "coordinator@11111111".into(),
-            message_daemon: None,
-            message_address: None,
-            spawn_depth: None,
         }),
         _ => SpawnOperation::Stop(StopRequest {
             attempt,
@@ -808,6 +805,71 @@ async fn restarted_peer_is_dialed_at_the_address_it_dialed_from() {
     fresh.close(0u32.into(), b"done");
     second.close().await;
     client.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reverse_federation_streams_close_when_the_peer_loses_the_daemon_role() {
+    let temp = tempfile::tempdir().unwrap();
+    let local_key = SecretKey::generate();
+    let peer_key = SecretKey::generate();
+    let policy = policy(
+        temp.path(),
+        &format!("{} role=daemon ai-core\n", peer_key.public()),
+    );
+    let stub = Arc::new(Stub::default());
+    let (local_endpoint, _) = listener().await;
+    let (peer_endpoint, _) = listener().await;
+    let accepted = tokio::spawn({
+        let peer_endpoint = peer_endpoint.clone();
+        async move { peer_endpoint.accept().await.unwrap().await.unwrap() }
+    });
+    let connection = local_endpoint
+        .connect(peer_endpoint.addr(), FEDERATION_ALPN)
+        .await
+        .unwrap();
+    let served = tokio::spawn({
+        let connection = connection.clone();
+        let stub = Arc::clone(&stub);
+        let endpoint = local_endpoint.clone();
+        let pool = Arc::new(federation::Pool::default());
+        let peer_key = peer_key.clone();
+        let peers = policy.peers();
+        async move {
+            federation::serve_outgoing(
+                connection,
+                stub,
+                endpoint,
+                pool,
+                federation::daemon_id(peer_key.public()),
+                peers,
+            )
+            .await
+        }
+    });
+    let peer_connection = accepted.await.unwrap();
+    let (mut send, mut recv) = peer_connection.open_bi().await.unwrap();
+    send.write_all(&wire::encode_frame(&wire::Request::Hello(wire::Hello::new(1))).unwrap())
+        .await
+        .unwrap();
+    send.finish().unwrap();
+    let mut header = [0; 4];
+    recv.read_exact(&mut header).await.unwrap();
+    let mut body = vec![0; wire::frame_len(header).unwrap()];
+    recv.read_exact(&mut body).await.unwrap();
+    assert!(matches!(
+        wire::decode_frame::<wire::Reply>(&body).unwrap(),
+        wire::Reply::Hello(_)
+    ));
+    assert!(PeerAllowlist::revoke(temp.path(), peer_key.public()).unwrap());
+    policy.reload();
+    let closed = tokio::time::timeout(Duration::from_secs(5), peer_connection.closed()).await;
+    assert!(
+        closed.is_ok(),
+        "a reverse federation connection must close when its peer loses the daemon role"
+    );
+    served.abort();
+    local_endpoint.close().await;
+    peer_endpoint.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

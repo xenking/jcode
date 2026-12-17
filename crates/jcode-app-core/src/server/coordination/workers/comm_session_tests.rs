@@ -732,6 +732,26 @@ async fn federation_budget_refuses_local_spawn_from_a_bound_seat() {
 }
 
 #[tokio::test]
+async fn remote_placement_admits_a_model_only_the_executor_can_serve() {
+    let provider: Arc<dyn Provider> = Arc::new(MockProvider);
+    let members = Arc::new(RwLock::new(HashMap::new()));
+    let admitted = super::admit_remote_placement(
+        "session_remote_foreign_model",
+        &members,
+        &provider,
+        Some("gpt-5.6-foreign".into()),
+        None,
+        None,
+        None,
+    )
+    .await;
+    assert!(
+        admitted.is_ok(),
+        "a remote placement model must not be resolved against the coordinator's local provider: {admitted:?}"
+    );
+}
+
+#[tokio::test]
 async fn federation_budget_allows_unbound_spawn_in_a_home_with_a_store() {
     let _env = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();

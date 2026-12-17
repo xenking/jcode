@@ -113,7 +113,7 @@ pub(super) async fn follow_bindings(
 
 async fn follow(
     endpoint: &Endpoint,
-    policy: &Policy,
+    policy: &Arc<Policy>,
     federation: &Arc<Federation>,
     pool: &Arc<Pool>,
     peer: DaemonId,

@@ -866,6 +866,7 @@ impl Coordinator {
     /// R restart: re-drive Preparing, Prepared and StopPending with the same
     /// operation IDs. A Preparing seat that still fails releases its credit.
     pub(crate) async fn recover(&self, now_ms: u64) {
+        let _lifecycle = self.lifecycle.lock().await;
         let Ok(seats) = self.coordinator_seats() else {
             return;
         };

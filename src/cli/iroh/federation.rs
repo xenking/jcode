@@ -21,7 +21,7 @@ use tokio::sync::{
 use tokio::time::Instant as AsyncInstant;
 
 use super::frames::{read_frame, write_frame};
-use super::{PeerRole, blobs, policy::Policy};
+use super::{PeerAllowlist, PeerRole, blobs, policy::Policy};
 use crate::server::harness_listener::federation::{
     Federation, Outgoing,
     blobs::AttachmentAttempt,
@@ -373,7 +373,7 @@ async fn carry_requests(
 
 async fn carry(
     endpoint: &Endpoint,
-    policy: &Policy,
+    policy: &Arc<Policy>,
     federation: &Arc<Federation>,
     pool: &Arc<Pool>,
     peer: DaemonId,
@@ -411,7 +411,7 @@ async fn carry(
 
 async fn peer_connection(
     endpoint: &Endpoint,
-    policy: &Policy,
+    policy: &Arc<Policy>,
     federation: &Arc<Federation>,
     pool: &Arc<Pool>,
     peer: DaemonId,
@@ -439,8 +439,15 @@ async fn peer_connection(
                     open
                 }
                 None => {
-                    let opened =
-                        connect(endpoint, federation, id, &pool.direct_addrs(id), pool).await?;
+                    let opened = connect(
+                        endpoint,
+                        policy,
+                        federation,
+                        id,
+                        &pool.direct_addrs(id),
+                        pool,
+                    )
+                    .await?;
                     if let Some(path) = opened.conn.paths().iter().find(|path| path.is_selected())
                         && let TransportAddr::Ip(addr) = path.remote_addr()
                     {
@@ -475,6 +482,7 @@ pub(super) async fn dial(
 
 async fn connect(
     endpoint: &Endpoint,
+    policy: &Arc<Policy>,
     federation: &Arc<Federation>,
     id: EndpointId,
     hints: &[SocketAddr],
@@ -495,6 +503,7 @@ async fn connect(
         endpoint.clone(),
         Arc::clone(pool),
         daemon_id(id),
+        policy.peers(),
     ));
     let minor = ours.common_minor(&theirs).with_context(|| {
         format!(
@@ -529,16 +538,30 @@ async fn connect(
 }
 
 /// Serve requests the peer sends back over a connection this daemon dialed.
-async fn serve_outgoing(
+pub(super) async fn serve_outgoing<F: Inbound>(
     connection: Connection,
-    federation: Arc<Federation>,
+    federation: Arc<F>,
     endpoint: Endpoint,
     pool: Arc<Pool>,
     peer: DaemonId,
+    mut peers: tokio::sync::watch::Receiver<Arc<PeerAllowlist>>,
 ) {
     loop {
-        let Ok((send, recv)) = connection.accept_bi().await else {
-            return;
+        let (send, recv) = tokio::select! {
+            changed = peers.changed() => {
+                if changed.is_err()
+                    || peers.borrow_and_update().role(connection.remote_id())
+                        != Some(PeerRole::Daemon)
+                {
+                    connection.close(2u32.into(), b"peer access changed");
+                    return;
+                }
+                continue;
+            }
+            stream = connection.accept_bi() => match stream {
+                Ok(stream) => stream,
+                Err(_) => return,
+            },
         };
         let (federation, endpoint, pool, connection) = (
             Arc::clone(&federation),

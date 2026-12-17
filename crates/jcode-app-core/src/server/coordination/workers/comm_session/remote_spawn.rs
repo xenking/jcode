@@ -7,6 +7,7 @@ use super::*;
 
 pub(super) struct RemoteSpawn {
     pub placement: crate::protocol::SpawnPlacement,
+    pub lane_id: Option<String>,
     pub label: String,
     pub prompt: Option<String>,
     pub model: Option<String>,
@@ -32,6 +33,11 @@ pub(super) async fn spawn_remote_worker(
     req_session_id: &str,
     args: RemoteSpawn,
 ) -> anyhow::Result<String> {
+    if let Some(lane) = args.lane_id.as_deref() {
+        anyhow::bail!(
+            "Remote spawn does not support todo lane tasks (lane \"{lane}\"); spawn without a lane or use a local placement."
+        );
+    }
     anyhow::ensure!(
         !crate::turn_activity::session_is_stopped(req_session_id),
         "Stopped sessions cannot spawn workers"
@@ -63,4 +69,32 @@ pub(super) async fn spawn_remote_worker(
         args.isolation,
     )
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn remote_spawn_rejects_todo_lane_tasks_before_admission() {
+        let error = spawn_remote_worker(
+            "session_root",
+            RemoteSpawn {
+                placement: crate::protocol::SpawnPlacement {
+                    peer: "ai-core".into(),
+                    workspace: None,
+                },
+                lane_id: Some("lane-1".into()),
+                label: "fox".into(),
+                prompt: None,
+                model: None,
+                effort: None,
+                grant: None,
+                isolation: None,
+            },
+        )
+        .await
+        .expect_err("a remote spawn cannot carry a todo lane");
+        assert!(error.to_string().contains("todo lane"), "{error:#}");
+    }
 }

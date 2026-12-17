@@ -340,7 +340,7 @@ pub(super) async fn spawn_swarm_agent(
         agents_config,
         grant,
         profile_name.clone(),
-        &prepared,
+        &grants::GrantTarget::from_prepared(&prepared),
     )
     .await?;
     prepared.profile = profile_name;
@@ -811,38 +811,15 @@ pub(super) async fn handle_comm_spawn(
     };
 
     let (result, approval_notes) = if let Some(placement) = placement {
-        let admitted = async {
-            if let Some(requested) = &grant
-                && (requested.limits.runtime_secs.unwrap_or(0) != 0
-                    || requested.limits.cost_usd_milli.unwrap_or(0) != 0)
-            {
-                anyhow::bail!(
-                    "Remote spawn enforces requests and tool_calls limits only; runtime_secs and cost_usd_milli are not available yet."
-                );
-            }
-            let agents_config = crate::config::config().agents.clone();
-            let selection = crate::server::spawn_model_selection::SwarmSpawnSelection {
-                model: model.clone(),
-                provider_key: None,
-                route_api_method: None,
-                allow_account_failover: true,
-            };
-            let prepared = super::premium_spawn::PreparedSwarmWorker::resolve(
-                provider_template.as_ref(),
-                selection,
-                effort.as_deref().unwrap_or("low"),
-                jcode_message_types::SpeedMode::Standard,
-            )?;
-            grants::admit(
-                &req_session_id,
-                swarm_members,
-                &agents_config,
-                grant.clone(),
-                profile.clone(),
-                &prepared,
-            )
-            .await
-        }
+        let admitted = admit_remote_placement(
+            &req_session_id,
+            swarm_members,
+            provider_template,
+            model.clone(),
+            effort.clone(),
+            profile.clone(),
+            grant.clone(),
+        )
         .await;
         match admitted {
             Ok(grant) => (
@@ -850,6 +827,7 @@ pub(super) async fn handle_comm_spawn(
                     &req_session_id,
                     remote_spawn::RemoteSpawn {
                         placement,
+                        lane_id: lane_id.clone(),
                         label: label.clone().unwrap_or_else(|| "worker".to_string()),
                         prompt: initial_message.clone(),
                         model: model.clone(),
@@ -902,6 +880,38 @@ pub(super) async fn handle_comm_spawn(
     drop(admission_guard);
 
     finish_request(swarm_mutation_runtime, &mutation_state, response).await;
+}
+
+async fn admit_remote_placement(
+    req_session_id: &str,
+    swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
+    provider_template: &Arc<dyn Provider>,
+    model: Option<String>,
+    effort: Option<String>,
+    profile: Option<String>,
+    grant: Option<SpawnGrant>,
+) -> anyhow::Result<Option<SpawnGrant>> {
+    if let Some(requested) = &grant
+        && (requested.limits.runtime_secs.unwrap_or(0) != 0
+            || requested.limits.cost_usd_milli.unwrap_or(0) != 0)
+    {
+        anyhow::bail!(
+            "Remote spawn enforces requests and tool_calls limits only; runtime_secs and cost_usd_milli are not available yet."
+        );
+    }
+    let agents_config = crate::config::config().agents.clone();
+    let provider = provider_template.fork();
+    let target =
+        grants::GrantTarget::for_remote(provider.as_ref(), model.as_deref(), effort.as_deref());
+    grants::admit(
+        req_session_id,
+        swarm_members,
+        &agents_config,
+        grant,
+        profile,
+        &target,
+    )
+    .await
 }
 
 #[allow(clippy::too_many_arguments)]
