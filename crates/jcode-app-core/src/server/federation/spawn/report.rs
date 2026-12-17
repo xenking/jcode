@@ -13,7 +13,13 @@ pub(super) fn existing_reply(
     op: OpId,
     payload: jcode_federation_types::Digest,
 ) -> Option<SpawnReply> {
-    let existing = store.receipt(peer, op).ok().flatten()?;
+    let existing = match store.receipt(peer, op) {
+        Ok(existing) => existing?,
+        Err(error) => {
+            crate::logging::warn(&format!("federation spawn report receipt read: {error:#}"));
+            return None;
+        }
+    };
     Some(if existing.payload == payload {
         SpawnReply::Receipt(existing)
     } else {
@@ -28,21 +34,21 @@ pub(super) fn load_seat(
     store: &Store,
     peer: DaemonId,
     report: &WorkerReport,
-) -> Result<CoordinatorSeat, SpawnReply> {
+) -> Result<CoordinatorSeat, Box<SpawnReply>> {
     let seat = match store.load_seat_logged(report.attempt.seat, report.attempt.generation) {
         Some(SeatBody::Coordinator(seat)) => seat,
         _ => {
-            return Err(SpawnReply::Refused(SpawnRefusal::new(
+            return Err(Box::new(SpawnReply::Refused(SpawnRefusal::new(
                 SpawnRefusalKind::NotVisible,
                 "no such seat",
-            )));
+            ))));
         }
     };
     if seat.peer != peer {
-        return Err(SpawnReply::Refused(SpawnRefusal::new(
+        return Err(Box::new(SpawnReply::Refused(SpawnRefusal::new(
             SpawnRefusalKind::NotVisible,
             "this peer does not host that seat",
-        )));
+        ))));
     }
     Ok(seat)
 }
@@ -51,7 +57,7 @@ pub(super) fn store_update(
     store: &Store,
     peer: DaemonId,
     report: &WorkerReport,
-) -> Result<(), SpawnReply> {
+) -> Result<(), Box<SpawnReply>> {
     match store.update_report(
         report.attempt,
         peer,
@@ -59,10 +65,10 @@ pub(super) fn store_update(
         report.report.as_deref(),
     ) {
         Ok(true) => Ok(()),
-        _ => Err(SpawnReply::Refused(SpawnRefusal::new(
+        _ => Err(Box::new(SpawnReply::Refused(SpawnRefusal::new(
             SpawnRefusalKind::Unavailable,
             "could not store the worker report",
-        ))),
+        )))),
     }
 }
 
@@ -71,7 +77,7 @@ pub(super) fn save_receipt(
     peer: DaemonId,
     op: OpId,
     payload: jcode_federation_types::Digest,
-) -> Result<SpawnReceipt, SpawnReply> {
+) -> Result<SpawnReceipt, Box<SpawnReply>> {
     let receipt = SpawnReceipt {
         op,
         payload,
@@ -84,10 +90,10 @@ pub(super) fn save_receipt(
         })
         .map_err(|error| {
             crate::logging::warn(&format!("federation spawn report receipt: {error:#}"));
-            SpawnReply::Refused(SpawnRefusal::new(
+            Box::new(SpawnReply::Refused(SpawnRefusal::new(
                 SpawnRefusalKind::Unavailable,
                 "could not store the report receipt",
-            ))
+            )))
         })?;
     Ok(receipt)
 }

@@ -139,7 +139,16 @@ async fn governance_and_other_roles_close_each_others_alpn_before_a_frame() {
     let accepts = tokio::spawn({
         let (endpoint, stub) = (endpoint.clone(), stub.clone());
         let socket = temp.path().join("must-not-open.sock");
-        async move { listen(&endpoint, policy, socket, stub).await }
+        async move {
+            listen(
+                &endpoint,
+                policy,
+                socket,
+                stub,
+                Arc::new(federation::Pool::default()),
+            )
+            .await
+        }
     });
     for (key, alpn, expected) in [
         (
@@ -202,7 +211,16 @@ async fn governance_and_daemon_keys_stay_off_each_others_peer_alpns() {
     let accepts = tokio::spawn({
         let (endpoint, stub) = (endpoint.clone(), stub.clone());
         let socket = temp.path().join("must-not-open.sock");
-        async move { listen(&endpoint, policy, socket, stub).await }
+        async move {
+            listen(
+                &endpoint,
+                policy,
+                socket,
+                stub,
+                Arc::new(federation::Pool::default()),
+            )
+            .await
+        }
     });
     for (key, alpn, expected) in [
         (

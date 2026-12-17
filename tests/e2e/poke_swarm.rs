@@ -274,6 +274,7 @@ async fn run_scenario(assign_todo_to_worker: bool, await_worker: bool) -> Result
                 grant: None,
                 speed: None,
                 profile: None,
+                placement: None,
                 id: 2,
                 session_id: coordinator.clone(),
                 lane_id: None,
