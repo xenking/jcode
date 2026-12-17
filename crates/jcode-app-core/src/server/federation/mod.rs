@@ -19,6 +19,7 @@ pub mod governance;
 mod inbox;
 mod links;
 mod observed;
+pub mod offers;
 mod presentation;
 mod request;
 pub mod roster;
@@ -66,6 +67,7 @@ pub struct Federation {
     inbox: Arc<Inbox<SessionWakes>>,
     budget: Arc<budget::Budget>,
     observed: Observed,
+    offers: Arc<offers::Offers>,
     outbox: Mutex<Option<mpsc::UnboundedReceiver<Outgoing>>>,
     #[cfg(feature = "federation-blobs")]
     blobs: Arc<blobs::BlobStore>,
@@ -94,6 +96,7 @@ impl Federation {
         let blobs = Arc::new(blobs::BlobStore::open(&dir.join("blobs"))?);
         let (outbox, outgoing) = Outbox::channel();
         let budget = Arc::new(budget::Budget::start(home, outbox.clone())?);
+        let offers = offers::Offers::start(Arc::clone(&handles.provider));
         let inbox = Arc::new(inbox.with_budget(Arc::clone(&budget)));
         roster::start(&roster, handles, stop_hosted, outbox.clone());
         tokio::spawn(settle_forever(Arc::clone(&inbox)));
@@ -111,6 +114,7 @@ impl Federation {
             inbox,
             budget,
             observed: Observed::new(dir.join("observed")),
+            offers,
             outbox: Mutex::new(Some(outgoing)),
             #[cfg(feature = "federation-blobs")]
             blobs,
@@ -201,6 +205,13 @@ impl Federation {
                 })
             }
             Request::Roster(request) => self.roster.handle(peer, request),
+            Request::DescribeOffers => match self.offers.describe() {
+                Ok(table) => Reply::Offers(table),
+                Err(refusal) => {
+                    Reply::Refused(Refusal::new(RefusalKind::Unavailable, refusal.detail))
+                }
+            },
+            Request::Resolve(request) => Reply::Resolve(self.offers.confirm(request)),
             Request::Subscribe { .. } => Reply::Refused(Refusal::new(
                 RefusalKind::Unsupported,
                 "subscribe opens an event stream",

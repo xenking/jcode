@@ -14,6 +14,7 @@ pub mod blob;
 pub mod budget;
 pub mod governance;
 mod ids;
+pub mod offers;
 mod replay;
 pub mod roster;
 
@@ -24,7 +25,7 @@ use serde::{Deserialize, Serialize};
 /// The QUIC ALPN. An incompatible major version gets a new ALPN.
 pub const FEDERATION_ALPN: &[u8] = b"jcode/federation/1";
 /// The highest minor version this build speaks.
-pub const MINOR: u16 = roster::MINOR;
+pub const MINOR: u16 = offers::MINOR;
 /// The largest frame either side sends or accepts.
 pub const MAX_FRAME_BYTES: usize = 1 << 20;
 
@@ -43,6 +44,10 @@ pub enum Request {
         after: Cursor,
     },
     Roster(roster::RosterRequest),
+    /// The routes and tools W can run for a federation peer.
+    DescribeOffers,
+    /// R asks W to confirm a placement resolved from its offer table.
+    Resolve(offers::ResolveRequest),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,6 +64,8 @@ pub enum Reply {
     },
     Event(Event),
     Roster(roster::RosterReply),
+    Offers(offers::OfferTable),
+    Resolve(offers::ResolveReply),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

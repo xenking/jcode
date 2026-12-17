@@ -20,7 +20,7 @@ pub(crate) fn legacy_speed_mode(
     }
 }
 
-fn worker_effort_cap<'a>(
+pub(crate) fn worker_effort_cap<'a>(
     agents: &'a crate::config::AgentsConfig,
     provider_key: Option<&str>,
     provider_name: &str,
@@ -68,7 +68,7 @@ pub(super) fn worker_route_allowed(allowed: &[String], provider_key: &str, model
             }))
 }
 
-fn capped_worker_effort(
+pub(crate) fn capped_worker_effort(
     agents: &crate::config::AgentsConfig,
     provider_key: Option<&str>,
     provider_name: &str,

@@ -452,13 +452,19 @@ fn role_less_lines_read_as_owner_devices_and_edits_keep_them() {
 
 /// Send a federation hello and return the reply, or why the connection closed.
 async fn federation_hello(client: &Endpoint, addr: EndpointAddr) -> Result<wire::Reply, String> {
+    federation_request(client, addr, wire::Request::Hello(wire::Hello::new(1))).await
+}
+
+/// Send one federation request and return the reply, or why the connection closed.
+async fn federation_request(
+    client: &Endpoint,
+    addr: EndpointAddr,
+    request: wire::Request,
+) -> Result<wire::Reply, String> {
     let exchange = async {
         let connection = client.connect(addr, FEDERATION_ALPN).await?;
         let (mut send, mut recv) = connection.open_bi().await?;
-        send.write_all(&wire::encode_frame(&wire::Request::Hello(
-            wire::Hello::new(1),
-        ))?)
-        .await?;
+        send.write_all(&wire::encode_frame(&request)?).await?;
         send.finish()?;
         let mut header = [0; 4];
         if let Err(error) = recv.read_exact(&mut header).await {
@@ -472,6 +478,47 @@ async fn federation_hello(client: &Endpoint, addr: EndpointAddr) -> Result<wire:
         .await
         .map_err(|_| "timed out".to_string())?
         .map_err(|error| format!("{error:#}"))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_owner_device_peer_cannot_call_describe_offers() {
+    let temp = tempfile::tempdir().unwrap();
+    let (owner, daemon) = (SecretKey::generate(), SecretKey::generate());
+    let policy = policy(
+        temp.path(),
+        &format!(
+            "{} role=owner-device laptop\n{} role=daemon ai-core\n",
+            owner.public(),
+            daemon.public()
+        ),
+    );
+    let stub = Arc::new(Stub::default());
+    let (endpoint, addr) = listener().await;
+    let accepts = tokio::spawn({
+        let (endpoint, stub) = (endpoint.clone(), Arc::clone(&stub));
+        let socket = temp.path().join("daemon.sock");
+        async move { listen(&endpoint, policy, socket, stub).await }
+    });
+    let client = loopback().secret_key(owner).bind().await.unwrap();
+    let refused = federation_request(&client, addr.clone(), wire::Request::DescribeOffers)
+        .await
+        .unwrap_err();
+    assert!(refused.contains("federation needs the daemon role"), "{refused}");
+    client.close().await;
+    assert_eq!(
+        stub.0.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "DescribeOffers from an owner-device peer reached the protocol"
+    );
+    let client = loopback().secret_key(daemon).bind().await.unwrap();
+    assert!(matches!(
+        federation_request(&client, addr, wire::Request::DescribeOffers).await,
+        Ok(wire::Reply::Refused(_))
+    ));
+    assert_eq!(stub.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+    client.close().await;
+    endpoint.close().await;
+    accepts.await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
