@@ -29,8 +29,18 @@ Neither role becomes the local owner UI. Pairing is not a project permission or 
 
 `$JCODE_HOME/iroh/peers` holds one `<endpoint-id> role=<role> <label>` line per key. A line without `role=` comes from an older release and means `owner-device`.
 
+## Direct messages between daemons
+
+Two daemons that allow each other with `--role daemon` also speak `jcode/federation/1` on the same endpoint. A session can message one paired session on the other daemon, and the message wakes it exactly once.
+
+1. On each machine, allow the other daemon: `jcode iroh allow OTHER_ENDPOINT_ID ai-core --role daemon`. A peer with any other role, or none, is closed before it sends a frame.
+2. On each machine, pair the two sessions. On the Mac: `jcode iroh link LOCAL_SESSION_ID fox@ai-core AI_CORE_ENDPOINT_ID REMOTE_SESSION_ID`. On ai-core, the same pair the other way round, for example `owl@mac`. The address is only how this machine names the other session. A message flows only between two sessions both owners linked. `jcode iroh unlink` removes a pairing.
+3. From the Mac session, `swarm action=message to_session=fox@ai-core message=...` sends it. The tool returns once ai-core has durably accepted the message. The recipient reads it as `DM from owl@mac: ...`, using its own link's address, and its next turn starts with it. If it is busy, the turn starts when the current one ends. If the session is not open on ai-core, the message waits until it is. If ai-core is unreachable, the sender retries the same operation for two minutes and ai-core applies it once.
+
+The pairings live in `$JCODE_HOME/federation/links`, the receipts and queued deliveries under `$JCODE_HOME/federation/inbox/`. A peer daemon cannot start a session, run a tool or read a transcript. Remote messages always wake the recipient and carry text only. Set `relay_only = true` under `[iroh]` to route every connection through the relay.
+
 ## Revoke a key
 
 Run `jcode iroh revoke ENDPOINT_ID` on the daemon machine. The running daemon re-reads `peers` and `published` every second and when a peer connects. A revoked key's live connections close, and so do the connections of a key whose role changed. The client sees a lost connection. A missing list allows nobody. A malformed list stops the listener from starting, and if it turns malformed while the daemon runs, every peer is refused until it is fixed.
 
-This proof of concept does not add Desktop UI, automatic pairing or reconnect, swarm federation, file transfer, or private relay management. Local sockets and existing gateway clients are unchanged.
+This proof of concept does not add Desktop UI, automatic pairing or reconnect, remote spawn, file transfer, or private relay management. Local sockets and existing gateway clients are unchanged.

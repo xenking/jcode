@@ -1,4 +1,5 @@
 use super::*;
+use crate::server::harness_listener::federation::wire;
 use futures::FutureExt;
 use iroh::{RelayMode, SecretKey, endpoint::Builder};
 use jcode_sdk::{IrohConnection, IrohTransport};
@@ -8,6 +9,31 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::{UnixListener, UnixStream},
 };
+
+/// A federation inbound side that only counts what reaches it.
+#[derive(Default)]
+struct Stub(std::sync::atomic::AtomicUsize);
+
+impl Inbound for Stub {
+    fn handle(&self, _: wire::DaemonId, request: wire::Request) -> wire::Reply {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        match request {
+            wire::Request::Hello(hello) => wire::Reply::Hello(hello),
+            _ => wire::Reply::Refused(wire::Refusal::new(wire::RefusalKind::Unsupported, "stub")),
+        }
+    }
+
+    fn events_after(
+        &self,
+        _: wire::DaemonId,
+        _: wire::Cursor,
+    ) -> (
+        Vec<wire::Event>,
+        tokio::sync::broadcast::Receiver<(wire::DaemonId, wire::Event)>,
+    ) {
+        (Vec::new(), tokio::sync::broadcast::channel(1).1)
+    }
+}
 
 fn policy(dir: &Path, peers: &str) -> Arc<Policy> {
     std::fs::write(dir.join("peers"), peers).unwrap();
@@ -24,7 +50,7 @@ fn loopback() -> Builder {
 
 async fn listener() -> (Endpoint, EndpointAddr) {
     let endpoint = loopback()
-        .alpns(vec![IROH_HARNESS_ALPN.to_vec()])
+        .alpns(vec![IROH_HARNESS_ALPN.to_vec(), FEDERATION_ALPN.to_vec()])
         .bind()
         .await
         .unwrap();
@@ -70,7 +96,7 @@ async fn allowed_peer_uses_two_api_streams_without_claiming_the_owner_role() {
     let (endpoint, addr) = listener().await;
     let accepts = tokio::spawn({
         let endpoint = endpoint.clone();
-        async move { listen(&endpoint, policy, socket).await }
+        async move { listen(&endpoint, policy, socket, Arc::new(Stub::default())).await }
     });
     let client = tokio::task::spawn_blocking(move || {
         let connection = IrohConnection::dial(loopback().secret_key(key), addr).unwrap();
@@ -121,7 +147,7 @@ async fn unlisted_peer_is_closed_without_sending_an_api_frame() {
     let policy = policy(temp.path(), "");
     let accepts = tokio::spawn({
         let endpoint = endpoint.clone();
-        async move { listen(&endpoint, policy, socket).await }
+        async move { listen(&endpoint, policy, socket, Arc::new(Stub::default())).await }
     });
     let client = loopback().bind().await.unwrap();
     let reason = tokio::time::timeout(Duration::from_secs(5), async {
@@ -205,7 +231,7 @@ async fn daemon_peer_lists_nothing_and_is_refused_on_mutation() {
     let (endpoint, addr) = listener().await;
     let accepts = tokio::spawn({
         let endpoint = endpoint.clone();
-        async move { listen(&endpoint, policy, socket).await }
+        async move { listen(&endpoint, policy, socket, Arc::new(Stub::default())).await }
     });
     tokio::task::spawn_blocking(move || {
         let client = connect(key, addr).unwrap();
@@ -246,7 +272,7 @@ async fn revoking_or_changing_a_role_closes_live_connections() {
     let (endpoint, addr) = listener().await;
     let accepts = tokio::spawn({
         let endpoint = endpoint.clone();
-        async move { listen(&endpoint, policy, socket).await }
+        async move { listen(&endpoint, policy, socket, Arc::new(Stub::default())).await }
     });
     let dir = temp.path().to_owned();
     tokio::task::spawn_blocking(move || {
@@ -305,4 +331,79 @@ fn role_less_lines_read_as_owner_devices_and_edits_keep_them() {
     let peers = PeerAllowlist::load(&temp.path().join("peers")).unwrap();
     assert_eq!(peers.role(old), None);
     assert_eq!(peers.role(new), Some(PeerRole::Daemon));
+}
+
+/// Send a federation hello and return the reply, or why the connection closed.
+async fn federation_hello(client: &Endpoint, addr: EndpointAddr) -> Result<wire::Reply, String> {
+    let exchange = async {
+        let connection = client.connect(addr, FEDERATION_ALPN).await?;
+        let (mut send, mut recv) = connection.open_bi().await?;
+        send.write_all(&wire::encode_frame(&wire::Request::Hello(
+            wire::Hello::new(1),
+        ))?)
+        .await?;
+        send.finish()?;
+        let mut header = [0; 4];
+        if let Err(error) = recv.read_exact(&mut header).await {
+            anyhow::bail!("{error}: {}", connection.closed().await);
+        }
+        let mut body = vec![0; wire::frame_len(header)?];
+        recv.read_exact(&mut body).await?;
+        Ok::<_, anyhow::Error>(wire::decode_frame(&body)?)
+    };
+    tokio::time::timeout(Duration::from_secs(5), exchange)
+        .await
+        .map_err(|_| "timed out".to_string())?
+        .map_err(|error| format!("{error:#}"))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_a_daemon_peer_reaches_the_federation_protocol() {
+    let temp = tempfile::tempdir().unwrap();
+    let (owner, legacy, daemon, stranger) = (
+        SecretKey::generate(),
+        SecretKey::generate(),
+        SecretKey::generate(),
+        SecretKey::generate(),
+    );
+    let policy = policy(
+        temp.path(),
+        &format!(
+            "{} role=owner-device laptop\n{} old laptop\n{} role=daemon ai-core\n",
+            owner.public(),
+            legacy.public(),
+            daemon.public()
+        ),
+    );
+    let stub = Arc::new(Stub::default());
+    let (endpoint, addr) = listener().await;
+    let accepts = tokio::spawn({
+        let (endpoint, stub) = (endpoint.clone(), Arc::clone(&stub));
+        let socket = temp.path().join("daemon.sock");
+        async move { listen(&endpoint, policy, socket, stub).await }
+    });
+    for (key, expected) in [
+        (owner, "federation needs the daemon role"),
+        (legacy, "federation needs the daemon role"),
+        (stranger, "peer not allowed"),
+    ] {
+        let client = loopback().secret_key(key).bind().await.unwrap();
+        let refused = federation_hello(&client, addr.clone()).await.unwrap_err();
+        assert!(refused.contains(expected), "{refused}");
+        client.close().await;
+    }
+    assert_eq!(
+        stub.0.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "no frame from a refused peer reached the protocol"
+    );
+    let client = loopback().secret_key(daemon).bind().await.unwrap();
+    assert!(matches!(
+        federation_hello(&client, addr).await,
+        Ok(wire::Reply::Hello(_))
+    ));
+    assert_eq!(stub.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+    client.close().await;
+    endpoint.close().await;
+    accepts.await.unwrap();
 }

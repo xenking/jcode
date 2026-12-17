@@ -59,7 +59,7 @@ pub(super) async fn run_or_defer_wake(
     Ok(true)
 }
 
-pub(super) fn defer_wake(
+pub(in crate::server) fn defer_wake(
     session_id: &str,
     input: LiveTurnInput,
     sessions: &SessionAgents,
@@ -109,7 +109,7 @@ pub(in crate::server) fn cancel_deferred_wakes(session_id: &str) -> Result<()> {
     Ok(())
 }
 
-fn has_receipt<'a>(
+pub(in crate::server) fn has_receipt<'a>(
     messages: impl Iterator<Item = &'a crate::session::StoredMessage>,
     delivery_id: &str,
 ) -> Result<bool> {
