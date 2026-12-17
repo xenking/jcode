@@ -208,23 +208,30 @@ impl WorkerRuntime for RealRuntime {
                 if crate::turn_activity::session_is_stopped(&session) {
                     return;
                 }
-                if super::lease_live(&session) {
-                    break;
+                if !super::lease_live(&session) {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
                 }
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-            let swarm = LiveTurnSwarmContext::new(
-                &handles.swarm_state.members,
-                &handles.swarm_state.swarms_by_id,
-                &handles.event_history,
-                &handles.event_counter,
-                &handles.swarm_event_tx,
-            );
-            if let Some(agent) =
-                idle_live_agent(&session, &handles.sessions, &handles.swarm_state.members).await
-            {
+                let Some(agent) =
+                    idle_live_agent(&session, &handles.sessions, &handles.swarm_state.members)
+                        .await
+                else {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                };
+                let swarm = LiveTurnSwarmContext::new(
+                    &handles.swarm_state.members,
+                    &handles.swarm_state.swarms_by_id,
+                    &handles.event_history,
+                    &handles.event_counter,
+                    &handles.swarm_event_tx,
+                );
                 let input = wake_input(&prompt, None);
-                spawn_live_turn(&session, agent, input, swarm, None).await;
+                if !spawn_live_turn(&session, agent, input, swarm, None).await {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                }
+                break;
             }
             let store = super::store::Store::new(&home);
             if let Ok(Some(super::store::SeatBody::Host(mut seat))) =
