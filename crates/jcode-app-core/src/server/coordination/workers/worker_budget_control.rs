@@ -27,6 +27,55 @@ pub(in crate::server) struct Delivery {
     roots: Arc<RwLock<HashMap<String, String>>>,
 }
 
+pub(in crate::server) fn owner_command(session: &str, args: &[String]) -> Result<(Value, String)> {
+    let (meter, message) = match args {
+        [] => (
+            worker_budget::worker_budget_meter(session)?,
+            "Worker budget",
+        ),
+        [action, amounts @ ..] if action == "extend" => {
+            let (meter, resolved) =
+                worker_budget::extend_worker_budget(session, owner_extra(amounts)?)?;
+            if let Some(request) = resolved {
+                close_card(&request, "Budget extended by the owner");
+                PENDING_CHANGED.notify_one();
+            }
+            (Some(meter), "Worker budget extended")
+        }
+        _ => anyhow::bail!(
+            "expected worker_budget with no arguments or extend with positive amounts"
+        ),
+    };
+    let budget = meter.map(|meter| {
+        json!({
+            "tool_calls": {"used": meter.usage.tool_calls, "limit": meter.tool_call_limit},
+            "runtime_secs": {"used": meter.usage.runtime_secs, "limit": meter.runtime_secs_limit},
+            "requests": {"used": meter.usage.requests, "limit": meter.request_limit}
+        })
+    });
+    Ok((json!({"budget": budget}), message.into()))
+}
+
+fn owner_extra(amounts: &[String]) -> Result<jcode_session_types::budget::BudgetDelta> {
+    let mut extra = jcode_session_types::budget::BudgetDelta::default();
+    for amount in amounts {
+        let (key, value) = amount
+            .split_once('=')
+            .context("expected budget dimension=amount")?;
+        let value: u64 = value
+            .parse()
+            .context("expected a positive integer amount")?;
+        anyhow::ensure!(value > 0, "expected a positive integer amount");
+        match key {
+            "tool_calls" if extra.tool_calls == 0 => extra.tool_calls = value,
+            "runtime_secs" if extra.runtime_secs == 0 => extra.runtime_secs = value,
+            "requests" if extra.requests == 0 => extra.requests = u32::try_from(value)?,
+            _ => anyhow::bail!("unknown or repeated budget dimension"),
+        }
+    }
+    Ok(extra)
+}
+
 impl Delivery {
     pub(in crate::server) fn new(
         sessions: &SessionAgents,
@@ -69,11 +118,23 @@ impl Delivery {
         );
     }
 
-    fn start(self, mut events: broadcast::Receiver<SwarmEvent>, stop: CancellationToken) {
+    pub(in crate::server) fn start(
+        self,
+        mut events: broadcast::Receiver<SwarmEvent>,
+        stop: CancellationToken,
+    ) {
         tokio::spawn(async move {
             let mut restore = true;
             loop {
-                let next = self.reconcile(restore).await;
+                let retry = self.deliver_limits().await.unwrap_or_else(|error| {
+                    crate::logging::warn(&format!("Worker limit notification failed: {error:#}"));
+                    true
+                });
+                let mut next = self.reconcile(restore).await;
+                if retry {
+                    let deadline = now() + 15;
+                    next = Some(next.unwrap_or(deadline).min(deadline));
+                }
                 restore = false;
                 let timer = async {
                     match next {
@@ -89,6 +150,7 @@ impl Delivery {
                     tokio::select! {
                         _ = stop.cancelled() => return,
                         _ = PENDING_CHANGED.notified() => break,
+                        _ = worker_budget::exhaustion::limit_reached() => break,
                         _ = &mut timer => break,
                         event = events.recv() => match event {
                             Ok(event) if coordinator_lost(&event.event) => break,
@@ -100,6 +162,35 @@ impl Delivery {
                 }
             }
         });
+    }
+
+    pub(in crate::server) async fn deliver_limits(&self) -> Result<bool> {
+        use worker_budget::exhaustion::{acknowledge_hit, pending_limit_hits};
+        let mut retry = false;
+        for (worker, hit) in pending_limit_hits()? {
+            let Some(parent) = self.parent(&worker).await else {
+                continue;
+            };
+            if !self.available(&parent).await {
+                retry = true;
+                continue;
+            }
+            let content = format!(
+                "Worker {worker} reached its limit: {} {}/{}. Check its progress before deciding whether to continue. This is a notification, not an extension request.",
+                hit.resource, hit.used, hit.limit
+            );
+            match self.wake_text(&parent, content, &hit.id, true).await {
+                Ok(true) => acknowledge_hit(&worker, &hit)?,
+                Ok(false) => retry = true,
+                Err(error) => {
+                    crate::logging::warn(&format!(
+                        "Cannot notify {parent} about {worker}: {error:#}"
+                    ));
+                    retry = true;
+                }
+            }
+        }
+        Ok(retry)
     }
 
     async fn reconcile(&self, restore: bool) -> Option<i64> {
@@ -266,21 +357,39 @@ impl Delivery {
                 .is_some_and(|member| !unavailable(&member.status))
     }
 
-    async fn coordinator(&self, worker: &str) -> Result<String> {
-        let parent = self
+    async fn parent(&self, worker: &str) -> Option<String> {
+        let live_parent = self
             .swarm
             .members
             .read()
             .await
             .get(worker)
-            .and_then(|member| member.report_back_to_session_id.clone())
+            .and_then(|member| member.report_back_to_session_id.clone());
+        // A reopened worker can be attached before its live swarm membership
+        // has recovered. Use the parent written at spawn, not a caller target.
+        live_parent
+            .or_else(|| {
+                let saved = crate::session::Session::load_startup_stub(worker).ok()?;
+                if !saved.is_swarm_worker() {
+                    return None;
+                }
+                saved.parent_id().map(str::to_owned)
+            })
+            .filter(|parent| parent != worker)
+    }
+
+    async fn coordinator(&self, worker: &str) -> Result<String> {
+        let parent = self
+            .parent(worker)
+            .await
             .context("only a spawned worker can request budget")?;
         if self.available(&parent).await {
             Ok(parent)
         } else {
             self.root(worker)
                 .await
-                .context("no coordinator for budget request")
+                .filter(|root| root != worker)
+                .context("no coordinator for budget request; the owner can extend this worker's budget in Desktop")
         }
     }
 
@@ -384,6 +493,16 @@ impl Delivery {
         urgent: bool,
     ) -> Result<bool> {
         let content = format!("{}\n{guidance}", serde_json::to_string(&payload)?);
+        self.wake_text(target, content, id, urgent).await
+    }
+
+    async fn wake_text(
+        &self,
+        target: &str,
+        content: String,
+        id: &str,
+        urgent: bool,
+    ) -> Result<bool> {
         if accept_live_wake(
             target,
             &content,

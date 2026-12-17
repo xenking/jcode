@@ -183,6 +183,9 @@ pub struct Account {
     pub on_limit: OnLimit,
     /// Multiplies the money price of a credits or metered account.
     pub weight: f64,
+    /// Capacity multiplier (x of API usage) for percent windows: one unit is
+    /// 1% of a 1x weekly window, so a 20x plan holds 2000 units a week.
+    pub multiplier: f64,
 }
 
 impl Account {
@@ -390,6 +393,12 @@ fn account_from_config(
     if !(raw.weight > 0.0 && raw.weight.is_finite()) {
         return Err(format!("routing.accounts `{id}`: weight must be positive"));
     }
+    let multiplier = raw.multiplier.unwrap_or(1.0);
+    if !(multiplier > 0.0 && multiplier.is_finite()) {
+        return Err(format!(
+            "routing.accounts `{id}`: multiplier must be positive"
+        ));
+    }
     Ok(Account {
         id,
         kind: raw.kind.unwrap_or_default(),
@@ -398,6 +407,7 @@ fn account_from_config(
         egress: raw.egress.clone(),
         on_limit: raw.on_limit,
         weight: raw.weight,
+        multiplier,
     })
 }
 

@@ -2400,7 +2400,10 @@ async fn run_single_message_with_agent(
                 }
             }
             if let Some(path) = output.last_message {
-                run_options::write_last_message(path, agent.iter_messages_from(start_index))?;
+                run_options::write_last_message(
+                    path,
+                    agent.iter_messages_from(start_index).as_slice(),
+                )?;
             }
             Ok(())
         })
@@ -2923,6 +2926,12 @@ async fn run_single_message_command_ndjson(
         if let Err(err) = turn_result {
             result = Err(err);
             break;
+        }
+        // A turn answered by a shown `user_response` streams no text.
+        if let Some(answer) = agent.iter_messages_since(messages_before).and_then(|new| {
+            jcode_session_types::assistant_text::shown_user_response(new.as_slice())
+        }) {
+            state.text.push_str(answer);
         }
         incomplete_budget.record_turn(run_turn_had_tool_calls(
             agent.iter_messages_since(messages_before),

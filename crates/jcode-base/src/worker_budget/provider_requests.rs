@@ -99,7 +99,7 @@ pub(super) fn reserve_in(
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let mut budget = load(&tx, worker)?.context("worker provider request budget unavailable")?;
     let admission = budget.provider_request(recorded);
-    if budget.limits.requests.is_some() {
+    if let Some(limit) = budget.limits.requests {
         let requests = Some(
             budget
                 .usage
@@ -110,8 +110,12 @@ pub(super) fn reserve_in(
         );
         if budget.usage.requests != requests {
             budget.usage.requests = requests;
+            let used = budget.used_provider_requests();
+            let changed =
+                used >= limit && budget.record_hit("requests", u64::from(used), u64::from(limit));
             store(&tx, worker, &budget)?;
             tx.commit()?;
+            super::exhaustion::committed(changed);
         }
     }
     Ok(admission)

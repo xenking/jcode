@@ -249,6 +249,41 @@ pub struct RoutingAccountView {
     /// Usage windows measured now. Empty means unknown.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub windows: Vec<RoutingWindowView>,
+    /// Capacity of the account's subscription percent windows, when a valid
+    /// routing policy exists. Units are API-equivalent USD.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capacity: Option<RoutingCapacityView>,
+}
+
+/// One account's capacity in absolute units (one unit is one API-equivalent
+/// USD). Unknown meters are absent, never zero.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RoutingCapacityView {
+    /// Configured or plan capacity multiplier (`20` for Max 20x, else 1).
+    pub multiplier: f64,
+    /// Own measured USD per percent, when history exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub measured_scale: Option<f64>,
+    /// Effective USD per percent used for room and throughput.
+    pub effective_scale: f64,
+    /// `measured`, `derived from <accounts>` or `plan default`.
+    pub scale_source: String,
+    /// Room in the holding (longest) window, in units.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room_units: Option<f64>,
+    /// When the room stops being worth anything (unix seconds).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline: Option<i64>,
+    /// `reset` for a window reset or `grant` for an expiring reset grant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline_kind: Option<String>,
+    /// What expected demand and shorter windows let the account absorb before
+    /// the deadline, in units.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub absorb_units: Option<f64>,
+    /// Holding room is at least absorb, so spending it first beats priority.
+    #[serde(default)]
+    pub use_or_lose: bool,
 }
 
 /// One usage window of an account.

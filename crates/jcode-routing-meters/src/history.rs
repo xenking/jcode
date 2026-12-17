@@ -1,0 +1,242 @@
+//! Local request history: the owner's trailing spend and per-account capacity
+//! calibration, read from `request-usage-v1.sqlite3`.
+//!
+//! The request ledger already records every completed provider request with
+//! its time, provider, route (`api_method`, which carries `@label` for a
+//! routed login), token counters and API-equivalent cost (micros USD). Nothing
+//! new is persisted: the routing snapshot reads this existing history.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use jcode_routing_policy::config::Unit;
+use jcode_routing_policy::{AccountId, Reading};
+use rusqlite::{Connection, OpenFlags, params_from_iter};
+
+/// A percent window must have moved at least this far before it refines the
+/// plan prior: smaller movements are too noisy to price a whole window.
+pub const MIN_CALIBRATION_PCT: f64 = 5.0;
+
+const WEEK_SECS: i64 = 7 * 86_400;
+
+#[derive(Debug, Clone)]
+pub struct UsageHistory {
+    path: PathBuf,
+}
+
+impl UsageHistory {
+    pub fn at(path: impl Into<PathBuf>) -> Self {
+        Self { path: path.into() }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn open(&self) -> Option<Connection> {
+        if !self.path.exists() {
+            return None;
+        }
+        let db = Connection::open_with_flags(
+            &self.path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .ok()?;
+        db.busy_timeout(Duration::from_secs(1)).ok()?;
+        Some(db)
+    }
+
+    /// The owner's trailing 7-day spend on `providers` (all accounts of those
+    /// providers), in absolute units per wall-clock second. One unit is one
+    /// API-equivalent dollar, matching the 1% of a 1x weekly window unit.
+    pub fn forecast_units_per_sec(&self, providers: &[String], now: i64) -> Option<f64> {
+        let families = provider_filters(providers);
+        if families.is_empty() {
+            return None;
+        }
+        let db = self.open()?;
+        let from = iso(now - WEEK_SECS);
+        let to = iso(now);
+        let placeholders = placeholders(3, families.len());
+        let sql = format!(
+            "SELECT COUNT(s.cost_micros), COALESCE(SUM(s.cost_micros), 0)
+             FROM requests r LEFT JOIN request_stats s USING(request_id)
+             WHERE julianday(r.at) >= julianday(?1)
+               AND julianday(r.at) <= julianday(?2)
+               AND lower(r.provider) IN ({placeholders})"
+        );
+        let mut stmt = db.prepare(&sql).ok()?;
+        let mut params: Vec<String> = vec![from, to];
+        params.extend(families);
+        let (priced, micros): (i64, i64) = stmt
+            .query_row(params_from_iter(params.iter()), |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .ok()?;
+        // No priced history is unknown, never zero demand.
+        (priced > 0).then(|| micros.max(0) as f64 / 1_000_000.0 / WEEK_SECS as f64)
+    }
+
+    /// Measured scale in API-equivalent USD per percent: cost of the turns
+    /// served by `account` in its percent windows' current periods divided by
+    /// the percent each window moved. The longest complete window wins.
+    pub fn measured_scale(
+        &self,
+        account: &AccountId,
+        readings: &[Reading],
+        now: i64,
+    ) -> Option<f64> {
+        let db = self.open()?;
+        let families = provider_filters(&[account.provider().to_string()]);
+        if families.is_empty() {
+            return None;
+        }
+        let earliest = earliest_request(&db, &families)?;
+        let mut best: Option<(u64, f64, f64)> = None;
+        for reading in readings {
+            if reading.unit != Unit::Percent
+                || reading.model_class.is_some()
+                || !reading.used.is_finite()
+                || reading.used < MIN_CALIBRATION_PCT
+                || reading.used > 100.0
+            {
+                continue;
+            }
+            let Some(resets_at) = reading.resets_at.filter(|at| *at > now) else {
+                continue;
+            };
+            let span = reading.window.approx_secs();
+            let start = resets_at.saturating_sub(span as i64);
+            if start >= now {
+                continue;
+            }
+            // A window that began before recorded history cannot be priced
+            // from the part of it that was recorded.
+            if earliest > start {
+                continue;
+            }
+            let (total, priced, micros) = account_spend(&db, &families, account, start, now)?;
+            if total == 0 || priced != total || micros <= 0 {
+                continue;
+            }
+            let measured = micros as f64 / 1_000_000.0 / reading.used;
+            if !(measured.is_finite() && measured > 0.0) {
+                continue;
+            }
+            let better = best.is_none_or(|(best_span, best_used, _)| {
+                span > best_span || (span == best_span && reading.used > best_used)
+            });
+            if better {
+                best = Some((span, reading.used, measured));
+            }
+        }
+        best.map(|(_, _, measured)| measured)
+    }
+}
+
+fn iso(now: i64) -> String {
+    DateTime::<Utc>::from_timestamp(now, 0)
+        .unwrap_or(DateTime::<Utc>::UNIX_EPOCH)
+        .to_rfc3339()
+}
+
+fn parse_at(raw: &str) -> Option<i64> {
+    DateTime::parse_from_rfc3339(raw)
+        .ok()
+        .map(|at| at.timestamp())
+}
+
+fn placeholders(start: usize, count: usize) -> String {
+    (0..count)
+        .map(|index| format!("?{}", start + index))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// SQL values matching request `provider` rows for these routing providers.
+fn provider_filters(providers: &[String]) -> Vec<String> {
+    let mut out = BTreeSet::new();
+    for provider in providers {
+        let family = provider_family(provider);
+        out.insert(family.clone());
+        match family.as_str() {
+            "claude" => {
+                out.insert("anthropic".into());
+                out.insert("claude-oauth".into());
+            }
+            "openai" => {
+                out.insert("codex".into());
+                out.insert("openai-oauth".into());
+            }
+            other => {
+                out.insert(format!("openai-compatible:{other}"));
+            }
+        }
+    }
+    out.into_iter().collect()
+}
+
+pub(crate) fn provider_family(raw: &str) -> String {
+    let lower = raw.trim().to_ascii_lowercase();
+    match lower.as_str() {
+        "anthropic" | "claude" | "claude-oauth" => "claude".into(),
+        "codex" | "openai" | "openai-oauth" => "openai".into(),
+        other => other.into(),
+    }
+}
+
+fn earliest_request(db: &Connection, families: &[String]) -> Option<i64> {
+    let placeholders = placeholders(1, families.len());
+    let sql = format!(
+        "SELECT at FROM requests WHERE lower(provider) IN ({placeholders}) ORDER BY julianday(at) LIMIT 1"
+    );
+    let raw: String = db
+        .query_row(&sql, params_from_iter(families.iter()), |row| row.get(0))
+        .ok()?;
+    parse_at(&raw)
+}
+
+/// `(total requests, priced requests, cost micros)` attributed to `account`
+/// in `[from, to]`.
+fn account_spend(
+    db: &Connection,
+    families: &[String],
+    account: &AccountId,
+    from: i64,
+    to: i64,
+) -> Option<(usize, usize, i64)> {
+    let label = account.label();
+    let start = if label.is_some() { 4 } else { 3 };
+    let placeholders = placeholders(start, families.len());
+    let filter = if label.is_some() {
+        "AND substr(r.api_method, -length(?3) - 1) = '@' || ?3"
+    } else {
+        "AND instr(r.api_method, '@') = 0"
+    };
+    let sql = format!(
+        "SELECT COUNT(*), COUNT(s.cost_micros), COALESCE(SUM(s.cost_micros), 0)
+         FROM requests r LEFT JOIN request_stats s USING(request_id)
+         WHERE julianday(r.at) >= julianday(?1)
+           AND julianday(r.at) <= julianday(?2)
+           {filter}
+           AND lower(r.provider) IN ({placeholders})"
+    );
+    let mut stmt = db.prepare(&sql).ok()?;
+    let mut params: Vec<String> = vec![iso(from), iso(to)];
+    if let Some(label) = label {
+        params.push(label.to_string());
+    }
+    params.extend(families.iter().cloned());
+    let (total, priced, micros): (i64, i64, i64) = stmt
+        .query_row(params_from_iter(params.iter()), |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .ok()?;
+    Some((
+        usize::try_from(total.max(0)).unwrap_or(usize::MAX),
+        usize::try_from(priced.max(0)).unwrap_or(usize::MAX),
+        micros.max(0),
+    ))
+}

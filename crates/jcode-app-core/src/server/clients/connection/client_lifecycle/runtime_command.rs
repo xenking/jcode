@@ -137,6 +137,10 @@ impl ClientConnection {
                         return super::super::runtime_ssh_host::execute(&mut guard, &command, &args).await;
                     }
                     let parsed: jcode_harness_api::RuntimeCommand = serde_json::from_value(serde_json::json!(command))?;
+                    if parsed == jcode_harness_api::RuntimeCommand::WorkerBudget {
+                        anyhow::ensure!(self.peer.has_same_user_credentials(), "worker_budget requires an authenticated owner connection");
+                        return crate::server::comm_session::worker_budget_control::owner_command(&self.client_session_id, &args);
+                    }
                     if parsed == jcode_harness_api::RuntimeCommand::BackgroundOutput {
                         return super::super::runtime_commands::background_output(crate::background::global(), &self.client_session_id, &args).await;
                     }

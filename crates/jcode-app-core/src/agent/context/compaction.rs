@@ -217,7 +217,7 @@ impl Agent {
         model: &str,
         reason: MissReason,
         supports_archive: bool,
-        accepts_native: bool,
+        replay_format: crate::compaction::CompactionReplayFormat,
         event_tx: Option<&crate::stream_batching::BatchingSender>,
     ) -> Result<SwitchedRouteBudget> {
         let target = cold_route_limit(manager);
@@ -229,7 +229,7 @@ impl Agent {
                 &agent.session,
                 &all,
                 supports_archive,
-                accepts_native,
+                replay_format,
             );
             projected_route_tokens(manager, &Self::bounded_outbound_images(replay.messages))
         };
@@ -416,7 +416,7 @@ impl Agent {
         crate::cache_keepalive::invalidate(self.session.id());
         self.cache_tracker.reset();
         self.kv_cache_monitor.reset_for_compaction();
-        self.tool_lock.unlock();
+        self.tool_lock.unlock_cold();
         self.provider_session_id = None;
         self.session.forget_provider_session();
         self.restore_pinned_skill();
@@ -754,7 +754,7 @@ impl Agent {
 
         self.cache_tracker.reset();
         self.kv_cache_monitor.reset_for_compaction();
-        self.tool_lock.unlock();
+        self.tool_lock.unlock_cold();
         self.provider_session_id = None;
         self.session.forget_provider_session();
 
@@ -922,7 +922,7 @@ impl Agent {
 
         self.cache_tracker.reset();
         self.kv_cache_monitor.reset_for_compaction();
-        self.tool_lock.unlock();
+        self.tool_lock.unlock_cold();
         self.provider_session_id = None;
         self.session.forget_provider_session();
 

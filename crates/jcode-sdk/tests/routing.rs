@@ -218,12 +218,86 @@ fn a_runtime_without_routing_is_refused_before_anything_is_sent() {
             .routing_intent("s1", RoutingIntentAction::Status)
             .unwrap_err(),
         client.routing_view().map(drop).unwrap_err(),
+        client
+            .set_routing_multiplier("claude:team", Some(20.0))
+            .map(drop)
+            .unwrap_err(),
     ] {
         assert!(
             matches!(error.kind, ErrorKind::UnsupportedCapability),
             "{error:?}"
         );
     }
+    drop(client);
+    server.join().unwrap();
+}
+
+#[test]
+fn set_multiplier_roundtrips_through_the_paired_transport() {
+    use jcode_harness_api::{RoutingAccountView, RoutingCapacityView};
+
+    let expected = |multiplier: f64| RoutingView {
+        mode: "auto".into(),
+        paid: "off".into(),
+        accounts: vec![RoutingAccountView {
+            id: "claude:team".into(),
+            icon: None,
+            kind: "subscription".into(),
+            priority: Some(1),
+            class_priority: Default::default(),
+            models: Vec::new(),
+            egress: None,
+            on_limit: "switch".into(),
+            windows: Vec::new(),
+            capacity: Some(RoutingCapacityView {
+                multiplier,
+                measured_scale: None,
+                effective_scale: multiplier,
+                scale_source: "plan default".into(),
+                room_units: None,
+                deadline: None,
+                deadline_kind: None,
+                absorb_units: None,
+                use_or_lose: false,
+            }),
+        }],
+        ..RoutingView::default()
+    };
+    let (client, server) = connect(vec![ROUTING_CAPABILITY.into()], move |socket| {
+        let mut reader = BufReader::new(socket.try_clone().unwrap());
+        let mut writer = socket;
+        for (multiplier, reply) in [(Some(20.0), 20.0), (None, 1.0)] {
+            let frame = next(&mut reader);
+            assert_eq!(
+                frame.request,
+                ApiRequest::SetRoutingMultiplier {
+                    account: "claude:team".into(),
+                    multiplier,
+                }
+            );
+            write_frame(
+                &mut writer,
+                &ServerFrame::reply(
+                    frame.id,
+                    ApiEvent::RoutingView {
+                        view: expected(reply),
+                    },
+                ),
+            )
+            .unwrap();
+        }
+    });
+
+    assert_eq!(
+        client
+            .set_routing_multiplier("claude:team", Some(20.0))
+            .unwrap(),
+        expected(20.0)
+    );
+    assert_eq!(
+        client.set_routing_multiplier("claude:team", None).unwrap(),
+        expected(1.0)
+    );
     drop(client);
     server.join().unwrap();
 }

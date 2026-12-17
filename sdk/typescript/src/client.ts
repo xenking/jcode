@@ -1106,6 +1106,19 @@ export class JcodeClient extends EventEmitter {
     return { current: frame.current, routes: frame.routes };
   }
 
+  /**
+   * List the skills a new conversation in `workingDir` would offer, without
+   * creating a session. Each entry is a `/skills` listing entry.
+   */
+  async listDraftSkills(workingDir?: string): Promise<unknown[]> {
+    if (!this.supports("draft_skills")) return [];
+    const request = workingDir === undefined
+      ? { req: "list_draft_skills" as const }
+      : { req: "list_draft_skills" as const, working_dir: workingDir };
+    const frame = await this.expectReply(request, "draft_skills");
+    return frame.skills;
+  }
+
   /** Read the connected daemon's provider usage ledger without attaching a session. */
   async usageStats(query: UsageStatsQuery = {}): Promise<UsageStats> {
     const frame = await this.expectReply({ req: "get_usage_stats", query }, "usage_stats");
@@ -1409,6 +1422,19 @@ export class JcodeClient extends EventEmitter {
   async routingView(): Promise<RoutingView> {
     this.requireRouting();
     const frame = await this.expectReply({ req: "get_routing_view" }, "routing_view");
+    return frame.view;
+  }
+
+  /**
+   * Set one account's capacity multiplier, or clear the override when
+   * `multiplier` is omitted. Returns the updated routing view.
+   */
+  async setRoutingMultiplier(account: string, multiplier?: number): Promise<RoutingView> {
+    this.requireRouting();
+    const request = multiplier === undefined
+      ? { req: "set_routing_multiplier" as const, account }
+      : { req: "set_routing_multiplier" as const, account, multiplier };
+    const frame = await this.expectReply(request, "routing_view");
     return frame.view;
   }
 
