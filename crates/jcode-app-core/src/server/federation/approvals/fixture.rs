@@ -3,6 +3,17 @@
 
 use super::*;
 
+type RequestRow = (
+    String,
+    Option<String>,
+    i64,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    i64,
+    Option<i64>,
+);
+
 #[cfg(debug_assertions)]
 pub(super) fn withdraw_persisted(home: &Path, approval: ApprovalId, reason: &str) -> Result<bool> {
     let store = Store::new(home);
@@ -127,7 +138,16 @@ pub fn approval_test(input: &str) -> Result<Value> {
             let timeout_ms = fixture.get("timeout_ms").and_then(Value::as_u64);
             let effect = fixture.get("effect").cloned();
             let (approval, digest) = raise_persisted(
-                &home, route, approval, class, &questions, None, timeout_ms, effect,
+                &home,
+                CardDraft {
+                    route,
+                    approval,
+                    class,
+                    questions: &questions,
+                    body: None,
+                    timeout_ms,
+                    effect,
+                },
             )?;
             card::timing("asked", approval, &[("seat", route.seat.0.to_string())]);
             Ok(json!({
@@ -150,16 +170,7 @@ pub fn approval_test(input: &str) -> Result<Value> {
                 return Ok(json!({"found": false}));
             }
             let db = store.connect()?;
-            let request: Option<(
-                String,
-                Option<String>,
-                i64,
-                Option<String>,
-                Option<String>,
-                Option<String>,
-                i64,
-                Option<i64>,
-            )> = db
+            let request: Option<RequestRow> = db
                 .query_row(
                     "SELECT state,decision,redeemed,effect,report,decision_op,effect_done,attempt FROM requests WHERE approval=?1",
                     [approval.0.to_string()],

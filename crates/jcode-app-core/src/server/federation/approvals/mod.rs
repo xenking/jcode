@@ -23,10 +23,7 @@ pub(super) fn split(command: &Command) -> Option<ApprovalOperation> {
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::{
-        Arc, LazyLock, Mutex, Weak,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, LazyLock, Mutex, Weak},
     time::Duration,
 };
 
@@ -101,7 +98,6 @@ pub(super) struct Approvals {
     /// Remote cards open on this daemon, keyed by approval.
     cards: Mutex<HashMap<ApprovalId, String>>,
     reach: Mutex<HashMap<ApprovalId, bool>>,
-    reach_probe: AtomicBool,
     this: std::sync::OnceLock<Weak<Approvals>>,
 }
 
@@ -127,7 +123,6 @@ impl Approvals {
             waiters: Mutex::default(),
             cards: Mutex::default(),
             reach: Mutex::default(),
-            reach_probe: AtomicBool::new(true),
             this: std::sync::OnceLock::new(),
         });
         if approvals.this.set(Arc::downgrade(&approvals)).is_err() {
@@ -145,11 +140,6 @@ impl Approvals {
             approvals.reopen_pending_cards();
         }
         Ok(approvals)
-    }
-
-    #[cfg(test)]
-    pub(super) fn disable_probe(&self) {
-        self.reach_probe.store(false, Ordering::SeqCst);
     }
 
     fn reopen_pending_cards(&self) {
@@ -695,7 +685,16 @@ impl Approvals {
             .transpose()
             .map_err(|error| ApprovalRefusal::Invalid(error.to_string()))?;
         let result = raise_persisted(
-            &self.home, route, approval, class, &questions, body_json, timeout_ms, None,
+            &self.home,
+            CardDraft {
+                route,
+                approval,
+                class,
+                questions: &questions,
+                body: body_json,
+                timeout_ms,
+                effect: None,
+            },
         );
         match result {
             Ok((_, digest)) => {
@@ -763,7 +762,7 @@ impl Approvals {
                     None,
                 ));
             }
-            let row: Option<(String, i64, String, String, String, i64, Option<String>)> = db
+            let row: Option<DecisionRow> = db
                 .query_row(
                     "SELECT seat,attempt,peer,digest,state,redeemed,effect FROM requests WHERE approval=?1",
                     [decision.approval.0.to_string()],
@@ -973,13 +972,11 @@ impl Approvals {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .remove(&approval)
-                {
-                    if waiter
+                    && waiter
                         .send(Err(ApprovalRefusal::Refused(reason.to_owned())))
                         .is_err()
-                    {
-                        crate::logging::debug("federation approval waiter left before refusal");
-                    }
+                {
+                    crate::logging::debug("federation approval waiter left before refusal");
                 }
                 let result = self.store.commit(|db| {
                     db.execute(
@@ -1069,16 +1066,28 @@ fn finish_card_commit(
     })
 }
 
-fn raise_persisted(
-    home: &Path,
+type DecisionRow = (String, i64, String, String, String, i64, Option<String>);
+
+struct CardDraft<'a> {
     route: RemoteRoute,
     approval: ApprovalId,
     class: jcode_federation_types::approval::ApprovalClass,
-    questions: &[crate::protocol::AskQuestion],
+    questions: &'a [crate::protocol::AskQuestion],
     body: Option<Value>,
     timeout_ms: Option<u64>,
     effect: Option<Value>,
-) -> Result<(ApprovalId, Digest)> {
+}
+
+fn raise_persisted(home: &Path, draft: CardDraft<'_>) -> Result<(ApprovalId, Digest)> {
+    let CardDraft {
+        route,
+        approval,
+        class,
+        questions,
+        body,
+        timeout_ms,
+        effect,
+    } = draft;
     let store = Store::new(home);
     if !store.exists()? {
         store.initialize()?;

@@ -33,20 +33,17 @@ pub(super) fn kind_of(class: ApprovalClass) -> AskKind {
 }
 
 fn wire_question(question: &AskQuestion) -> Result<ApprovalQuestion> {
-    let approval = match &question.approval {
-        Some(tool) => Some(ApprovalTool {
-            server: tool.server.clone(),
-            tool: tool.tool.clone(),
-            arguments: tool.arguments.clone(),
-            worker: tool.worker.clone(),
-            choices: tool
-                .choices
-                .iter()
-                .map(|choice| choice.label().to_owned())
-                .collect(),
-        }),
-        None => None,
-    };
+    let approval = question.approval.as_ref().map(|tool| ApprovalTool {
+        server: tool.server.clone(),
+        tool: tool.tool.clone(),
+        arguments: tool.arguments.clone(),
+        worker: tool.worker.clone(),
+        choices: tool
+            .choices
+            .iter()
+            .map(|choice| choice.label().to_owned())
+            .collect(),
+    });
     Ok(ApprovalQuestion {
         question: question.question.clone(),
         header: question.header.clone(),
@@ -229,7 +226,10 @@ pub(super) fn peers_name(home: &Path, peer: DaemonId) -> Option<String> {
 pub(super) fn peer_label(home: &Path, peer: DaemonId) -> Option<String> {
     let links = match Links::load(&home.join("federation").join("links")) {
         Ok(links) => links,
-        Err(_) => Links::default(),
+        Err(error) => {
+            crate::logging::warn(&format!("federation links unreadable: {error:#}"));
+            return peers_name(home, peer);
+        }
     };
     links
         .name_for_daemon(peer)

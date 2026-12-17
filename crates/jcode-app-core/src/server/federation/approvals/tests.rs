@@ -115,7 +115,7 @@ impl World {
                         };
                         let _ = reply.send(Ok(value));
                     }
-                    Some(Outgoing { request, mut reply, .. }) = r_rx.recv() => {
+                    Some(Outgoing { request, reply, .. }) = r_rx.recv() => {
                         let value = match request {
                             Request::Command(command) => pump_slots
                                 .1
@@ -194,13 +194,15 @@ impl World {
         let approval = ApprovalId(store::fresh_id());
         raise_persisted(
             &self.w_home,
-            self.route(seat),
-            approval,
-            ApprovalClass::HookApproval,
-            &vec![question(text)],
-            None,
-            timeout_ms,
-            Some(effect),
+            CardDraft {
+                route: self.route(seat),
+                approval,
+                class: ApprovalClass::HookApproval,
+                questions: &[question(text)],
+                body: None,
+                timeout_ms,
+                effect: Some(effect),
+            },
         )
         .unwrap();
         approval

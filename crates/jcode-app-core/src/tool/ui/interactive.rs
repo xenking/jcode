@@ -420,14 +420,13 @@ fn show(state: &mut State, request_id: &str, session: &str, target: &Target) -> 
         Some(events) => events.send(pending.snapshot(session)).is_ok(),
         None => dispatch(pending, session, target),
     };
-    if shown {
-        if state
+    if shown
+        && state
             .pending
             .get(request_id)
             .is_some_and(|pending| pending.remote.is_none())
-        {
-            remote::timing("shown");
-        }
+    {
+        remote::timing("shown");
     }
     if shown && let Some(pending) = state.pending.get_mut(request_id) {
         pending.ever_presented = true;

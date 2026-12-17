@@ -3,15 +3,15 @@
 
 use super::*;
 
+type PendingDeadlineRow = (String, Option<i64>, Option<String>);
+
 impl Approvals {
     pub(super) async fn reap(&self) {
         if !self.store.exists().unwrap_or(false) {
             return;
         }
         self.reap_timeouts_and_status().await;
-        if self.reach_probe.load(Ordering::SeqCst) {
-            self.probe_reachability().await;
-        }
+        self.probe_reachability().await;
     }
 
     async fn reap_timeouts_and_status(&self) {
@@ -24,18 +24,16 @@ impl Approvals {
             .collect();
         let store = self.store.clone();
         let now = store::now_ms();
-        let rows = tokio::task::spawn_blocking(
-            move || -> Result<Vec<(String, Option<i64>, Option<String>)>> {
-                let db = store.connect()?;
-                let mut query = db.prepare(
-                    "SELECT approval,deadline_ms,status FROM pending WHERE status='pending'",
-                )?;
-                let rows = query
-                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
-                    .collect::<rusqlite::Result<Vec<_>>>()?;
-                Ok(rows)
-            },
-        )
+        let rows = tokio::task::spawn_blocking(move || -> Result<Vec<PendingDeadlineRow>> {
+            let db = store.connect()?;
+            let mut query = db.prepare(
+                "SELECT approval,deadline_ms,status FROM pending WHERE status='pending'",
+            )?;
+            let rows = query
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows)
+        })
         .await;
         let Ok(Ok(rows)) = rows else {
             return;
