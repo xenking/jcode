@@ -25,6 +25,7 @@ use super::{PeerRole, blobs, policy::Policy};
 use crate::server::harness_listener::federation::{
     Federation, Outgoing,
     blobs::AttachmentAttempt,
+    governance::Governance,
     wire::{
         self, Command, Cursor, DaemonId, Event, FEDERATION_ALPN, Hello, Operation, Refusal,
         RefusalKind, Reply, Request,
@@ -38,6 +39,10 @@ mod roster_stream;
 
 /// What the listener serves to an admitted `daemon` peer.
 pub(super) trait Inbound: Send + Sync + 'static {
+    fn governance(&self) -> Option<Arc<Governance>> {
+        None
+    }
+
     fn blob_store(&self) -> Option<Arc<super::blobs::BlobStore>> {
         None
     }
@@ -78,6 +83,10 @@ pub(super) trait Inbound: Send + Sync + 'static {
 }
 
 impl Inbound for Federation {
+    fn governance(&self) -> Option<Arc<Governance>> {
+        Federation::governance(self)
+    }
+
     fn blob_store(&self) -> Option<Arc<super::blobs::BlobStore>> {
         Some(Federation::blob_store(self))
     }

@@ -24,6 +24,8 @@ use bindings::{Binding, Role};
 use hosted::HostedSeat;
 use projection::Projection;
 pub use projection::{PULSE_INTERVAL, PathKind};
+#[cfg(test)]
+pub(in crate::server) use publication::activate_test;
 pub(super) use publication::start;
 pub(in crate::server) use publication::{
     publish_local_stop, rows_for, rows_snapshot, stop_response,
@@ -31,6 +33,15 @@ pub(in crate::server) use publication::{
 use record::{Hosted, SeatRecord, StopIntent};
 pub(in crate::server) use stop::HostedStop;
 use stop::StopAcceptance;
+
+#[cfg(test)]
+pub(in crate::server) fn note_hosted_phase_test(
+    roster: &Roster,
+    id: SeatId,
+    phase: SeatLifecycle,
+) -> Result<()> {
+    roster.note_hosted_phase(id, phase)
+}
 
 enum Phase {
     Observe {

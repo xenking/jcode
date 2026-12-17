@@ -48,9 +48,69 @@ fn loopback() -> Builder {
         .unwrap()
 }
 
+fn relay_config(toml: &str) -> crate::config::IrohConfig {
+    let config: crate::config::Config = toml::from_str(toml).unwrap();
+    config.iroh
+}
+
+fn custom_relay_urls(mode: RelayMode) -> Vec<RelayUrl> {
+    match mode {
+        RelayMode::Custom(map) => map.urls::<Vec<_>>(),
+        other => panic!("expected custom relay mode, got {other:?}"),
+    }
+}
+
+#[test]
+fn empty_relay_list_keeps_the_default_endpoint_options() {
+    let config = relay_config("");
+    assert!(config.relay_urls.is_empty());
+    let options = EndpointOptions::from_config(&config.relay_urls, config.relay_only).unwrap();
+    assert_eq!(
+        options,
+        EndpointOptions {
+            custom_relays: None,
+            relay_only: false,
+        }
+    );
+    assert_eq!(options.relay_mode(), None);
+}
+
+#[test]
+fn relay_url_with_a_path_prefix_reaches_endpoint_options_intact() {
+    let config = relay_config("[iroh]\nrelay_urls = [\"https://relay.example/iroh-relay\"]\n");
+    let options = EndpointOptions::from_config(&config.relay_urls, config.relay_only).unwrap();
+    let urls = custom_relay_urls(options.relay_mode().expect("custom relay mode"));
+    assert_eq!(urls.len(), 1);
+    assert_eq!(urls[0].as_str(), "https://relay.example/iroh-relay/");
+    assert_eq!(urls[0].path(), "/iroh-relay/");
+}
+
+#[test]
+fn relay_only_with_a_custom_relay_names_that_relay() {
+    let config = relay_config(
+        "[iroh]\nrelay_only = true\nrelay_urls = [\"https://relay.example/iroh-relay\"]\n",
+    );
+    let options = EndpointOptions::from_config(&config.relay_urls, config.relay_only).unwrap();
+    assert!(options.relay_only);
+    let urls = custom_relay_urls(options.relay_mode().expect("custom relay mode"));
+    assert_eq!(
+        urls,
+        vec![
+            "https://relay.example/iroh-relay/"
+                .parse::<RelayUrl>()
+                .unwrap()
+        ]
+    );
+}
+
 async fn listener() -> (Endpoint, EndpointAddr) {
     let endpoint = loopback()
-        .alpns(vec![IROH_HARNESS_ALPN.to_vec(), FEDERATION_ALPN.to_vec()])
+        .alpns(vec![
+            IROH_HARNESS_ALPN.to_vec(),
+            FEDERATION_ALPN.to_vec(),
+            wire::blob::ALPN.to_vec(),
+            GOVERNANCE_ALPN.to_vec(),
+        ])
         .bind()
         .await
         .unwrap();
@@ -59,6 +119,118 @@ async fn listener() -> (Endpoint, EndpointAddr) {
     assert!(address.ip_addrs().all(|addr| addr.ip().is_loopback()));
     assert!(address.ip_addrs().next().is_some());
     (endpoint, address)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn governance_and_other_roles_close_each_others_alpn_before_a_frame() {
+    let temp = tempfile::tempdir().unwrap();
+    let [daemon, owner, governance] = std::array::from_fn(|_| SecretKey::generate());
+    let policy = policy(
+        temp.path(),
+        &format!(
+            "{} role=daemon daemon\n{} role=owner-device owner\n{} role=governance service\n",
+            daemon.public(),
+            owner.public(),
+            governance.public(),
+        ),
+    );
+    let stub = Arc::new(Stub::default());
+    let (endpoint, addr) = listener().await;
+    let accepts = tokio::spawn({
+        let (endpoint, stub) = (endpoint.clone(), stub.clone());
+        let socket = temp.path().join("must-not-open.sock");
+        async move { listen(&endpoint, policy, socket, stub).await }
+    });
+    for (key, alpn, expected) in [
+        (
+            daemon,
+            GOVERNANCE_ALPN,
+            "governance needs the governance role",
+        ),
+        (
+            owner,
+            GOVERNANCE_ALPN,
+            "governance needs the governance role",
+        ),
+        (
+            governance.clone(),
+            GOVERNANCE_ALPN,
+            "governance needs an enrolled governance key",
+        ),
+        (
+            governance.clone(),
+            FEDERATION_ALPN,
+            "governance key needs governance ALPN",
+        ),
+        (
+            governance,
+            IROH_HARNESS_ALPN,
+            "governance key needs governance ALPN",
+        ),
+    ] {
+        let client = loopback().secret_key(key).bind().await.unwrap();
+        let closure = tokio::time::timeout(Duration::from_secs(5), async {
+            match client.connect(addr.clone(), alpn).await {
+                Ok(connection) => connection.closed().await.to_string(),
+                Err(error) => format!("{error:#}"),
+            }
+        })
+        .await
+        .expect("listener did not refuse the key before the first stream");
+        assert!(closure.contains(expected), "{closure}");
+        client.close().await;
+    }
+    assert_eq!(stub.0.load(std::sync::atomic::Ordering::SeqCst), 0);
+    endpoint.close().await;
+    accepts.await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn governance_and_daemon_keys_stay_off_each_others_peer_alpns() {
+    let temp = tempfile::tempdir().unwrap();
+    let [daemon, governance] = std::array::from_fn(|_| SecretKey::generate());
+    let policy = policy(
+        temp.path(),
+        &format!(
+            "{} role=daemon daemon\n{} role=governance service\n",
+            daemon.public(),
+            governance.public(),
+        ),
+    );
+    let stub = Arc::new(Stub::default());
+    let (endpoint, addr) = listener().await;
+    let accepts = tokio::spawn({
+        let (endpoint, stub) = (endpoint.clone(), stub.clone());
+        let socket = temp.path().join("must-not-open.sock");
+        async move { listen(&endpoint, policy, socket, stub).await }
+    });
+    for (key, alpn, expected) in [
+        (
+            governance,
+            wire::blob::ALPN,
+            "governance key needs governance ALPN",
+        ),
+        (
+            daemon,
+            GOVERNANCE_ALPN,
+            "governance needs the governance role",
+        ),
+    ] {
+        let client = loopback().secret_key(key).bind().await.unwrap();
+        let closure = tokio::time::timeout(Duration::from_secs(5), async {
+            match client.connect(addr.clone(), alpn).await {
+                Ok(connection) => connection.closed().await.to_string(),
+                Err(error) => format!("{error:#}"),
+            }
+        })
+        .await
+        .expect("listener did not refuse the key before the first stream");
+        assert!(closure.contains(expected), "{closure}");
+        client.close().await;
+    }
+    assert_eq!(stub.0.load(std::sync::atomic::Ordering::SeqCst), 0);
+    endpoint.close().await;
+    accepts.await.unwrap();
 }
 
 async fn read_frame(socket: &mut BufReader<UnixStream>) -> Value {

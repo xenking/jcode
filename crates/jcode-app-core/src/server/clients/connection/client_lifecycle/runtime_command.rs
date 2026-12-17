@@ -193,9 +193,8 @@ impl ClientConnection {
                                 return Ok((serde_json::Value::Null, String::new()));
                             }
                             let (tx, mut rx) = mpsc::unbounded_channel();
-                            super::actions::handle_set_feature(id, crate::protocol::FeatureToggle::Swarm, enabled, &self.agent, &self.client_session_id, &self.friendly_name,
-                                &mut self.swarm_enabled, &self.env.swarm_members, &self.env.swarms_by_id, &self.env.swarm_coordinators,
-                                &self.env.channel_subscriptions, &self.env.channel_subscriptions_by_session, &self.env.swarm_plans, &tx).await;
+                            super::actions::handle_set_feature(id, crate::protocol::FeatureToggle::Swarm, enabled, &self.agent,
+                                &self.client_session_id, &mut self.swarm_enabled, &self.env, &tx).await;
                             while let Ok(event) = rx.try_recv() {
                                 if let ServerEvent::Error { message, .. } = event { anyhow::bail!("{message}"); }
                             }

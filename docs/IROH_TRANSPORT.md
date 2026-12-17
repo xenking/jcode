@@ -4,7 +4,7 @@ An iroh-enabled Jcode can reach `jcode serve` without Tailscale, SSH, or the Web
 
 ## Pair two machines
 
-1. Build Jcode on both machines with `cargo build --bin jcode --features iroh` and use that binary for the commands below. The feature is off in default builds.
+1. Use the same Jcode build on both machines. Default builds include the transport. A build made with `--no-default-features` needs `--features iroh`. Nothing listens and no key is created until a machine runs a `jcode iroh` command or enables the transport in step 3.
 2. On the client, run `jcode iroh identity`. Give its **Endpoint ID** to the person running the daemon. Verify IDs through a channel you trust. A ticket is a public connection hint, not a credential. Do not copy or share `$JCODE_HOME/iroh/secret.key`.
 3. On the daemon machine, use `jcode iroh allow CLIENT_ENDPOINT_ID "Work laptop"`. Add this to that machine's `config.toml`:
 
@@ -17,6 +17,23 @@ An iroh-enabled Jcode can reach `jcode serve` without Tailscale, SSH, or the Web
 5. On the client, run `jcode iroh ping SERVER_ENDPOINT_ID`, or pass the server ticket instead. `pong` confirms the Harness handshake and ping. Rust callers use `jcode_sdk::JcodeClient::connect_iroh(target, options)` with the SDK's `iroh` feature. To share one `IrohConnection`, pass a separate `IrohTransport` to `JcodeClient::connect_with` for each API client.
 
 Use the same `JCODE_HOME` for `iroh identity` and the client, and the same server home for `iroh allow` and `serve`. If you try both roles on one machine, use two separate homes so the two endpoints have different keys.
+
+## Use your own relay
+
+iroh uses relays to set up a direct path and to carry traffic when no direct path works. By default Jcode uses iroh's public relays. Name your own HTTPS relay URLs under `[iroh]` to replace them:
+
+```toml
+[iroh]
+relay_urls = ["https://relay.example/iroh-relay"]
+```
+
+- An empty `relay_urls` list (the default) keeps iroh's public relays and behaves exactly as before.
+- A non-empty `relay_urls` list replaces the public relays with exactly the listed URLs. The path prefix in a URL is kept.
+- A URL that is not HTTPS, does not parse, or repeats another entry is rejected when the config loads. The error names `iroh.relay_urls`.
+
+`jcode iroh identity` prints the configured relay list and puts those relay URLs in the ticket. Both ends of a connection need the key set to use the private relay for their own home relay: the daemon sets it so peers reach it through that relay, and each client or daemon peer sets it so its own side also registers there.
+
+The endpoint has one home relay, and a peer reaches it through that relay. A private relay usually admits only endpoint IDs on its allowlist. When a daemon's home relay is the private relay, every client that dials it must be on that relay's allowlist. A client that is not on the list cannot use the relay to carry traffic or to set up a direct path. To add a machine, run `jcode iroh identity` on it, add its Endpoint ID to the relay's `access.allowlist` with the relay runbook's "add an endpoint ID" step (edit the allowlist and restart the relay service), then set `relay_urls` on that machine.
 
 ## Peer roles
 

@@ -341,6 +341,74 @@ impl<W: Wakes> Inbox<W> {
         Reply::Receipt(receipt)
     }
 
+    /// Accept a delivery a governance service authorized. It shares the
+    /// message, budget and roster operation-ID namespace, then persists the
+    /// receipt and queues the wake like any other inbox operation.
+    pub(super) fn accept_delivery(
+        &self,
+        sender: DaemonId,
+        op: OpId,
+        payload: Digest,
+        delivery: impl FnOnce() -> Result<Delivery, Refusal>,
+    ) -> Reply {
+        let mut senders = self.lock();
+        let log = senders.entry(sender).or_default();
+        if let Some(record) = log.records.get(&op) {
+            return if record.receipt.payload == payload {
+                Reply::Receipt(record.receipt.clone())
+            } else {
+                budget::op_conflict()
+            };
+        }
+        if self
+            .roster
+            .as_ref()
+            .is_some_and(|roster| roster.uses_stop_op(sender, op))
+        {
+            return budget::op_conflict();
+        }
+        if let Some(budget) = &self.budget {
+            match budget.receipt(sender, op) {
+                Ok(None) => {}
+                Ok(Some(_)) => return budget::op_conflict(),
+                Err(error) => return budget::unavailable(error),
+            }
+        }
+        let delivery = match delivery() {
+            Ok(delivery) => delivery,
+            Err(refusal) => return Reply::Refused(refusal),
+        };
+        if !self.wakes.session_exists(&delivery.session) {
+            return Reply::Refused(Refusal::new(
+                RefusalKind::NotVisible,
+                "the recipient session is unavailable",
+            ));
+        }
+        let receipt = Receipt {
+            op,
+            payload,
+            message: delivery.message.clone(),
+        };
+        let record = Record {
+            receipt: receipt.clone(),
+            delivery,
+            accepted: log.last.next(),
+            queued: false,
+            settled: None,
+        };
+        if let Err(error) = self.write(sender, &record) {
+            crate::logging::error(&format!("federation inbox commit failed: {error:#}"));
+            return Reply::OutcomeUnknown { op };
+        }
+        log.last = record.accepted;
+        self.publish(sender, record.events().next());
+        let delivery = record.delivery.clone();
+        log.records.insert(op, record);
+        drop(senders);
+        self.queue(sender, op, &delivery);
+        Reply::Receipt(receipt)
+    }
+
     fn check(
         &self,
         log: Option<&SenderLog>,

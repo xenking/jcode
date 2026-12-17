@@ -214,6 +214,11 @@ async fn exercise_clear_session(shared_source: bool) -> Result<()> {
         &agent
     ));
     assert_eq!(old_agent.lock().await.session_id(), old_session_id);
+    let departures = event_history.read().await.iter().filter(|event| {
+        event.session_id == old_session_id && event.swarm_id.as_deref() == Some("swarm-test")
+            && matches!(&event.event, crate::server::SwarmEventType::MemberChange { action } if action == "left")
+    }).count();
+    assert_eq!(departures, usize::from(!shared_source));
     if shared_source {
         assert!(Arc::ptr_eq(
             sessions.snapshot().await.get(old_session_id).unwrap(),
