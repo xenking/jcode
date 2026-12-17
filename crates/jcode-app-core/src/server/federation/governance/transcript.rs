@@ -205,6 +205,10 @@ struct SeatFloor {
     /// Session model observed at the previous sync, for turn attribution.
     #[serde(default)]
     observed_model: Option<String>,
+    /// True after a seat departed the authorized swarm and its final stored
+    /// records were ingested. Later private activity is not journaled.
+    #[serde(default)]
+    closed: bool,
 }
 
 /// Everything needed to continue folding the stored transcript from where
@@ -718,25 +722,32 @@ impl Transcript {
         if !journal.loaded {
             self.load(swarm, journal)?;
         }
-        // Previously observed seats stay in scope after they leave the live
-        // registry, so their final stored records are still ingested.
-        let mut targets: Vec<(SeatId, String)> = seats.to_vec();
+        // Live seats stay in scope. A previously observed seat that is no
+        // longer in the bound swarm gets one final sync for records saved
+        // just before departure, then a closed boundary; later private
+        // activity is not journaled.
+        let mut targets: Vec<(SeatId, String, bool)> = seats
+            .iter()
+            .map(|(seat, session)| (*seat, session.clone(), true))
+            .collect();
         let mut known = Vec::new();
         for (key, floor) in &journal.floors {
             match key.parse::<OpId>() {
-                Ok(op) => known.push((SeatId(op), floor.session.clone())),
+                Ok(op) if !floor.closed => known.push((SeatId(op), floor.session.clone())),
+                Ok(_) => {}
                 Err(error) => crate::logging::debug(&format!(
                     "governance transcript state key {key} is not a seat id: {error}"
                 )),
             }
         }
         for pair in known {
-            if !targets.iter().any(|(seat, _)| *seat == pair.0) {
-                targets.push(pair);
+            if !targets.iter().any(|(seat, _, _)| *seat == pair.0) {
+                targets.push((pair.0, pair.1, false));
             }
         }
-        for (seat, session_id) in &targets {
+        for (seat, session_id, live) in &targets {
             let seat = *seat;
+            let live = *live;
             let snapshot_path = crate::session::session_path(session_id)?;
             let journal_path = crate::session::session_journal_path(session_id)?;
             let stamp = FileStamp {
@@ -767,6 +778,7 @@ impl Transcript {
                         pending_commit: 0,
                         pending_evicted: 0,
                         observed_model: None,
+                        closed: false,
                     },
                 );
                 journal.stamps.insert(seat, stamp);
@@ -804,6 +816,39 @@ impl Transcript {
                     if floor.next_position == 0 {
                         floor.next_position = floor.emitted.saturating_add(1).max(1);
                     }
+                    if live && floor.closed {
+                        // Rejoined the authorized swarm: resume after the
+                        // out-of-swarm history instead of replaying it.
+                        let anchor = if message_count > 0 {
+                            session
+                                .message_at(message_count - 1)
+                                .map(|message| message.id.clone())
+                        } else {
+                            None
+                        };
+                        let last_message_time = if message_count > 0 {
+                            session
+                                .message_at(message_count - 1)
+                                .and_then(|message| message.timestamp)
+                                .map(|timestamp| timestamp.timestamp_micros())
+                        } else {
+                            None
+                        };
+                        floor.messages = message_count;
+                        floor.replays = replays.len();
+                        floor.anchor = anchor.clone();
+                        floor.filtered = false;
+                        floor.scan = ScanState {
+                            messages: message_count,
+                            replays: replays.len(),
+                            last_message_time,
+                            anchor,
+                            pending: HashMap::new(),
+                            usage: UsageFold::default(),
+                        };
+                        floor.closed = false;
+                        floor_changed = true;
+                    }
                     floor
                 }
                 None => {
@@ -815,15 +860,10 @@ impl Transcript {
                     } else {
                         None
                     };
-                    let last_message_time = if messages > 0 {
-                        session
-                            .message_at(messages - 1)
-                            .and_then(|message| message.timestamp)
-                            .map(|timestamp| timestamp.timestamp_micros())
-                    } else {
-                        None
-                    };
-                    let scan_anchor = anchor.clone();
+                    // Fold the existing prefix only to recover pending tool
+                    // names and in-progress turn usage; nothing before
+                    // activation is emitted.
+                    let (_, scan) = derive(&session, &ScanState::default(), None, None);
                     floor_changed = true;
                     SeatFloor {
                         session: session_id.clone(),
@@ -835,17 +875,11 @@ impl Transcript {
                         emitted: 0,
                         evicted: 0,
                         next_position: 1,
-                        scan: ScanState {
-                            messages,
-                            replays: replays.len(),
-                            last_message_time,
-                            anchor: scan_anchor,
-                            pending: HashMap::new(),
-                            usage: UsageFold::default(),
-                        },
+                        scan,
                         pending_commit: 0,
                         pending_evicted: 0,
                         observed_model: None,
+                        closed: false,
                     }
                 }
             };
@@ -1004,6 +1038,11 @@ impl Transcript {
             floor.scan = new_scan;
             floor.pending_commit = 0;
             floor.pending_evicted = 0;
+            if !live {
+                // Final records saved before departure are now ingested;
+                // later private activity is outside the mission scope.
+                floor.closed = true;
+            }
             journal.floors.insert(key, floor);
             if floor_changed || appended || rebuild {
                 // Keep the journal bounded independently of delivery.
