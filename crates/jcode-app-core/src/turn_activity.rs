@@ -4,7 +4,7 @@
 //! publish facts here before execution and retain their guards through cleanup.
 //! Checkpoint acknowledgement is explicit and follows durable transcript saving.
 use crate::protocol::{RolloutAdmissionHold, RolloutBlocker, RolloutHoldPhase};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
@@ -572,6 +572,65 @@ impl ActivityRegistry {
             self.insert(&mut state, session_id, Participant::Admission),
             false,
         ))
+    }
+
+    pub(crate) fn stop(&self, session_id: &str) -> Result<SessionStopGuard> {
+        self.fence_stop(session_id, None)?
+            .context("local Stop did not acquire its fence")
+    }
+
+    pub(crate) fn governance_stop(
+        &self,
+        session_id: &str,
+        op: jcode_federation_types::OpId,
+    ) -> Result<Option<SessionStopGuard>> {
+        self.fence_stop(session_id, Some(op))
+    }
+
+    fn fence_stop(
+        &self,
+        session_id: &str,
+        op: Option<jcode_federation_types::OpId>,
+    ) -> Result<Option<SessionStopGuard>> {
+        let path = stop_path(session_id)?;
+        let mut state = self.lock();
+        ensure!(
+            !state.stopping.contains(&path),
+            "Session is already stopping"
+        );
+        if !stop_fence::commit(&path, session_id, op)? {
+            return Ok(None);
+        }
+        state.stopping.insert(path.clone());
+        state.resume_after_exit.remove(session_id);
+        if let Some(session) = state.sessions.get_mut(session_id) {
+            for participant in session.participants.values_mut() {
+                if matches!(participant, Participant::QueueResume) {
+                    *participant = Participant::Admission;
+                }
+            }
+        }
+        Ok(Some(SessionStopGuard {
+            registry: self.clone(),
+            path,
+        }))
+    }
+
+    pub(crate) fn resume(&self, session_id: &str) -> Result<()> {
+        let path = stop_path(session_id)?;
+        let state = self.lock();
+        if !path.try_exists()? {
+            return Ok(());
+        }
+        ensure!(!state.stopping.contains(&path), "Session is still stopping");
+        ensure!(
+            !state
+                .sessions
+                .get(session_id)
+                .is_some_and(|state| !state.participants.is_empty()),
+            "Stopped turn has not finished yet"
+        );
+        stop_fence::release(&path)
     }
 
     /// Lift a Stop for input the user explicitly sent. While the stopped turn

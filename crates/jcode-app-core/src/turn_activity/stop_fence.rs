@@ -4,11 +4,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use jcode_federation_types::OpId;
 use serde::{Deserialize, Serialize};
-
-use super::{ActivityRegistry, Participant, SessionStopGuard, State};
 
 #[derive(Serialize, Deserialize)]
 #[serde(untagged)]
@@ -70,74 +68,18 @@ pub(super) fn release(path: &Path) -> Result<()> {
     Ok(())
 }
 
-impl ActivityRegistry {
-    pub(crate) fn stop(&self, session_id: &str) -> Result<SessionStopGuard> {
-        let path = stop_path(session_id)?;
-        let mut state = self.lock();
-        ensure!(
-            !state.stopping.contains(&path),
-            "Session is already stopping"
-        );
-        if !path.try_exists()? {
-            crate::storage::write_json(&path, &Fence::Local(session_id.to_owned()))?;
-        }
-        Ok(self.hold_stop(&mut state, session_id, path))
-    }
-
-    /// Commit the fence and operation ID together, or recognize a fence that
-    /// was already released. The caller must not cancel a newer turn on None.
-    pub(crate) fn governance_stop(
-        &self,
-        session_id: &str,
-        operation: OpId,
-    ) -> Result<Option<SessionStopGuard>> {
-        let path = stop_path(session_id)?;
-        let mut state = self.lock();
+pub(super) fn commit(path: &Path, session_id: &str, operation: Option<OpId>) -> Result<bool> {
+    if let Some(operation) = operation {
         if governance_stop_committed(operation)? {
-            return Ok(None);
+            return Ok(false);
         }
-        ensure!(
-            !state.stopping.contains(&path),
-            "Session is already stopping"
-        );
-        match read(&path)? {
-            None => crate::storage::write_json(&path, &Fence::Governance { operation })?,
+        match read(path)? {
+            None => crate::storage::write_json(path, &Fence::Governance { operation })?,
             Some(Fence::Governance { operation: prior }) if prior == operation => {}
             Some(_) => record_commit(operation)?,
         }
-        Ok(Some(self.hold_stop(&mut state, session_id, path)))
+    } else if !path.try_exists()? {
+        crate::storage::write_json(path, &Fence::Local(session_id.to_owned()))?;
     }
-
-    fn hold_stop(&self, state: &mut State, session_id: &str, path: PathBuf) -> SessionStopGuard {
-        state.stopping.insert(path.clone());
-        state.resume_after_exit.remove(session_id);
-        if let Some(session) = state.sessions.get_mut(session_id) {
-            for participant in session.participants.values_mut() {
-                if matches!(participant, Participant::QueueResume) {
-                    *participant = Participant::Admission;
-                }
-            }
-        }
-        SessionStopGuard {
-            registry: self.clone(),
-            path,
-        }
-    }
-
-    pub(crate) fn resume(&self, session_id: &str) -> Result<()> {
-        let path = stop_path(session_id)?;
-        let state = self.lock();
-        if !path.try_exists()? {
-            return Ok(());
-        }
-        ensure!(!state.stopping.contains(&path), "Session is still stopping");
-        ensure!(
-            !state
-                .sessions
-                .get(session_id)
-                .is_some_and(|state| !state.participants.is_empty()),
-            "Stopped turn has not finished yet"
-        );
-        release(&path)
-    }
+    Ok(true)
 }
