@@ -23,10 +23,49 @@ impl Store {
         Ok(self.0.try_exists()?)
     }
 
+    #[cfg(unix)]
+    fn secret_permissions(path: &Path) -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+        Ok(())
+    }
+
+    #[cfg(not(unix))]
+    fn secret_permissions(_path: &Path) -> Result<()> {
+        Ok(())
+    }
+
+    fn harden(&self) -> Result<()> {
+        for suffix in ["", "-wal", "-shm"] {
+            let path = if suffix.is_empty() {
+                self.0.clone()
+            } else {
+                let mut name = self.0.as_os_str().to_owned();
+                name.push(suffix);
+                PathBuf::from(name)
+            };
+            if path.try_exists()? {
+                Self::secret_permissions(&path)?;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn initialize(&self) -> Result<()> {
         if let Some(parent) = self.0.parent() {
             std::fs::create_dir_all(parent)?;
         }
+        if !self.0.try_exists()? {
+            let mut options = std::fs::OpenOptions::new();
+            options.create(true).append(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            options.open(&self.0)?;
+        }
+        Self::secret_permissions(&self.0)?;
         let db = Connection::open(&self.0)?;
         db.busy_timeout(Duration::from_secs(5))?;
         db.execute_batch(
@@ -56,13 +95,15 @@ impl Store {
                 retry_after_ms INTEGER NOT NULL DEFAULT 0, rejection TEXT
              );",
         )?;
-        Ok(())
+        drop(db);
+        self.harden()
     }
 
     pub(super) fn connect(&self) -> Result<Connection> {
         let db = Connection::open_with_flags(&self.0, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         db.busy_timeout(Duration::from_secs(5))?;
         db.execute_batch("PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;")?;
+        self.harden()?;
         Ok(db)
     }
 

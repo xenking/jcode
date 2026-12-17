@@ -696,6 +696,31 @@ async fn a_remote_card_question_is_not_answered_by_a_chat_message() {
     assert_eq!(request_row(&world.w_home, raised.approval).0, "parked");
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn approval_databases_are_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let world = World::new().await;
+    let seat = seat(153);
+    world.add_seat(seat);
+    let _raised = world.raise(seat, "Permissions?", None);
+    let (_owner, mut cards) = owner_client(&world);
+    let _card = next_card(&mut cards).await;
+    for home in [&world.r_home, &world.w_home] {
+        let base = home.join("federation/approvals.sqlite3");
+        for path in [
+            base.clone(),
+            base.with_extension("sqlite3-wal"),
+            base.with_extension("sqlite3-shm"),
+        ] {
+            if path.try_exists().unwrap() {
+                let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+                assert_eq!(mode, 0o600, "{} has mode {mode:o}", path.display());
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_form_only_remote_ask_reaches_the_owner_card() {
     let world = World::new().await;
