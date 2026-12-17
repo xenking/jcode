@@ -207,7 +207,7 @@ impl Pair {
 
 fn git_cmd(cwd: &Path) -> Git {
     let mut git = Git::new("git");
-    for (key, _) in std::env::vars_os() {
+    for (key, _) in jcode_env::vars_os() {
         if key.to_string_lossy().starts_with("GIT_") {
             git.env_remove(key);
         }
