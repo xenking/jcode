@@ -620,7 +620,11 @@ pub(in crate::server) fn check_dm_attempt(
 pub(in crate::server) fn worker_parent_link(from_session: &str) -> Option<(Link, AttemptId)> {
     let spawn = active()?;
     let host = spawn.hosted.host_for_session(from_session)?;
-    let address: RemoteAddress = match host.coordinator_address.parse() {
+    let message_address = host
+        .message_address
+        .as_deref()
+        .unwrap_or(&host.coordinator_address);
+    let address: RemoteAddress = match message_address.parse() {
         Ok(address) => address,
         Err(error) => {
             crate::logging::warn(&format!("federation spawn coordinator address: {error}"));
@@ -638,7 +642,7 @@ pub(in crate::server) fn worker_parent_link(from_session: &str) -> Option<(Link,
         Link {
             local,
             address,
-            daemon: host.coordinator_daemon,
+            daemon: host.message_daemon.unwrap_or(host.coordinator_daemon),
             remote: host.coordinator,
         },
         host.attempt,
