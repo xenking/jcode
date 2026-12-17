@@ -287,9 +287,29 @@ pub fn resolve_placement(input: PlacementInput<'_>) -> Result<ResolvedPlacement,
             available,
         ));
     }
-    let offer = meterable[0];
-
-    let effort = resolve_effort(agents, owner, grant, offer, request, &available)?;
+    let mut last_effort_refusal = None;
+    let mut chosen = None;
+    for candidate in &meterable {
+        match resolve_effort(agents, owner, grant, candidate, request, &available) {
+            Ok(effort) => {
+                chosen = Some((*candidate, effort));
+                break;
+            }
+            Err(refusal) => last_effort_refusal = Some(refusal),
+        }
+    }
+    let Some((offer, effort)) = chosen else {
+        return Err(last_effort_refusal.unwrap_or_else(|| {
+            refuse(
+                PlacementCause::EffortUnsupported,
+                format!(
+                    "no offered route for {} can satisfy the effort policy",
+                    request.model.as_deref().unwrap_or("(any)")
+                ),
+                available,
+            )
+        }));
+    };
 
     let manifest: BTreeMap<String, &ToolManifestEntry> = offers
         .tools()

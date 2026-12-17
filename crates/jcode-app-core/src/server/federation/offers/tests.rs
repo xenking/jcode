@@ -758,6 +758,33 @@ fn runtime_provider_effort_caps_apply_to_compatible_profiles() {
 }
 
 #[test]
+fn an_unusable_effort_candidate_does_not_hide_a_later_one() {
+    let table = offers_table(
+        &[
+            ("openai-compatible:opencode-go", "gpt-5.5", &["high"]),
+            ("openai-compatible:other", "gpt-5.5", &["low"]),
+        ],
+        &["read"],
+    );
+    let mut agents = AgentsConfig::default();
+    agents
+        .swarm_pool
+        .insert("opencode-go:gpt-5.5".into(), vec!["low".into()]);
+    let mut ask = request("gpt-5.5");
+    ask.effort = Some("low".into());
+    let placement = resolve(
+        &agents,
+        &OwnerPolicy::default(),
+        &GrantConstraints::open(),
+        &table,
+        &ask,
+    )
+    .unwrap();
+    assert_eq!(placement.route.to_string(), "other:gpt-5.5");
+    assert_eq!(placement.effort.as_deref(), Some("low"));
+}
+
+#[test]
 fn an_unrankable_executor_cap_omits_the_route() {
     let route = ModelRoute {
         speed_options: Vec::new(),
