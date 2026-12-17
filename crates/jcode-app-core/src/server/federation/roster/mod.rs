@@ -56,11 +56,13 @@ impl SeatTable {
 pub struct Roster {
     dir: PathBuf,
     seats: SeatTable,
+    claims: Mutex<BTreeMap<(DaemonId, OpId), SeatId>>,
 }
 
 impl Roster {
     pub(super) fn new(dir: PathBuf) -> Arc<Self> {
         Arc::new(Self {
+            claims: Mutex::new(record::load_stop_claims(&dir)),
             dir,
             seats: SeatTable::default(),
         })
@@ -121,8 +123,19 @@ impl Roster {
             seats.values().any(|seat| {
                 seat.binding.peer == peer
                     && matches!(&seat.phase, Phase::Execute(hosted) if hosted.uses_op(op))
-            })
+            }) || self
+                .claims
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains_key(&(peer, op))
         })
+    }
+
+    fn note_stop_claim(&self, peer: DaemonId, seat: SeatId, op: OpId) {
+        self.claims
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert((peer, op), seat);
     }
 
     /// Only callers holding the authenticated event stream stamp observation.
