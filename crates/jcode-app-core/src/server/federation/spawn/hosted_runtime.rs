@@ -74,9 +74,10 @@ impl WorkerRuntime for RealRuntime {
                 seat.effort.as_deref().unwrap_or("low"),
                 SpeedMode::Standard,
             )?;
-            prepared.grant = Some(jcode_session_types::SpawnGrant {
+            let depth = seat.spawn_depth.unwrap_or(1);
+            prepared.grant = (depth > 0).then(|| jcode_session_types::SpawnGrant {
                 spawn: Some(jcode_session_types::SpawnRights {
-                    depth: 1,
+                    depth,
                     max_agents: 4,
                     profiles: Vec::new(),
                     models: Vec::new(),

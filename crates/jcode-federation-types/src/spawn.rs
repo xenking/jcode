@@ -104,6 +104,9 @@ pub struct CommitRequest {
     pub message_daemon: Option<crate::DaemonId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_address: Option<String>,
+    /// Nested spawn depth this worker may delegate (0 disables spawning).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spawn_depth: Option<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -171,6 +174,9 @@ pub struct ChildSpawn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
     pub budget: Envelope,
+    /// Remaining child allowance the parent's grant permits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_children: Option<u16>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

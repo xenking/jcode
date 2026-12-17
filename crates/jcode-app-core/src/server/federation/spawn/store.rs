@@ -96,6 +96,8 @@ pub(super) struct HostSeat {
     pub message_daemon: Option<DaemonId>,
     #[serde(default)]
     pub message_address: Option<String>,
+    #[serde(default)]
+    pub spawn_depth: Option<u8>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -281,6 +283,34 @@ impl Store {
                 &SeatBody::Coordinator(seat.clone()),
             )?;
             Ok(Some(seat))
+        })
+    }
+
+    pub(super) fn update_report(
+        &self,
+        attempt: AttemptId,
+        peer: DaemonId,
+        status: &str,
+        report: Option<&str>,
+    ) -> Result<bool> {
+        self.commit(|tx| {
+            let Some(mut seat) = load_coordinator(tx, attempt)? else {
+                return Ok(false);
+            };
+            if seat.peer != peer {
+                return Ok(false);
+            }
+            seat.reported_status = Some(status.to_owned());
+            if let Some(text) = report {
+                seat.report = Some(text.to_owned());
+            }
+            self.save_seat(
+                tx,
+                seat.attempt.seat,
+                seat.attempt.generation,
+                &SeatBody::Coordinator(seat),
+            )?;
+            Ok(true)
         })
     }
 

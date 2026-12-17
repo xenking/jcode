@@ -214,6 +214,7 @@ fn commit_cmd(op: u8, seat: SeatId, generation: u64) -> SpawnCommand {
             coordinator_address: "coordinator@11111111".into(),
             message_daemon: None,
             message_address: None,
+            spawn_depth: None,
         }),
     }
 }
@@ -938,6 +939,7 @@ async fn placement_without_the_iroh_transport_is_refused_with_one_sentence() {
             ..Envelope::ZERO
         },
         None,
+        None,
     )
     .await
     .unwrap_err();
@@ -964,6 +966,7 @@ async fn remote_spawn_refuses_worktree_isolation() {
             ..Envelope::ZERO
         },
         Some(jcode_session_types::WorkerIsolation::Worktree),
+        None,
     )
     .await
     .unwrap_err();

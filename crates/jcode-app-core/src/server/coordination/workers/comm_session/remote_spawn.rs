@@ -13,6 +13,7 @@ pub(super) struct RemoteSpawn {
     pub effort: Option<String>,
     pub grant: Option<SpawnGrant>,
     pub isolation: Option<WorkerIsolation>,
+    pub max_children: Option<u16>,
 }
 
 fn envelope_from_grant(grant: Option<&SpawnGrant>) -> Envelope {
@@ -61,6 +62,7 @@ pub(super) async fn spawn_remote_worker(
         args.effort,
         budget,
         args.isolation,
+        args.max_children,
     )
     .await
 }

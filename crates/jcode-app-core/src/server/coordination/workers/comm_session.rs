@@ -1095,22 +1095,57 @@ pub(super) async fn handle_comm_spawn(
     };
 
     let (result, approval_notes) = if let Some(placement) = placement {
-        (
-            remote_spawn::spawn_remote_worker(
+        let admitted = async {
+            let agents_config = crate::config::config().agents.clone();
+            let selection = SwarmSpawnSelection {
+                model: model.clone(),
+                provider_key: None,
+                route_api_method: None,
+                allow_account_failover: true,
+            };
+            let prepared = super::premium_spawn::PreparedSwarmWorker::resolve(
+                provider_template.as_ref(),
+                selection,
+                effort.as_deref().unwrap_or("low"),
+                jcode_message_types::SpeedMode::Standard,
+            )?;
+            grants::admit(
                 &req_session_id,
-                remote_spawn::RemoteSpawn {
-                    placement,
-                    label: label.clone().unwrap_or_else(|| "worker".to_string()),
-                    prompt: initial_message.clone(),
-                    model: model.clone(),
-                    effort: effort.clone(),
-                    grant: grant.clone(),
-                    isolation,
-                },
+                swarm_members,
+                &agents_config,
+                grant.clone(),
+                profile.clone(),
+                &prepared,
             )
-            .await,
-            Vec::new(),
-        )
+            .await
+        }
+        .await;
+        match admitted {
+            Ok(grant) => {
+                let max_children = grant
+                    .as_ref()
+                    .and_then(|grant| grant.spawn.as_ref())
+                    .map(|rights| rights.max_agents);
+                (
+                    remote_spawn::spawn_remote_worker(
+                        &req_session_id,
+                        remote_spawn::RemoteSpawn {
+                            placement,
+                            label: label.clone().unwrap_or_else(|| "worker".to_string()),
+                            prompt: initial_message.clone(),
+                            model: model.clone(),
+                            effort: effort.clone(),
+                            grant: grant.clone(),
+                            isolation,
+                            max_children,
+                        },
+                    )
+                    .await,
+                    Vec::new(),
+                )
+            }
+            Err(error) => (Err(error), Vec::new()),
+        }
     } else {
         crate::tool::interactive::with_spawn_reasoning(spawn_swarm_agent(
             &req_session_id,

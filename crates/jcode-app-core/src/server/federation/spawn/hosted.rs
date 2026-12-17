@@ -207,6 +207,7 @@ impl Hosted {
             effort: request.effort.clone(),
             message_daemon: None,
             message_address: None,
+            spawn_depth: None,
         };
         self.store
             .commit(|tx| {
@@ -317,6 +318,7 @@ impl Hosted {
         next.coordinator_address = request.coordinator_address.clone();
         next.message_daemon = request.message_daemon;
         next.message_address = request.message_address.clone();
+        next.spawn_depth = request.spawn_depth;
         next.address = request.address.clone();
         let Some(committed) = committed_outcome(&next) else {
             return Err(Refusal::new(

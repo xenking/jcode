@@ -275,6 +275,7 @@ impl Coordinator {
                 coordinator_address: self.coordinator_address(),
                 message_daemon: message.as_ref().map(|(daemon, _)| *daemon),
                 message_address: message.map(|(_, address)| address),
+                spawn_depth: Some(if record.parent.is_none() { 1 } else { 0 }),
             }),
         };
         match self.send_command(record.peer, command).await {
@@ -546,26 +547,30 @@ impl Coordinator {
                 "this peer does not host that seat",
             ));
         }
-        seat.reported_status = Some(report.status.clone());
-        if let Some(text) = &report.report {
-            seat.report = Some(text.clone());
-        }
         let receipt = SpawnReceipt {
             op,
             payload,
             outcome: SpawnOutcome::Reported,
         };
-        self.commit_logged(|tx| {
-            self.store.save_seat(
-                tx,
-                seat.attempt.seat,
-                seat.attempt.generation,
-                &SeatBody::Coordinator(seat.clone()),
-            )?;
-            self.store.save_receipt(tx, peer, &receipt)?;
-            Ok(())
-        });
-        jcode_federation_types::spawn::SpawnReply::Receipt(receipt)
+        let saved = self.store.update_report(
+            report.attempt,
+            peer,
+            &report.status,
+            report.report.as_deref(),
+        );
+        match saved {
+            Ok(true) => {
+                self.commit_logged(|tx| {
+                    self.store.save_receipt(tx, peer, &receipt)?;
+                    Ok(())
+                });
+                jcode_federation_types::spawn::SpawnReply::Receipt(receipt)
+            }
+            _ => jcode_federation_types::spawn::SpawnReply::Refused(SpawnRefusal::new(
+                SpawnRefusalKind::Unavailable,
+                "could not store the worker report",
+            )),
+        }
     }
 
     /// A remote seat asked its coordinator to start a child seat on a third
@@ -604,6 +609,28 @@ impl Coordinator {
                 ));
             }
         };
+        if let Some(limit) = child.max_children {
+            let active = self
+                .store
+                .all_seats()
+                .map(|seats| {
+                    seats
+                        .into_iter()
+                        .filter(|body| {
+                            matches!(body, SeatBody::Coordinator(seat)
+                                if seat.parent == Some(parent.attempt.seat)
+                                    && !matches!(seat.state, RemoteState::Stopped | RemoteState::Failed))
+                        })
+                        .count()
+                })
+                .unwrap_or(usize::MAX);
+            if active >= usize::from(limit) {
+                return jcode_federation_types::spawn::SpawnReply::Refused(SpawnRefusal::new(
+                    SpawnRefusalKind::NotVisible,
+                    "the parent's spawn authority allows no more children",
+                ));
+            }
+        }
         let host_label = self.host_label(child.placement.peer);
         let spec = SpawnSpec {
             coordinator: child.parent_session.clone(),

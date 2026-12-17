@@ -325,6 +325,7 @@ pub(in crate::server) async fn spawn_remote(
     effort: Option<String>,
     budget: Envelope,
     isolation: Option<WorkerIsolation>,
+    max_children: Option<u16>,
 ) -> Result<String> {
     if let Some(isolation) = isolation
         && isolation != WorkerIsolation::Shared
@@ -359,6 +360,7 @@ pub(in crate::server) async fn spawn_remote(
                 model,
                 effort,
                 budget,
+                max_children,
             }),
         };
         let reply = spawn
