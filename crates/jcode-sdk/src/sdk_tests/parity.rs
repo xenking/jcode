@@ -92,6 +92,7 @@ const CAPABILITIES: &[Capability] = &[
     cap("respond_to_permission", "respondToPermission"),
     cap("list_models", "listModels"),
     cap("list_draft_models", "listDraftModels"),
+    cap("list_draft_skills", "listDraftSkills"),
     cap("transcribe_audio", "transcribeAudio"),
     cap("get_runtime_info", "getRuntimeInfo"),
     cap("runtime_command", "runtimeCommand"),
@@ -119,6 +120,7 @@ const CAPABILITIES: &[Capability] = &[
     cap("routing_intent", "routingIntent"),
     cap("route_pin", "routePin"),
     cap("routing_view", "routingView"),
+    cap("set_routing_multiplier", "setRoutingMultiplier"),
     cap("configure_tools", "configureTools"),
     cap("list_tools", "listTools"),
     cap("submit_tool_result", "submitToolResult"),
@@ -287,6 +289,7 @@ const TS_ONLY: &[(&str, &str)] = &[("close", "Rust closes through Drop")];
 /// `every_impl_file_is_scanned` enforces that registration.
 const RUST_SOURCE_FILES: &[&str] = &[
     "client.rs",
+    "client/drafts.rs",
     "client/file_previews.rs",
     "client/global_session_workers.rs",
     "client/queued_prompts.rs",

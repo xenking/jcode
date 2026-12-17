@@ -132,7 +132,7 @@ impl RoutingConfig {
         }
         vec![format!(
             "retired keys are ignored: {}. A warm session stays on an account until it is \
-             blocked, and room that would be lost at a reset drains first on its own",
+             blocked. Room is chosen by absolute capacity (use-or-lose) from demand history",
             keys.join(", ")
         )]
     }
@@ -185,6 +185,10 @@ pub struct AccountConfig {
     pub on_limit: OnLimit,
     /// Multiplies the money price of a credits or metered account.
     pub weight: f64,
+    /// Capacity multiplier (x of API usage) for this account's percent
+    /// windows. `None` uses the plan's value from the saved login, else 1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub multiplier: Option<f64>,
     /// Retired: pools behind their pace line drain first on their own.
     /// Still accepted so older configs load; [`RoutingConfig::retired_keys`]
     /// names it.
@@ -212,6 +216,7 @@ impl Default for AccountConfig {
             egress: None,
             on_limit: OnLimit::Switch,
             weight: 1.0,
+            multiplier: None,
             drain_before_reset_h: None,
             pacing_slack_pct: None,
             drain_limit_pct: None,

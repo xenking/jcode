@@ -1365,19 +1365,6 @@ impl JcodeClient {
         .map(drop)
     }
 
-    /// Routes and default model for a new local conversation. Does not create one.
-    pub fn list_draft_models(
-        &self,
-    ) -> Result<(Option<String>, Vec<jcode_harness_api::ModelRouteInfo>)> {
-        if !self.supports("draft_model_catalog") {
-            return Ok((None, Vec::new()));
-        }
-        match self.request_ok(ApiRequest::ListDraftModels)?.event {
-            ApiEvent::DraftModels { current, routes } => Ok((current, routes)),
-            other => Err(unexpected("draft_models", &other)),
-        }
-    }
-
     /// Transcribe one recording with the daemon's configured dictation backend
     /// and return the text (empty when no speech was recognised). `wav` is a
     /// mono PCM16 WAV of at most five minutes and 10 MiB; the streaming
@@ -1943,6 +1930,7 @@ mod session_tools;
 mod types;
 pub use types::*;
 
+mod drafts;
 #[path = "client/global_session_workers.rs"]
 mod global_session_workers;
 mod queued_prompts;

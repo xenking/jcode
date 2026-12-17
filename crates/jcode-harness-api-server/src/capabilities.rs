@@ -20,6 +20,7 @@ use jcode_harness_api::{
 pub struct DaemonCapabilities {
     user_connections: bool,
     runtime_commands: bool,
+    worker_budget: bool,
     session_tools: bool,
     session_tool_policy: bool,
     session_followup_policy: bool,
@@ -59,6 +60,7 @@ impl DaemonCapabilities {
         Self {
             user_connections: has("session_connections"),
             runtime_commands: has("runtime_commands"),
+            worker_budget: has("worker_budget_v1"),
             session_tools: has("session_tools"),
             session_tool_policy: has("session_tool_policy"),
             session_followup_policy: has("session_followup_policy"),
@@ -217,6 +219,10 @@ impl DaemonCapabilities {
             (self.user_connections, "session_connections"),
             (self.runtime_commands, "runtime_commands"),
             (self.runtime_commands, "skill_message_v1"),
+            (
+                self.runtime_commands && self.worker_budget,
+                "worker_budget_v1",
+            ),
             (self.session_tools, "session_tools"),
             (self.session_tool_policy, "session_tool_policy"),
             (self.session_followup_policy, "session_followup_policy"),
@@ -273,9 +279,10 @@ impl DaemonCapabilities {
     }
 }
 
-const BRIDGE_CAPABILITIES: [&str; 22] = [
+const BRIDGE_CAPABILITIES: [&str; 23] = [
     "sessions",
     "draft_model_catalog",
+    jcode_harness_api::DRAFT_SKILLS_CAPABILITY,
     "bridge_lifecycle_v1",
     "peer_user_message_v1",
     "streaming",
@@ -301,6 +308,29 @@ const BRIDGE_CAPABILITIES: [&str; 22] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worker_budget_requires_a_capable_runtime_on_the_attached_host() {
+        for (capabilities, expected) in [
+            (vec!["runtime_commands"], false),
+            (vec!["worker_budget_v1"], false),
+            (vec!["worker_budget_v1", "runtime_commands"], true),
+        ] {
+            let daemon = DaemonCapabilities::from_daemon(
+                &capabilities
+                    .into_iter()
+                    .map(String::from)
+                    .collect::<Vec<_>>(),
+            );
+            assert_eq!(
+                daemon
+                    .hello_capabilities(None)
+                    .iter()
+                    .any(|cap| cap == "worker_budget_v1"),
+                expected
+            );
+        }
+    }
 
     #[test]
     fn prompt_previews_require_a_capable_daemon() {

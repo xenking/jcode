@@ -703,6 +703,7 @@ pub(super) fn session_has_pending_await(session_id: &str) -> bool {
 
 /// Whether the turn that appended `messages[before..]` called any tool. A
 /// shrunken transcript (compaction) is treated as progress, never as a stall.
+/// A `user_response` call is the turn's reply, not work, so it does not count.
 pub(super) fn turn_had_tool_calls<'a>(
     new: Option<impl IntoIterator<Item = &'a crate::session::StoredMessage>>,
 ) -> bool {
@@ -710,10 +711,10 @@ pub(super) fn turn_had_tool_calls<'a>(
         return true;
     };
     new.into_iter().any(|message| {
-        message
-            .content
-            .iter()
-            .any(|block| matches!(block, crate::message::ContentBlock::ToolUse { .. }))
+        message.content.iter().any(|block| {
+            matches!(block, crate::message::ContentBlock::ToolUse { name, .. }
+                if name != jcode_session_types::assistant_text::USER_RESPONSE_TOOL)
+        })
     })
 }
 

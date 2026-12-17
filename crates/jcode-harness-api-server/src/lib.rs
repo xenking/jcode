@@ -86,7 +86,8 @@ use framing::{LARGE_FRAME_BYTES, read_frame, read_frame_bytes, release_large_fra
 mod session_controls;
 use capabilities::DaemonCapabilities;
 use session_controls::{
-    DaemonControl, daemon_account_usage, daemon_routing_view, daemon_side_questions,
+    DaemonControl, daemon_account_usage, daemon_draft_skills, daemon_routing_view,
+    daemon_set_routing_multiplier, daemon_side_questions,
 };
 
 const TASK_POLL_MIN: Duration = Duration::from_secs(2);
@@ -749,6 +750,30 @@ where
                     write_json_line(&mut write_half, &ServerFrame::reply(id, event)).await?;
                     continue;
                 }
+                if request["req"] == "set_routing_multiplier" {
+                    let id = request["id"].as_u64().unwrap_or(0);
+                    let event = if !daemon.routing() {
+                        ApiEvent::Error { code: ErrorCode::UnknownRequest, message: "This runtime does not support account routing.".into() }
+                    } else {
+                        match (
+                            request["account"].as_str().filter(|account| !account.trim().is_empty()),
+                            request.get("multiplier"),
+                        ) {
+                            (Some(account), None) | (Some(account), Some(Value::Null)) => {
+                                daemon_set_routing_multiplier(&legacy_socket, account.to_string(), None).await
+                            }
+                            (Some(account), Some(Value::Number(value))) => match value.as_f64() {
+                                Some(multiplier) => {
+                                    daemon_set_routing_multiplier(&legacy_socket, account.to_string(), Some(multiplier)).await
+                                }
+                                None => ApiEvent::Error { code: ErrorCode::InvalidRequest, message: "multiplier must be a number or null".into() },
+                            },
+                            _ => ApiEvent::Error { code: ErrorCode::InvalidRequest, message: "set_routing_multiplier needs an account and multiplier or null".into() },
+                        }
+                    };
+                    write_json_line(&mut write_half, &ServerFrame::reply(id, event)).await?;
+                    continue;
+                }
                 if matches!(request["req"].as_str(), Some("list_side_questions" | "get_side_question_history" | "promote_side_question")) {
                     let id = request["id"].as_u64().unwrap_or(0);
                     let event = if daemon.side_questions() {
@@ -769,6 +794,13 @@ where
                 if request["req"] == "list_draft_models" {
                     let id = request["id"].as_u64().unwrap_or(0);
                     let event = daemon_draft_models(&legacy_socket).await;
+                    write_json_line(&mut write_half, &ServerFrame::reply(id, event)).await?;
+                    continue;
+                }
+                if request["req"] == "list_draft_skills" {
+                    let id = request["id"].as_u64().unwrap_or(0);
+                    let working_dir = request["working_dir"].as_str().map(str::to_owned);
+                    let event = daemon_draft_skills(&legacy_socket, working_dir).await;
                     write_json_line(&mut write_half, &ServerFrame::reply(id, event)).await?;
                     continue;
                 }

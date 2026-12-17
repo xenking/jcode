@@ -215,6 +215,16 @@ impl<'turn> WorkerBudget<'turn> {
             bail!(reason);
         }
         let checks = measurements(limits, usage);
+        for &(reason, used, cap) in checks.iter().flatten() {
+            if used >= cap && self.noticed != Some(reason) {
+                let unit = if reason == Limit::Cost {
+                    "cost_usd_micros"
+                } else {
+                    "requests"
+                };
+                notify_limit(session, unit, used, cap);
+            }
+        }
         if let Some((reason, _, max)) = checks
             .iter()
             .flatten()
@@ -254,10 +264,10 @@ impl<'turn> WorkerBudget<'turn> {
             }
             return Ok(true);
         };
-        if limits
-            .context_tokens
-            .is_some_and(|cap| estimated_prompt_tokens > cap)
+        if let Some(cap) = limits.context_tokens
+            && estimated_prompt_tokens > cap
         {
+            notify_limit(session, "context_tokens", estimated_prompt_tokens, cap);
             session.stop_spawn_budget(Limit::Context)?;
             bail!(Limit::Context);
         }
@@ -296,6 +306,14 @@ impl<'turn> WorkerBudget<'turn> {
             .reserve_spawn_request()
             .context("could not persist worker request reservation")?;
         Ok(true)
+    }
+}
+
+fn notify_limit(session: &Session, resource: &str, used: u64, cap: u64) {
+    if let Err(error) =
+        worker_budget::exhaustion::record_session_limit(session.id(), resource, used, cap)
+    {
+        crate::logging::warn(&format!("Cannot record {resource} exhaustion: {error:#}"));
     }
 }
 

@@ -433,6 +433,12 @@ impl StoredMessage {
                     }
                 }
                 ContentBlock::ToolUse { name, .. } => {
+                    if let Some(answer) = assistant_text::user_response_content(block)
+                        .map(str::trim)
+                        .filter(|answer| !answer.is_empty())
+                    {
+                        return answer.replace('\n', " ");
+                    }
                     return format!("[tool: {}]", name);
                 }
                 ContentBlock::ToolResult { content, .. } => {

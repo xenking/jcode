@@ -3,11 +3,16 @@ use jcode_routing_policy::config::{AccountKind, OnLimit, RoutingMode};
 use jcode_routing_policy::{AccountId, Policy, Priority};
 use std::collections::BTreeMap;
 
+fn id(raw: &str) -> AccountId {
+    AccountId::parse(raw).expect("valid id")
+}
+
 fn saved(id: &str) -> SavedAccount {
     SavedAccount {
         id: id.into(),
         display_name: id.into(),
         kind: AccountKind::Subscription,
+        multiplier: None,
         api_key: false,
     }
 }
@@ -167,6 +172,46 @@ fn key(id: &str) -> SavedAccount {
         api_key: true,
         ..saved(id)
     }
+}
+
+#[test]
+fn a_plan_multiplier_is_the_default_and_config_overrides_it() {
+    let pool = pool([("claude:max20", 0), ("claude:team5", 1)]);
+    let saved = vec![
+        SavedAccount {
+            multiplier: Some(20.0),
+            ..saved("claude:max20")
+        },
+        SavedAccount {
+            multiplier: Some(5.0),
+            ..saved("claude:team5")
+        },
+    ];
+    let routing = effective(&RoutingConfig::default(), &saved, &pool);
+    let policy = policy_of(&routing);
+    assert_eq!(
+        policy.account(&id("claude:max20")).unwrap().multiplier,
+        20.0
+    );
+    assert_eq!(policy.account(&id("claude:team5")).unwrap().multiplier, 5.0);
+
+    let overridden = RoutingConfig {
+        accounts: vec![AccountConfig {
+            id: "claude:team5".into(),
+            multiplier: Some(12.0),
+            ..AccountConfig::default()
+        }],
+        ..RoutingConfig::default()
+    };
+    let policy = policy_of(&effective(&overridden, &saved, &pool));
+    assert_eq!(
+        policy.account(&id("claude:team5")).unwrap().multiplier,
+        12.0
+    );
+    assert_eq!(
+        policy.account(&id("claude:max20")).unwrap().multiplier,
+        20.0
+    );
 }
 
 fn config_entry(id: &str, priority: Option<u32>) -> AccountConfig {

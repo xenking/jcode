@@ -547,11 +547,12 @@ pub(super) fn run_turn_had_tool_calls<'a>(
     let Some(new) = new else {
         return true;
     };
+    // A `user_response` call is the turn's reply, not work.
     new.into_iter().any(|message| {
-        message
-            .content
-            .iter()
-            .any(|block| matches!(block, crate::message::ContentBlock::ToolUse { .. }))
+        message.content.iter().any(|block| {
+            matches!(block, crate::message::ContentBlock::ToolUse { name, .. }
+                if name != jcode_session_types::assistant_text::USER_RESPONSE_TOOL)
+        })
     })
 }
 

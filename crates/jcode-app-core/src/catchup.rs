@@ -84,11 +84,17 @@ pub fn build_brief(session: &Session) -> CatchupBrief {
             None
         }
     });
-    let latest_agent_response = rendered
-        .iter()
-        .rev()
-        .find(|msg| msg.role == "assistant" && !msg.content.trim().is_empty())
-        .map(|msg| msg.content.trim().to_string());
+    let latest_agent_response = jcode_session_types::assistant_text::shown_user_response(
+        session.iter_messages().as_slice(),
+    )
+    .map(|answer| answer.trim().to_string())
+    .or_else(|| {
+        rendered
+            .iter()
+            .rev()
+            .find(|msg| msg.role == "assistant" && !msg.content.trim().is_empty())
+            .map(|msg| msg.content.trim().to_string())
+    });
 
     let files_touched = collect_touched_files(session);
     let tool_counts = collect_tool_counts(session);

@@ -1454,6 +1454,7 @@ impl Agent {
             let mut executed_valid_call = false;
             let mut tool_results_dirty = false;
             let mut ambient_cycle_ended = false;
+            let mut answered: Option<String> = None;
             let mut parallel_reads = super::parallel_reads::ParallelReads::default();
             let mut approvals = self
                 .prepare_round_approvals(
@@ -1603,6 +1604,8 @@ impl Agent {
                         {
                             ambient_cycle_ended = true;
                         }
+                        answered = crate::tool::user_response::round_answer(&tool_calls, &output)
+                            .map(str::to_owned);
                         let output = self.shape_tool_output_for_history(&tc.name, output);
                         Bus::global().publish(BusEvent::ToolUpdated(ToolEvent {
                             session_id: self.session.id().to_owned(),
@@ -1691,6 +1694,20 @@ impl Agent {
             }
 
             if ambient_cycle_ended {
+                break;
+            }
+
+            // A lone `user_response` Desktop showed is the turn's answer.
+            // Another request would only make the model restate it.
+            if let Some(answer) = answered {
+                logging::info("Turn complete - answered with user_response");
+                if print_output {
+                    println!("{answer}");
+                }
+                final_text = answer;
+                if let Some(turn) = &mut cache_turn {
+                    turn.park_on_drop();
+                }
                 break;
             }
 

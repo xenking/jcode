@@ -786,10 +786,12 @@ async fn tool_descriptions_stay_under_token_cap() {
     );
 }
 
-/// Code Mode lists tools from the session catalog at call time. A session with
-/// no Desktop client must not be offered `user_response` there either.
+/// Code Mode lists tools from the session catalog at call time. With the
+/// setting off (the default), `user_response` is absent even with a Desktop
+/// attached. With it on, an opted-in client brings it back.
 #[tokio::test]
 async fn session_catalog_hides_user_response_without_a_desktop_client() {
+    let _env = crate::storage::lock_test_env();
     let provider: Arc<dyn Provider> = Arc::new(MockProvider);
     let registry = Registry::new(provider).await;
     let registered = registry.definitions(None).await;
@@ -798,6 +800,23 @@ async fn session_catalog_hides_user_response_without_a_desktop_client() {
         .definitions_for_session("session-without-desktop-client")
         .await;
     assert!(!catalog.iter().any(|def| def.name == "user_response"));
+    let _desktop = crate::tool::interactive::attach_desktop("catalog-with-desktop");
+    let offered = |enabled: bool| {
+        crate::env::set_var("JCODE_USER_RESPONSE", if enabled { "1" } else { "0" });
+        crate::config::Config::invalidate_cache();
+        let registry = registry.clone();
+        async move {
+            registry
+                .definitions_for_session("catalog-with-desktop")
+                .await
+                .iter()
+                .any(|def| def.name == "user_response")
+        }
+    };
+    assert!(!offered(false).await);
+    assert!(offered(true).await);
+    crate::env::remove_var("JCODE_USER_RESPONSE");
+    crate::config::Config::invalidate_cache();
 }
 
 /// `macos_computer_use` is exempt from the 20-token description cap; it must

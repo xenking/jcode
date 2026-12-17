@@ -81,7 +81,25 @@ fn monthly_payload_never_turns_an_unreadable_spend_into_zero() {
 }
 
 #[test]
-fn seat_figures_win_over_wham_but_keep_its_balance_and_reset() {
+fn a_capped_seat_takes_the_monthly_remaining_even_with_a_zero_prepaid_balance() {
+    let wham = openai_credits_fixture(json!({
+        "credits": {"has_credits": true, "balance": "0"},
+        "spend_control": {"individual_limit": null}
+    }));
+    let merged = with_seat_monthly(
+        Some(wham),
+        Some(SeatMonthly {
+            used: 1968.35,
+            limit: Some(50000.0),
+        }),
+    )
+    .unwrap();
+    assert_eq!((merged.used, merged.limit), (Some(1968.35), Some(50000.0)));
+    assert_eq!(merged.balance, Some(48031.65));
+}
+
+#[test]
+fn seat_figures_win_over_wham_and_carry_their_remaining_balance() {
     let wham = openai_credits_fixture(json!({
         "credits": {"has_credits": true, "balance": "40"},
         "spend_control": {"individual_limit": {
@@ -98,7 +116,7 @@ fn seat_figures_win_over_wham_but_keep_its_balance_and_reset() {
     .unwrap();
     assert_eq!(
         (merged.used, merged.limit, merged.balance),
-        (Some(450.0), Some(2500.0), Some(40.0))
+        (Some(450.0), Some(2500.0), Some(2050.0))
     );
     assert_eq!(
         merged.resets_at.as_deref(),
@@ -375,6 +393,54 @@ async fn account_fetch_prefers_the_monthly_figures_over_wham() {
         "wham still provides the rate windows"
     );
     assert!(credits.resets_at.is_some(), "wham still provides the reset");
+}
+
+#[tokio::test]
+async fn account_fetch_reports_the_monthly_cap_remaining_for_a_business_seat_with_zero_prepaid_balance()
+ {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let expected = "48031.65 credits left \u{b7} 1968.35 of 50000 credits used";
+
+    // /wham/usage states the monthly cap beside a zero prepaid balance.
+    let wham_cap = r#"{"plan_type":"business",
+        "credits":{"has_credits":true,"unlimited":false,"balance":"0.0000000000"},
+        "spend_control":{"reached":false,"individual_limit":{"limit":"50000","used":"1968.35"}}}"#;
+    let (_upstream, report) = fetch(
+        &[("/wham/usage", 200, wham_cap), (MONTHLY, 404, "{}")],
+        "tok-biz-wham",
+        "biz-wham",
+    )
+    .await;
+    assert_eq!(report.error, None);
+    let credits = report.credits.expect("wham credits");
+    assert_eq!(
+        (credits.used, credits.limit),
+        (Some(1968.35), Some(50000.0))
+    );
+    assert_eq!(credits.balance, Some(48031.65));
+    assert_eq!(crate::usage::credits_line(&credits), expected);
+
+    // Only the monthly endpoint states the cap; /wham/usage still reports a
+    // zero prepaid balance.
+    let wham_no_cap = r#"{"plan_type":"business",
+        "credits":{"has_credits":true,"unlimited":false,"balance":"0"},
+        "spend_control":{"reached":false,"individual_limit":null}}"#;
+    let monthly = r#"{"current_month_usage":"1968.35",
+        "effective_monthly_limit":{"limit":"50000"}}"#;
+    let (_upstream, report) = fetch(
+        &[("/wham/usage", 200, wham_no_cap), (MONTHLY, 200, monthly)],
+        "tok-biz-monthly",
+        "biz-monthly",
+    )
+    .await;
+    assert_eq!(report.error, None);
+    let credits = report.credits.expect("monthly credits");
+    assert_eq!(
+        (credits.used, credits.limit),
+        (Some(1968.35), Some(50000.0))
+    );
+    assert_eq!(credits.balance, Some(48031.65));
+    assert_eq!(crate::usage::credits_line(&credits), expected);
 }
 
 #[tokio::test]
