@@ -158,6 +158,7 @@ async fn check_busy_model_identity(switch: bool) {
         Duration::from_secs(2),
         handle_comm_list(
             1,
+            Vec::new(),
             requester_id.clone(),
             &client_event_tx,
             &swarm_members,
@@ -171,7 +172,7 @@ async fn check_busy_model_identity(switch: bool) {
     .expect("list must not wait for the busy agent");
 
     match client_event_rx.recv().await.expect("comm list response") {
-        ServerEvent::CommMembers { id, members } => {
+        ServerEvent::CommMembers { id, members, .. } => {
             assert_eq!(id, 1);
             let peer = members
                 .into_iter()

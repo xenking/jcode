@@ -192,28 +192,17 @@ async fn ensure_lightweight_swarm_member(
         return;
     }
 
-    // Fast path: already registered (the normal TUI/attached case).
     if swarm_members.read().await.contains_key(session_id) {
         return;
     }
 
-    // A session hosted by this server owns its membership through
-    // Subscribe. If it has none, that is deliberate (for example swarm was
-    // disabled for it), so do not grant membership behind its back.
+    // Subscribe owns live session membership. Honor its disabled state.
     if sessions.contains(session_id).await {
         return;
     }
 
-    // Only register sessions that really exist on disk. A headless `jcode
-    // run` saves its session before the first turn, so its stub is present
-    // by the time any tool runs. Unknown ids (typos, stale ids, arbitrary
-    // strings) keep the historical "Not in a swarm" answer instead of
-    // minting a phantom member.
-    //
-    // Recover the caller's working directory from that stub too. Do NOT use
-    // the request's working_dir: CommSpawn's is the WORKER's directory, not
-    // the caller's: caching it on the caller would make subsequent spawns
-    // without an override inherit the wrong project.
+    // Headless `jcode run` saves a stub before executing tools. Reject unknown IDs
+    // and read the caller's cwd from its stub. CommSpawn's cwd belongs to the worker.
     let Ok(stub) = crate::session::Session::load_startup_stub(session_id) else {
         return;
     };
@@ -648,6 +637,7 @@ pub(super) async fn handle_lightweight_control_request(
         } => {
             handle_comm_list(
                 id,
+                super::harness_listener::federation::roster::rows_for(&req_session_id),
                 req_session_id,
                 &client_event_tx,
                 swarm_members,
@@ -902,7 +892,15 @@ pub(super) async fn handle_lightweight_control_request(
             target_session,
             force,
         } => {
-            handle_comm_stop(
+            if let Some(event) = super::harness_listener::federation::roster::stop_response(
+                id,
+                &req_session_id,
+                &target_session,
+            ) {
+                drop(client_event_tx.send(event));
+                return Ok(());
+            }
+            let stopped = handle_comm_stop(
                 id,
                 req_session_id,
                 target_session,
@@ -923,6 +921,7 @@ pub(super) async fn handle_lightweight_control_request(
                 await_members_runtime,
             )
             .await;
+            crate::server::harness_listener::federation::roster::publish_local_stop(stopped).await;
         }
         Request::CommWorkerControl {
             id,

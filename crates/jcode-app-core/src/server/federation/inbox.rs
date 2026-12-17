@@ -28,7 +28,7 @@ use jcode_federation_types::{
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
-use super::{Links, RemoteAddress, budget, presentation};
+use super::{Links, RemoteAddress, budget, presentation, roster::Roster};
 use crate::server::live_turn::LiveTurnInput;
 
 /// One message the receiver owes a turn in one local session.
@@ -126,6 +126,7 @@ pub(super) struct Inbox<W> {
     links: PathBuf,
     wakes: W,
     budget: Option<Arc<budget::Budget>>,
+    roster: Option<Arc<Roster>>,
     senders: Mutex<HashMap<DaemonId, SenderLog>>,
     events: broadcast::Sender<(DaemonId, Event)>,
 }
@@ -144,6 +145,7 @@ impl<W: Wakes> Inbox<W> {
             links,
             wakes,
             budget: None,
+            roster: None,
             senders: Mutex::new(senders),
             events: broadcast::channel(256).0,
         })
@@ -151,6 +153,11 @@ impl<W: Wakes> Inbox<W> {
 
     pub(super) fn with_budget(mut self, budget: Arc<budget::Budget>) -> Self {
         self.budget = Some(budget);
+        self
+    }
+
+    pub(super) fn with_roster(mut self, roster: Arc<Roster>) -> Self {
+        self.roster = Some(roster);
         self
     }
 
@@ -167,6 +174,36 @@ impl<W: Wakes> Inbox<W> {
             .is_some_and(|log| log.records.contains_key(&op))
         {
             return budget::op_conflict();
+        }
+        if self
+            .roster
+            .as_ref()
+            .is_some_and(|roster| roster.uses_stop_op(sender, op))
+        {
+            return budget::op_conflict();
+        }
+        apply()
+    }
+
+    pub(super) fn claim_roster_stop(
+        &self,
+        sender: DaemonId,
+        op: OpId,
+        apply: impl FnOnce() -> Reply,
+    ) -> Reply {
+        let senders = self.lock();
+        if senders
+            .get(&sender)
+            .is_some_and(|log| log.records.contains_key(&op))
+        {
+            return budget::op_conflict();
+        }
+        if let Some(budget) = &self.budget {
+            match budget.receipt(sender, op) {
+                Ok(None) => {}
+                Ok(Some(_)) => return budget::op_conflict(),
+                Err(error) => return budget::unavailable(error),
+            }
         }
         apply()
     }
@@ -301,6 +338,13 @@ impl<W: Wakes> Inbox<W> {
             } else {
                 budget::op_conflict()
             });
+        }
+        if self
+            .roster
+            .as_ref()
+            .is_some_and(|roster| roster.uses_stop_op(sender, op))
+        {
+            return Err(budget::op_conflict());
         }
         if let Some(budget) = &self.budget {
             match budget.receipt(sender, op) {

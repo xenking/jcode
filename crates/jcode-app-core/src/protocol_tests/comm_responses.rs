@@ -153,6 +153,7 @@ fn test_comm_plan_status_roundtrip() -> Result<()> {
 #[test]
 fn test_comm_members_roundtrip_includes_status() -> Result<()> {
     let event = ServerEvent::CommMembers {
+        federated: Vec::new(),
         id: 9,
         members: vec![AgentInfo {
             session_id: "sess-peer".to_string(),
@@ -175,7 +176,7 @@ fn test_comm_members_roundtrip_includes_status() -> Result<()> {
     assert!(json.contains("\"status\":\"running\""));
 
     let decoded = parse_event_json(json.trim())?;
-    let ServerEvent::CommMembers { id, members } = decoded else {
+    let ServerEvent::CommMembers { id, members, .. } = decoded else {
         return Err(anyhow!("expected CommMembers"));
     };
     assert_eq!(id, 9);

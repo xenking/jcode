@@ -20,6 +20,7 @@ mod links;
 mod observed;
 mod presentation;
 mod request;
+pub mod roster;
 mod send;
 #[cfg(test)]
 mod tests;
@@ -42,6 +43,7 @@ pub(crate) use budget::{
 pub use jcode_federation_types as wire;
 use jcode_federation_types::{
     Command, Cursor, DaemonId, Event, Hello, OpId, Refusal, RefusalKind, Reply, Request,
+    roster::{RosterReply, SeatBinding, SeatEvent},
 };
 pub use links::{Link, Links, RemoteAddress};
 pub use request::Outgoing;
@@ -58,6 +60,7 @@ const SETTLE_EVERY: Duration = Duration::from_secs(1);
 
 pub struct Federation {
     hello: Hello,
+    roster: Arc<roster::Roster>,
     inbox: Arc<Inbox<SessionWakes>>,
     budget: Arc<budget::Budget>,
     observed: Observed,
@@ -71,21 +74,28 @@ impl Federation {
     /// start routing outgoing remote messages to the returned handle.
     pub(in crate::server) fn open(
         home: &Path,
-        sessions: crate::server::SessionAgents,
+        handles: &crate::server::ServerHandles,
         swarm: crate::server::live_turn::LiveTurnSwarmContext,
+        stop_hosted: roster::HostedStop,
     ) -> Result<Arc<Self>> {
         let dir = home.join("federation");
         let boot = next_boot(&dir.join("boot"))?;
+        let roster = roster::Roster::new(dir.clone());
         let inbox = Inbox::open(
             dir.join("inbox"),
             dir.join("links"),
-            SessionWakes { sessions, swarm },
-        )?;
+            SessionWakes {
+                sessions: Arc::clone(&handles.sessions),
+                swarm,
+            },
+        )?
+        .with_roster(Arc::clone(&roster));
         #[cfg(feature = "federation-blobs")]
         let blobs = Arc::new(blobs::BlobStore::open(&dir.join("blobs"))?);
         let (outbox, outgoing) = Outbox::channel();
         let budget = Arc::new(budget::Budget::start(home, outbox.clone())?);
         let inbox = Arc::new(inbox.with_budget(Arc::clone(&budget)));
+        roster::start(&roster, handles, stop_hosted, outbox.clone());
         tokio::spawn(settle_forever(Arc::clone(&inbox)));
         #[cfg(feature = "federation-blobs")]
         tokio::spawn(reap_blobs(Arc::clone(&blobs)));
@@ -96,6 +106,7 @@ impl Federation {
         );
         Ok(Arc::new(Self {
             hello: Hello::new(boot),
+            roster,
             inbox,
             budget,
             observed: Observed::new(dir.join("observed")),
@@ -138,6 +149,39 @@ impl Federation {
         self.hello.clone()
     }
 
+    pub fn roster_bindings(&self) -> Vec<(DaemonId, SeatBinding)> {
+        self.roster.subscriptions()
+    }
+
+    pub fn roster_resume_cursor(&self, peer: DaemonId, binding: &SeatBinding) -> Option<Cursor> {
+        self.roster.cursor(peer, binding)
+    }
+
+    pub fn observe_roster(
+        &self,
+        peer: DaemonId,
+        binding: &SeatBinding,
+        reply: RosterReply,
+        path: roster::PathKind,
+    ) -> Result<bool> {
+        self.roster.ingest(peer, binding, reply, path)
+    }
+
+    pub fn stream_roster(
+        &self,
+        peer: DaemonId,
+        binding: &SeatBinding,
+        after: Cursor,
+    ) -> Result<(Vec<SeatEvent>, broadcast::Receiver<SeatEvent>), Refusal> {
+        self.roster.hosted_events(peer, binding, after)
+    }
+
+    pub fn roster_head(&self, peer: DaemonId, binding: &SeatBinding) -> Result<Cursor, Refusal> {
+        self.roster
+            .hosted_event(peer, binding)
+            .map(|event| event.map_or(Cursor(0), |event| event.cursor))
+    }
+
     /// Answer one request from an authenticated `daemon` peer. `Subscribe` is
     /// a stream, served through [`Self::events_after`].
     pub fn handle(&self, peer: DaemonId, request: Request) -> Reply {
@@ -145,6 +189,13 @@ impl Federation {
             Request::Hello(_) => Reply::Hello(self.hello()),
             Request::Command(command) => self.command(peer, command),
             Request::GetReceipt { op } => self.receipt(peer, op),
+            Request::Roster(wire::roster::RosterRequest::Stop(stop)) => {
+                self.inbox.claim_roster_stop(peer, stop.op, || {
+                    self.roster
+                        .handle(peer, wire::roster::RosterRequest::Stop(stop))
+                })
+            }
+            Request::Roster(request) => self.roster.handle(peer, request),
             Request::Subscribe { .. } => Reply::Refused(Refusal::new(
                 RefusalKind::Unsupported,
                 "subscribe opens an event stream",

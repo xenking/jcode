@@ -114,6 +114,7 @@ pub(super) async fn dispatch_comm_request(
         } => {
             handle_comm_list(
                 id,
+                crate::server::harness_listener::federation::roster::rows_for(&req_session_id),
                 req_session_id,
                 client_event_tx,
                 swarm_members,
@@ -409,7 +410,15 @@ pub(super) async fn dispatch_comm_request(
             target_session,
             force,
         } => {
-            handle_comm_stop(
+            if let Some(event) = crate::server::harness_listener::federation::roster::stop_response(
+                id,
+                &req_session_id,
+                &target_session,
+            ) {
+                drop(client_event_tx.send(event));
+                return false;
+            }
+            let stopped = handle_comm_stop(
                 id,
                 req_session_id,
                 target_session,
@@ -430,6 +439,7 @@ pub(super) async fn dispatch_comm_request(
                 await_members_runtime,
             )
             .await;
+            crate::server::harness_listener::federation::roster::publish_local_stop(stopped).await;
         }
 
         Request::CommWorkerControl {

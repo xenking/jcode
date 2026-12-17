@@ -790,7 +790,11 @@ impl Endpoint {
                     .lock()
                     .map_err(|_| anyhow::anyhow!("swarm lock poisoned"))?;
                 members.extend(state.saved.members.values().map(|m| state.member_info(m)));
-                Ok(ServerEvent::CommMembers { id, members })
+                Ok(ServerEvent::CommMembers {
+                    id,
+                    members,
+                    federated: Vec::new(),
+                })
             }
             Request::CommStatus {
                 session_id,

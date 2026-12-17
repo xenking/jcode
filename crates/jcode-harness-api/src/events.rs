@@ -61,8 +61,7 @@ pub enum ApiEvent {
         workers: std::collections::HashMap<String, WorkerMeta>,
     },
 
-    /// Authoritative live swarm snapshot for the attached session. Unlike a
-    /// session-list reply, this is pushed on every lifecycle transition.
+    /// An authoritative live swarm snapshot, pushed on lifecycle changes.
     SwarmStatus {
         session_id: String,
         /// Daemon snapshot order, retained through bridge and client queues.
@@ -70,6 +69,7 @@ pub enum ApiEvent {
         members: Vec<SwarmMemberInfo>,
     },
 
+    FederatedRoster(RosterSnapshot),
     /// Reply to `CreateSession` / `AttachSession`.
     Attached {
         session: SessionInfo,
@@ -1115,7 +1115,7 @@ mod session_info;
 pub use session_info::SessionInfo;
 
 mod swarm;
-pub use swarm::{SwarmMemberInfo, WorkerMeta, WorkerPhase};
+pub use swarm::*;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ModelRouteInfo {
