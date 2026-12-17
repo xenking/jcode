@@ -56,9 +56,17 @@ fn on_runtime<T: Send + 'static>(
     action: &'static str,
     work: impl Future<Output = Result<T>> + Send + 'static,
 ) -> Result<T> {
+    on_runtime_with_timeout(action, DIAL_TIMEOUT, work)
+}
+
+fn on_runtime_with_timeout<T: Send + 'static>(
+    action: &'static str,
+    timeout: Duration,
+    work: impl Future<Output = Result<T>> + Send + 'static,
+) -> Result<T> {
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     runtime()?.spawn(async move {
-        let result = tokio::time::timeout(DIAL_TIMEOUT, work)
+        let result = tokio::time::timeout(timeout, work)
             .await
             .map_err(|error| connect_error(action, error))
             .and_then(|result| result);
@@ -105,36 +113,56 @@ impl IrohConnection {
 
     /// Dial with a caller-configured endpoint. Use a blocking thread from async code.
     pub fn dial(builder: Builder, address: EndpointAddr) -> Result<Self> {
-        on_runtime("dial iroh peer", async move {
-            let endpoint = builder
-                .bind()
-                .await
-                .map_err(|error| connect_error("bind iroh client endpoint", error))?;
-            let connection = connect_peer(&endpoint, address).await?;
-            Ok(Self {
-                connection,
-                _endpoint: endpoint,
-            })
-        })
+        on_runtime_with_timeout(
+            "dial iroh peer",
+            DIAL_TIMEOUT + Duration::from_secs(2),
+            async move {
+                let endpoint = builder
+                    .bind()
+                    .await
+                    .map_err(|error| connect_error("bind iroh client endpoint", error))?;
+                let connection = connect_peer(&endpoint, address).await?;
+                Ok(Self {
+                    connection,
+                    _endpoint: endpoint,
+                })
+            },
+        )
     }
 }
 
-/// Connect, failing as soon as the configured relay refuses this endpoint's
-/// authentication instead of waiting out the dial timeout.
+/// Connect up to the dial timeout. A relay authentication denial is kept for
+/// the error message if the connection fails, but a direct path may still
+/// succeed without the relay.
 async fn connect_peer(endpoint: &Endpoint, address: EndpointAddr) -> Result<Connection> {
-    let connect = endpoint.connect(address, IROH_HARNESS_ALPN);
+    let connect = tokio::time::timeout(DIAL_TIMEOUT, endpoint.connect(address, IROH_HARNESS_ALPN));
     tokio::pin!(connect);
+    let mut denial = None;
     loop {
         tokio::select! {
             result = &mut connect => {
-                return result.map_err(|error| match relay_denial(endpoint) {
-                    Some(denial) => connect_error("connect to iroh peer", format!("{error}; {denial}")),
-                    None => connect_error("connect to iroh peer", error),
-                });
+                let denial = denial.or_else(|| relay_denial(endpoint));
+                return match result {
+                    Ok(Ok(connection)) => Ok(connection),
+                    Ok(Err(error)) => Err(match denial {
+                        Some(denial) => connect_error("connect to iroh peer", format!("{error}; {denial}")),
+                        None => connect_error("connect to iroh peer", error),
+                    }),
+                    Err(_) => Err(connect_error(
+                        "connect to iroh peer",
+                        match denial {
+                            Some(denial) => format!(
+                                "timed out after {}s; {denial}",
+                                DIAL_TIMEOUT.as_secs()
+                            ),
+                            None => format!("timed out after {}s", DIAL_TIMEOUT.as_secs()),
+                        },
+                    )),
+                };
             }
             () = tokio::time::sleep(Duration::from_millis(100)) => {
-                if let Some(denial) = relay_denial(endpoint) {
-                    return Err(connect_error("connect to iroh peer", denial));
+                if denial.is_none() {
+                    denial = relay_denial(endpoint);
                 }
             }
         }
