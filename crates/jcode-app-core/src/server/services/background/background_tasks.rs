@@ -1,4 +1,7 @@
-use super::live_turn::{LiveTurnSwarmContext, accept_automatic_wake, accept_worker_report};
+use super::live_turn::{
+    LiveTurnSwarmContext, QueuedWake, accept_automatic_wake, accept_live_wake,
+    accept_worker_report, queue_wake_with_follow_up, wake_input,
+};
 use super::state::SwarmEvent;
 use super::{
     SessionAgents, SessionInterruptQueues, SwarmMember, fanout_session_event,
@@ -365,6 +368,59 @@ pub(super) async fn dispatch_swarm_await_completion(
             event.session_id
         ));
     }
+}
+
+pub(super) async fn dispatch_swarm_owner_ask(
+    session_id: &str,
+    worker_session_id: &str,
+    request_id: &str,
+    sessions: &SessionAgents,
+    soft_interrupt_queues: &SessionInterruptQueues,
+    swarm: LiveTurnSwarmContext,
+) {
+    if crate::turn_activity::session_is_stopped(session_id)
+        || !crate::tool::interactive::worker_question_ids(worker_session_id, session_id)
+            .iter()
+            .any(|id| id == request_id)
+    {
+        return;
+    }
+    let message = format!(
+        "Worker {worker_session_id} opened ask {request_id} for the owner. \
+         Use ask action=list to see pending asks. Only the owner should answer the card."
+    );
+    if emit_external_wake(session_id, "swarm_owner_ask", &message, &swarm.members).await {
+        return;
+    }
+    let delivery_id = format!("{request_id}-owner-{session_id}");
+    match accept_live_wake(
+        session_id,
+        &message,
+        None,
+        sessions,
+        swarm.clone(),
+        Some(delivery_id.clone()),
+        false,
+    )
+    .await
+    {
+        Ok(true) => return,
+        Ok(false) => {}
+        Err(error) => crate::logging::warn(&format!("Cannot start worker ask wake: {error:#}")),
+    }
+    queue_wake_with_follow_up(
+        session_id,
+        QueuedWake {
+            input: wake_input(&message, None),
+            source: SoftInterruptSource::System,
+            urgent: false,
+            delivery_id,
+        },
+        soft_interrupt_queues,
+        sessions,
+        swarm,
+    )
+    .await;
 }
 
 /// Completion is actionable even without an explicit await. Keep the UI card

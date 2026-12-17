@@ -1,10 +1,8 @@
 //! Where a headless session's `ask` goes: up its spawn chain.
 //!
 //! A worker spawned by the swarm runs its turns on the daemon with no attached
-//! client. Its questions are shown on the nearest client of its spawner, the
-//! spawner's spawner, up to the swarm root (see
-//! [`crate::tool::interactive::ask`]), and wait there for a person. This module
-//! only tells the registry how to find those sessions; nothing here answers.
+//! client. Its questions are shown in the swarm root's session and wait there
+//! for a person. The registry owns the questions; the swarm provides ancestry.
 
 use super::SwarmMember;
 use crate::tool::interactive::SpawnInfo;
@@ -56,6 +54,13 @@ pub(crate) fn register(session_id: &str, members: SwarmMembers) {
 /// so no card outlives the call that asked it.
 pub(crate) fn withdraw_worker(session_id: &str) {
     crate::tool::interactive::withdraw(session_id);
+}
+
+pub(in crate::server) const WAITING_ON_OWNER: &str = "waiting_on_owner";
+
+pub(in crate::server) fn owner_wait_detail(worker: &str, coordinator: &str) -> Option<String> {
+    let ids = crate::tool::interactive::worker_question_ids(worker, coordinator);
+    (!ids.is_empty()).then(|| format!("Owner answer needed for {}", ids.join(", ")))
 }
 
 pub(super) async fn attached_owner_available(members: &SwarmMembers, session_id: &str) {

@@ -520,6 +520,12 @@ pub enum BusEvent {
     SwarmAwaitCompleted(SwarmAwaitCompleted),
     /// An open decision card was answered while nobody was waiting on it.
     AskAnswered(AskAnswered),
+    /// A worker opened a question for the owner.
+    SwarmOwnerAskOpened {
+        session_id: String,
+        worker_session_id: String,
+        request_id: String,
+    },
     CacheKeepalive {
         session_id: String,
         usage: jcode_message_types::CacheKeepaliveUsage,
@@ -636,6 +642,7 @@ impl BusEvent {
             Self::BackgroundTaskStalled(event) => Some(&event.session_id),
             Self::SwarmAwaitCompleted(event) => Some(&event.session_id),
             Self::AskAnswered(event) => Some(&event.session_id),
+            Self::SwarmOwnerAskOpened { session_id, .. } => Some(session_id),
             Self::CacheKeepalive { session_id, .. } => Some(session_id),
             Self::SwarmWorkerReported(event) => Some(&event.session_id),
             Self::UiActivity(event) => event.session_id.as_deref(),
@@ -780,6 +787,7 @@ impl Bus {
                 | BusEvent::BackgroundTaskStalled(_)
                 | BusEvent::SwarmAwaitCompleted(_)
                 | BusEvent::AskAnswered(_)
+                | BusEvent::SwarmOwnerAskOpened { .. }
                 | BusEvent::CacheKeepalive { .. }
                 | BusEvent::SwarmWorkerReported(_)
                 | BusEvent::UiActivity(_)

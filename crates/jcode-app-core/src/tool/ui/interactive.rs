@@ -10,10 +10,10 @@
 //! approvals, cold-wake approval) goes through [`ask`] and lives in one map
 //! keyed by ask id, so there is one entry per ask from the moment it is asked
 //! until it is answered or its waiter goes away. The entry records who asked and
-//! the spawn chain above them; the card is shown on the nearest client in
-//! `[asker, spawner, .., root]` and, when nobody is attached, stays pending until
-//! a client attaches to any of those sessions. Nothing but a person's reply
-//! resolves an ask; a caller that cannot wait bounds only the wait for a client.
+//! the spawn chain above them. Local worker questions are shown in the root
+//! session, not in an attached worker tab. A card stays pending when nobody can
+//! see it. Nothing but a person's reply resolves an ask. A caller that cannot
+//! wait bounds only the wait for a client.
 //!
 //! A safe reload checkpoints the turn and transfers its original card to the
 //! replayed waiter, rather than transferring the waiter itself.
@@ -39,8 +39,8 @@ use ask::Deferred;
 use ask::SavedGrant;
 pub(crate) use ask::{
     AnswerRx, AnsweredAsk, MCP_CHECKPOINTABLE, ask_with_body, checkpoint_cards, list_client,
-    mcp_replay_probe, open, open_client, owned_pending, prepare_question, update, update_client,
-    wait, withdraw_ask, withdraw_client,
+    mcp_replay_probe, open, open_client, pending_for, prepare_question, update, update_client,
+    wait, withdraw_ask, withdraw_client, worker_question_ids,
 };
 pub(super) use ask::{mcp_decision, prepare_mcp_ask};
 
@@ -226,7 +226,7 @@ impl Pending {
     }
 
     fn sessions(&self) -> impl Iterator<Item = &str> {
-        presentation_sessions(&self.requester, &self.chain)
+        presentation_sessions(&self.requester, &self.chain, self.kind)
     }
 
     fn withdrawal(&self, stopped: &str) -> AskClosure {
@@ -325,14 +325,13 @@ type Target = (Option<u64>, ClientTx);
 fn presentation_sessions<'a>(
     requester: &'a str,
     chain: &'a [String],
+    kind: AskKind,
 ) -> impl Iterator<Item = &'a str> {
-    let nested = chain.len() > 1;
-    (!nested).then_some(requester).into_iter().chain(
-        chain
-            .iter()
-            .skip(if nested { chain.len() - 1 } else { 0 })
-            .map(String::as_str),
-    )
+    let owner_only = chain.len() > 1 || (kind.is_question() && !chain.is_empty());
+    (!owner_only)
+        .then_some(requester)
+        .into_iter()
+        .chain(chain.last().map(String::as_str))
 }
 
 /// The nearest session up the chain with a client that may answer, and those
@@ -893,7 +892,7 @@ pub(crate) async fn spawn_info(session_id: &str) -> SpawnInfo {
 pub(crate) async fn has_reachable_client(session_id: &str) -> bool {
     let chain = spawn_chain(session_id).await;
     let state = state();
-    presentation_sessions(session_id, &chain).any(|session| {
+    presentation_sessions(session_id, &chain, AskKind::Question).any(|session| {
         state
             .clients
             .get(session)
