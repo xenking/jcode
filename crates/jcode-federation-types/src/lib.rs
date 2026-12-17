@@ -14,7 +14,7 @@ pub mod budget;
 mod ids;
 mod replay;
 
-pub use ids::{DaemonId, Digest, InvalidId, MessageId, OpId, SessionKey};
+pub use ids::{DaemonId, Digest, InvalidId, MessageId, OpId, SeatId, SessionKey};
 pub use replay::EventOrder;
 use serde::{Deserialize, Serialize};
 
