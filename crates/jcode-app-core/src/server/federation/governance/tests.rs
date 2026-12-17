@@ -38,7 +38,7 @@ fn setup(home: &Path, sessions: SessionAgents) -> Arc<Governance> {
         &Arc::new(RwLock::default()),
         &Arc::new(RwLock::default()),
         &Arc::new(RwLock::default()),
-        &Arc::new(AtomicU64::new(0)),
+        &Arc::new(AtomicU64::new(1)),
         &broadcast::channel(16).0,
     );
     Governance::open(home, sessions, swarm).unwrap()

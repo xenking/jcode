@@ -20,7 +20,7 @@ pub(super) fn seat(swarm: SwarmId, member: &SwarmMember) -> Seat {
 }
 
 /// The upper half distinguishes retained history across daemon restarts. The
-/// lower half is one plus the 0-based native event ID (zero is this boot's
+/// lower half is the 1-based native event ID (zero is this boot's
 /// empty prefix). The daemon restarts long before four billion swarm events.
 #[derive(Clone, Copy)]
 pub(super) struct Epoch(u32);
@@ -35,7 +35,7 @@ impl Epoch {
     }
 
     fn event(self, event: &SwarmEvent) -> Cursor {
-        Cursor(self.base().0 + event.id + 1)
+        Cursor(self.base().0 + event.id)
     }
 
     pub(super) fn latest(self, history: &VecDeque<SwarmEvent>) -> Cursor {
