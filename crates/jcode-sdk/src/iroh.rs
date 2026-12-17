@@ -8,7 +8,7 @@ use std::{
 };
 
 use iroh::{
-    Endpoint, EndpointAddr,
+    Endpoint, EndpointAddr, RelayMode, RelayUrl, Watcher,
     endpoint::{Builder, Connection, RecvStream, SendStream, presets},
 };
 use iroh_tickets::endpoint::EndpointTicket;
@@ -80,6 +80,16 @@ impl IrohConnection {
     /// Dial a ticket or public endpoint ID using the identity in `JCODE_HOME`
     /// and iroh's default relay and address lookup. This is a blocking call.
     pub fn connect(target: &str) -> Result<Self> {
+        Self::connect_with_relays(target, [])
+    }
+
+    /// Dial a ticket or public endpoint ID using the identity in `JCODE_HOME`
+    /// and the given relay URLs instead of iroh's public relays. An empty
+    /// list keeps the default public relays. This is a blocking call.
+    pub fn connect_with_relays(
+        target: &str,
+        relays: impl IntoIterator<Item = RelayUrl>,
+    ) -> Result<Self> {
         let address = match target.parse::<iroh::EndpointId>() {
             Ok(id) => EndpointAddr::new(id),
             Err(_) => target
@@ -89,10 +99,8 @@ impl IrohConnection {
         };
         let identity = IrohIdentity::load_or_create(&crate::user_jcode_home())
             .map_err(|error| connect_error("load iroh identity", format_args!("{error:#}")))?;
-        Self::dial(
-            Endpoint::builder(presets::N0).secret_key(identity.into_secret_key()),
-            address,
-        )
+        let builder = Endpoint::builder(presets::N0).secret_key(identity.into_secret_key());
+        Self::dial(custom_relays(builder, relays), address)
     }
 
     /// Dial with a caller-configured endpoint. Use a blocking thread from async code.
@@ -102,15 +110,60 @@ impl IrohConnection {
                 .bind()
                 .await
                 .map_err(|error| connect_error("bind iroh client endpoint", error))?;
-            let connection = endpoint
-                .connect(address, IROH_HARNESS_ALPN)
-                .await
-                .map_err(|error| connect_error("connect to iroh peer", error))?;
+            let connection = connect_peer(&endpoint, address).await?;
             Ok(Self {
                 connection,
                 _endpoint: endpoint,
             })
         })
+    }
+}
+
+/// Connect, failing as soon as the configured relay refuses this endpoint's
+/// authentication instead of waiting out the dial timeout.
+async fn connect_peer(endpoint: &Endpoint, address: EndpointAddr) -> Result<Connection> {
+    let connect = endpoint.connect(address, IROH_HARNESS_ALPN);
+    tokio::pin!(connect);
+    loop {
+        tokio::select! {
+            result = &mut connect => {
+                return result.map_err(|error| match relay_denial(endpoint) {
+                    Some(denial) => connect_error("connect to iroh peer", format!("{error}; {denial}")),
+                    None => connect_error("connect to iroh peer", error),
+                });
+            }
+            () = tokio::time::sleep(Duration::from_millis(100)) => {
+                if let Some(denial) = relay_denial(endpoint) {
+                    return Err(connect_error("connect to iroh peer", denial));
+                }
+            }
+        }
+    }
+}
+
+fn relay_denial(endpoint: &Endpoint) -> Option<String> {
+    endpoint
+        .home_relay_status()
+        .get()
+        .into_iter()
+        .find_map(|status| {
+            status.auth_denied_reason().map(|reason| {
+                format!(
+                    "relay {} refused this endpoint's authentication ({reason})",
+                    status.url()
+                )
+            })
+        })
+}
+
+/// Apply caller-supplied relays to the N0 preset. An empty list leaves the
+/// preset's relay mode untouched.
+fn custom_relays(builder: Builder, relays: impl IntoIterator<Item = RelayUrl>) -> Builder {
+    let relays: Vec<RelayUrl> = relays.into_iter().collect();
+    if relays.is_empty() {
+        builder
+    } else {
+        builder.relay_mode(RelayMode::custom(relays))
     }
 }
 
@@ -184,10 +237,20 @@ impl Transport for IrohTransport {
 impl JcodeClient {
     /// Connect to a `jcode serve` peer by ticket or endpoint ID, without an
     /// external process or a local runtime. Use a blocking thread from async code.
-    pub fn connect_iroh(target: &str, mut options: ConnectOptions) -> Result<Self> {
+    pub fn connect_iroh(target: &str, options: ConnectOptions) -> Result<Self> {
+        Self::connect_iroh_with_relays(target, options, [])
+    }
+
+    /// Like [`Self::connect_iroh`], with the given relay URLs replacing
+    /// iroh's public relays. An empty list keeps the default public relays.
+    pub fn connect_iroh_with_relays(
+        target: &str,
+        mut options: ConnectOptions,
+        relays: impl IntoIterator<Item = RelayUrl>,
+    ) -> Result<Self> {
         options.socket_path = Some(std::path::PathBuf::new());
         options.ensure_runtime = false;
-        let transport = IrohTransport::open(IrohConnection::connect(target)?)?;
+        let transport = IrohTransport::open(IrohConnection::connect_with_relays(target, relays)?)?;
         Self::connect_with(Box::new(transport), options)
     }
 }
