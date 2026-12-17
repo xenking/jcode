@@ -269,26 +269,33 @@ pub fn confirm_placement(
             ));
         }
     }
-    if let Some(effort) = placement.effort.as_deref()
-        && !offer.efforts.is_empty()
-        && !offer
+    if !offer.efforts.is_empty() {
+        let Some(effort) = placement.effort.as_deref() else {
+            return Err(PlacementRefusal::new(
+                PlacementCause::EffortUnsupported,
+                format!(
+                    "route {} restricts effort and requires an explicit level; it offers: {}",
+                    offer.route,
+                    offer.efforts.join(", ")
+                ),
+                available,
+            ));
+        };
+        if !offer
             .efforts
             .iter()
             .any(|level| level.eq_ignore_ascii_case(effort))
-    {
-        return Err(PlacementRefusal::new(
-            PlacementCause::EffortUnsupported,
-            format!(
-                "route {} does not offer effort {effort:?}; it offers: {}",
-                offer.route,
-                if offer.efforts.is_empty() {
-                    "none".to_owned()
-                } else {
+        {
+            return Err(PlacementRefusal::new(
+                PlacementCause::EffortUnsupported,
+                format!(
+                    "route {} does not offer effort {effort:?}; it offers: {}",
+                    offer.route,
                     offer.efforts.join(", ")
-                }
-            ),
-            available,
-        ));
+                ),
+                available,
+            ));
+        }
     }
     let missing: Vec<String> = placement
         .tools
@@ -380,8 +387,11 @@ pub(crate) fn build_offers(
         if !host.allows_model(&spec) {
             continue;
         }
-        let (efforts, effort_cap) =
-            offered_efforts(agents, &spec, route.reasoning_efforts.as_deref());
+        let Some((efforts, effort_cap)) =
+            offered_efforts(agents, &spec, route.reasoning_efforts.as_deref())
+        else {
+            continue;
+        };
         let prices = price_bounds(route);
         let hidden = hidden_account(route);
         let route_id = route_id(salt, &spec, &api_method, &hidden);
@@ -402,7 +412,7 @@ fn offered_efforts(
     agents: &AgentsConfig,
     route: &RouteSpec,
     declared: Option<&[String]>,
-) -> (Vec<String>, Option<String>) {
+) -> Option<(Vec<String>, Option<String>)> {
     let host_cap = crate::agent::provider::worker_effort_cap(
         agents,
         Some(route.provider()),
@@ -416,12 +426,14 @@ fn offered_efforts(
         .as_deref()
         .and_then(jcode_provider_core::reasoning_effort_rank);
     let pool = agents.swarm_pool_efforts(route.provider(), route.model());
-    let declared: Vec<&str> = match declared {
-        Some(declared) => declared.iter().map(String::as_str).collect(),
-        None => pool
-            .map(|levels| levels.iter().map(String::as_str).collect())
-            .unwrap_or_default(),
+    let policy_levels: Option<Vec<&str>> = match declared {
+        Some(declared) if !declared.is_empty() => {
+            Some(declared.iter().map(String::as_str).collect())
+        }
+        _ => pool.map(|levels| levels.iter().map(String::as_str).collect()),
     };
+    let restricted_by_list = policy_levels.is_some();
+    let declared = policy_levels.unwrap_or_default();
     let mut levels = Vec::new();
     for level in declared {
         let level = level.trim().to_ascii_lowercase();
@@ -442,7 +454,10 @@ fn offered_efforts(
         }
         levels.push(level);
     }
-    (levels, host_cap)
+    if restricted_by_list && levels.is_empty() {
+        return None;
+    }
+    Some((levels, host_cap))
 }
 
 fn price_bounds(route: &ModelRoute) -> Option<wire::PriceBounds> {

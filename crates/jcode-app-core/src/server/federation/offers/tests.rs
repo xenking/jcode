@@ -621,3 +621,62 @@ fn unspecified_effort_is_resolved_against_constraints() {
     .unwrap_err();
     assert_eq!(refusal.cause, PlacementCause::GrantEffortCap);
 }
+
+#[test]
+fn an_empty_policy_effort_intersection_omits_the_route() {
+    let route = ModelRoute {
+        speed_options: Vec::new(),
+        reasoning_efforts: None,
+        model: "gpt-5.5".into(),
+        provider: "OpenCode Go".into(),
+        api_method: "openai-compatible:opencode-go".into(),
+        available: true,
+        detail: String::new(),
+        cheapness: None,
+        usage: None,
+        account: None,
+        icon: None,
+    };
+    let host = HostPolicy {
+        allowed_models: Vec::new(),
+        tools_allowed: None,
+        tools_disabled: Default::default(),
+    };
+    let mut agents = AgentsConfig::default();
+    agents
+        .swarm_pool
+        .insert("opencode-go:gpt-5.5".into(), vec!["high".into()]);
+    let offers = build_offers(&[route.clone()], &host, &agents, [1; 32]).unwrap();
+    assert_eq!(offers.len(), 1);
+    assert_eq!(offers[0].efforts, vec!["high"]);
+    agents
+        .swarm_effort_caps
+        .insert("opencode-go:gpt-5.5".into(), "low".into());
+    let offers = build_offers(&[route], &host, &agents, [1; 32]).unwrap();
+    assert!(
+        offers.is_empty(),
+        "empty policy intersection must omit the route"
+    );
+}
+
+#[test]
+fn confirmation_requires_effort_for_a_restricted_ladder() {
+    let table = fake_table(&[("gpt-5.5", &["low", "medium"])], &["read"]);
+    let placement = resolve(
+        &AgentsConfig::default(),
+        &OwnerPolicy::default(),
+        &GrantConstraints::open(),
+        &table,
+        &request("openai-compatible:gpt-5.5"),
+    )
+    .unwrap();
+    let mut none = placement;
+    none.effort = None;
+    let refusal = confirm_placement(&table, &none).unwrap_err();
+    assert_eq!(refusal.cause, PlacementCause::EffortUnsupported);
+    assert!(
+        refusal.detail.contains("requires an explicit level"),
+        "{}",
+        refusal.detail
+    );
+}
