@@ -145,6 +145,11 @@ def check_open_wait(sock, root, say):
         request_id = card["request_id"]
         say(f"PASS: Desktop-capable coordinator client received {request_id} while worker tab was attached")
 
+        def wait_started(event):
+            assert event["type"] != "ask_user_request", "worker tab also received the owner card"
+            return event["type"] == "tool_exec" and event.get("id") == "call-worker-wait"
+
+        until(worker, wait_started)
         pending = wait_for(lambda: OpenWaitProvider.owner_list, "coordinator did not wake and run ask list")
         assert any(p["request_id"] == request_id and p["requester_session_id"] == workerid for p in pending["pending"]), pending
         say(f"PASS: coordinator woke and ask list returned {request_id} from {workerid}")
