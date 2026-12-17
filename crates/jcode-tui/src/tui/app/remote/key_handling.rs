@@ -9,7 +9,7 @@ use runtime_commands::{apply_remote_effort_direction, ssh_runtime_command};
 use super::*;
 use crate::tui::app as app_mod;
 use crate::tui::app::PendingRemoteRewindNotice;
-use crate::tui::core;
+use crate::tui::{TuiState, core};
 
 #[cfg(test)]
 #[path = "key_handling/ssh_runtime_routing_tests.rs"]
@@ -1165,11 +1165,16 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
             return Ok(());
         }
 
-        if roster::stop(app, remote, trimmed).await? {
+        if let Some(stop) = roster::stop_target(trimmed, app.federated_roster_rows()) {
+            match stop {
+                Ok(seat) => remote.stop_roster_seat(seat).await?,
+                Err(message) => app.push_display_message(DisplayMessage::error(message)),
+            }
             return Ok(());
         }
-        if trimmed == "/swarm" || trimmed == "/swarm status" {
-            roster::feature_status(app);
+        if matches!(trimmed, "/swarm" | "/swarm status")
+            && app_mod::commands::handle_session_command(app, trimmed)
+        {
             return Ok(());
         }
 

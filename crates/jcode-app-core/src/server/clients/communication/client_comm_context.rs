@@ -215,6 +215,7 @@ pub(super) async fn handle_comm_read(
 )]
 pub(super) async fn handle_comm_list(
     id: u64,
+    federated: Vec<crate::protocol::swarm_roster::RosterRow>,
     req_session_id: String,
     client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
     swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
@@ -223,7 +224,6 @@ pub(super) async fn handle_comm_list(
     sessions: &super::SessionAgents,
     client_connections: &Arc<RwLock<HashMap<String, ClientConnectionInfo>>>,
 ) {
-    let federated = super::harness_listener::federation::roster::rows_for(&req_session_id);
     let swarm_id = swarm_id_for_session(&req_session_id, swarm_members).await;
 
     if let Some(swarm_id) = swarm_id {

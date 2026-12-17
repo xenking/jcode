@@ -14,6 +14,9 @@ use super::record::Observed;
 use super::{Phase, Roster, SeatRecord, StopIntent, matching_mut};
 use crate::server::ServerHandles;
 
+pub(in crate::server) type HostedStop =
+    fn(&ServerHandles, String) -> futures::future::BoxFuture<'static, Result<()>>;
+
 pub(in crate::server) enum StopAcceptance {
     Pending { host: String },
     Confirmed,
@@ -161,7 +164,12 @@ pub(super) struct StopJobs {
 }
 
 impl StopJobs {
-    pub(super) fn tick(&mut self, roster: &Arc<Roster>, handles: &ServerHandles) {
+    pub(super) fn tick(
+        &mut self,
+        roster: &Arc<Roster>,
+        handles: &ServerHandles,
+        stop_hosted: HostedStop,
+    ) {
         while let Some(done) = self.jobs.try_join_next() {
             match done {
                 Ok(id) => {
@@ -180,14 +188,14 @@ impl StopJobs {
             let roster = Arc::clone(roster);
             let handles = handles.clone();
             self.jobs.spawn(async move {
-                run_stop(&roster, &handles, work).await;
+                run_stop(&roster, &handles, work, stop_hosted).await;
                 id
             });
         }
     }
 }
 
-async fn run_stop(roster: &Roster, handles: &ServerHandles, work: Work) {
+async fn run_stop(roster: &Roster, handles: &ServerHandles, work: Work, stop_hosted: HostedStop) {
     let mut pause = Duration::from_millis(250);
     loop {
         let pending = roster
@@ -198,7 +206,7 @@ async fn run_stop(roster: &Roster, handles: &ServerHandles, work: Work) {
             return;
         }
         let result = match &work {
-            Work::Local(request) => stop_hosted(roster, handles, request).await,
+            Work::Local(request) => execute_stop(roster, handles, request, stop_hosted).await,
             Work::Remote { peer, request } => send_stop(roster, *peer, request).await,
         };
         match result {
@@ -212,9 +220,13 @@ async fn run_stop(roster: &Roster, handles: &ServerHandles, work: Work) {
     }
 }
 
-async fn stop_hosted(roster: &Roster, handles: &ServerHandles, request: &StopSeat) -> Result<()> {
-    crate::server::comm_session::stop_federated_seat(handles, request.binding.executor.as_str())
-        .await?;
+async fn execute_stop(
+    roster: &Roster,
+    handles: &ServerHandles,
+    request: &StopSeat,
+    stop_hosted: HostedStop,
+) -> Result<()> {
+    stop_hosted(handles, request.binding.executor.as_str().to_owned()).await?;
     roster.confirm_host_stop(&request.binding, request.op)
 }
 

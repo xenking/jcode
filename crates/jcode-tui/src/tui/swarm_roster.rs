@@ -9,7 +9,7 @@ pub(super) fn lines(rows: &[RosterRow], width: u16, height: u16) -> Vec<Line<'st
         return Vec::new();
     }
     rows.iter()
-        .take(usize::from(height.saturating_sub(1)))
+        .take(usize::from(height))
         .map(|row| {
             let lifecycle = match row.execution.as_ref().map(|execution| &execution.lifecycle) {
                 None => "No status yet",

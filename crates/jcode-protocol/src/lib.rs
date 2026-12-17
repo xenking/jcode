@@ -44,6 +44,7 @@ impl std::fmt::Debug for ProviderOAuthEmail {
 mod routing;
 pub use routing::*;
 mod prompt_preview;
+#[path = "wire/swarm_roster.rs"]
 pub mod swarm_roster;
 pub use prompt_preview::*;
 mod screen;

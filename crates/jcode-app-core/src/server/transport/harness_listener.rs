@@ -20,7 +20,11 @@ impl Server {
         self
     }
 
-    pub(super) async fn spawn_harness_listener(&self, runtime: &ServerRuntime) {
+    pub(super) async fn spawn_harness_listener(
+        &self,
+        runtime: &ServerRuntime,
+        stop_hosted: federation::roster::HostedStop,
+    ) {
         let Some(listen) = self.harness_listener else {
             return;
         };
@@ -33,7 +37,7 @@ impl Server {
             &handles.swarm_event_tx,
         );
         let federation = match crate::storage::jcode_dir()
-            .and_then(|home| Federation::open(&home, handles, swarm))
+            .and_then(|home| Federation::open(&home, handles, swarm, stop_hosted))
         {
             Ok(federation) => federation,
             Err(error) => {

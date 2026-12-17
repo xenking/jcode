@@ -8,7 +8,6 @@ use poll_policy::{
 
 mod debug_events;
 mod local_tools;
-mod roster;
 #[path = "backend_screen.rs"]
 mod screen;
 mod ssh_sessions;

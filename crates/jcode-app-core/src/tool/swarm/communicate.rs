@@ -289,7 +289,34 @@ async fn cleanup_swarm_workers(ctx: &ToolContext, cleanup: Cleanup) -> Result<St
 mod federated_members;
 #[path = "communicate/stop.rs"]
 mod stop;
-use stop::stop_swarm_sessions;
+async fn stop_swarm_sessions(
+    ctx: &ToolContext,
+    candidates: Vec<String>,
+    force: bool,
+) -> stop::WorkerCleanupOutcome {
+    let mut stopped = Vec::new();
+    let mut pending = Vec::new();
+    let mut failed = Vec::new();
+    for target in candidates {
+        let request = Request::CommStop {
+            id: REQUEST_ID,
+            session_id: ctx.session_id.clone(),
+            target_session: target.clone(),
+            force: Some(force),
+        };
+        match send_request(request).await {
+            Ok(ServerEvent::RosterStopQueued { host, .. }) => {
+                pending.push(format!("{target} on {host}"))
+            }
+            Ok(response) => match ensure_success(&response) {
+                Ok(()) => stopped.push(target),
+                Err(error) => failed.push(format!("{} ({})", target, error)),
+            },
+            Err(error) => failed.push(format!("{} ({})", target, error)),
+        }
+    }
+    stop::WorkerCleanupOutcome::new(stopped, pending, failed)
+}
 
 async fn spawn_assignment_session(ctx: &ToolContext, worker: &WorkerSpawn) -> Result<Spawned> {
     let spawn_request = Request::CommSpawn {
@@ -887,7 +914,18 @@ impl Tool for CommunicateTool {
                 match send_request(request).await {
                     Ok(ServerEvent::CommMembers {
                         members, federated, ..
-                    }) => federated_members::format(&ctx, &members, &federated),
+                    }) => {
+                        let mut summary = if members.is_empty() && !federated.is_empty() {
+                            String::new()
+                        } else {
+                            format_members(&ctx, &members).output
+                        };
+                        federated_members::append(&mut summary, &federated)?;
+                        Ok(budget::with_status(
+                            summary,
+                            members.iter().map(|member| member.session_id.as_str()),
+                        ))
+                    }
                     Ok(response) => {
                         ensure_success(&response)?;
                         Ok(ToolOutput::new("No agents found."))

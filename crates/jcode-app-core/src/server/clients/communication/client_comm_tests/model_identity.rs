@@ -158,6 +158,7 @@ async fn check_busy_model_identity(switch: bool) {
         Duration::from_secs(2),
         handle_comm_list(
             1,
+            Vec::new(),
             requester_id.clone(),
             &client_event_tx,
             &swarm_members,

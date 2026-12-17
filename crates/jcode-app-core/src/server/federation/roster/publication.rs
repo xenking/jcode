@@ -8,7 +8,6 @@ use crate::protocol::swarm_roster::{
     CursorRange, Execution, RosterLifecycle, RosterLink, RosterPath, RosterRow, RosterSnapshot,
     RosterStop,
 };
-use anyhow::Result;
 
 use super::super::wire::roster::{SeatEvent, SeatLifecycle};
 use super::{
@@ -30,11 +29,22 @@ pub(in crate::server) fn rows_for(session: &str) -> Vec<RosterRow> {
     }
 }
 
-pub(in crate::server) fn stop_from(
+pub(in crate::server) fn stop_response(
+    id: u64,
     requester: &str,
     target: &str,
-) -> Option<Result<super::StopAcceptance>> {
-    active()?.stop_from(requester, target)
+) -> Option<ServerEvent> {
+    use super::StopAcceptance;
+    let result = active()?.stop_from(requester, target)?;
+    Some(match result {
+        Ok(StopAcceptance::Pending { host }) => ServerEvent::RosterStopQueued { id, host },
+        Ok(StopAcceptance::Confirmed) => ServerEvent::Done { id },
+        Err(error) => ServerEvent::Error {
+            id,
+            message: format!("Cannot queue roster stop: {error:#}"),
+            retry_after_secs: None,
+        },
+    })
 }
 
 fn active() -> Option<Arc<Roster>> {
@@ -44,14 +54,18 @@ fn active() -> Option<Arc<Roster>> {
         .upgrade()
 }
 
-pub(in crate::server) fn start(roster: &Arc<Roster>, handles: &ServerHandles) {
+pub(in crate::server) fn start(
+    roster: &Arc<Roster>,
+    handles: &ServerHandles,
+    stop_hosted: super::HostedStop,
+) {
     let roster = Arc::downgrade(roster);
     *ACTIVE.lock().unwrap_or_else(PoisonError::into_inner) = roster.clone();
     let handles = handles.clone();
-    tokio::spawn(async move { maintain(roster, handles).await });
+    tokio::spawn(async move { maintain(roster, handles, stop_hosted).await });
 }
 
-async fn maintain(roster: Weak<Roster>, handles: ServerHandles) {
+async fn maintain(roster: Weak<Roster>, handles: ServerHandles, stop_hosted: super::HostedStop) {
     let mut refresh = tokio::time::interval(Duration::from_secs(1));
     let mut tick = tokio::time::interval(Duration::from_millis(100));
     refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -66,7 +80,6 @@ async fn maintain(roster: Weak<Roster>, handles: ServerHandles) {
                 if let Err(error) = roster.refresh_bindings() {
                     crate::logging::warn(&format!("federation roster bindings: {error:#}"));
                 }
-                sample_hosts(&roster, &handles, false).await;
             }
             event = status_events.recv() => {
                 let Some(roster) = roster.upgrade() else { return; };
@@ -87,7 +100,8 @@ async fn maintain(roster: Weak<Roster>, handles: ServerHandles) {
             }
             _ = tick.tick() => {
                 let Some(roster) = roster.upgrade() else { return; };
-                stops.tick(&roster, &handles);
+                sample_hosts(&roster, &handles, false).await;
+                stops.tick(&roster, &handles, stop_hosted);
                 publish(&roster, &handles, &mut previous).await;
             }
         }
@@ -95,15 +109,26 @@ async fn maintain(roster: Weak<Roster>, handles: ServerHandles) {
 }
 
 async fn sample_hosts(roster: &Roster, handles: &ServerHandles, refresh: bool) {
-    for binding in roster.hosts(refresh) {
+    let hosted = roster.hosts();
+    if hosted.is_empty() {
+        return;
+    }
+    let samples = {
+        let members = handles.swarm_state.members.read().await;
+        hosted
+            .into_iter()
+            .filter_map(|(binding, seeded)| {
+                let member = members.get(binding.executor.as_str());
+                if !refresh && seeded && member.is_some_and(|member| member.swarm_id.is_some()) {
+                    return None;
+                }
+                let status = member.map(|member| member.status.clone());
+                Some((binding, status))
+            })
+            .collect::<Vec<_>>()
+    };
+    for (binding, phase) in samples {
         let session = binding.executor.as_str();
-        let phase = handles
-            .swarm_state
-            .members
-            .read()
-            .await
-            .get(session)
-            .map(|member| member.status.clone());
         let phase = match phase {
             Some(phase) => member_phase(&phase),
             None if crate::turn_cancel_registry::has_active_turn(session) => {
@@ -131,9 +156,20 @@ fn member_phase(status: &str) -> Option<SeatLifecycle> {
         "waiting" | "awaiting" | "paused" | "queued" | "pending" => Some(SeatLifecycle::Waiting),
         "blocked" => Some(SeatLifecycle::Blocked),
         "done" | "completed" => Some(SeatLifecycle::Completed),
-        "failed" | "error" => Some(SeatLifecycle::Failed),
+        "failed" | "error" | "crashed" => Some(SeatLifecycle::Failed),
         "ready" | "idle" => Some(SeatLifecycle::Idle),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn crashed_executor_reports_failure_and_stopped_requires_proof() {
+        assert_eq!(member_phase("crashed"), Some(SeatLifecycle::Failed));
+        assert_eq!(member_phase("stopped"), None);
     }
 }
 

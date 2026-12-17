@@ -1101,10 +1101,7 @@ impl crate::tui::TuiState for App {
             let subagent_status = self.subagent_status.clone();
             let mut members: Vec<crate::protocol::SwarmMemberStatus> = Vec::new();
             let (session_count, client_count, session_names, has_activity) = if self.is_remote {
-                // The compact swarm widget renders at most three rows. Keep the
-                // complete snapshot in `remote_swarm_members`, but do not clone
-                // every historical member (including large detail/todo payloads)
-                // on every frame just to discard almost all of them below.
+                // The compact widget draws three rows. Copy only those rows.
                 let has_members = !self.remote_swarm_members.is_empty();
                 let session_names = if has_members {
                     Vec::new()
@@ -1555,26 +1552,39 @@ impl crate::tui::TuiState for App {
     }
 
     fn has_inline_swarm_members(&self) -> bool {
-        self.has_inline_swarm_descendants()
+        if self.debug_force_inline_gallery {
+            return !self.remote_swarm_members.is_empty();
+        }
+        let session_id = if self.is_remote {
+            self.remote_session_id.as_deref()
+        } else {
+            Some(self.session.id())
+        };
+        self.swarm_enabled
+            && session_id.is_some_and(|id| {
+                super::swarm_subtree::has_inline_swarm_descendants(&self.remote_swarm_members, id)
+            })
     }
 
     fn inline_swarm_members(&self) -> Vec<crate::protocol::SwarmMemberStatus> {
         let mut members = self.inline_swarm_members_unticked();
-        if let Some(received_at) = self.remote_swarm_members_received_at {
-            let since = received_at.elapsed().as_secs();
-            for member in &mut members {
-                if jcode_tui_render::swarm_gallery::is_active_status(&member.status)
-                    && let Some(elapsed) = member.runtime.elapsed_secs.as_mut()
-                {
-                    *elapsed = elapsed.saturating_add(since);
-                }
-            }
-        }
+        tui_state_inline_swarm::tick_stopwatches(
+            &mut members,
+            self.remote_swarm_members_received_at,
+        );
         members
     }
 
     fn federated_roster_rows(&self) -> &[crate::protocol::swarm_roster::RosterRow] {
-        self.attached_roster_rows()
+        let session = if self.is_remote {
+            self.remote_session_id.as_deref()
+        } else {
+            Some(self.session.id())
+        };
+        self.federated_roster
+            .as_ref()
+            .filter(|snapshot| Some(snapshot.session_id.as_str()) == session)
+            .map_or(&[], |snapshot| snapshot.rows.as_slice())
     }
 
     fn swarm_panel_selected(&self) -> usize {

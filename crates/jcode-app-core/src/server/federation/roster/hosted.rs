@@ -134,14 +134,17 @@ impl Roster {
         Ok(())
     }
 
-    pub(super) fn hosts(&self, refresh: bool) -> Vec<SeatBinding> {
+    pub(super) fn hosts(&self) -> Vec<(SeatBinding, bool)> {
         self.seats.access(|seats| {
             seats
                 .values()
                 .filter_map(|seat| match &seat.phase {
-                    Phase::Execute(hosted) if refresh || hosted.latest().is_none() => {
-                        Some(seat.binding.wire.clone())
-                    }
+                    Phase::Execute(hosted) => match hosted.latest() {
+                        Some(event) if matches!(event.lifecycle, SeatLifecycle::Stopped { .. }) => {
+                            None
+                        }
+                        latest => Some((seat.binding.wire.clone(), latest.is_some())),
+                    },
                     _ => None,
                 })
                 .collect()

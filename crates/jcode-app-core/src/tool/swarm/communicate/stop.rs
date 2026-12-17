@@ -1,5 +1,3 @@
-use super::{REQUEST_ID, Request, ServerEvent, ToolContext, ensure_success, send_request};
-
 /// Result of stopping a batch of swarm sessions: which stops succeeded and
 /// which failed (with reasons). Split from the human-readable formatting so
 /// callers like the mid-run capacity recovery can count freed slots.
@@ -10,6 +8,14 @@ pub(super) struct WorkerCleanupOutcome {
 }
 
 impl WorkerCleanupOutcome {
+    pub(super) fn new(stopped: Vec<String>, pending: Vec<String>, failed: Vec<String>) -> Self {
+        Self {
+            stopped,
+            pending,
+            failed,
+        }
+    }
+
     pub(super) fn no_success(&self) -> bool {
         self.stopped.is_empty() && self.pending.is_empty()
     }
@@ -36,38 +42,5 @@ impl WorkerCleanupOutcome {
             ));
         }
         output
-    }
-}
-
-pub(super) async fn stop_swarm_sessions(
-    ctx: &ToolContext,
-    candidates: Vec<String>,
-    force: bool,
-) -> WorkerCleanupOutcome {
-    let mut stopped = Vec::new();
-    let mut pending = Vec::new();
-    let mut failed = Vec::new();
-    for target in candidates {
-        let request = Request::CommStop {
-            id: REQUEST_ID,
-            session_id: ctx.session_id.clone(),
-            target_session: target.clone(),
-            force: Some(force),
-        };
-        match send_request(request).await {
-            Ok(ServerEvent::RosterStopQueued { host, .. }) => {
-                pending.push(format!("{target} on {host}"))
-            }
-            Ok(response) => match ensure_success(&response) {
-                Ok(()) => stopped.push(target),
-                Err(error) => failed.push(format!("{} ({})", target, error)),
-            },
-            Err(error) => failed.push(format!("{} ({})", target, error)),
-        }
-    }
-    WorkerCleanupOutcome {
-        stopped,
-        pending,
-        failed,
     }
 }

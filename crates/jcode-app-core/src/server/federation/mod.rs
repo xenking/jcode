@@ -61,6 +61,7 @@ impl Federation {
         home: &Path,
         handles: &crate::server::ServerHandles,
         swarm: crate::server::live_turn::LiveTurnSwarmContext,
+        stop_hosted: roster::HostedStop,
     ) -> Result<Arc<Self>> {
         let dir = home.join("federation");
         let boot = next_boot(&dir.join("boot"))?;
@@ -73,7 +74,7 @@ impl Federation {
                 swarm,
             },
         )?);
-        roster::start(&roster, handles);
+        roster::start(&roster, handles, stop_hosted);
         tokio::spawn(settle_forever(Arc::clone(&inbox)));
         Ok(Arc::new(Self {
             hello: Hello::new(boot),

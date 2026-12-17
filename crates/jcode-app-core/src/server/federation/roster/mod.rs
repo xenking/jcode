@@ -25,9 +25,10 @@ use hosted::HostedSeat;
 use projection::Projection;
 pub use projection::{PULSE_INTERVAL, PathKind};
 pub(super) use publication::start;
-pub(in crate::server) use publication::{rows_for, stop_from};
+pub(in crate::server) use publication::{rows_for, stop_response};
 use record::{Hosted, SeatRecord, StopIntent};
-pub(in crate::server) use stop::StopAcceptance;
+pub(in crate::server) use stop::HostedStop;
+use stop::StopAcceptance;
 
 enum Phase {
     Observe {
