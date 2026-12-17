@@ -396,6 +396,54 @@ async fn account_fetch_prefers_the_monthly_figures_over_wham() {
 }
 
 #[tokio::test]
+async fn account_fetch_reports_the_monthly_cap_remaining_for_a_business_seat_with_zero_prepaid_balance()
+ {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let expected = "48031.65 credits left \u{b7} 1968.35 of 50000 credits used";
+
+    // /wham/usage states the monthly cap beside a zero prepaid balance.
+    let wham_cap = r#"{"plan_type":"business",
+        "credits":{"has_credits":true,"unlimited":false,"balance":"0.0000000000"},
+        "spend_control":{"reached":false,"individual_limit":{"limit":"50000","used":"1968.35"}}}"#;
+    let (_upstream, report) = fetch(
+        &[("/wham/usage", 200, wham_cap), (MONTHLY, 404, "{}")],
+        "tok-biz-wham",
+        "biz-wham",
+    )
+    .await;
+    assert_eq!(report.error, None);
+    let credits = report.credits.expect("wham credits");
+    assert_eq!(
+        (credits.used, credits.limit),
+        (Some(1968.35), Some(50000.0))
+    );
+    assert_eq!(credits.balance, Some(48031.65));
+    assert_eq!(crate::usage::credits_line(&credits), expected);
+
+    // Only the monthly endpoint states the cap; /wham/usage still reports a
+    // zero prepaid balance.
+    let wham_no_cap = r#"{"plan_type":"business",
+        "credits":{"has_credits":true,"unlimited":false,"balance":"0"},
+        "spend_control":{"reached":false,"individual_limit":null}}"#;
+    let monthly = r#"{"current_month_usage":"1968.35",
+        "effective_monthly_limit":{"limit":"50000"}}"#;
+    let (_upstream, report) = fetch(
+        &[("/wham/usage", 200, wham_no_cap), (MONTHLY, 200, monthly)],
+        "tok-biz-monthly",
+        "biz-monthly",
+    )
+    .await;
+    assert_eq!(report.error, None);
+    let credits = report.credits.expect("monthly credits");
+    assert_eq!(
+        (credits.used, credits.limit),
+        (Some(1968.35), Some(50000.0))
+    );
+    assert_eq!(credits.balance, Some(48031.65));
+    assert_eq!(crate::usage::credits_line(&credits), expected);
+}
+
+#[tokio::test]
 async fn account_fetch_falls_back_to_wham_when_the_monthly_endpoint_is_missing_or_denied() {
     let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     for (status, label) in [(404, "fb404"), (401, "fb401"), (403, "fb403")] {
