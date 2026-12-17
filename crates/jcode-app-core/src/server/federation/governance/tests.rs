@@ -13,16 +13,17 @@ use tokio::{
 use super::*;
 use crate::server::{SwarmEventType, record_swarm_event, session_manager::SessionManager};
 
-const CLIENT: Credential = Credential::Local(OpId::from_bytes([4; 16]));
-const OTHER: Credential = Credential::Local(OpId::from_bytes([5; 16]));
-const OP: OpId = OpId::from_bytes([7; 16]);
+pub(super) const CLIENT: Credential = Credential::Local(OpId::from_bytes([4; 16]));
+pub(super) const OTHER: Credential = Credential::Local(OpId::from_bytes([5; 16]));
+pub(super) const OP: OpId = OpId::from_bytes([7; 16]);
 
-fn setup(home: &Path, sessions: SessionAgents) -> Arc<Governance> {
+pub(super) fn setup(home: &Path, sessions: SessionAgents) -> Arc<Governance> {
     enroll(
         home,
         CLIENT,
         "controller".parse().unwrap(),
         ["mission".parse().unwrap()].into(),
+        Default::default(),
         [("mission".parse().unwrap(), "native".to_owned())].into(),
     )
     .unwrap();
@@ -31,6 +32,7 @@ fn setup(home: &Path, sessions: SessionAgents) -> Arc<Governance> {
         OTHER,
         "other".parse().unwrap(),
         ["other-mission".parse().unwrap()].into(),
+        Default::default(),
         Default::default(),
     )
     .unwrap();
@@ -44,7 +46,7 @@ fn setup(home: &Path, sessions: SessionAgents) -> Arc<Governance> {
     Governance::open(home, sessions, swarm).unwrap()
 }
 
-async fn stream(
+pub(super) async fn stream(
     gov: &Arc<Governance>,
     credential: Credential,
     request: &Request,
@@ -60,7 +62,7 @@ async fn stream(
     (client, server)
 }
 
-async fn reply(client: &mut (impl tokio::io::AsyncRead + Unpin)) -> Reply {
+pub(super) async fn reply(client: &mut (impl tokio::io::AsyncRead + Unpin)) -> Reply {
     tokio::time::timeout(Duration::from_secs(10), async {
         let mut header = [0; 4];
         client.read_exact(&mut header).await.unwrap();
@@ -158,7 +160,11 @@ async fn governance_socket_refuses_future_requests_without_closing_or_claiming_t
     assert!(listener.await.unwrap_err().is_cancelled());
 }
 
-async fn request(gov: &Arc<Governance>, credential: Credential, request: Request) -> Reply {
+pub(super) async fn request(
+    gov: &Arc<Governance>,
+    credential: Credential,
+    request: Request,
+) -> Reply {
     let (mut client, server) = stream(gov, credential, &request).await;
     let got = reply(&mut client).await;
     drop(client);
@@ -166,7 +172,7 @@ async fn request(gov: &Arc<Governance>, credential: Credential, request: Request
     got
 }
 
-fn ensure() -> Request {
+pub(super) fn ensure() -> Request {
     Request::EnsureSwarm {
         op: OP,
         mission: "mission".parse().unwrap(),
@@ -174,7 +180,7 @@ fn ensure() -> Request {
     }
 }
 
-async fn ensured(gov: &Arc<Governance>) -> SwarmId {
+pub(super) async fn ensured(gov: &Arc<Governance>) -> SwarmId {
     let Reply::Ensured { swarm } = request(gov, CLIENT, ensure()).await else {
         panic!("expected a swarm ID")
     };
@@ -205,6 +211,7 @@ async fn another_mission_can_neither_discover_nor_control_a_swarm() {
         Request::Subscribe {
             swarm,
             after: Cursor(0),
+            transcript: Vec::new(),
         },
         get_object.clone(),
     ] {
@@ -314,6 +321,7 @@ async fn governance_first_binding_invalidates_open_and_resumed_cursors() {
     let subscription = Request::Subscribe {
         swarm,
         after: before.cursor,
+        transcript: Vec::new(),
     };
     let (mut live, task) = stream(&gov, OTHER, &subscription).await;
     assert_eq!(
@@ -333,6 +341,7 @@ async fn governance_first_binding_invalidates_open_and_resumed_cursors() {
         OTHER,
         "other".parse().unwrap(),
         [mission.clone()].into(),
+        Default::default(),
         [(mission, "newly-visible".to_owned())].into(),
     )
     .unwrap();
@@ -370,6 +379,7 @@ async fn governance_first_binding_invalidates_open_and_resumed_cursors() {
         &Request::Subscribe {
             swarm,
             after: fresh.cursor,
+            transcript: Vec::new(),
         },
     )
     .await;
@@ -405,6 +415,7 @@ async fn replay_resumes_without_a_duplicate_and_marks_a_pre_restart_cursor() {
         &Request::Subscribe {
             swarm,
             after: Cursor(0),
+            transcript: Vec::new(),
         },
     )
     .await;
@@ -422,6 +433,7 @@ async fn replay_resumes_without_a_duplicate_and_marks_a_pre_restart_cursor() {
         &Request::Subscribe {
             swarm,
             after: applied,
+            transcript: Vec::new(),
         },
     )
     .await;
@@ -436,8 +448,16 @@ async fn replay_resumes_without_a_duplicate_and_marks_a_pre_restart_cursor() {
 
     drop(gov);
     let gov = open();
-    let (mut connection, task) =
-        stream(&gov, CLIENT, &Request::Subscribe { swarm, after: next }).await;
+    let (mut connection, task) = stream(
+        &gov,
+        CLIENT,
+        &Request::Subscribe {
+            swarm,
+            after: next,
+            transcript: Vec::new(),
+        },
+    )
+    .await;
     assert!(matches!(
         reply(&mut connection).await,
         Reply::Replay {

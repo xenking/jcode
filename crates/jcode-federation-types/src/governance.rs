@@ -63,6 +63,28 @@ pub struct SwarmId(pub OpId);
 #[serde(transparent)]
 pub struct ObjectRef(pub Digest);
 
+/// A per-seat position in the durable transcript journal. Zero is before the
+/// first retained item. Positions survive a daemon restart.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(transparent)]
+pub struct Position(pub u64);
+
+impl Position {
+    pub fn next(self) -> Self {
+        Self(self.0 + 1)
+    }
+}
+
+/// A client's last consumed transcript position for one seat on `subscribe`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TranscriptResume {
+    pub seat: SeatId,
+    pub after: Position,
+}
+
 /// G1 cannot provision a seat. The host binds an existing runtime swarm or
 /// leaves this mission's swarm empty until seat provisioning is available.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,6 +126,10 @@ pub enum Request {
     Subscribe {
         swarm: SwarmId,
         after: Cursor,
+        /// Per-seat transcript resume points. Empty replays every retained
+        /// transcript item of every in-scope seat.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        transcript: Vec<TranscriptResume>,
     },
     GetObject {
         swarm: SwarmId,
@@ -237,6 +263,11 @@ open_string_enum! { Refusal {
     RestoreUnavailable = "restore_unavailable", ObjectTransferUnavailable = "object_transfer_unavailable",
 } }
 
+open_string_enum! { TurnStop {
+    Completed = "completed", Failed = "failed", Interrupted = "interrupted",
+    Crashed = "crashed", LimitReached = "limit_reached", ProviderGuardrail = "provider_guardrail",
+} }
+
 open_string_enum! { SeatStatus {
     Spawned = "spawned", Ready = "ready", Running = "running", RunningStale = "running_stale",
     Completed = "completed", Done = "done", Failed = "failed", Stopped = "stopped",
@@ -270,6 +301,70 @@ pub enum ReplayItem {
     },
     /// Liveness only. Does not advance the client's applied cursor.
     Heartbeat,
+    /// A prompt stored for a seat. Transcript items carry `seat` and a durable
+    /// per-seat `position`; they never carry a status `cursor`.
+    TranscriptPrompt {
+        seat: SeatId,
+        position: Position,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display_role: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        truncated: bool,
+    },
+    /// A completed assistant message.
+    TranscriptMessage {
+        seat: SeatId,
+        position: Position,
+        text: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        truncated: bool,
+    },
+    /// A tool call with its name and result.
+    TranscriptToolCall {
+        seat: SeatId,
+        position: Position,
+        call_id: String,
+        name: String,
+        output: String,
+        is_error: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        truncated: bool,
+    },
+    /// A turn ended. The stop reason is derived from the stored transcript.
+    TranscriptTurnEnd {
+        seat: SeatId,
+        position: Position,
+        stop_reason: TurnStop,
+    },
+    /// A failed turn with its error text.
+    TranscriptTurnError {
+        seat: SeatId,
+        position: Position,
+        message: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        truncated: bool,
+    },
+    /// The usage and model of a turn, summed over its assistant messages.
+    TranscriptUsage {
+        seat: SeatId,
+        position: Position,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        input_tokens: u64,
+        output_tokens: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cache_read_tokens: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cache_creation_tokens: Option<u64>,
+    },
+    /// The daemon cannot serve the requested transcript position. The range
+    /// is readable again from `resume_after` (zero is the first retained
+    /// item).
+    TranscriptGap {
+        seat: SeatId,
+        resume_after: Position,
+    },
     #[serde(untagged)]
     Unrecognized(FutureKind),
 }
@@ -296,6 +391,8 @@ pub fn payload_digest(value: &impl Serialize) -> Result<Digest, serde_json::Erro
 
 #[cfg(test)]
 mod tests {
+    use serde::Deserialize;
+
     use super::*;
 
     #[test]
@@ -323,6 +420,162 @@ mod tests {
         assert!(
             matches!(receipt, Reply::Submitted { outcome: SubmitOutcome::Receipt(Receipt { effect: Effect::Unrecognized(FutureKind { kind, .. }), .. }) } if kind == "parked")
         );
+    }
+
+    #[test]
+    fn governance_transcript_items_decode_as_future_kinds_for_a_84_clients() {
+        #[derive(Debug, Deserialize, PartialEq)]
+        #[serde(tag = "type", rename_all = "snake_case")]
+        enum LegacyReply {
+            Replay { item: LegacyItem },
+            Refused { reason: String },
+        }
+
+        #[derive(Debug, Deserialize, PartialEq)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum LegacyItem {
+            SeatStatus {
+                cursor: Cursor,
+                seat: SeatId,
+                status: String,
+            },
+            SeatJoined {
+                cursor: Cursor,
+                seat: SeatId,
+                label: Option<String>,
+            },
+            SeatLeft {
+                cursor: Cursor,
+                seat: SeatId,
+            },
+            Gap {
+                resume_after: Cursor,
+            },
+            Heartbeat,
+            #[serde(untagged)]
+            Unrecognized(LegacyFuture),
+        }
+
+        #[derive(Debug, Deserialize, PartialEq)]
+        struct LegacyFuture {
+            kind: String,
+            #[serde(default)]
+            cursor: Option<Cursor>,
+        }
+
+        let seat = SeatId(OpId::from_bytes([3; 16]));
+        let position = Position(4);
+        let items = vec![
+            ReplayItem::TranscriptPrompt {
+                seat,
+                position,
+                text: "hello".into(),
+                display_role: None,
+                truncated: false,
+            },
+            ReplayItem::TranscriptMessage {
+                seat,
+                position,
+                text: "answer".into(),
+                truncated: false,
+            },
+            ReplayItem::TranscriptToolCall {
+                seat,
+                position,
+                call_id: "call-1".into(),
+                name: "probe".into(),
+                output: "done".into(),
+                is_error: false,
+                truncated: false,
+            },
+            ReplayItem::TranscriptTurnEnd {
+                seat,
+                position,
+                stop_reason: TurnStop::Completed,
+            },
+            ReplayItem::TranscriptTurnError {
+                seat,
+                position,
+                message: "failed".into(),
+                truncated: false,
+            },
+            ReplayItem::TranscriptUsage {
+                seat,
+                position,
+                model: Some("fake".into()),
+                input_tokens: 1,
+                output_tokens: 2,
+                cache_read_tokens: None,
+                cache_creation_tokens: None,
+            },
+            ReplayItem::TranscriptGap {
+                seat,
+                resume_after: Position(0),
+            },
+        ];
+        for item in items {
+            let expected = match &item {
+                ReplayItem::TranscriptPrompt { .. } => "transcript_prompt",
+                ReplayItem::TranscriptMessage { .. } => "transcript_message",
+                ReplayItem::TranscriptToolCall { .. } => "transcript_tool_call",
+                ReplayItem::TranscriptTurnEnd { .. } => "transcript_turn_end",
+                ReplayItem::TranscriptTurnError { .. } => "transcript_turn_error",
+                ReplayItem::TranscriptUsage { .. } => "transcript_usage",
+                ReplayItem::TranscriptGap { .. } => "transcript_gap",
+                other => panic!("not a transcript item: {other:?}"),
+            };
+            let encoded = serde_json::to_string(&Reply::Replay { item }).unwrap();
+            let decoded: LegacyReply = serde_json::from_str(&encoded).unwrap();
+            assert_eq!(
+                decoded,
+                LegacyReply::Replay {
+                    item: LegacyItem::Unrecognized(LegacyFuture {
+                        kind: expected.into(),
+                        cursor: None,
+                    })
+                }
+            );
+        }
+        let legacy_status: LegacyReply = serde_json::from_str(
+            r#"{"type":"replay","item":{"kind":"seat_status","cursor":4294967296,"seat":"03030303030303030303030303030303","status":"ready"}}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            legacy_status,
+            LegacyReply::Replay { item: LegacyItem::SeatStatus { status, .. } } if status == "ready"
+        ));
+    }
+
+    #[test]
+    fn governance_subscribe_transcript_resume_is_optional() {
+        let legacy: Request = serde_json::from_str(
+            r#"{"type":"subscribe","swarm":"01010101010101010101010101010101","after":7}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            legacy,
+            Request::Subscribe {
+                after: Cursor(7),
+                ref transcript,
+                ..
+            } if transcript.is_empty()
+        ));
+        let encoded = serde_json::to_string(&legacy).unwrap();
+        assert!(!encoded.contains("transcript"), "{encoded}");
+        let seat = SeatId(OpId::from_bytes([3; 16]));
+        let request = Request::Subscribe {
+            swarm: SwarmId(OpId::from_bytes([1; 16])),
+            after: Cursor(7),
+            transcript: vec![TranscriptResume {
+                seat,
+                after: Position(4),
+            }],
+        };
+        let decoded: Request =
+            serde_json::from_str(&serde_json::to_string(&request).unwrap()).unwrap();
+        assert_eq!(decoded, request);
+        let future: TurnStop = serde_json::from_str(r#""quiescing""#).unwrap();
+        assert_eq!(future, TurnStop::Unknown("quiescing".into()));
     }
 
     #[test]
