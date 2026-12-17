@@ -758,6 +758,34 @@ fn runtime_provider_effort_caps_apply_to_compatible_profiles() {
 }
 
 #[test]
+fn an_unrankable_executor_cap_omits_the_route() {
+    let route = ModelRoute {
+        speed_options: Vec::new(),
+        reasoning_efforts: None,
+        model: "gpt-5.5".into(),
+        provider: "OpenCode Go".into(),
+        api_method: "openai-compatible:opencode-go".into(),
+        available: true,
+        detail: String::new(),
+        cheapness: None,
+        usage: None,
+        account: None,
+        icon: None,
+    };
+    let host = HostPolicy {
+        allowed_models: Vec::new(),
+        tools_allowed: None,
+        tools_disabled: Default::default(),
+    };
+    let mut agents = AgentsConfig::default();
+    agents
+        .swarm_effort_caps
+        .insert("opencode-go:gpt-5.5".into(), "hgh".into());
+    let offers = build_offers(&[route], &host, &agents, [3; 32]).unwrap();
+    assert!(offers.is_empty());
+}
+
+#[test]
 fn requester_and_executor_pools_are_intersected() {
     let table = fake_table(&[("gpt-5.5", &["high"])], &["read"]);
     let ask = PlacementRequest {

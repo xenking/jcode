@@ -418,10 +418,14 @@ fn offered_efforts(
     declared: Option<&[String]>,
 ) -> Option<(Vec<String>, Option<String>)> {
     let runtime_name = provider_name_for_effort(api_method, route.provider());
-    let host_cap = strictest_effort_cap(agents, route.provider(), runtime_name, route.model())
-        .and_then(|cap| {
-            jcode_provider_core::reasoning_effort_rank(cap).map(|_| cap.trim().to_ascii_lowercase())
-        });
+    let host_cap = match strictest_effort_cap(agents, route.provider(), runtime_name, route.model())
+    {
+        Some(cap) if jcode_provider_core::reasoning_effort_rank(cap).is_some() => {
+            Some(cap.trim().to_ascii_lowercase())
+        }
+        Some(_) => return None,
+        None => None,
+    };
     let cap = host_cap
         .as_deref()
         .and_then(jcode_provider_core::reasoning_effort_rank);
@@ -486,7 +490,7 @@ pub(crate) fn strictest_effort_cap<'a>(
     ]
     .into_iter()
     .flatten()
-    .min_by_key(|cap| jcode_provider_core::reasoning_effort_rank(cap).unwrap_or(u8::MAX))
+    .min_by_key(|cap| jcode_provider_core::reasoning_effort_rank(cap))
 }
 
 fn price_bounds(route: &ModelRoute) -> Option<wire::PriceBounds> {
