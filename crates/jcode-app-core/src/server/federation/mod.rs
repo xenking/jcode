@@ -88,7 +88,8 @@ impl Federation {
                 sessions: Arc::clone(&handles.sessions),
                 swarm,
             },
-        )?;
+        )?
+        .with_roster(Arc::clone(&roster));
         #[cfg(feature = "federation-blobs")]
         let blobs = Arc::new(blobs::BlobStore::open(&dir.join("blobs"))?);
         let (outbox, outgoing) = Outbox::channel();
@@ -132,9 +133,6 @@ impl Federation {
     where
         F: std::future::Future<Output = Result<blobs::VerifiedBlob>>,
     {
-        if self.roster.uses_stop_op(peer, command.op) {
-            return budget::op_conflict();
-        }
         blobs::dm::receive(
             self.inbox.clone(),
             self.blobs.clone(),
@@ -192,16 +190,10 @@ impl Federation {
             Request::Command(command) => self.command(peer, command),
             Request::GetReceipt { op } => self.receipt(peer, op),
             Request::Roster(wire::roster::RosterRequest::Stop(stop)) => {
-                if self.inbox.uses_op(peer, stop.op) {
-                    return budget::op_conflict();
-                }
-                match self.budget.receipt(peer, stop.op) {
-                    Ok(Some(_)) => return budget::op_conflict(),
-                    Ok(None) => {}
-                    Err(error) => return budget::unavailable(error),
-                }
-                self.roster
-                    .handle(peer, wire::roster::RosterRequest::Stop(stop))
+                self.inbox.claim_roster_stop(peer, stop.op, || {
+                    self.roster
+                        .handle(peer, wire::roster::RosterRequest::Stop(stop))
+                })
             }
             Request::Roster(request) => self.roster.handle(peer, request),
             Request::Subscribe { .. } => Reply::Refused(Refusal::new(
@@ -212,9 +204,6 @@ impl Federation {
     }
 
     fn command(&self, peer: DaemonId, command: Command) -> Reply {
-        if self.roster.uses_stop_op(peer, command.op) {
-            return budget::op_conflict();
-        }
         if let Some(action) = budget::split(&command) {
             return self.inbox.apply_budget(peer, command.op, || {
                 self.budget.command(peer, command, action)
