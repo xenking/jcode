@@ -271,14 +271,24 @@ pub(super) fn commit_verified<W: Wakes>(
     let Operation::AttachedDirectMessage(dm) = &command.body else {
         return refuse(RefusalKind::Unsupported, "expected attachments");
     };
+    if let Some(reply) = commit_refusal() {
+        registration.finish(&reply);
+        return reply;
+    }
     let images = match verified_images(&dm.attachments, &verified) {
         Ok(images) => images,
         Err(error) => return unavailable(peer, error),
     };
     let started = Instant::now();
-    let pack = match prepare_import(import, &dm.attachments, &mut verified) {
+    let pack = match prepare_import(import, &dm.attachments, &mut verified, &commit_refusal) {
         Ok(pack) => pack,
-        Err(error) => return commit_error(peer, error),
+        Err(error) => {
+            if let Some(reply) = commit_refusal() {
+                registration.finish(&reply);
+                return reply;
+            }
+            return commit_error(peer, error);
+        }
     };
     let (imported, pack_blob, pack_charge) = match pack {
         Some(PreparedPack {
@@ -375,6 +385,7 @@ fn prepare_import(
     target: Option<ImportTarget>,
     offers: &[AttachmentOffer],
     verified: &mut Vec<VerifiedBlob>,
+    commit_refusal: &impl Fn() -> Option<Reply>,
 ) -> Result<Option<PreparedPack>> {
     let Some((index, offer)) = offers
         .iter()
@@ -384,9 +395,10 @@ fn prepare_import(
         return Ok(None);
     };
     let blob = verified.remove(index);
+    let expired = || commit_refusal().is_some();
     let import = target
         .context("no repository for this commit pack")?
-        .verify(&blob)?;
+        .verify(&blob, &expired)?;
     Ok(Some(PreparedPack {
         import,
         blob,

@@ -155,16 +155,34 @@ impl Repository {
 }
 
 pub(super) fn check_range(git: impl Fn() -> Command, range: CommitRange) -> Result<()> {
+    check_range_with(git, range, |mut command| Ok(command.output()?))
+}
+
+pub(super) fn check_range_until(
+    git: impl Fn() -> Command,
+    range: CommitRange,
+    expired: &dyn Fn() -> bool,
+) -> Result<()> {
+    check_range_with(git, range, |command| run_until(command, true, expired))
+}
+
+fn check_range_with(
+    git: impl Fn() -> Command,
+    range: CommitRange,
+    mut run: impl FnMut(Command) -> Result<Output>,
+) -> Result<()> {
     let head = range.head.to_string();
-    let kind = git().args(["cat-file", "-t", &head]).output()?;
+    let mut kind_command = git();
+    kind_command.args(["cat-file", "-t", &head]);
+    let kind = run(kind_command)?;
     ensure!(
         kind.status.success() && kind.stdout == b"commit\n",
         "commit range head {head} is missing or is not a commit"
     );
     if let Some(base) = range.base {
-        let result = git()
-            .args(["merge-base", "--is-ancestor", &base.to_string(), &head])
-            .output()?;
+        let mut ancestor_command = git();
+        ancestor_command.args(["merge-base", "--is-ancestor", &base.to_string(), &head]);
+        let result = run(ancestor_command)?;
         ensure!(
             result.status.success(),
             "base {base} is not an ancestor of head {head}"
@@ -227,5 +245,94 @@ pub(super) fn stop_child(child: &mut Child) {
     }
     if let Err(error) = child.wait() {
         crate::logging::warn(&format!("could not reap federation Git child: {error}"));
+    }
+}
+
+/// Run a Git command, killing and reaping it if `expired` turns true.
+pub(super) fn output_until(command: Command, expired: &dyn Fn() -> bool) -> Result<Output> {
+    run_until(command, true, expired)
+}
+
+/// Run a Git command with discarded stdout, killing it if `expired` turns true.
+pub(super) fn status_until(command: Command, expired: &dyn Fn() -> bool) -> Result<Output> {
+    run_until(command, false, expired)
+}
+
+fn run_until(
+    mut command: Command,
+    capture_stdout: bool,
+    expired: &dyn Fn() -> bool,
+) -> Result<Output> {
+    use std::io::Read;
+    if expired() {
+        bail!("Git verification exceeded the attachment deadline");
+    }
+    command.stderr(Stdio::piped());
+    if capture_stdout {
+        command.stdout(Stdio::piped());
+    } else {
+        command.stdout(Stdio::null());
+    }
+    let mut child = command.spawn().context("could not start Git")?;
+    let stdout_reader = if capture_stdout {
+        let Some(mut stdout) = child.stdout.take() else {
+            stop_child(&mut child);
+            bail!("Git did not expose piped stdout");
+        };
+        Some(std::thread::spawn(move || {
+            let mut buffer = Vec::new();
+            if stdout.read_to_end(&mut buffer).is_err() {
+                buffer.clear();
+            }
+            buffer
+        }))
+    } else {
+        None
+    };
+    let Some(mut stderr) = child.stderr.take() else {
+        stop_child(&mut child);
+        std::mem::drop(stdout_reader.map(std::thread::JoinHandle::join));
+        bail!("Git did not expose piped stderr");
+    };
+    let stderr_reader = std::thread::spawn(move || {
+        let mut buffer = Vec::new();
+        if stderr.read_to_end(&mut buffer).is_err() {
+            buffer.clear();
+        }
+        buffer
+    });
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let stdout = match stdout_reader {
+                    Some(reader) => reader
+                        .join()
+                        .map_err(|_| anyhow::anyhow!("Git stdout reader failed"))?,
+                    None => Vec::new(),
+                };
+                let stderr = stderr_reader
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("Git stderr reader failed"))?;
+                return Ok(Output {
+                    status,
+                    stdout,
+                    stderr,
+                });
+            }
+            Ok(None) => {}
+            Err(error) => {
+                stop_child(&mut child);
+                std::mem::drop(stdout_reader.map(std::thread::JoinHandle::join));
+                std::mem::drop(stderr_reader.join());
+                return Err(error.into());
+            }
+        }
+        if expired() {
+            stop_child(&mut child);
+            std::mem::drop(stdout_reader.map(std::thread::JoinHandle::join));
+            std::mem::drop(stderr_reader.join());
+            bail!("Git verification exceeded the attachment deadline");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }
