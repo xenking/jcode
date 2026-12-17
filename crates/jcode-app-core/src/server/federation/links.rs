@@ -28,6 +28,10 @@ pub struct RemoteAddress {
 impl RemoteAddress {
     const MAX_PART: usize = 64;
 
+    pub(super) fn host(&self) -> &str {
+        &self.peer
+    }
+
     fn valid_part(part: &str) -> bool {
         !part.is_empty()
             && part.len() <= Self::MAX_PART
@@ -158,6 +162,16 @@ impl Links {
         locals.sort();
         locals.dedup();
         locals
+    }
+
+    /// This machine's own name for a peer daemon, from its links.
+    pub fn name_for_daemon(&self, daemon: DaemonId) -> Option<String> {
+        self.0
+            .iter()
+            .filter(|link| link.daemon == daemon)
+            .map(|link| link.address.host())
+            .min()
+            .map(str::to_owned)
     }
 
     pub fn link(path: &Path, link: Link) -> Result<()> {

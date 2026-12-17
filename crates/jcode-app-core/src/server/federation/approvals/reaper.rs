@@ -130,9 +130,11 @@ impl Approvals {
             if previous == Some(reachable) {
                 continue;
             }
-            let host = serde_json::from_str::<RequestApproval>(&request)
+            let reported = serde_json::from_str::<RequestApproval>(&request)
                 .map(|request| request.origin_host)
-                .unwrap_or_else(|_| "the asking host".into());
+                .unwrap_or_else(|_| "unknown".into());
+            let own_name = card::peer_label(&self.home, peer);
+            let host = card::host_text(peer, own_name.as_deref(), &reported);
             let status = (!reachable)
                 .then(|| format!("Seat unreachable: waiting for the seat on {host} to reconnect"));
             if let Some(request_id) = self

@@ -357,28 +357,37 @@ impl Approvals {
     }
 
     fn show_card(&self, approval: ApprovalId, peer: DaemonId, request: RequestApproval) {
-        let sessions = match Links::load(&self.home.join("federation").join("links")) {
-            Ok(links) => links.locals_for_daemon(peer),
+        let links = match Links::load(&self.home.join("federation").join("links")) {
+            Ok(links) => links,
             Err(error) => {
                 crate::logging::warn(&format!("federation links unreadable: {error:#}"));
-                Vec::new()
+                Links::default()
             }
         };
+        let sessions = links.locals_for_daemon(peer);
         if sessions.is_empty() {
             crate::logging::warn(&format!(
                 "federation approval {approval} has no linked owner session on this daemon"
             ));
         }
-        let questions =
-            match card::local_questions(&request.payload, request.seat, &request.origin_host) {
-                Ok(questions) => questions,
-                Err(error) => {
-                    crate::logging::warn(&format!(
-                        "federation approval card {approval} invalid: {error:#}"
-                    ));
-                    return;
-                }
-            };
+        let own_name = links
+            .name_for_daemon(peer)
+            .or_else(|| card::peers_name(&self.home, peer));
+        let (origin, label) = card::origin(
+            request.seat,
+            peer,
+            own_name.as_deref(),
+            &request.origin_host,
+        );
+        let questions = match card::local_questions(&request.payload, &origin) {
+            Ok(questions) => questions,
+            Err(error) => {
+                crate::logging::warn(&format!(
+                    "federation approval card {approval} invalid: {error:#}"
+                ));
+                return;
+            }
+        };
         let body = match request.payload.body.clone() {
             Some(value) => match serde_json::from_value::<jcode_applet_types::View>(value) {
                 Ok(view) => Some(Box::new(view)),
@@ -391,7 +400,6 @@ impl Approvals {
             },
             None => None,
         };
-        let label = format!("seat {} on {}", request.seat.0, request.origin_host);
         let kind = card::kind_of(request.class);
         let this = self.this.get().cloned();
         tokio::spawn(async move {

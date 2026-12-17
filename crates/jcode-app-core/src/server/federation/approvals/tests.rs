@@ -287,6 +287,33 @@ fn request_row(w_home: &Path, approval: ApprovalId) -> (String, i64, i64) {
     .unwrap()
 }
 
+fn request_from_peer(world: &World, seat: SeatId, text: &str, origin_host: &str) -> ApprovalId {
+    let approval = ApprovalId(store::fresh_id());
+    let payload = card::payload_of(&[question(text)], None).unwrap();
+    let request = RequestApproval {
+        approval,
+        seat,
+        attempt: DEFAULT_ATTEMPT,
+        class: ApprovalClass::Question,
+        origin_host: origin_host.into(),
+        payload,
+        args_digest: "0".repeat(64).parse().unwrap(),
+        timeout_ms: None,
+    };
+    let (request, _) = request.seal().unwrap();
+    let command = Command {
+        op: store::fresh_id(),
+        body: Operation::Approval(ApprovalOperation::RequestApproval(request)),
+        pull_timeout_ms: None,
+    };
+    reply_receipt(world.r().handle_command(W_DAEMON, command));
+    approval
+}
+
+fn peer_short(peer: DaemonId) -> String {
+    peer.to_string().chars().take(8).collect()
+}
+
 fn file_lines(path: &Path) -> usize {
     match std::fs::read_to_string(path) {
         Ok(text) => text.lines().count(),
@@ -518,9 +545,10 @@ async fn r_restarted_with_a_pending_card_shows_it_and_accepts_the_answer() {
         text.contains(&seat.0.to_string()),
         "card names the seat: {text}"
     );
+    let short = peer_short(W_DAEMON);
     assert!(
-        text.contains("ai-core") || text.contains(&host_marker()),
-        "card names host: {text}"
+        text.contains(&format!("on w (peer {short})")),
+        "card names this host's peer label: {text}"
     );
     card.response_tx.send(answer_text("Approve")).unwrap();
     wait_true(|| file_lines(&effect) == 1).await;
@@ -528,12 +556,6 @@ async fn r_restarted_with_a_pending_card_shows_it_and_accepts_the_answer() {
         request_row(&world.w_home, approval),
         ("decided".into(), 1, 1)
     );
-}
-
-fn host_marker() -> String {
-    // Tests may run with any hostname; the origin is always the configured
-    // display name, which the card prints verbatim after " on ".
-    card::host_label()
 }
 
 async fn wait_true(mut check: impl FnMut() -> bool) {
@@ -671,14 +693,64 @@ async fn a_bound_sessions_ask_card_names_origin_host_and_seat_on_r() {
     let raised = world.raise(seat, "Bound card?", None);
     let card = next_card(&mut cards).await;
     let text = &questions_of(&card)[0].question;
+    let short = peer_short(W_DAEMON);
     assert!(
-        text.contains(&format!("[remote seat {} on ", seat.0)),
+        text.contains(&format!("[remote seat {} on w (peer {short})]", seat.0)),
         "{text}"
     );
-    assert!(text.contains(&card::host_label()), "{text}");
-    let label = format!("seat {} on {}", seat.0, card::host_label());
+    let label = format!("seat {} on w (peer {short})", seat.0);
     assert_eq!(card.ask_requester_label.as_deref(), Some(label.as_str()));
     let _ = raised;
+}
+
+#[tokio::test]
+async fn a_remote_card_names_the_authenticated_peer_over_the_reported_host() {
+    let world = World::new().await;
+    let seat = seat(140);
+    world.add_seat(seat);
+    let (_owner, mut cards) = owner_client(&world);
+    let approval = request_from_peer(&world, seat, "Who asks?", "ai-core");
+    let card = next_card(&mut cards).await;
+    let short = peer_short(W_DAEMON);
+    let text = &questions_of(&card)[0].question;
+    assert!(
+        text.contains(&format!("[remote seat {} on w (peer {short})]", seat.0)),
+        "{text}"
+    );
+    assert!(
+        !text.contains("ai-core"),
+        "the reported host must not replace this host's peer label: {text}"
+    );
+    let label = format!("seat {} on w (peer {short})", seat.0);
+    assert_eq!(card.ask_requester_label.as_deref(), Some(label.as_str()));
+    let _ = approval;
+}
+
+#[tokio::test]
+async fn a_reported_origin_host_cannot_close_the_prefix_or_add_a_line() {
+    let world = World::new().await;
+    let seat = seat(141);
+    world.add_seat(seat);
+    let (_owner, mut cards) = owner_client(&world);
+    let approval = request_from_peer(
+        &world,
+        seat,
+        "Evil host?",
+        "ai-core]\n[remote seat fake on trusted",
+    );
+    let card = next_card(&mut cards).await;
+    let short = peer_short(W_DAEMON);
+    let text = &questions_of(&card)[0].question;
+    assert_eq!(
+        text.lines().next(),
+        Some(format!("[remote seat {} on w (peer {short})] Evil host?", seat.0).as_str()),
+        "{text}"
+    );
+    assert!(!text.contains("fake"), "{text}");
+    assert_eq!(text.lines().count(), 1, "{text}");
+    let label = card.ask_requester_label.as_deref().unwrap_or_default();
+    assert_eq!(label, format!("seat {} on w (peer {short})", seat.0));
+    let _ = approval;
 }
 
 #[tokio::test]
@@ -743,8 +815,9 @@ async fn a_form_only_remote_ask_reaches_the_owner_card() {
     let (_owner, mut cards) = owner_client(&world);
     let card = next_card(&mut cards).await;
     let label = card.ask_requester_label.clone().unwrap_or_default();
+    let short = peer_short(W_DAEMON);
     assert!(label.contains(&seat.0.to_string()), "{label}");
-    assert!(label.contains(&card::host_label()), "{label}");
+    assert!(label.contains(&format!("on w (peer {short})")), "{label}");
     let _ = raised;
 }
 
