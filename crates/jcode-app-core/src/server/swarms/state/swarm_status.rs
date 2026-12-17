@@ -668,7 +668,7 @@ pub(super) async fn update_member_status_with_report_tldr(
                 || (matches!(status, "crashed" | "failed")
                     && matches!(
                         old_status.as_str(),
-                        "running" | "running_stale" | "queued"
+                        "running" | "running_stale" | "queued" | "spawned"
                     )));
         if should_notify_coordinator {
             let fallback_coordinator_id =

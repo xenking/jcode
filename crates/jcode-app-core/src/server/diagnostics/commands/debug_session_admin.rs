@@ -67,19 +67,13 @@ pub(super) async fn maybe_handle_session_admin_command(
     mcp_pool: Option<Arc<crate::mcp::SharedMcpPool>>,
 ) -> Result<Option<String>> {
     if let Some((working_dir, selfdev_requested)) = parse_create_session_command(cmd) {
-        let create_command = match working_dir {
-            Some(dir) => format!("create_session:{dir}"),
-            None => "create_session".to_string(),
-        };
         let created = create_headless_session(
             sessions,
             session_id,
             provider,
-            &create_command,
+            working_dir.as_deref().map(std::path::Path::new),
             swarm_members,
             swarms_by_id,
-            swarm_coordinators,
-            swarm_plans,
             soft_interrupt_queues,
             selfdev_requested,
             None,
@@ -89,9 +83,7 @@ pub(super) async fn maybe_handle_session_admin_command(
             super::headless::HeadlessMemoryScope::IsolatedTest,
         )
         .await?;
-        if let Ok(value) = serde_json::from_str::<serde_json::Value>(&created)
-            && let Some(swarm_id) = value.get("swarm_id").and_then(|value| value.as_str())
-        {
+        if let Some(swarm_id) = created.swarm_id.as_deref() {
             let swarm_state = SwarmState {
                 members: Arc::clone(swarm_members),
                 swarms_by_id: Arc::clone(swarms_by_id),
@@ -100,7 +92,7 @@ pub(super) async fn maybe_handle_session_admin_command(
             };
             persist_swarm_state_for(swarm_id, &swarm_state).await;
         }
-        return Ok(Some(created));
+        return Ok(Some(serde_json::to_string(&created)?));
     }
 
     if cmd.starts_with("destroy_session:") {
