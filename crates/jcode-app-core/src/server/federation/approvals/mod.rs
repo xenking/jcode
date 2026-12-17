@@ -413,9 +413,13 @@ impl Approvals {
 
     /// Resolve one pending card exactly once and queue its decision for W.
     fn finish_card(&self, approval: ApprovalId, decision: ApprovalDecision) -> bool {
+        let answered = matches!(decision, ApprovalDecision::Answered { .. });
         match finish_card_commit(&self.store, approval, decision) {
             Ok(changed) => {
                 if changed {
+                    if answered {
+                        card::timing("answered", approval, &[]);
+                    }
                     self.cards
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
