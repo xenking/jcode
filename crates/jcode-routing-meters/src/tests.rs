@@ -735,7 +735,6 @@ fn request_history_queries_match_julianday_lower_and_use_the_index() {
     let (from, to) = ("2026-12-10T00:00:00+00:00", "2026-12-17T00:00:00+00:00");
     let stamps = [
         "2026-12-09T23:59:59+00:00",
-        "2026-12-09T23:59:59.999999+00:00",
         "2026-12-10T00:00:00+00:00",
         "2026-12-10T00:00:00.000+00:00",
         "2026-12-10T00:00:00.000001+00:00",
@@ -792,6 +791,15 @@ fn request_history_queries_match_julianday_lower_and_use_the_index() {
     let new_sql = crate::history::spend_sql("", &marks);
     assert_eq!(run(&new_sql), old);
     assert!(old.0 > 0 && old.0 < i64::try_from(stamps.len() * 4).unwrap());
+    // A sub-millisecond stamp just before `from` is outside the window. The old
+    // `julianday()` query may round it onto the bound; the text range must not.
+    db.execute(
+        "INSERT INTO requests(request_id, session_id, at, provider, model, api_method)
+         VALUES ('edge', 's', '2026-12-09T23:59:59.999999+00:00', 'Claude', 'm', 'api@x')",
+        [],
+    )
+    .unwrap();
+    assert_eq!(run(&new_sql), old);
 
     let plan = |sql: &str, params: &[String]| -> String {
         let mut stmt = db.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();

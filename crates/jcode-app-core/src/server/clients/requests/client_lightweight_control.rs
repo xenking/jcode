@@ -210,7 +210,7 @@ use side_question_control::handle_side_question_control;
 /// reply from a task so the connection keeps serving other requests.
 fn spawn_routing_write(
     writer: Arc<Mutex<crate::transport::WriteHalf>>,
-    build: impl std::future::Future<Output = crate::protocol::ServerEvent> + Send + 'static,
+    build: impl Future<Output = crate::protocol::ServerEvent> + Send + 'static,
 ) {
     crate::runtime_activity::spawn(async move {
         let event = build.await;
@@ -264,11 +264,13 @@ pub(super) async fn handle_lightweight_control_request(
         multiplier,
     } = request
     {
-        spawn_routing_write(
-            writer,
-            super::routing_view_request::apply_multiplier(id, account, multiplier),
-        );
-        return Ok(());
+        return match super::routing_view_request::apply_multiplier(id, account, multiplier).await {
+            Ok(view) => {
+                spawn_routing_write(writer, view);
+                Ok(())
+            }
+            Err(error) => write_direct_event(&writer, &error).await,
+        };
     }
     if let Request::ListSkills { id, working_dir } = request {
         let event = super::skill_list_request::reply(id, working_dir).await;
