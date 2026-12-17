@@ -586,3 +586,38 @@ fn an_invalid_allowlist_entry_fails_closed() {
     let parsed = parse_allowlist(&["openai:gpt-5.5".to_string(), "claude".to_string()]).unwrap();
     assert_eq!(parsed.len(), 2);
 }
+
+#[test]
+fn unspecified_effort_is_resolved_against_constraints() {
+    let table = fake_table(&[("gpt-5.5", &[])], &["read"]);
+    let ask = PlacementRequest {
+        model: Some("openai-compatible:gpt-5.5".into()),
+        ..PlacementRequest::default()
+    };
+    let mut agents = AgentsConfig::default();
+    agents
+        .swarm_effort_caps
+        .insert("openai-compatible:gpt-5.5".into(), "minimal".into());
+    let placement = resolve(
+        &agents,
+        &OwnerPolicy::default(),
+        &GrantConstraints::open(),
+        &table,
+        &ask,
+    )
+    .unwrap();
+    assert_eq!(placement.effort.as_deref(), Some("minimal"));
+    let grant = GrantConstraints {
+        effort_cap: Some("minimal".into()),
+        ..GrantConstraints::open()
+    };
+    let refusal = resolve(
+        &AgentsConfig::default(),
+        &OwnerPolicy::default(),
+        &grant,
+        &table,
+        &ask,
+    )
+    .unwrap_err();
+    assert_eq!(refusal.cause, PlacementCause::GrantEffortCap);
+}

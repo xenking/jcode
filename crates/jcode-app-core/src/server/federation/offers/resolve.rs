@@ -359,12 +359,8 @@ fn resolve_effort(
 ) -> Result<Option<String>, PlacementRefusal> {
     let wanted =
         clean(request.effort.as_deref()).or_else(|| clean(owner.default_effort.as_deref()));
-    let wanted = match wanted {
-        Some(effort) => effort.to_owned(),
-        None if offer.efforts.is_empty() && offer.effort_cap.is_none() => return Ok(None),
-        // Local spawn default when neither the request nor config names one.
-        None => "low".to_owned(),
-    };
+    // Local spawn default when neither the request nor config names one.
+    let wanted = wanted.unwrap_or("low").to_owned();
     let levels: Vec<&str> = offer.efforts.iter().map(String::as_str).collect();
     // W's side of the effort cap is the stricter of its host cap and the
     // highest level its declared ladder offers. Fold it into the same cap map

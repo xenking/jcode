@@ -104,7 +104,8 @@ impl Federation {
         let blobs = Arc::new(blobs::BlobStore::open(&dir.join("blobs"))?);
         let (outbox, outgoing) = Outbox::channel();
         let budget = Arc::new(budget::Budget::start(home, outbox.clone())?);
-        let offers = offers::Offers::start(Arc::clone(&handles.provider));
+        let offers =
+            offers::Offers::start(Arc::clone(&handles.provider), Arc::clone(&handles.mcp_pool));
         let approvals = approvals::Approvals::start(home, outbox.clone())?;
         let inbox = Arc::new(inbox.with_budget(Arc::clone(&budget)));
         roster::start(&roster, handles, stop_hosted, outbox.clone());

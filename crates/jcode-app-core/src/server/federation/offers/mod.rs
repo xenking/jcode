@@ -15,6 +15,7 @@ use std::{
     sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
+use tokio::sync::OnceCell;
 
 use crate::config::AgentsConfig;
 use crate::provider::{ModelRoute, Provider};
@@ -46,15 +47,20 @@ const TOOL_WAIT: Duration = Duration::from_secs(5);
 /// The executing daemon's side of route negotiation.
 pub struct Offers {
     provider: Arc<dyn Provider>,
+    mcp_pool: Arc<OnceCell<Arc<crate::mcp::SharedMcpPool>>>,
     salt: [u8; 32],
     tools: OnceLock<Vec<ToolManifestEntry>>,
 }
 
 impl Offers {
     /// Start loading the tool manifest in the background.
-    pub fn start(provider: Arc<dyn Provider>) -> Arc<Self> {
+    pub fn start(
+        provider: Arc<dyn Provider>,
+        mcp_pool: Arc<OnceCell<Arc<crate::mcp::SharedMcpPool>>>,
+    ) -> Arc<Self> {
         let offers = Arc::new(Self {
             provider,
+            mcp_pool,
             salt: rand::random(),
             tools: OnceLock::new(),
         });
@@ -70,6 +76,14 @@ impl Offers {
     /// Build the tool manifest from the daemon's tool registry.
     pub async fn load_tools(&self) -> Result<(), String> {
         let registry = crate::tool::Registry::new(Arc::clone(&self.provider)).await;
+        registry
+            .register_mcp_tools_for_dir(
+                None,
+                self.mcp_pool.get().cloned(),
+                Some("federation-offers".to_string()),
+                None,
+            )
+            .await;
         let definitions = registry.definitions(None).await;
         let mut entries = Vec::with_capacity(definitions.len());
         for definition in definitions {
