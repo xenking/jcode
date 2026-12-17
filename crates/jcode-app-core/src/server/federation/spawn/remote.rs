@@ -503,35 +503,17 @@ impl Coordinator {
         challenge: &LeaseChallenge,
         now_ms: u64,
     ) -> Reply {
-        let Ok(Some(mut seat)) = self
-            .store
-            .load_seat(challenge.attempt.seat, challenge.attempt.generation)
-            .map(|seat| match seat {
-                Some(SeatBody::Coordinator(seat)) => Some(seat),
-                _ => None,
-            })
-        else {
-            return Reply::Refused(jcode_federation_types::Refusal::new(
-                RefusalKind::NotVisible,
-                "no such seat",
-            ));
-        };
-        if seat.attempt != challenge.attempt
-            || seat.peer != peer
-            || seat.state != RemoteState::Committed
-        {
-            return Reply::Refused(jcode_federation_types::Refusal::new(
+        match self.store.update_lease(challenge.attempt, peer, now_ms) {
+            Ok(Some(seat)) => Reply::Lease(LeaseAnswer {
+                attempt: challenge.attempt,
+                nonce: challenge.nonce,
+                length_ms: seat.lease_length_ms,
+            }),
+            _ => Reply::Refused(jcode_federation_types::Refusal::new(
                 RefusalKind::NotVisible,
                 "this attempt is not running or has been stopped",
-            ));
+            )),
         }
-        seat.last_lease_ms = Some(now_ms);
-        self.save_logged(&seat);
-        Reply::Lease(LeaseAnswer {
-            attempt: challenge.attempt,
-            nonce: challenge.nonce,
-            length_ms: seat.lease_length_ms,
-        })
     }
 
     pub(crate) fn handle_report(

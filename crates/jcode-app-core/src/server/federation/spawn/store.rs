@@ -258,6 +258,32 @@ impl Store {
         }
     }
 
+    /// Persist a lease timestamp only while the attempt is still committed.
+    pub(super) fn update_lease(
+        &self,
+        attempt: AttemptId,
+        peer: DaemonId,
+        now_ms: u64,
+    ) -> Result<Option<CoordinatorSeat>> {
+        self.commit(|tx| {
+            let Some(mut seat) = load_coordinator(tx, attempt)? else {
+                return Ok(None);
+            };
+            if seat.attempt != attempt || seat.peer != peer || seat.state != RemoteState::Committed
+            {
+                return Ok(None);
+            }
+            seat.last_lease_ms = Some(now_ms);
+            self.save_seat(
+                tx,
+                seat.attempt.seat,
+                seat.attempt.generation,
+                &SeatBody::Coordinator(seat.clone()),
+            )?;
+            Ok(Some(seat))
+        })
+    }
+
     pub(super) fn all_seats(&self) -> Result<Vec<SeatBody>> {
         let db = self.connect()?;
         let mut query = db.prepare("SELECT body FROM seats ORDER BY seat, generation")?;

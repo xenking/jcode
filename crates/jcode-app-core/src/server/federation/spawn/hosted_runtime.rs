@@ -74,7 +74,15 @@ impl WorkerRuntime for RealRuntime {
                 seat.effort.as_deref().unwrap_or("low"),
                 SpeedMode::Standard,
             )?;
-            prepared.grant = None;
+            prepared.grant = Some(jcode_session_types::SpawnGrant {
+                spawn: Some(jcode_session_types::SpawnRights {
+                    depth: 1,
+                    max_agents: 4,
+                    profiles: Vec::new(),
+                    models: Vec::new(),
+                }),
+                ..Default::default()
+            });
             prepared.profile = None;
             prepared.isolation = WorkerIsolation::Shared;
             let command = format!("create_session:{}", seat.workspace);

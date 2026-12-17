@@ -36,6 +36,16 @@ pub(super) async fn spawn_remote_worker(
         !crate::turn_activity::session_is_stopped(req_session_id),
         "Stopped sessions cannot spawn workers"
     );
+    if let Some(grant) = &args.grant
+        && (grant.tools.is_some()
+            || !grant.exclude_tools.is_empty()
+            || !grant.modes.is_empty()
+            || grant.profile.is_some())
+    {
+        anyhow::bail!(
+            "Remote spawn supports only numeric limits; tools, exclude_tools, modes and profile need a local placement."
+        );
+    }
     let prompt = args
         .prompt
         .filter(|prompt| !prompt.trim().is_empty())

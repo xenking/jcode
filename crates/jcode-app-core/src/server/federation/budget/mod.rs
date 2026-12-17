@@ -273,9 +273,20 @@ pub(super) fn spawn_bind(home: &Path, seat: SeatId, session: &str, root: DaemonI
             .optional()?;
         if let Some((bound_session, bound_root)) = existing {
             ensure!(
-                bound_session == session && bound_root == root.to_string(),
-                "seat is already bound to another session"
+                bound_root == root.to_string(),
+                "seat is already bound to another coordinator"
             );
+            if bound_session == session {
+                return Ok(());
+            }
+            db.execute(
+                "UPDATE credits SET sealed=1 WHERE seat=?1 AND NOT sealed",
+                [seat.0.to_string()],
+            )?;
+            db.execute(
+                "UPDATE bindings SET session=?2, root=?3, pending=NULL WHERE seat=?1",
+                rusqlite::params![seat.0.to_string(), session, root.to_string()],
+            )?;
             return Ok(());
         }
         db.execute(
