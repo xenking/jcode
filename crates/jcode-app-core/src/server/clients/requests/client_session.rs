@@ -1548,6 +1548,12 @@ pub(super) async fn handle_resume_session(
                 rename_shutdown_signal(shutdown_signals, &old_session_id, &session_id).await;
                 rename_session_interrupt_queue(soft_interrupt_queues, &old_session_id, &session_id)
                     .await;
+                let old_friendly_name = {
+                    let members = swarm_members.read().await;
+                    members
+                        .get(&old_session_id)
+                        .and_then(|member| member.friendly_name.clone())
+                };
                 let rename = rename_swarm_member_session(
                     &old_session_id,
                     &session_id,
@@ -1631,6 +1637,56 @@ pub(super) async fn handle_resume_session(
                         coordinators: Arc::clone(swarm_coordinators),
                     };
                     persist_swarm_state_for(&swarm_id, &swarm_state).await;
+                }
+                if old_session_id != session_id {
+                    let joined_friendly_name = {
+                        let members = swarm_members.read().await;
+                        members
+                            .get(&session_id)
+                            .and_then(|member| member.friendly_name.clone())
+                    };
+                    if let Some(old_swarm_id) = rename.old_swarm_id.as_ref() {
+                        super::record_swarm_event(
+                            event_history,
+                            event_counter,
+                            swarm_event_tx,
+                            old_session_id.clone(),
+                            old_friendly_name,
+                            Some(old_swarm_id.clone()),
+                            crate::server::SwarmEventType::MemberChange {
+                                action: "left".into(),
+                            },
+                        )
+                        .await;
+                    }
+                    if let Some(healed) = rename.healed_swarm_id.as_ref() {
+                        super::record_swarm_event(
+                            event_history,
+                            event_counter,
+                            swarm_event_tx,
+                            session_id.clone(),
+                            joined_friendly_name.clone(),
+                            Some(healed.clone()),
+                            crate::server::SwarmEventType::MemberChange {
+                                action: "left".into(),
+                            },
+                        )
+                        .await;
+                    }
+                    if let Some(new_swarm_id) = rename.new_swarm_id.as_ref() {
+                        super::record_swarm_event(
+                            event_history,
+                            event_counter,
+                            swarm_event_tx,
+                            session_id.clone(),
+                            joined_friendly_name,
+                            Some(new_swarm_id.clone()),
+                            crate::server::SwarmEventType::MemberChange {
+                                action: "joined".into(),
+                            },
+                        )
+                        .await;
+                    }
                 }
                 lap("swarm_persist");
             } else {

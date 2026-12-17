@@ -5,26 +5,36 @@
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex as SyncMutex},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Context, Result, anyhow};
 use iroh::{
     Endpoint, EndpointAddr, EndpointId,
     endpoint::{Connection, RecvStream, SendStream},
 };
-use serde::{Serialize, de::DeserializeOwned};
 use tokio::sync::{
     Mutex,
     broadcast::{self, error::RecvError},
 };
+use tokio::time::Instant as AsyncInstant;
 
-use super::{PeerRole, policy::Policy};
+use super::frames::{read_frame, write_frame};
+use super::{PeerRole, blobs, policy::Policy};
 use crate::server::harness_listener::federation::{
     Federation, Outgoing,
+    blobs::AttachmentAttempt,
     governance::Governance,
-    wire::{self, Cursor, DaemonId, Event, FEDERATION_ALPN, Reply, Request},
+    wire::{
+        self, Command, Cursor, DaemonId, Event, FEDERATION_ALPN, Operation, Refusal, RefusalKind,
+        Reply, Request,
+        blob::{MAX_PULL_TIME, REPLY_MARGIN},
+        roster::{RosterRequest, SeatBinding, SeatEvent},
+    },
 };
+
+#[path = "roster_stream.rs"]
+mod roster_stream;
 
 /// What the listener serves to an admitted `daemon` peer.
 pub(super) trait Inbound: Send + Sync + 'static {
@@ -32,7 +42,35 @@ pub(super) trait Inbound: Send + Sync + 'static {
         None
     }
 
+    fn blob_store(&self) -> Option<Arc<super::blobs::BlobStore>> {
+        None
+    }
+
+    fn attached(
+        &self,
+        _peer: DaemonId,
+        _command: Command,
+        _endpoint: Endpoint,
+        _attempt: AttachmentAttempt,
+    ) -> impl Future<Output = Reply> + Send {
+        std::future::ready(Reply::Refused(Refusal::new(
+            RefusalKind::Unsupported,
+            "attachments unavailable",
+        )))
+    }
+
     fn handle(&self, peer: DaemonId, request: Request) -> Reply;
+    fn stream_roster(
+        &self,
+        _peer: DaemonId,
+        _binding: &SeatBinding,
+        _after: Cursor,
+    ) -> Result<(Vec<SeatEvent>, broadcast::Receiver<SeatEvent>), Refusal> {
+        Err(no_roster())
+    }
+    fn roster_head(&self, _peer: DaemonId, _binding: &SeatBinding) -> Result<Cursor, Refusal> {
+        Err(no_roster())
+    }
     fn events_after(
         &self,
         peer: DaemonId,
@@ -45,8 +83,39 @@ impl Inbound for Federation {
         Federation::governance(self)
     }
 
+    fn blob_store(&self) -> Option<Arc<super::blobs::BlobStore>> {
+        Some(Federation::blob_store(self))
+    }
+
     fn handle(&self, peer: DaemonId, request: Request) -> Reply {
         Federation::handle(self, peer, request)
+    }
+
+    async fn attached(
+        &self,
+        peer: DaemonId,
+        command: Command,
+        endpoint: Endpoint,
+        attempt: AttachmentAttempt,
+    ) -> Reply {
+        let fetcher = blobs::Fetcher::new(endpoint, self.blob_store(), peer);
+        self.receive_attached(peer, command, attempt, fetcher.limits(), |offer| {
+            fetcher.pull(offer)
+        })
+        .await
+    }
+
+    fn stream_roster(
+        &self,
+        peer: DaemonId,
+        binding: &SeatBinding,
+        after: Cursor,
+    ) -> Result<(Vec<SeatEvent>, broadcast::Receiver<SeatEvent>), Refusal> {
+        Federation::stream_roster(self, peer, binding, after)
+    }
+
+    fn roster_head(&self, peer: DaemonId, binding: &SeatBinding) -> Result<Cursor, Refusal> {
+        Federation::roster_head(self, peer, binding)
     }
 
     fn events_after(
@@ -58,33 +127,49 @@ impl Inbound for Federation {
     }
 }
 
+fn no_roster() -> Refusal {
+    Refusal::new(RefusalKind::Unsupported, "no roster on this listener")
+}
+
 pub(super) fn daemon_id(id: EndpointId) -> DaemonId {
     DaemonId::from_bytes(*id.as_bytes())
-}
-
-async fn read_frame<T: DeserializeOwned>(recv: &mut RecvStream) -> Result<T> {
-    let mut header = [0; 4];
-    recv.read_exact(&mut header).await?;
-    let mut body = vec![0; wire::frame_len(header)?];
-    recv.read_exact(&mut body).await?;
-    Ok(wire::decode_frame(&body)?)
-}
-
-async fn write_frame<T: Serialize>(send: &mut SendStream, value: &T) -> Result<()> {
-    send.write_all(&wire::encode_frame(value)?).await?;
-    Ok(())
 }
 
 /// Answer one stream from an admitted `daemon` peer.
 pub(super) async fn serve_stream<F: Inbound>(
     peer: DaemonId,
     federation: Arc<F>,
+    endpoint: Endpoint,
     mut send: SendStream,
     mut recv: RecvStream,
 ) -> Result<()> {
     match read_frame::<Request>(&mut recv).await? {
         Request::Subscribe { after } => {
             stream_events(peer, federation.as_ref(), after, &mut send).await
+        }
+        Request::Roster(RosterRequest::Subscribe { binding, after }) => {
+            roster_stream::serve(peer, federation.as_ref(), &binding, after, &mut send).await
+        }
+        Request::Command(command)
+            if matches!(command.body, Operation::AttachedDirectMessage(_)) =>
+        {
+            let budget = command
+                .pull_timeout_ms
+                .map_or(MAX_PULL_TIME, |ms| Duration::from_millis(u64::from(ms)));
+            let (attempt, _response) = AttachmentAttempt::open(budget);
+            let reply = tokio::select! {
+                biased;
+                stopped = send.stopped() => {
+                    if let Err(error) = stopped {
+                        crate::logging::debug(&format!("attached message stream from {peer} closed: {error}"));
+                    }
+                    return Ok(());
+                }
+                reply = federation.attached(peer, command, endpoint, attempt) => reply,
+            };
+            write_frame(&mut send, &reply).await?;
+            send.finish()?;
+            Ok(())
         }
         request => {
             let reply =
@@ -130,10 +215,16 @@ async fn stream_events<F: Inbound>(
 
 /// Connections this daemon opened to its peers, one per peer.
 #[derive(Default)]
-struct Pool(SyncMutex<HashMap<EndpointId, Arc<Mutex<Option<Connection>>>>>);
+struct Pool(SyncMutex<HashMap<EndpointId, Arc<Mutex<Option<Connected>>>>>);
+
+#[derive(Clone)]
+struct Connected {
+    conn: Connection,
+    minor: u16,
+}
 
 impl Pool {
-    fn slot(&self, id: EndpointId) -> Arc<Mutex<Option<Connection>>> {
+    fn slot(&self, id: EndpointId) -> Arc<Mutex<Option<Connected>>> {
         let mut slots = self.0.lock().unwrap_or_else(|error| error.into_inner());
         Arc::clone(slots.entry(id).or_default())
     }
@@ -149,24 +240,42 @@ pub(super) async fn carry_outgoing(
         return;
     };
     let pool = Arc::new(Pool::default());
+    tokio::select! {
+        () = roster_stream::follow_bindings(&endpoint, &policy, &federation, &pool) => {}
+        () = carry_requests(&endpoint, &policy, &federation, &pool, &mut outbox) => {}
+    }
+}
+
+async fn carry_requests(
+    endpoint: &Endpoint,
+    policy: &Arc<Policy>,
+    federation: &Arc<Federation>,
+    pool: &Arc<Pool>,
+    outbox: &mut tokio::sync::mpsc::UnboundedReceiver<Outgoing>,
+) {
     while let Some(Outgoing {
         peer,
         request,
-        reply,
+        reply_deadline,
+        mut reply,
     }) = outbox.recv().await
     {
         let (endpoint, policy, federation, pool) = (
             endpoint.clone(),
-            Arc::clone(&policy),
-            Arc::clone(&federation),
-            Arc::clone(&pool),
+            Arc::clone(policy),
+            Arc::clone(federation),
+            Arc::clone(pool),
         );
         tokio::spawn(async move {
-            let result = carry(&endpoint, &policy, &federation, &pool, peer, &request).await;
-            if reply.send(result).is_err() {
-                crate::logging::debug(&format!(
-                    "federation reply from {peer} dropped: the sender stopped waiting"
-                ));
+            tokio::select! {
+                result = carry(&endpoint, &policy, &federation, &pool, peer, request, reply_deadline) => {
+                    if reply.send(result).is_err() {
+                        crate::logging::debug(&format!(
+                            "federation reply from {peer} dropped: the sender stopped waiting"
+                        ));
+                    }
+                }
+                () = reply.closed() => {}
             }
         });
     }
@@ -178,17 +287,61 @@ async fn carry(
     federation: &Arc<Federation>,
     pool: &Pool,
     peer: DaemonId,
-    request: &Request,
+    mut request: Request,
+    reply_deadline: AsyncInstant,
 ) -> Result<Reply> {
+    let connected = match peer_connection(endpoint, policy, federation, pool, peer).await? {
+        Ok(connected) => connected,
+        Err(refusal) if matches!(request, Request::Roster(_)) => {
+            return Ok(Reply::Refused(refusal));
+        }
+        Err(refusal) => return Err(anyhow!(refusal.detail)),
+    };
+    if matches!(request, Request::Roster(_)) && connected.minor < wire::roster::MINOR {
+        return Ok(Reply::Refused(Refusal::new(
+            RefusalKind::Unsupported,
+            "peer does not support the federation roster",
+        )));
+    }
+    if let Request::Command(command) = &mut request
+        && matches!(command.body, Operation::AttachedDirectMessage(_))
+    {
+        let budget = reply_deadline
+            .saturating_duration_since(AsyncInstant::now())
+            .saturating_sub(REPLY_MARGIN)
+            .min(MAX_PULL_TIME);
+        command.pull_timeout_ms = Some(budget.as_millis() as u32);
+    }
+    let result = exchange(&connected.conn, &request).await;
+    if result.is_err() {
+        connected.conn.close(0u32.into(), b"request failed");
+    }
+    result
+}
+
+async fn peer_connection(
+    endpoint: &Endpoint,
+    policy: &Policy,
+    federation: &Arc<Federation>,
+    pool: &Pool,
+    peer: DaemonId,
+) -> Result<Result<Connected, Refusal>> {
     let id = EndpointId::from_bytes(peer.as_bytes()).context("invalid daemon ID")?;
-    ensure!(
-        policy.peers().borrow().role(id) == Some(PeerRole::Daemon),
-        "{peer} is not allowed here with the daemon role. Run `jcode iroh allow {peer} <label> --role daemon`"
-    );
+    if policy.peers().borrow().role(id) != Some(PeerRole::Daemon) {
+        return Ok(Err(Refusal::new(
+            RefusalKind::NotVisible,
+            format!(
+                "{peer} is not allowed here with the daemon role. Run `jcode iroh allow {peer} <label> --role daemon`"
+            ),
+        )));
+    }
     let slot = pool.slot(id);
     let connection = {
         let mut slot = slot.lock().await;
-        match slot.as_ref().filter(|open| open.close_reason().is_none()) {
+        match slot
+            .as_ref()
+            .filter(|open| open.conn.close_reason().is_none())
+        {
             Some(open) => open.clone(),
             None => {
                 let opened = connect(endpoint, federation, id).await?;
@@ -197,18 +350,14 @@ async fn carry(
             }
         }
     };
-    let result = exchange(&connection, request).await;
-    if result.is_err() {
-        connection.close(0u32.into(), b"request failed");
-    }
-    result
+    Ok(Ok(connection))
 }
 
 async fn connect(
     endpoint: &Endpoint,
     federation: &Arc<Federation>,
     id: EndpointId,
-) -> Result<Connection> {
+) -> Result<Connected> {
     let started = Instant::now();
     let connection = endpoint
         .connect(EndpointAddr::new(id), FEDERATION_ALPN)
@@ -219,12 +368,12 @@ async fn connect(
         Reply::Hello(hello) => hello,
         other => return Err(anyhow!("daemon {id} answered hello with {other:?}")),
     };
-    ensure!(
-        ours.common_minor(&theirs).is_some(),
-        "daemon {id} speaks federation minor {:?}, this build {:?}",
-        theirs.minor,
-        ours.minor
-    );
+    let minor = ours.common_minor(&theirs).with_context(|| {
+        format!(
+            "daemon {id} speaks federation minor {:?}, this build {:?}",
+            theirs.minor, ours.minor,
+        )
+    })?;
     let path = connection
         .paths()
         .iter()
@@ -245,7 +394,10 @@ async fn connect(
         Arc::clone(federation),
         daemon_id(id),
     ));
-    Ok(connection)
+    Ok(Connected {
+        conn: connection,
+        minor,
+    })
 }
 
 async fn exchange(connection: &Connection, request: &Request) -> Result<Reply> {

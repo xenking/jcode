@@ -789,8 +789,19 @@ pub(super) async fn present_ask(
 }
 
 tokio::task_local! {
-    pub(super) static COMPUTER_REASONING: std::cell::Cell<Option<String>>;
+    static COMPUTER_REASONING: std::cell::Cell<Option<String>>;
     pub(crate) static SPAWN_REASONING: std::cell::RefCell<Vec<String>>;
+}
+
+pub(super) async fn capture_computer_reasoning<F: Future>(
+    effect: F,
+) -> (F::Output, Option<String>) {
+    COMPUTER_REASONING
+        .scope(std::cell::Cell::new(None), async {
+            let result = effect.await;
+            (result, COMPUTER_REASONING.with(std::cell::Cell::take))
+        })
+        .await
 }
 
 /// Run `future` inside a spawn-reasoning scope and return its result with the

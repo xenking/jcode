@@ -8,7 +8,7 @@
 //!
 //! After the commit the inbox asks [`Wakes`] to queue the turn. Both steps are
 //! keyed by the message ID, so a crash on either side of the commit converges:
-//! before it, nothing exists and the sender retries the same operation; after
+//! before it, the sender retries the same operation; after
 //! it, [`Inbox::settle`] finds the record unsettled and queues the wake again,
 //! which is a no-op if the wake is queued or the transcript already holds the
 //! input. A settled record is retired with a delivered or dropped event.
@@ -17,18 +17,18 @@ use std::{
     collections::{BTreeMap, HashMap},
     fs, io,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex},
 };
 
 use anyhow::{Context, Result};
 use jcode_federation_types::{
-    Command, Cursor, DaemonId, Event, EventKind, MessageId, OpId, Operation, Receipt, Refusal,
-    RefusalKind, Reply, SessionKey,
+    Command, Cursor, DaemonId, Digest, DirectMessage, Event, EventKind, MessageId, OpId, Operation,
+    Receipt, Refusal, RefusalKind, Reply, SessionKey,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
-use super::{Links, presentation};
+use super::{Links, RemoteAddress, budget, presentation, roster::Roster};
 use crate::server::live_turn::LiveTurnInput;
 
 /// One message the receiver owes a turn in one local session.
@@ -58,6 +58,10 @@ pub(super) enum Progress {
 /// can be tested without one.
 pub(super) trait Wakes: Send + Sync + 'static {
     fn session_exists(&self, session: &SessionKey) -> bool;
+    #[cfg(feature = "federation-blobs")]
+    fn working_dir(&self, _: &SessionKey) -> Result<PathBuf> {
+        anyhow::bail!("the receiving session has no working directory")
+    }
     /// Queue a turn for the delivery. Idempotent by message ID.
     fn wake(&self, delivery: &Delivery) -> Result<()>;
     fn progress(&self, delivery: &Delivery) -> Result<Progress>;
@@ -125,6 +129,8 @@ pub(super) struct Inbox<W> {
     dir: PathBuf,
     links: PathBuf,
     wakes: W,
+    budget: Option<Arc<budget::Budget>>,
+    roster: Option<Arc<Roster>>,
     senders: Mutex<HashMap<DaemonId, SenderLog>>,
     events: broadcast::Sender<(DaemonId, Event)>,
 }
@@ -142,52 +148,206 @@ impl<W: Wakes> Inbox<W> {
             dir,
             links,
             wakes,
+            budget: None,
+            roster: None,
             senders: Mutex::new(senders),
             events: broadcast::channel(256).0,
         })
     }
 
+    pub(super) fn with_budget(mut self, budget: Arc<budget::Budget>) -> Self {
+        self.budget = Some(budget);
+        self
+    }
+
+    pub(super) fn with_roster(mut self, roster: Arc<Roster>) -> Self {
+        self.roster = Some(roster);
+        self
+    }
+
+    pub(super) fn apply_budget(
+        &self,
+        sender: DaemonId,
+        op: OpId,
+        apply: impl FnOnce() -> Reply,
+    ) -> Reply {
+        // Share the OpId claim lock with message commits, not with blob pulls.
+        let senders = self.lock();
+        if senders
+            .get(&sender)
+            .is_some_and(|log| log.records.contains_key(&op))
+        {
+            return budget::op_conflict();
+        }
+        if self
+            .roster
+            .as_ref()
+            .is_some_and(|roster| roster.uses_stop_op(sender, op))
+        {
+            return budget::op_conflict();
+        }
+        apply()
+    }
+
+    pub(super) fn claim_roster_stop(
+        &self,
+        sender: DaemonId,
+        op: OpId,
+        apply: impl FnOnce() -> Reply,
+    ) -> Reply {
+        let senders = self.lock();
+        if senders
+            .get(&sender)
+            .is_some_and(|log| log.records.contains_key(&op))
+        {
+            return budget::op_conflict();
+        }
+        if let Some(budget) = &self.budget {
+            match budget.receipt(sender, op) {
+                Ok(None) => {}
+                Ok(Some(_)) => return budget::op_conflict(),
+                Err(error) => return budget::unavailable(error),
+            }
+        }
+        apply()
+    }
+
     /// Apply a command from an authenticated sender at most once.
     pub(super) fn command(&self, sender: DaemonId, command: Command) -> Reply {
-        let Command { op, body } = command;
-        let payload = match body.digest() {
-            Ok(payload) => payload,
-            Err(error) => {
-                return Reply::Refused(Refusal::new(RefusalKind::Unsupported, error.to_string()));
-            }
+        let Operation::DirectMessage(message) = &command.body else {
+            return Reply::Refused(Refusal::new(
+                RefusalKind::Unsupported,
+                "required attachments were not prepared",
+            ));
         };
-        let Operation::DirectMessage(message) = body;
-        self.accept_delivery(sender, op, payload, || {
-            let link = match Links::load(&self.links) {
-                Ok(links) => links
-                    .inbound(sender, &message.from, &message.to)
-                    .map(|link| link.address.clone()),
-                Err(error) => {
-                    crate::logging::warn(&format!("federation links are unreadable: {error:#}"));
-                    None
-                }
-            };
-            let address = link.ok_or_else(|| {
-                Refusal::new(
-                    RefusalKind::NotVisible,
-                    "no link here pairs that sender with that session",
-                )
-            })?;
-            Ok(Delivery {
-                message: MessageId::derive(sender, op),
-                session: message.to.clone(),
-                input: presentation::recipient_input(&address, &message),
-            })
+        self.commit(
+            sender,
+            &command,
+            message,
+            || {
+                crate::session::image_catalog::contains_markers(&message.text).then(|| {
+                    Reply::Refused(Refusal::new(
+                        RefusalKind::Unsupported,
+                        "send image markers with their attachments",
+                    ))
+                })
+            },
+            |address, _| Ok(presentation::recipient_input(address, message)),
+            |_, _| Ok(()),
+        )
+    }
+
+    #[cfg(feature = "federation-blobs")]
+    pub(super) fn preflight(
+        &self,
+        sender: DaemonId,
+        command: &Command,
+        message: &DirectMessage,
+    ) -> Result<(), Reply> {
+        let payload = Self::payload(command)?;
+        self.check(
+            self.lock().get(&sender),
+            sender,
+            command.op,
+            payload,
+            message,
+        )?;
+        Ok(())
+    }
+
+    fn payload(command: &Command) -> Result<Digest, Reply> {
+        command.body.digest().map_err(|error| {
+            Reply::Refused(Refusal::new(RefusalKind::Unsupported, error.to_string()))
         })
     }
 
-    /// The caller proves that the sender may address this session. The inbox
-    /// owns deduplication, persistence, and delivering the accepted wake.
+    #[cfg(feature = "federation-blobs")]
+    pub(super) fn working_dir(&self, session: &SessionKey) -> Result<PathBuf> {
+        self.wakes.working_dir(session)
+    }
+
+    pub(super) fn commit(
+        &self,
+        sender: DaemonId,
+        command: &Command,
+        message: &DirectMessage,
+        commit_refusal: impl Fn() -> Option<Reply>,
+        input: impl FnOnce(&RemoteAddress, &MessageId) -> Result<LiveTurnInput>,
+        publish: impl FnOnce(&mut LiveTurnInput, &MessageId) -> Result<(), Reply>,
+    ) -> Reply {
+        let op = command.op;
+        let payload = match Self::payload(command) {
+            Ok(digest) => digest,
+            Err(reply) => return reply,
+        };
+        let mut senders = self.lock();
+        let log = senders.entry(sender).or_default();
+        let address = match self.check(Some(log), sender, op, payload, message) {
+            Ok(address) => address,
+            Err(reply) => return reply,
+        };
+        if let Some(reply) = commit_refusal() {
+            return reply;
+        }
+        let message_id = MessageId::derive(sender, op);
+        let mut input = match input(&address, &message_id) {
+            Ok(input) => input,
+            Err(error) => {
+                crate::logging::warn(&format!("federation input preparation failed: {error:#}"));
+                return Reply::Refused(Refusal::new(
+                    RefusalKind::Unavailable,
+                    "the receiver could not register the attachments",
+                ));
+            }
+        };
+        if let Some(reply) = commit_refusal() {
+            return reply;
+        }
+        // After publication starts there is no deadline or link refusal. A
+        // failed durable write has an unknown outcome, and retries use this ID.
+        if let Err(reply) = publish(&mut input, &message_id) {
+            return reply;
+        }
+        let delivery = Delivery {
+            message: message_id,
+            session: message.to.clone(),
+            input,
+        };
+        let receipt = Receipt {
+            op,
+            payload,
+            message: delivery.message.clone(),
+        };
+        let record = Record {
+            receipt: receipt.clone(),
+            delivery,
+            accepted: log.last.next(),
+            queued: false,
+            settled: None,
+        };
+        if let Err(error) = self.write(sender, &record) {
+            crate::logging::error(&format!("federation inbox commit failed: {error:#}"));
+            return Reply::OutcomeUnknown { op };
+        }
+        log.last = record.accepted;
+        // Publish under the lock that allocated the cursor, so live events
+        // leave in cursor order.
+        self.publish(sender, record.events().next());
+        let delivery = record.delivery.clone();
+        log.records.insert(op, record);
+        drop(senders);
+        self.queue(sender, op, &delivery);
+        Reply::Receipt(receipt)
+    }
+
+    /// Accept a delivery a governance service authorized. It shares the
+    /// message, budget and roster operation-ID namespace, then persists the
+    /// receipt and queues the wake like any other inbox operation.
     pub(super) fn accept_delivery(
         &self,
         sender: DaemonId,
         op: OpId,
-        payload: jcode_federation_types::Digest,
+        payload: Digest,
         delivery: impl FnOnce() -> Result<Delivery, Refusal>,
     ) -> Reply {
         let mut senders = self.lock();
@@ -196,11 +356,22 @@ impl<W: Wakes> Inbox<W> {
             return if record.receipt.payload == payload {
                 Reply::Receipt(record.receipt.clone())
             } else {
-                Reply::Refused(Refusal::new(
-                    RefusalKind::OpConflict,
-                    "this operation ID was used with a different payload",
-                ))
+                budget::op_conflict()
             };
+        }
+        if self
+            .roster
+            .as_ref()
+            .is_some_and(|roster| roster.uses_stop_op(sender, op))
+        {
+            return budget::op_conflict();
+        }
+        if let Some(budget) = &self.budget {
+            match budget.receipt(sender, op) {
+                Ok(None) => {}
+                Ok(Some(_)) => return budget::op_conflict(),
+                Err(error) => return budget::unavailable(error),
+            }
         }
         let delivery = match delivery() {
             Ok(delivery) => delivery,
@@ -226,20 +397,63 @@ impl<W: Wakes> Inbox<W> {
         };
         if let Err(error) = self.write(sender, &record) {
             crate::logging::error(&format!("federation inbox commit failed: {error:#}"));
-            return Reply::Refused(Refusal::new(
-                RefusalKind::Unavailable,
-                "the receiver could not store the message",
-            ));
+            return Reply::OutcomeUnknown { op };
         }
         log.last = record.accepted;
-        // Publish under the lock that allocated the cursor, so live events
-        // leave in cursor order.
         self.publish(sender, record.events().next());
         let delivery = record.delivery.clone();
         log.records.insert(op, record);
         drop(senders);
         self.queue(sender, op, &delivery);
         Reply::Receipt(receipt)
+    }
+
+    fn check(
+        &self,
+        log: Option<&SenderLog>,
+        sender: DaemonId,
+        op: OpId,
+        payload: Digest,
+        message: &DirectMessage,
+    ) -> Result<RemoteAddress, Reply> {
+        if let Some(record) = log.and_then(|log| log.records.get(&op)) {
+            return Err(if record.receipt.payload == payload {
+                Reply::Receipt(record.receipt.clone())
+            } else {
+                budget::op_conflict()
+            });
+        }
+        if self
+            .roster
+            .as_ref()
+            .is_some_and(|roster| roster.uses_stop_op(sender, op))
+        {
+            return Err(budget::op_conflict());
+        }
+        if let Some(budget) = &self.budget {
+            match budget.receipt(sender, op) {
+                Ok(None) => {}
+                Ok(Some(_)) => return Err(budget::op_conflict()),
+                Err(error) => return Err(budget::unavailable(error)),
+            }
+        }
+        let address = match Links::load(&self.links) {
+            Ok(links) => links
+                .inbound(sender, &message.from, &message.to)
+                .map(|link| link.address.clone()),
+            Err(error) => {
+                crate::logging::warn(&format!("federation links are unreadable: {error:#}"));
+                None
+            }
+        };
+        address
+            .filter(|_| self.wakes.session_exists(&message.to))
+            .ok_or_else(|| {
+                Reply::Refused(Refusal::new(
+                    RefusalKind::NotVisible,
+                    "no link here pairs that sender with that session",
+                ))
+            })
     }
 
     pub(super) fn receipt(&self, sender: DaemonId, op: OpId) -> Reply {

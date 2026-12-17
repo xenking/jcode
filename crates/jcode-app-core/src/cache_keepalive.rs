@@ -159,6 +159,14 @@ impl Turn {
         if session.is_debug() || !crate::config::config().cache.keepalive {
             return None;
         }
+        match crate::server::harness_listener::federation::has_budget_binding(session.id()) {
+            Ok(false) => {}
+            Ok(true) => return None,
+            Err(error) => {
+                crate::logging::warn(&format!("cache keepalive budget unavailable: {error:#}"));
+                return None;
+            }
+        }
         let hub = {
             let mut hubs = HUBS.lock().unwrap_or_else(|error| error.into_inner());
             hubs.get(session.id())

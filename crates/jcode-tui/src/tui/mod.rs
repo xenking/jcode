@@ -103,6 +103,7 @@ pub mod screenshot;
 pub(crate) mod session_facts;
 pub mod session_picker;
 mod stream_buffer;
+mod swarm_roster;
 mod terminal_events;
 pub mod terminal_setup;
 pub mod test_harness;
@@ -556,20 +557,19 @@ pub trait TuiState {
     /// Get info widget data (runtime, client count, etc.)
     fn info_widget_data(&self) -> info_widget::InfoWidgetData;
 
-    /// Whether the inline swarm gallery band should be shown above the chat.
-    /// Active when `agents.swarm_spawn_mode = inline` and the swarm has members.
+    /// Inline mode shows the gallery when it has members.
     fn inline_swarm_gallery_active(&self) -> bool {
         false
     }
-    /// Members to render in the inline swarm gallery band.
     fn inline_swarm_members(&self) -> Vec<crate::protocol::SwarmMemberStatus> {
         Vec::new()
     }
-    /// Whether ownership-scoped gallery members exist, without requiring a list.
     fn has_inline_swarm_members(&self) -> bool {
         !self.inline_swarm_members().is_empty()
     }
-    /// Selected agent index in the inline swarm panel (display order).
+    fn federated_roster_rows(&self) -> &[crate::protocol::swarm_roster::RosterRow] {
+        &[]
+    }
     fn swarm_panel_selected(&self) -> usize {
         0
     }

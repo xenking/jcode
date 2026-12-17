@@ -1,6 +1,23 @@
 use super::*;
 
 impl BridgeState {
+    pub(super) fn federated_roster_frames(&self, event: &Value) -> Vec<ServerFrame> {
+        let session_id = self.event_session_id();
+        if event["session_id"].as_str() != Some(&session_id) {
+            return Vec::new();
+        }
+        let event = match Self::daemon_list(event, "rows") {
+            Ok(rows) => {
+                ApiEvent::FederatedRoster(jcode_harness_api::RosterSnapshot { session_id, rows })
+            }
+            Err(message) => ApiEvent::Error {
+                code: ErrorCode::Internal,
+                message,
+            },
+        };
+        vec![ServerFrame::event(event)]
+    }
+
     pub(super) fn swarm_status_frames(
         &self,
         event: &Value,
@@ -62,5 +79,51 @@ impl BridgeState {
             updated_at_unix_ms,
             members,
         })]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roster_rows_stay_with_the_attachment_and_keep_last_known_lifecycle() {
+        let mut state = BridgeState {
+            pending_attach_id: Some((1, 2, Some("coordinator".into()))),
+            ..BridgeState::default()
+        };
+        let mut event = serde_json::json!({
+            "type": "federated_roster",
+            "session_id": "other_session",
+            "rows": [{ "seat_id": "seat", "address": "fox@executor", "host": "executor",
+                "execution": { "lifecycle": { "status": "running" }, "source_cursor": 7 },
+                "link": "unreachable", "last_seen_unix_ms": 12345,
+                "stop": { "status": "pending" }, "hosted_here": false }]
+        });
+        assert!(state.legacy_event_to_api(&event).is_empty());
+        event["session_id"] = serde_json::json!("coordinator");
+        let frames = state.legacy_event_to_api(&event);
+        assert_eq!(frames.len(), 1);
+        let ApiEvent::FederatedRoster(snapshot) = &frames[0].event else {
+            panic!("expected a roster update: {:?}", frames[0].event);
+        };
+        assert_eq!(snapshot.session_id, "coordinator");
+        assert_eq!(snapshot.rows[0].address, "fox@executor");
+        assert_eq!(
+            snapshot.rows[0].link,
+            jcode_harness_api::RosterLink::Unreachable
+        );
+        assert_eq!(
+            snapshot.rows[0].stop,
+            Some(jcode_harness_api::RosterStop::Pending)
+        );
+        assert_eq!(
+            snapshot.rows[0].execution.as_ref().unwrap().source_cursor,
+            7
+        );
+        assert_eq!(
+            snapshot.rows[0].execution.as_ref().unwrap().lifecycle,
+            jcode_harness_api::RosterLifecycle::Running
+        );
     }
 }

@@ -779,13 +779,17 @@ async fn try_model_fallbacks(
 pub(super) async fn process_reserved_locked_context_with_server_failover(
     agent: &mut Agent,
     lease: &crate::agent::TurnLease,
-    content: &str,
-    system_reminder: Option<String>,
-    display_role: crate::session::StoredDisplayRole,
+    input: crate::wake_store::WakeInput,
     delivery_ids: Option<Vec<String>>,
     event_tx: mpsc::UnboundedSender<ServerEvent>,
 ) -> anyhow::Result<()> {
     agent.validate_server_turn(lease)?;
+    let content = input.message.as_str();
+    let images = input.images;
+    let system_reminder = input.system_reminder;
+    let display_role = input
+        .display_role
+        .unwrap_or(crate::session::StoredDisplayRole::System);
     let reminder = system_reminder.clone();
     let attempt_start = agent.message_count();
     let attempt_events = event_tx.clone();
@@ -793,7 +797,7 @@ pub(super) async fn process_reserved_locked_context_with_server_failover(
         Box::pin(agent.run_reserved_streaming_mpsc(
             lease,
             content,
-            Vec::new(),
+            images,
             system_reminder,
             attempt_events,
             Some(display_role),

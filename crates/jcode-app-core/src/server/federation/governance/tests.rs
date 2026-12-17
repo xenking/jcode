@@ -724,3 +724,330 @@ async fn retry_returns_the_same_receipt_and_delivers_one_provider_turn() {
     assert_eq!(request(&gov, CLIENT, retry).await, expected);
     assert!(!crate::turn_activity::session_is_stopped(&session));
 }
+
+use crate::{
+    message::{Message, StreamEvent, ToolDefinition},
+    provider::{EventStream, Provider},
+};
+
+struct EndTurn;
+
+#[async_trait::async_trait]
+impl Provider for EndTurn {
+    fn name(&self) -> &str {
+        "governance-meeting-test"
+    }
+
+    fn fork(&self) -> Arc<dyn Provider> {
+        Arc::new(Self)
+    }
+
+    async fn complete(
+        &self,
+        _: &[Message],
+        _: &[ToolDefinition],
+        _: &str,
+        _: Option<&str>,
+    ) -> anyhow::Result<EventStream> {
+        Ok(Box::pin(futures::stream::iter([Ok(
+            StreamEvent::MessageEnd {
+                stop_reason: Some("end_turn".into()),
+            },
+        )])))
+    }
+}
+
+fn running_member(
+    session: &str,
+    swarm_id: &str,
+) -> (
+    crate::server::SwarmMember,
+    tokio::sync::mpsc::UnboundedReceiver<crate::protocol::ServerEvent>,
+) {
+    use jcode_swarm_core::{SwarmLifecycleStatus, SwarmMemberRecord, SwarmRole};
+
+    let (event_tx, event_rx) = tokio::sync::mpsc::unbounded_channel();
+    let member = crate::server::SwarmMember::from_record(
+        SwarmMemberRecord {
+            session_id: session.to_owned(),
+            working_dir: None,
+            swarm_id: Some(swarm_id.to_owned()),
+            swarm_enabled: true,
+            status: SwarmLifecycleStatus::Running,
+            detail: None,
+            task_label: None,
+            friendly_name: Some("worker".into()),
+            report_back_to_session_id: None,
+            latest_completion_report: None,
+            role: SwarmRole::from("agent".to_owned()),
+            is_headless: true,
+        },
+        event_tx,
+    );
+    (member, event_rx)
+}
+
+async fn governance_with_member(home: &Path) -> (Arc<Governance>, String) {
+    use crate::{agent::Agent, tool::Registry};
+
+    let mut agent = Agent::new(Arc::new(EndTurn), Registry::empty());
+    agent.set_memory_enabled(false);
+    let session = agent.session_id().to_owned();
+    let gov = setup(
+        home,
+        Arc::new(SessionManager::from_agents(
+            [(session.clone(), Arc::new(Mutex::new(agent)))].into(),
+        )),
+    );
+    let (member, mut events) = running_member(&session, "native");
+    gov.swarm
+        .members
+        .write()
+        .await
+        .insert(session.clone(), member);
+    gov.swarm
+        .swarms_by_id
+        .write()
+        .await
+        .insert("native".into(), [session.clone()].into());
+    tokio::spawn(async move { while events.recv().await.is_some() {} });
+    (gov, session)
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn a_parked_bound_seat_keeps_running_status_and_accepts_one_send() {
+    use jcode_federation_types::governance::SubmitOutcome;
+
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let previous = jcode_env::var_os("JCODE_HOME");
+    crate::env::set_var("JCODE_HOME", home.path());
+    let (gov, session) = governance_with_member(home.path()).await;
+    super::super::register_bound_session(home.path(), &session);
+    let parked_session = session.clone();
+    let parked = tokio::spawn(async move {
+        super::super::BudgetEffect::provider(&parked_session, std::future::pending::<()>()).await
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!parked.is_finished());
+
+    let swarm = ensured(&gov).await;
+    let Reply::Snapshot(snapshot) = request(&gov, CLIENT, Request::Inspect { swarm }).await else {
+        panic!("expected a snapshot")
+    };
+    assert_eq!(snapshot.seats.len(), 1);
+    assert_eq!(snapshot.seats[0].status, SeatStatus::Running);
+    assert_eq!(
+        snapshot.seats[0].id,
+        super::projection::seat_id(swarm, &session)
+    );
+    let selector = SeatSelector {
+        swarm,
+        seat: snapshot.seats[0].id,
+    };
+    let send = Request::Submit {
+        op: OP,
+        seat: selector,
+        command: Command::Send {
+            text: "parked but accepted".into(),
+        },
+    };
+    assert!(matches!(
+        request(&gov, CLIENT, send).await,
+        Reply::Submitted {
+            outcome: SubmitOutcome::Receipt(_)
+        }
+    ));
+    let changed = Request::Submit {
+        op: OP,
+        seat: selector,
+        command: Command::Send {
+            text: "changed payload".into(),
+        },
+    };
+    assert_eq!(
+        request(&gov, CLIENT, changed).await,
+        Reply::Submitted {
+            outcome: SubmitOutcome::Refused {
+                reason: Refusal::OpConflict,
+                op: Some(OP),
+            }
+        }
+    );
+    parked.abort();
+    assert!(matches!(parked.await, Err(error) if error.is_cancelled()));
+    if let Some(previous) = previous {
+        crate::env::set_var("JCODE_HOME", previous);
+    } else {
+        crate::env::remove_var("JCODE_HOME");
+    }
+}
+
+#[tokio::test]
+async fn ensure_refuses_a_reused_operation_id_for_another_mission() {
+    let home = tempfile::tempdir().unwrap();
+    let gov = setup(home.path(), Arc::new(SessionManager::new()));
+    let other: jcode_federation_types::governance::MissionKey = "other-mission".parse().unwrap();
+    enroll(
+        home.path(),
+        CLIENT,
+        "controller".parse().unwrap(),
+        ["mission".parse().unwrap(), other.clone()].into(),
+        Default::default(),
+    )
+    .unwrap();
+    let swarm = ensured(&gov).await;
+    assert_eq!(
+        request(
+            &gov,
+            CLIENT,
+            Request::EnsureSwarm {
+                op: OP,
+                mission: other,
+                spec: SwarmSpec::default(),
+            },
+        )
+        .await,
+        Reply::Refused {
+            reason: Refusal::OpConflict,
+        }
+    );
+    assert_eq!(
+        request(&gov, CLIENT, ensure()).await,
+        Reply::Ensured { swarm }
+    );
+}
+
+#[tokio::test]
+async fn governance_surface_refuses_federation_peer_operations() {
+    use jcode_federation_types::Request as PeerRequest;
+
+    let home = tempfile::tempdir().unwrap();
+    let gov = setup(home.path(), Arc::new(SessionManager::new()));
+    let (mut client, server) = tokio::io::duplex(4096);
+    let (recv, send) = tokio::io::split(server);
+    let server = tokio::spawn({
+        let gov = gov.clone();
+        async move { gov.serve(CLIENT, recv, send).await }
+    });
+    client
+        .write_all(&encode_frame(&PeerRequest::GetReceipt { op: OP }).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(reply(&mut client).await, refused(Refusal::Unsupported));
+    client.shutdown().await.unwrap();
+    server.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn governance_stop_reports_executor_proof_to_a_roster_binding() {
+    use crate::protocol::swarm_roster::RosterLifecycle;
+    use crate::server::harness_listener::federation::roster;
+    use jcode_federation_types::{
+        DaemonId,
+        roster::{SeatBinding, SeatLifecycle, StopProof},
+    };
+
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let previous = jcode_env::var_os("JCODE_HOME");
+    crate::env::set_var("JCODE_HOME", home.path());
+    let (gov, session) = governance_with_member(home.path()).await;
+    let swarm = ensured(&gov).await;
+    let seat = super::projection::seat_id(swarm, &session);
+    let root = DaemonId::from_bytes([1; 32]);
+    let binding = SeatBinding {
+        seat,
+        coordinator: "session_root".parse().unwrap(),
+        executor: session.parse().unwrap(),
+    };
+    let dir = home.path().join("federation");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("roster-seats"),
+        format!(
+            "execute {} session_root {} {root} root@coordinator\n",
+            seat.0, session
+        ),
+    )
+    .unwrap();
+    let roster = roster::Roster::new(dir);
+    roster.refresh_bindings().unwrap();
+    roster::note_hosted_phase_test(&roster, seat, SeatLifecycle::Running).unwrap();
+    roster::activate_test(&roster);
+    let before = roster::rows_for(&session).remove(0);
+    assert_eq!(before.stop, None);
+    assert_eq!(
+        before.execution.unwrap().lifecycle,
+        RosterLifecycle::Running
+    );
+    let active = crate::turn_activity::global().admit_turn(&session).unwrap();
+
+    let stopped = request(
+        &gov,
+        CLIENT,
+        Request::Submit {
+            op: OP,
+            seat: SeatSelector { swarm, seat },
+            command: Command::Stop {},
+        },
+    )
+    .await;
+    assert!(matches!(
+        stopped,
+        Reply::Submitted {
+            outcome: SubmitOutcome::Receipt(Receipt {
+                effect: jcode_federation_types::governance::Effect::StopAccepted,
+                ..
+            })
+        }
+    ));
+    let Reply::Snapshot(snapshot) = request(&gov, CLIENT, Request::Inspect { swarm }).await else {
+        panic!("expected a snapshot")
+    };
+    assert_eq!(snapshot.seats[0].status, SeatStatus::Stopped);
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let waiting = roster::rows_for(&session).remove(0);
+    assert_eq!(
+        waiting.execution.unwrap().lifecycle,
+        RosterLifecycle::Running
+    );
+    drop(active);
+    let mut after = None;
+    for _ in 0..100 {
+        let row = roster::rows_for(&session).remove(0);
+        if matches!(
+            row.execution.as_ref().map(|execution| &execution.lifecycle),
+            Some(RosterLifecycle::Stopped { .. })
+        ) {
+            after = Some(row);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let after = after.expect("roster proof was not published after termination");
+    let event = roster.hosted_event(root, &binding).unwrap().unwrap();
+    let SeatLifecycle::Stopped {
+        proof: StopProof { op },
+    } = event.lifecycle
+    else {
+        panic!("expected executor proof: {:?}", event.lifecycle)
+    };
+    assert_eq!(after.stop, None);
+    assert_eq!(
+        after.execution.unwrap().lifecycle,
+        RosterLifecycle::Stopped {
+            proof_op: op.to_string()
+        }
+    );
+    if let Some(previous) = previous {
+        crate::env::set_var("JCODE_HOME", previous);
+    } else {
+        crate::env::remove_var("JCODE_HOME");
+    }
+}
+
+#[path = "restart_tests.rs"]
+mod restart_tests;

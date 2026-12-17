@@ -142,6 +142,22 @@ impl Governance {
                     .await;
                     drop(stop);
                 }
+                // Publish executor roster proof only once the stopped turn has
+                // finished; an observed bound seat still waits for its
+                // executor's proof.
+                let stopped = session;
+                tokio::spawn(async move {
+                    crate::turn_activity::global()
+                        .wait_until_idle(&stopped)
+                        .await;
+                    crate::logging::debug(
+                        "federation governance stop records executor roster proof",
+                    );
+                    crate::server::harness_listener::federation::roster::publish_local_stop(vec![
+                        stopped,
+                    ])
+                    .await;
+                });
                 Effect::StopAccepted
             }
             Command::Start {} | Command::Restore {} => {

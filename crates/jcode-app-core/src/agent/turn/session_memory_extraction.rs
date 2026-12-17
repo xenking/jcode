@@ -6,7 +6,7 @@ impl Agent {
     /// Extract memories from the session transcript
     /// Returns the number of memories extracted, or 0 if none/skipped
     pub async fn extract_session_memories(&self) -> usize {
-        if !self.memory_enabled {
+        if !self.memory_enabled() {
             return 0;
         }
 
