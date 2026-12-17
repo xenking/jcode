@@ -175,7 +175,7 @@ pub(super) fn check_range(git: impl Fn() -> Command, range: CommitRange) -> Resu
 
 fn command(cwd: &Path) -> Command {
     let mut git = Command::new("git");
-    for (key, _) in std::env::vars_os() {
+    for (key, _) in jcode_env::vars_os() {
         if key
             .to_string_lossy()
             .to_ascii_uppercase()
