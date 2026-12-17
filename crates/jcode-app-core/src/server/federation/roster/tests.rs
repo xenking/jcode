@@ -369,3 +369,299 @@ fn only_the_designated_executor_side_owner_can_queue_a_local_stop() {
     assert!(local.hosted_here);
     assert_eq!(local.execution.unwrap().lifecycle, RosterLifecycle::Idle);
 }
+
+fn budget_binding(temp: &Path, session: &str) -> (SeatId, DaemonId) {
+    super::super::register_bound_session(temp, session);
+    let db = rusqlite::Connection::open(temp.join("federation/budgets.sqlite3")).unwrap();
+    let (seat, root): (String, String) = db
+        .query_row(
+            "SELECT seat, root FROM bindings WHERE session=?1",
+            [session],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    (SeatId(seat.parse().unwrap()), root.parse().unwrap())
+}
+
+fn bound_seat(seat: SeatId) -> SeatBinding {
+    SeatBinding {
+        seat,
+        coordinator: "session_root".parse().unwrap(),
+        executor: "session_finch".parse().unwrap(),
+    }
+}
+
+#[tokio::test]
+async fn a_parked_bound_seat_keeps_its_running_roster_lifecycle_across_a_grant() {
+    use jcode_federation_types::{
+        Command, Operation, Refusal, Request,
+        budget::{BudgetOperation, Credit, CreditId, Envelope, UsageCheckpoint},
+    };
+    use std::time::{Duration, Instant};
+
+    const WORKER: DaemonId = DaemonId::from_bytes([8; 32]);
+    let _env = crate::storage::lock_test_env();
+    let temp = tempfile::tempdir().unwrap();
+    let previous = jcode_env::var_os("JCODE_HOME");
+    crate::env::set_var("JCODE_HOME", temp.path());
+    let (seat, root) = budget_binding(temp.path(), "session_finch");
+    let binding = bound_seat(seat);
+
+    let federation_dir = temp.path().join("federation");
+    std::fs::write(
+        federation_dir.join("roster-seats"),
+        format!(
+            "execute {} session_root session_finch {root} root@coordinator\n",
+            seat.0
+        ),
+    )
+    .unwrap();
+    let worker = Roster::new(federation_dir);
+    worker.refresh_bindings().unwrap();
+    worker
+        .note_hosted_phase(seat, SeatLifecycle::Running)
+        .unwrap();
+    let running = worker.hosted_event(root, &binding).unwrap().unwrap();
+
+    let observer_dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        observer_dir.path().join("roster-seats"),
+        format!(
+            "observe {} session_root session_finch {WORKER} fox@worker\n",
+            seat.0
+        ),
+    )
+    .unwrap();
+    let coordinator = Roster::new(observer_dir.path().to_owned());
+    coordinator.refresh_bindings().unwrap();
+    coordinator
+        .ingest(
+            WORKER,
+            &binding,
+            RosterReply::Event(running),
+            PathKind::Direct,
+        )
+        .unwrap();
+    let execution = |coordinator: &Roster| {
+        coordinator
+            .rows(Instant::now())
+            .remove("session_root")
+            .unwrap()
+            .remove(0)
+            .execution
+            .unwrap()
+    };
+    assert_eq!(execution(&coordinator).lifecycle, RosterLifecycle::Running);
+    assert_eq!(execution(&coordinator).source_cursor, 1);
+
+    let (outbox, mut outgoing) = super::super::request::Outbox::channel();
+    let budget = super::super::budget::Budget::start(temp.path(), outbox).unwrap();
+    let mut parked = tokio::spawn(super::super::BudgetEffect::provider(
+        "session_finch",
+        std::future::pending::<()>(),
+    ));
+    let sent = tokio::time::timeout(Duration::from_secs(5), outgoing.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(sent.peer, root);
+    let Request::Command(command) = sent.request.clone() else {
+        panic!("parked admission did not send a budget command");
+    };
+    assert_eq!(
+        command.body,
+        Operation::Budget(BudgetOperation::RequestBudget {
+            seat,
+            amount: Envelope::REQUEST,
+        })
+    );
+    sent.reply
+        .send(Ok(Reply::Refused(Refusal::new(
+            RefusalKind::NotVisible,
+            "root not present in this test",
+        ))))
+        .unwrap();
+    assert!(!parked.is_finished());
+    assert_eq!(worker.hosted_event(root, &binding).unwrap(), Some(running));
+    assert_eq!(execution(&coordinator).lifecycle, RosterLifecycle::Running);
+    assert_eq!(execution(&coordinator).source_cursor, 1);
+
+    let credit_op = OpId::from_bytes([41; 16]);
+    let action = BudgetOperation::Credit {
+        credit: Credit {
+            id: CreditId(credit_op),
+            seat,
+            amount: Envelope::REQUEST,
+        },
+        request: None,
+    };
+    let grant = Command {
+        op: credit_op,
+        body: Operation::Budget(action),
+        pull_timeout_ms: None,
+    };
+    assert!(matches!(
+        budget.command(root, grant, action),
+        Reply::BudgetReceipt(_)
+    ));
+    let permit = tokio::time::timeout(Duration::from_secs(10), &mut parked)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    permit.finish(true);
+    assert_eq!(worker.hosted_event(root, &binding).unwrap(), Some(running));
+    assert_eq!(execution(&coordinator).lifecycle, RosterLifecycle::Running);
+    assert_eq!(execution(&coordinator).source_cursor, 1);
+    let db = rusqlite::Connection::open(temp.path().join("federation/budgets.sqlite3")).unwrap();
+    let usage: UsageCheckpoint = serde_json::from_str(
+        &db.query_row("SELECT usage FROM credits", [], |row| {
+            row.get::<_, String>(0)
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(usage.settled, Envelope::REQUEST);
+    if let Some(previous) = previous {
+        crate::env::set_var("JCODE_HOME", previous);
+    } else {
+        crate::env::remove_var("JCODE_HOME");
+    }
+}
+
+#[tokio::test]
+async fn a_stop_of_a_bound_seat_publishes_proof_and_leaves_the_budget_reserved() {
+    use jcode_federation_types::{
+        Command, Operation,
+        budget::{BudgetOperation, Credit, CreditId, Envelope},
+    };
+    use std::time::Instant;
+
+    const WORKER: DaemonId = DaemonId::from_bytes([8; 32]);
+    let temp = tempfile::tempdir().unwrap();
+    let (seat, root) = budget_binding(temp.path(), "session_finch");
+    let binding = bound_seat(seat);
+
+    let (outbox, _outgoing) = super::super::request::Outbox::channel();
+    let budget = super::super::budget::Budget::start(temp.path(), outbox).unwrap();
+    let credit_op = OpId::from_bytes([51; 16]);
+    let action = BudgetOperation::Credit {
+        credit: Credit {
+            id: CreditId(credit_op),
+            seat,
+            amount: Envelope::REQUEST,
+        },
+        request: None,
+    };
+    let grant = Command {
+        op: credit_op,
+        body: Operation::Budget(action),
+        pull_timeout_ms: None,
+    };
+    assert!(matches!(
+        budget.command(root, grant, action),
+        Reply::BudgetReceipt(_)
+    ));
+    let totals = || -> (String, i64) {
+        let db =
+            rusqlite::Connection::open(temp.path().join("federation/budgets.sqlite3")).unwrap();
+        let usage: String = db
+            .query_row(
+                "SELECT usage FROM credits WHERE id=?1",
+                [credit_op.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let bound: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM bindings WHERE session='session_finch'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        (usage, bound)
+    };
+    let before = totals();
+
+    let work_dir = temp.path().join("federation");
+    std::fs::write(
+        work_dir.join("roster-seats"),
+        format!(
+            "execute {} session_root session_finch {root} root@coordinator\n",
+            seat.0
+        ),
+    )
+    .unwrap();
+    let worker = Roster::new(work_dir);
+    worker.refresh_bindings().unwrap();
+    worker
+        .note_hosted_phase(seat, SeatLifecycle::Running)
+        .unwrap();
+    let running = worker.hosted_event(root, &binding).unwrap().unwrap();
+    let stop_op = OpId::from_bytes([52; 16]);
+    assert_eq!(
+        worker
+            .receive_stop(
+                root,
+                StopSeat {
+                    op: stop_op,
+                    binding: binding.clone(),
+                },
+            )
+            .unwrap(),
+        RosterReply::StopAccepted
+    );
+    worker
+        .record_local_completion(&["session_finch".into()])
+        .unwrap();
+    let stopped = worker.hosted_event(root, &binding).unwrap().unwrap();
+    assert_eq!(
+        stopped.lifecycle,
+        SeatLifecycle::Stopped {
+            proof: StopProof { op: stop_op }
+        }
+    );
+    assert_eq!(totals(), before);
+
+    let observer_dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        observer_dir.path().join("roster-seats"),
+        format!(
+            "observe {} session_root session_finch {WORKER} fox@worker\n",
+            seat.0
+        ),
+    )
+    .unwrap();
+    let coordinator = Roster::new(observer_dir.path().to_owned());
+    coordinator.refresh_bindings().unwrap();
+    coordinator
+        .ingest(
+            WORKER,
+            &binding,
+            RosterReply::Event(running),
+            PathKind::Direct,
+        )
+        .unwrap();
+    coordinator
+        .ingest(
+            WORKER,
+            &binding,
+            RosterReply::Event(SeatEvent {
+                cursor: Cursor(2),
+                lifecycle: stopped.lifecycle,
+            }),
+            PathKind::Direct,
+        )
+        .unwrap();
+    let row = coordinator
+        .rows(Instant::now())
+        .remove("session_root")
+        .unwrap()
+        .remove(0);
+    assert_eq!(
+        row.execution.unwrap().lifecycle,
+        RosterLifecycle::Stopped {
+            proof_op: stop_op.to_string()
+        }
+    );
+}
