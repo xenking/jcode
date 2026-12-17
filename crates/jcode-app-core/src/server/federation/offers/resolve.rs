@@ -8,8 +8,8 @@
 use std::collections::BTreeMap;
 
 use jcode_federation_types::offers::{
-    OfferTable, PlacementCause, PlacementRefusal, ResolvedPlacement, RouteAvailability,
-    RouteOffer, RoutePattern, ToolManifestEntry,
+    OfferTable, PlacementCause, PlacementRefusal, ResolvedPlacement, RouteAvailability, RouteOffer,
+    RoutePattern, ToolManifestEntry,
 };
 use jcode_session_types::SpawnGrant;
 
@@ -93,9 +93,9 @@ impl GrantConstraints {
             .map(|list| {
                 list.iter()
                     .map(|entry| {
-                        entry
-                            .parse::<RoutePattern>()
-                            .map_err(|error| anyhow::anyhow!("invalid grant route {entry:?}: {error}"))
+                        entry.parse::<RoutePattern>().map_err(|error| {
+                            anyhow::anyhow!("invalid grant route {entry:?}: {error}")
+                        })
                     })
                     .collect::<anyhow::Result<Vec<_>>>()
             })
@@ -125,9 +125,12 @@ impl GrantConstraints {
             combined.route_allowlists.extend(one.route_allowlists);
             combined.effort_cap = stricter_cap(combined.effort_cap, one.effort_cap)?;
             combined.tools = match (combined.tools, one.tools) {
-                (Some(leader), Some(next)) => {
-                    Some(leader.into_iter().filter(|name| next.contains(name)).collect())
-                }
+                (Some(leader), Some(next)) => Some(
+                    leader
+                        .into_iter()
+                        .filter(|name| next.contains(name))
+                        .collect(),
+                ),
                 (Some(leader), None) => Some(leader),
                 (None, Some(next)) => Some(next),
                 (None, None) => None,
@@ -140,10 +143,7 @@ impl GrantConstraints {
     }
 }
 
-fn stricter_cap(
-    left: Option<String>,
-    right: Option<String>,
-) -> anyhow::Result<Option<String>> {
+fn stricter_cap(left: Option<String>, right: Option<String>) -> anyhow::Result<Option<String>> {
     let rank = |cap: Option<&String>| -> anyhow::Result<Option<(u8, String)>> {
         cap.map(|cap| {
             jcode_provider_core::reasoning_effort_rank(cap)
@@ -186,9 +186,7 @@ pub struct PlacementInput<'a> {
 }
 
 /// Pick the exact route, effort and tool set W and R both permit.
-pub fn resolve_placement(
-    input: PlacementInput<'_>,
-) -> Result<ResolvedPlacement, PlacementRefusal> {
+pub fn resolve_placement(input: PlacementInput<'_>) -> Result<ResolvedPlacement, PlacementRefusal> {
     let PlacementInput {
         agents,
         owner,
@@ -199,20 +197,26 @@ pub fn resolve_placement(
     let available = availability(offers, owner, grant);
 
     let pattern = match clean(request.model.as_deref()) {
-        Some(raw) => Some(
-            raw.parse::<RoutePattern>()
-                .map_err(|error| refuse(
-                    PlacementCause::ModelNotOffered,
-                    format!("requested model {raw:?}: {error}. W offers: {}.", offered_list(&available)),
-                    available.clone(),
-                ))?,
-        ),
+        Some(raw) => Some(raw.parse::<RoutePattern>().map_err(|error| {
+            refuse(
+                PlacementCause::ModelNotOffered,
+                format!(
+                    "requested model {raw:?}: {error}. W offers: {}.",
+                    offered_list(&available)
+                ),
+                available.clone(),
+            )
+        })?),
         None => None,
     };
     let mut candidates: Vec<&RouteOffer> = offers
         .offers()
         .iter()
-        .filter(|offer| pattern.as_ref().is_none_or(|pattern| pattern.matches(&offer.route)))
+        .filter(|offer| {
+            pattern
+                .as_ref()
+                .is_none_or(|pattern| pattern.matches(&offer.route))
+        })
         .collect();
     if candidates.is_empty() {
         return Err(refuse(
@@ -227,7 +231,12 @@ pub fn resolve_placement(
     }
 
     if !owner.model_allowlist.is_empty() {
-        candidates.retain(|offer| owner.model_allowlist.iter().any(|p| p.matches(&offer.route)));
+        candidates.retain(|offer| {
+            owner
+                .model_allowlist
+                .iter()
+                .any(|p| p.matches(&offer.route))
+        });
         if candidates.is_empty() {
             return Err(refuse(
                 PlacementCause::ModelNotAllowedByOwner,
@@ -355,8 +364,8 @@ fn resolve_effort(
     request: &PlacementRequest,
     available: &RouteAvailability,
 ) -> Result<Option<String>, PlacementRefusal> {
-    let wanted = clean(request.effort.as_deref())
-        .or_else(|| clean(owner.default_effort.as_deref()));
+    let wanted =
+        clean(request.effort.as_deref()).or_else(|| clean(owner.default_effort.as_deref()));
     let wanted = match wanted {
         Some(effort) => effort.to_owned(),
         None if offer.efforts.is_empty() => return Ok(None),
@@ -451,14 +460,10 @@ fn tool_permitted(owner: &OwnerPolicy, grant: &GrantConstraints, name: &str) -> 
     {
         return false;
     }
-    if grant
+    !grant
         .exclude_tools
         .iter()
         .any(|entry| canonical_tool(entry) == name)
-    {
-        return false;
-    }
-    true
 }
 
 fn canonical_tool(name: &str) -> String {
@@ -488,7 +493,11 @@ fn availability(
     grant: &GrantConstraints,
 ) -> RouteAvailability {
     RouteAvailability {
-        offered: table.offers().iter().map(|offer| offer.route.clone()).collect(),
+        offered: table
+            .offers()
+            .iter()
+            .map(|offer| offer.route.clone())
+            .collect(),
         owner_allowlist: owner.model_allowlist.clone(),
         grant_allowlists: grant.route_allowlists.clone(),
         offered_tools: table
@@ -500,11 +509,7 @@ fn availability(
     }
 }
 
-fn refuse(
-    cause: PlacementCause,
-    detail: String,
-    available: RouteAvailability,
-) -> PlacementRefusal {
+fn refuse(cause: PlacementCause, detail: String, available: RouteAvailability) -> PlacementRefusal {
     PlacementRefusal::new(cause, detail, available)
 }
 

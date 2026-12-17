@@ -206,12 +206,13 @@ impl Federation {
             }
             Request::Roster(request) => self.roster.handle(peer, request),
             Request::DescribeOffers => match self.offers.describe() {
-                Ok(table) => Reply::Offers(table),
-                Err(refusal) => {
-                    Reply::Refused(Refusal::new(RefusalKind::Unavailable, refusal.detail))
-                }
+                Ok(table) => Reply::Offers(Box::new(table)),
+                Err(refusal) => Reply::Refused(Refusal::new(
+                    RefusalKind::Unavailable,
+                    refusal.detail.to_string(),
+                )),
             },
-            Request::Resolve(request) => Reply::Resolve(self.offers.confirm(request)),
+            Request::Resolve(request) => Reply::Resolve(Box::new(self.offers.confirm(*request))),
             Request::Subscribe { .. } => Reply::Refused(Refusal::new(
                 RefusalKind::Unsupported,
                 "subscribe opens an event stream",

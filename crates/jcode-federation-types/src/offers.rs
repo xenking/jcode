@@ -45,8 +45,8 @@ pub fn canonical_provider(raw: &str) -> Result<String, RouteError> {
     let lower = base.trim().to_ascii_lowercase();
     let canonical = match lower.as_str() {
         "openai" | "openai-oauth" => "openai",
-        "openai-api" | "openai-api-key" | "openai-key" | "openai-apikey"
-        | "openai-platform" | "platform-openai" => "openai-api",
+        "openai-api" | "openai-api-key" | "openai-key" | "openai-apikey" | "openai-platform"
+        | "platform-openai" => "openai-api",
         "claude" | "anthropic" | "claude-oauth" | "anthropic-oauth" => "claude",
         "claude-api" | "claude-api-key" | "anthropic-api" | "anthropic-api-key"
         | "anthropic-key" | "claude-key" | "api-key" => "claude-api",
@@ -64,10 +64,9 @@ fn validate_provider_key(key: &str) -> Result<(), RouteError> {
     if key.is_empty() || key.len() > 64 {
         return Err(RouteError("provider key must be 1 to 64 characters"));
     }
-    if !key
-        .bytes()
-        .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'.' | b'_' | b'-'))
-    {
+    if !key.bytes().all(|byte| {
+        byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'.' | b'_' | b'-')
+    }) {
         return Err(RouteError(
             "provider key may hold lowercase letters, digits, '.', '_' and '-' only",
         ));
@@ -82,11 +81,9 @@ pub fn canonical_api_method(raw: &str) -> String {
     let lower = base.trim().to_ascii_lowercase();
     match lower.as_str() {
         "openai" | "openai-oauth" => "openai-oauth".to_owned(),
-        "openai-api" | "openai-api-key" | "openai-key" | "openai-apikey"
-        | "openai-platform" | "platform-openai" => "openai-api-key".to_owned(),
-        "claude" | "anthropic" | "claude-oauth" | "anthropic-oauth" => {
-            "claude-oauth".to_owned()
-        }
+        "openai-api" | "openai-api-key" | "openai-key" | "openai-apikey" | "openai-platform"
+        | "platform-openai" => "openai-api-key".to_owned(),
+        "claude" | "anthropic" | "claude-oauth" | "anthropic-oauth" => "claude-oauth".to_owned(),
         "claude-api" | "claude-api-key" | "anthropic-api" | "anthropic-api-key"
         | "anthropic-key" | "claude-key" | "api-key" => "anthropic-api-key".to_owned(),
         "jcode" | "jcode-subscription" => "jcode-subscription".to_owned(),
@@ -114,12 +111,20 @@ pub fn provider_for_api_method(api_method: &str) -> Result<String, RouteError> {
 fn validate_model(raw: &str) -> Result<String, RouteError> {
     let model = raw.trim();
     // An account pin is a local login selector, not part of the model.
-    let model = model.split_once('@').map_or(model, |(model, _)| model).trim();
+    let model = model
+        .split_once('@')
+        .map_or(model, |(model, _)| model)
+        .trim();
     if model.is_empty() || model.len() > 192 {
         return Err(RouteError("model must be 1 to 192 characters"));
     }
-    if model.chars().any(|chr| chr.is_whitespace() || chr.is_control()) {
-        return Err(RouteError("model may not contain whitespace or control characters"));
+    if model
+        .chars()
+        .any(|chr| chr.is_whitespace() || chr.is_control())
+    {
+        return Err(RouteError(
+            "model may not contain whitespace or control characters",
+        ));
     }
     Ok(model.to_owned())
 }
@@ -334,9 +339,7 @@ impl TryFrom<String> for RouteId {
 
 /// The revision of one offer table. A placement names the revision it was
 /// resolved against, never nothing.
-#[derive(
-    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
-)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct OfferRevision(pub Digest);
 
@@ -400,10 +403,18 @@ impl RouteOffer {
             return Err(RouteError("offer api_method is not in canonical spelling"));
         }
         if self.route.provider() != provider_for_api_method(&self.api_method)? {
-            return Err(RouteError("offer route provider does not match its api_method"));
+            return Err(RouteError(
+                "offer route provider does not match its api_method",
+            ));
         }
-        if !self.efforts.iter().all(|effort| is_canonical_effort(effort)) {
-            return Err(RouteError("offer efforts must be lowercase without whitespace"));
+        if !self
+            .efforts
+            .iter()
+            .all(|effort| is_canonical_effort(effort))
+        {
+            return Err(RouteError(
+                "offer efforts must be lowercase without whitespace",
+            ));
         }
         if self.efforts.windows(2).any(|pair| pair[0] == pair[1]) {
             return Err(RouteError("offer efforts must not repeat"));
@@ -417,9 +428,13 @@ fn normalize_efforts(efforts: Vec<String>) -> Result<Vec<String>, RouteError> {
     for effort in efforts {
         let effort = effort.trim().to_ascii_lowercase();
         if effort.is_empty()
-            || effort.chars().any(|chr| chr.is_whitespace() || chr.is_control())
+            || effort
+                .chars()
+                .any(|chr| chr.is_whitespace() || chr.is_control())
         {
-            return Err(RouteError("effort level must be non-empty without whitespace"));
+            return Err(RouteError(
+                "effort level must be non-empty without whitespace",
+            ));
         }
         if !out.contains(&effort) {
             out.push(effort);
@@ -431,7 +446,9 @@ fn normalize_efforts(efforts: Vec<String>) -> Result<Vec<String>, RouteError> {
 fn is_canonical_effort(effort: &str) -> bool {
     !effort.is_empty()
         && effort == effort.to_ascii_lowercase()
-        && !effort.chars().any(|chr| chr.is_whitespace() || chr.is_control())
+        && !effort
+            .chars()
+            .any(|chr| chr.is_whitespace() || chr.is_control())
 }
 
 /// One tool W can run, with the digest of its input schema.
@@ -478,7 +495,9 @@ fn canonical_tool_name(raw: &str) -> Result<String, RouteError> {
         .chars()
         .any(|chr| chr.is_whitespace() || chr.is_control())
     {
-        return Err(RouteError("tool name may not contain whitespace or control characters"));
+        return Err(RouteError(
+            "tool name may not contain whitespace or control characters",
+        ));
     }
     Ok(name.to_owned())
 }
@@ -566,7 +585,10 @@ pub struct OfferTable {
 
 impl OfferTable {
     /// Build a table and derive its revision and tool manifest digest.
-    pub fn build(offers: Vec<RouteOffer>, entries: Vec<ToolManifestEntry>) -> Result<Self, RouteError> {
+    pub fn build(
+        offers: Vec<RouteOffer>,
+        entries: Vec<ToolManifestEntry>,
+    ) -> Result<Self, RouteError> {
         for offer in &offers {
             offer.validate()?;
         }
@@ -713,8 +735,8 @@ pub struct RouteAvailability {
 #[serde(deny_unknown_fields)]
 pub struct PlacementRefusal {
     pub cause: PlacementCause,
-    pub detail: String,
-    pub available: RouteAvailability,
+    pub detail: Box<str>,
+    pub available: Box<RouteAvailability>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub missing_tools: Vec<String>,
 }
@@ -727,8 +749,8 @@ impl PlacementRefusal {
     ) -> Self {
         Self {
             cause,
-            detail: detail.into(),
-            available,
+            detail: detail.into().into_boxed_str(),
+            available: Box::new(available),
             missing_tools: Vec::new(),
         }
     }

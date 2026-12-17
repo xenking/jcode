@@ -47,7 +47,7 @@ pub enum Request {
     /// The routes and tools W can run for a federation peer.
     DescribeOffers,
     /// R asks W to confirm a placement resolved from its offer table.
-    Resolve(offers::ResolveRequest),
+    Resolve(Box<offers::ResolveRequest>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,8 +64,8 @@ pub enum Reply {
     },
     Event(Event),
     Roster(roster::RosterReply),
-    Offers(offers::OfferTable),
-    Resolve(offers::ResolveReply),
+    Offers(Box<offers::OfferTable>),
+    Resolve(Box<offers::ResolveReply>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

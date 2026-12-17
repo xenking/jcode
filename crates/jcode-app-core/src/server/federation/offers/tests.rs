@@ -21,7 +21,9 @@ fn offers_table(routes: &[(&str, &str, &[&str])], tools: &[&str]) -> OfferTable 
         .collect();
     let entries = tools
         .iter()
-        .map(|name| ToolManifestEntry::new(name, &serde_json::json!({"type": "object"}), false).unwrap())
+        .map(|name| {
+            ToolManifestEntry::new(name, &serde_json::json!({"type": "object"}), false).unwrap()
+        })
         .collect();
     OfferTable::build(offers, entries).unwrap()
 }
@@ -29,7 +31,13 @@ fn offers_table(routes: &[(&str, &str, &[&str])], tools: &[&str]) -> OfferTable 
 fn fake_table(routes: &[(&str, &[&str])], tools: &[&str]) -> OfferTable {
     let mapped: Vec<(String, String, Vec<&str>)> = routes
         .iter()
-        .map(|(model, efforts)| (FAKE_METHOD.to_owned(), (*model).to_owned(), efforts.to_vec()))
+        .map(|(model, efforts)| {
+            (
+                FAKE_METHOD.to_owned(),
+                (*model).to_owned(),
+                efforts.to_vec(),
+            )
+        })
         .collect();
     let refs: Vec<(&str, &str, &[&str])> = mapped
         .iter()
@@ -82,13 +90,24 @@ fn a_route_outside_the_owner_allowlist_is_refused_with_what_was_available() {
     )
     .unwrap_err();
     assert_eq!(refusal.cause, PlacementCause::ModelNotAllowedByOwner);
-    assert_eq!(refusal.available.offered[0].to_string(), "openai-compatible:gpt-5.5");
+    assert_eq!(
+        refusal.available.offered[0].to_string(),
+        "openai-compatible:gpt-5.5"
+    );
     assert_eq!(
         refusal.available.owner_allowlist[0].to_string(),
         "openai-compatible:other"
     );
-    assert!(refusal.detail.contains("openai-compatible:gpt-5.5"), "{}", refusal.detail);
-    assert!(refusal.detail.contains("openai-compatible:other"), "{}", refusal.detail);
+    assert!(
+        refusal.detail.contains("openai-compatible:gpt-5.5"),
+        "{}",
+        refusal.detail
+    );
+    assert!(
+        refusal.detail.contains("openai-compatible:other"),
+        "{}",
+        refusal.detail
+    );
 }
 
 #[test]
@@ -112,8 +131,16 @@ fn a_route_outside_the_ancestor_grant_is_refused_with_what_was_available() {
         refusal.available.grant_allowlists[0][0].to_string(),
         "openai-compatible:other"
     );
-    assert!(refusal.detail.contains("openai-compatible:gpt-5.5"), "{}", refusal.detail);
-    assert!(refusal.detail.contains("openai-compatible:other"), "{}", refusal.detail);
+    assert!(
+        refusal.detail.contains("openai-compatible:gpt-5.5"),
+        "{}",
+        refusal.detail
+    );
+    assert!(
+        refusal.detail.contains("openai-compatible:other"),
+        "{}",
+        refusal.detail
+    );
 }
 
 #[test]
@@ -128,10 +155,26 @@ fn a_route_the_executor_does_not_offer_is_refused_with_what_it_serves() {
     )
     .unwrap_err();
     assert_eq!(refusal.cause, PlacementCause::ModelNotOffered);
-    let listed: Vec<String> = refusal.available.offered.iter().map(ToString::to_string).collect();
-    assert_eq!(listed, vec!["openai-compatible:served-a", "openai-compatible:served-b"]);
-    assert!(refusal.detail.contains("openai-compatible:served-a"), "{}", refusal.detail);
-    assert!(refusal.detail.contains("openai-compatible:served-b"), "{}", refusal.detail);
+    let listed: Vec<String> = refusal
+        .available
+        .offered
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(
+        listed,
+        vec!["openai-compatible:served-a", "openai-compatible:served-b"]
+    );
+    assert!(
+        refusal.detail.contains("openai-compatible:served-a"),
+        "{}",
+        refusal.detail
+    );
+    assert!(
+        refusal.detail.contains("openai-compatible:served-b"),
+        "{}",
+        refusal.detail
+    );
 }
 
 #[test]
@@ -147,7 +190,11 @@ fn an_unmeterable_transport_is_refused_with_its_reason() {
     .unwrap_err();
     assert_eq!(refusal.cause, PlacementCause::TransportNotMetered);
     assert_eq!(refusal.available.offered[0].to_string(), "openai:gpt-5.5");
-    assert!(refusal.detail.contains("openai-oauth"), "{}", refusal.detail);
+    assert!(
+        refusal.detail.contains("openai-oauth"),
+        "{}",
+        refusal.detail
+    );
 }
 
 #[test]
@@ -160,7 +207,14 @@ fn effort_above_the_owner_cap_is_lowered_as_the_local_rule_does() {
     let table = fake_table(&[("gpt-5.5", &levels)], &["read"]);
     let mut ask = request("openai-compatible:gpt-5.5");
     ask.effort = Some("high".into());
-    let placement = resolve(&agents, &OwnerPolicy::default(), &GrantConstraints::open(), &table, &ask).unwrap();
+    let placement = resolve(
+        &agents,
+        &OwnerPolicy::default(),
+        &GrantConstraints::open(),
+        &table,
+        &ask,
+    )
+    .unwrap();
     let local = crate::agent::provider::capped_worker_effort(
         &agents,
         Some("openai-compatible"),
@@ -181,7 +235,14 @@ fn effort_above_the_executor_ladder_is_lowered_as_the_local_rule_does() {
     let table = fake_table(&[("gpt-5.5", &levels)], &["read"]);
     let mut ask = request("openai-compatible:gpt-5.5");
     ask.effort = Some("high".into());
-    let placement = resolve(&agents, &OwnerPolicy::default(), &GrantConstraints::open(), &table, &ask).unwrap();
+    let placement = resolve(
+        &agents,
+        &OwnerPolicy::default(),
+        &GrantConstraints::open(),
+        &table,
+        &ask,
+    )
+    .unwrap();
     // The local rule lowers only when a cap exists; W's offered ladder is
     // that cap for the remote placement.
     assert_eq!(
@@ -223,7 +284,14 @@ fn effort_above_the_grant_cap_is_refused_as_the_local_rule_does() {
     };
     let mut ask = request("openai-compatible:gpt-5.5");
     ask.effort = Some("high".into());
-    let refusal = resolve(&AgentsConfig::default(), &OwnerPolicy::default(), &grant, &table, &ask).unwrap_err();
+    let refusal = resolve(
+        &AgentsConfig::default(),
+        &OwnerPolicy::default(),
+        &grant,
+        &table,
+        &ask,
+    )
+    .unwrap_err();
     assert_eq!(refusal.cause, PlacementCause::GrantEffortCap);
     assert!(refusal.detail.contains("low"), "{}", refusal.detail);
     let policy = SpawnModelPolicy {
@@ -241,7 +309,14 @@ fn a_mandatory_tool_missing_from_the_executor_refuses_and_is_named() {
     let table = fake_table(&[("gpt-5.5", &["low"])], &["read", "bash"]);
     let mut ask = request("openai-compatible:gpt-5.5");
     ask.required_tools = vec!["gmail".into()];
-    let refusal = resolve(&AgentsConfig::default(), &OwnerPolicy::default(), &GrantConstraints::open(), &table, &ask).unwrap_err();
+    let refusal = resolve(
+        &AgentsConfig::default(),
+        &OwnerPolicy::default(),
+        &GrantConstraints::open(),
+        &table,
+        &ask,
+    )
+    .unwrap_err();
     assert_eq!(refusal.cause, PlacementCause::RequiredToolNotOffered);
     assert_eq!(refusal.missing_tools, vec!["gmail"]);
     assert!(refusal.detail.contains("gmail"), "{}", refusal.detail);
@@ -257,7 +332,14 @@ fn a_mandatory_tool_outside_r_policy_refuses_as_not_permitted() {
     };
     let mut ask = request("openai-compatible:gpt-5.5");
     ask.required_tools = vec!["bash".into()];
-    let refusal = resolve(&AgentsConfig::default(), &owner, &GrantConstraints::open(), &table, &ask).unwrap_err();
+    let refusal = resolve(
+        &AgentsConfig::default(),
+        &owner,
+        &GrantConstraints::open(),
+        &table,
+        &ask,
+    )
+    .unwrap_err();
     assert_eq!(refusal.cause, PlacementCause::RequiredToolNotPermitted);
     assert_eq!(refusal.missing_tools, vec!["bash"]);
 }
@@ -271,17 +353,21 @@ fn an_optional_tool_is_dropped_and_listed() {
     };
     let mut ask = request("openai-compatible:gpt-5.5");
     ask.optional_tools = vec!["gmail".into(), "bash".into(), "read".into()];
-    let placement = resolve(&AgentsConfig::default(), &owner, &GrantConstraints::open(), &table, &ask).unwrap();
+    let placement = resolve(
+        &AgentsConfig::default(),
+        &owner,
+        &GrantConstraints::open(),
+        &table,
+        &ask,
+    )
+    .unwrap();
     assert_eq!(placement.tools, vec!["read"]);
     assert_eq!(placement.dropped_optional_tools, vec!["bash", "gmail"]);
 }
 
 #[test]
 fn a_placement_against_an_old_offer_revision_is_refused_by_w() {
-    let before = fake_table(
-        &[("gpt-5.5", &["low"]), ("only-on-w", &[])],
-        &["read"],
-    );
+    let before = fake_table(&[("gpt-5.5", &["low"]), ("only-on-w", &[])], &["read"]);
     let placement = resolve(
         &AgentsConfig::default(),
         &OwnerPolicy::default(),
@@ -296,7 +382,11 @@ fn a_placement_against_an_old_offer_revision_is_refused_by_w() {
     assert_ne!(before.revision(), after.revision());
     let refusal = confirm_placement(&after, &placement).unwrap_err();
     assert_eq!(refusal.cause, PlacementCause::OfferRevisionStale);
-    assert!(refusal.detail.contains("Resolve again"), "{}", refusal.detail);
+    assert!(
+        refusal.detail.contains("Resolve again"),
+        "{}",
+        refusal.detail
+    );
     assert!(confirmation(&after, &placement).is_refused());
     let refreshed = resolve(
         &AgentsConfig::default(),
@@ -362,7 +452,9 @@ fn an_offer_table_from_a_logged_in_fixture_holds_no_credential_account_or_path()
         build_offers(&[route], &host, &AgentsConfig::default(), [9; 32]).unwrap();
     let table = OfferTable::build(
         offers,
-        vec![ToolManifestEntry::new("read", &serde_json::json!({"type": "object"}), false).unwrap()],
+        vec![
+            ToolManifestEntry::new("read", &serde_json::json!({"type": "object"}), false).unwrap(),
+        ],
     )
     .unwrap();
     let json = serde_json::to_string(&table).unwrap();
@@ -414,5 +506,43 @@ fn a_confirmation_names_the_current_revision_when_the_route_is_withdrawn() {
         unreachable!()
     };
     assert_eq!(refusal.cause, PlacementCause::OfferRevisionStale);
-    assert!(!refusal.available.offered.iter().any(|r| r.to_string() == "openai-compatible:gpt-5.5"));
+    assert!(
+        !refusal
+            .available
+            .offered
+            .iter()
+            .any(|r| r.to_string() == "openai-compatible:gpt-5.5")
+    );
+}
+
+#[test]
+#[ignore = "release measurement: local spawn model selection baseline"]
+fn local_spawn_model_selection_baseline() {
+    use std::time::Instant;
+
+    let coordinator = crate::server::spawn_model_selection::CoordinatorSpawnIdentity {
+        model: Some("fake-model".into()),
+        provider_key: Some("opencode-go".into()),
+        route_api_method: Some("openai-compatible:opencode-go".into()),
+        allow_account_failover: false,
+        is_canary: false,
+    };
+    for _ in 0..1000 {
+        std::hint::black_box(
+            crate::server::spawn_model_selection::resolve_swarm_spawn_selection(
+                Some("fake-model".to_string()),
+                None,
+                &coordinator,
+            ),
+        );
+    }
+    let started = Instant::now();
+    let selection = crate::server::spawn_model_selection::resolve_swarm_spawn_selection(
+        Some("fake-model".to_string()),
+        None,
+        &coordinator,
+    );
+    let elapsed = started.elapsed().as_nanos();
+    std::hint::black_box(selection);
+    println!("LOCAL_SELECTION_NS={elapsed}");
 }

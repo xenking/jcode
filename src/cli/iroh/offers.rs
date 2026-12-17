@@ -4,13 +4,12 @@
 use anyhow::{Context, Result, anyhow, bail};
 use iroh::{Endpoint, EndpointAddr, EndpointId, endpoint::presets};
 use jcode_sdk::IrohIdentity;
+use std::time::Instant;
 
 use super::frames::{read_frame, write_frame};
 use crate::config::config;
 use crate::server::harness_listener::federation::{
-    offers::{
-        GrantConstraints, OwnerPolicy, PlacementInput, PlacementRequest, resolve_placement,
-    },
+    offers::{GrantConstraints, OwnerPolicy, PlacementInput, PlacementRequest, resolve_placement},
     wire::{
         self, FEDERATION_ALPN, Hello, Reply, Request,
         offers::{
@@ -45,9 +44,22 @@ pub(crate) struct OffersArgs {
     /// Resolve against a saved offer table instead of the freshly fetched one
     #[arg(long = "table")]
     table: Option<std::path::PathBuf>,
+    /// Print request timing on the last line
+    #[arg(long)]
+    timing: bool,
+}
+
+#[derive(Default)]
+struct Timings {
+    bind_us: u128,
+    connect_us: u128,
+    hello_us: u128,
+    describe_us: u128,
+    resolve_us: u128,
 }
 
 pub(super) async fn run(args: OffersArgs) -> Result<()> {
+    let begin = Instant::now();
     let home = crate::storage::jcode_dir()?;
     let identity = IrohIdentity::load_or_create(&home)?;
     let address = parse_target(&args.peer)?;
@@ -57,12 +69,29 @@ pub(super) async fn run(args: OffersArgs) -> Result<()> {
         .bind()
         .await
         .context("bind iroh endpoint")?;
+    let mut timings = Timings {
+        bind_us: begin.elapsed().as_micros(),
+        ..Timings::default()
+    };
+    let connect_started = Instant::now();
     let connection = endpoint
         .connect(address, FEDERATION_ALPN)
         .await
         .with_context(|| format!("connect to daemon {}", args.peer))?;
-    let result = run_connected(&connection, &args).await;
+    timings.connect_us = connect_started.elapsed().as_micros();
+    let result = run_connected(&connection, &args, &mut timings).await;
     endpoint.close().await;
+    if args.timing {
+        println!(
+            "TIMING bind_us={} connect_us={} hello_us={} describe_us={} resolve_us={} total_us={}",
+            timings.bind_us,
+            timings.connect_us,
+            timings.hello_us,
+            timings.describe_us,
+            timings.resolve_us,
+            begin.elapsed().as_micros()
+        );
+    }
     result
 }
 
@@ -76,9 +105,17 @@ fn parse_target(target: &str) -> Result<EndpointAddr> {
     }
 }
 
-async fn run_connected(connection: &iroh::endpoint::Connection, args: &OffersArgs) -> Result<()> {
+async fn run_connected(
+    connection: &iroh::endpoint::Connection,
+    args: &OffersArgs,
+    timings: &mut Timings,
+) -> Result<()> {
+    let hello_started = Instant::now();
     handshake(connection).await?;
+    timings.hello_us = hello_started.elapsed().as_micros();
+    let describe_started = Instant::now();
     let fetched = describe(connection).await?;
+    timings.describe_us = describe_started.elapsed().as_micros();
     if let Some(path) = &args.dump_table {
         std::fs::write(path, serde_json::to_vec_pretty(&fetched)?)
             .with_context(|| format!("write offer table {}", path.display()))?;
@@ -125,6 +162,7 @@ async fn run_connected(connection: &iroh::endpoint::Connection, args: &OffersArg
     };
     let mut table = table;
     for attempt in 0..2 {
+        let resolve_started = Instant::now();
         let placement = match resolve_placement(PlacementInput {
             agents: &config().agents,
             owner: &owner,
@@ -134,6 +172,7 @@ async fn run_connected(connection: &iroh::endpoint::Connection, args: &OffersArg
         }) {
             Ok(placement) => placement,
             Err(refusal) => {
+                timings.resolve_us = resolve_started.elapsed().as_micros();
                 print_refusal(&refusal);
                 return Ok(());
             }
@@ -141,30 +180,37 @@ async fn run_connected(connection: &iroh::endpoint::Connection, args: &OffersArg
         print_placement(&placement);
         let reply = exchange(
             connection,
-            &Request::Resolve(ResolveRequest {
+            &Request::Resolve(Box::new(ResolveRequest {
                 placement: placement.clone(),
-            }),
+            })),
         )
         .await?;
+        timings.resolve_us = resolve_started.elapsed().as_micros();
         match reply {
-            Reply::Resolve(ResolveReply::Confirmed { placement }) => {
-                println!(
-                    "Resolve: confirmed by {} at revision {} (route_id {})",
-                    args.peer, placement.offer_revision.0, placement.route_id
-                );
-                return Ok(());
-            }
-            Reply::Resolve(ResolveReply::Refused { refusal }) => {
-                println!("Resolve: refused by {}: {}", args.peer, cause_name(refusal.cause));
-                println!("  {}", refusal.detail);
-                if refusal.cause == PlacementCause::OfferRevisionStale && attempt == 0 {
-                    println!("Refetching offers and resolving again.");
-                    table = describe(connection).await?;
-                    print_table(&args.peer, &table);
-                    continue;
+            Reply::Resolve(reply) => match *reply {
+                ResolveReply::Confirmed { placement } => {
+                    println!(
+                        "Resolve: confirmed by {} at revision {} (route_id {})",
+                        args.peer, placement.offer_revision.0, placement.route_id
+                    );
+                    return Ok(());
                 }
-                return Ok(());
-            }
+                ResolveReply::Refused { refusal } => {
+                    println!(
+                        "Resolve: refused by {}: {}",
+                        args.peer,
+                        cause_name(refusal.cause)
+                    );
+                    println!("  {}", refusal.detail);
+                    if refusal.cause == PlacementCause::OfferRevisionStale && attempt == 0 {
+                        println!("Refetching offers and resolving again.");
+                        table = describe(connection).await?;
+                        print_table(&args.peer, &table);
+                        continue;
+                    }
+                    return Ok(());
+                }
+            },
             other => bail!("peer answered Resolve with {other:?}"),
         }
     }
@@ -194,7 +240,7 @@ async fn handshake(connection: &iroh::endpoint::Connection) -> Result<u16> {
 
 async fn describe(connection: &iroh::endpoint::Connection) -> Result<OfferTable> {
     match exchange(connection, &Request::DescribeOffers).await? {
-        Reply::Offers(table) => Ok(table),
+        Reply::Offers(table) => Ok(*table),
         Reply::Refused(refusal) => bail!("peer refused DescribeOffers: {}", refusal.detail),
         other => bail!("peer answered DescribeOffers with {other:?}"),
     }
@@ -225,7 +271,14 @@ fn print_table(peer: &str, table: &OfferTable) {
         .iter()
         .map(|entry| entry.name.as_str())
         .collect();
-    println!("  {}", if names.is_empty() { "(none)".to_owned() } else { names.join(", ") });
+    println!(
+        "  {}",
+        if names.is_empty() {
+            "(none)".to_owned()
+        } else {
+            names.join(", ")
+        }
+    );
 }
 
 fn print_offer(offer: &RouteOffer) {

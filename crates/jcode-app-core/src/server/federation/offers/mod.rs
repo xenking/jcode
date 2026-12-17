@@ -16,13 +16,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::config::AgentsConfig;
+use crate::provider::{ModelRoute, Provider};
 use jcode_federation_types::offers::{
     self as wire, OfferTable, PlacementCause, PlacementRefusal, ResolveReply, ResolveRequest,
     ResolvedPlacement, RouteAvailability, RouteId, RouteOffer, RoutePattern, RouteSpec,
     ToolManifestEntry,
 };
-use crate::config::AgentsConfig;
-use crate::provider::{ModelRoute, Provider};
 
 pub use resolve::{
     GrantConstraints, OwnerPolicy, PlacementInput, PlacementRequest, resolve_placement,
@@ -74,7 +74,11 @@ impl Offers {
         let mut entries = Vec::with_capacity(definitions.len());
         for definition in definitions {
             let needs_local_account = needs_local_account(&definition.name);
-            match ToolManifestEntry::new(&definition.name, &definition.input_schema, needs_local_account) {
+            match ToolManifestEntry::new(
+                &definition.name,
+                &definition.input_schema,
+                needs_local_account,
+            ) {
                 Ok(entry) => entries.push(entry),
                 Err(error) => {
                     crate::logging::warn(&format!(
@@ -165,7 +169,11 @@ fn availability(
     grant: Option<&GrantConstraints>,
 ) -> RouteAvailability {
     RouteAvailability {
-        offered: table.offers().iter().map(|offer| offer.route.clone()).collect(),
+        offered: table
+            .offers()
+            .iter()
+            .map(|offer| offer.route.clone())
+            .collect(),
         owner_allowlist: owner
             .map(|owner| owner.model_allowlist.clone())
             .unwrap_or_default(),
@@ -193,7 +201,8 @@ pub fn confirm_placement(
             PlacementCause::OfferRevisionStale,
             format!(
                 "placement names offer revision {}, this daemon serves {}. Resolve again.",
-                placement.offer_revision.0, table.revision().0
+                placement.offer_revision.0,
+                table.revision().0
             ),
             available,
         ));
@@ -250,14 +259,12 @@ pub fn confirm_placement(
         .cloned()
         .collect();
     if !missing.is_empty() {
-        return Err(
-            PlacementRefusal::new(
-                PlacementCause::RequiredToolNotOffered,
-                format!("this daemon does not offer tool(s): {}", missing.join(", ")),
-                available,
-            )
-            .with_missing_tools(missing),
-        );
+        return Err(PlacementRefusal::new(
+            PlacementCause::RequiredToolNotOffered,
+            format!("this daemon does not offer tool(s): {}", missing.join(", ")),
+            available,
+        )
+        .with_missing_tools(missing));
     }
     Ok(())
 }
@@ -375,7 +382,9 @@ fn offered_efforts(
             continue;
         }
         if let Some(pool) = pool
-            && !pool.iter().any(|allowed| allowed.eq_ignore_ascii_case(&level))
+            && !pool
+                .iter()
+                .any(|allowed| allowed.eq_ignore_ascii_case(&level))
         {
             continue;
         }

@@ -503,7 +503,10 @@ async fn an_owner_device_peer_cannot_call_describe_offers() {
     let refused = federation_request(&client, addr.clone(), wire::Request::DescribeOffers)
         .await
         .unwrap_err();
-    assert!(refused.contains("federation needs the daemon role"), "{refused}");
+    assert!(
+        refused.contains("federation needs the daemon role"),
+        "{refused}"
+    );
     client.close().await;
     assert_eq!(
         stub.0.load(std::sync::atomic::Ordering::SeqCst),
