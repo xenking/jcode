@@ -409,14 +409,14 @@ pub(crate) fn message_stored(session: &Session) {
     } else {
         None
     };
-    if candidates.is_empty() && assistant_usage.is_none() {
-        return;
-    }
     let starts_turn = message.role == Role::User
         && !message
             .content
             .iter()
             .any(|block| matches!(block, ContentBlock::ToolResult { .. }));
+    if candidates.is_empty() && assistant_usage.is_none() && !starts_turn {
+        return;
+    }
     if !candidates.is_empty() {
         match transcript.emit_batch(swarm, seat, candidates) {
             Ok(_) => {}
@@ -747,6 +747,18 @@ impl Transcript {
                 })
             {
                 floor.gap_pending = false;
+            }
+        }
+        let seat_keys: Vec<(String, SeatId)> = journal
+            .floors
+            .keys()
+            .filter_map(|key| key.parse::<OpId>().ok().map(|op| (key.clone(), SeatId(op))))
+            .collect();
+        for (key, seat) in seat_keys {
+            if !first_position.contains_key(&seat)
+                && let Some(floor) = journal.floors.get_mut(&key)
+            {
+                floor.evicted = floor.evicted.max(floor.emitted);
             }
         }
         if trim(&mut journal.entries, &mut journal.floors) {
