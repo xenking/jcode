@@ -27,6 +27,17 @@ fn test_env(dir: &tempfile::TempDir) -> EnvGuard {
 }
 
 #[test]
+fn abandoned_visible_startup_is_recovered_as_failed() {
+    let (status, detail) = recover_member_status(
+        SwarmLifecycleStatus::Running,
+        Some("startup queued".into()),
+        false,
+    );
+    assert_eq!(status, SwarmLifecycleStatus::Failed);
+    assert!(detail.unwrap().contains("never started"));
+}
+
+#[test]
 fn persisted_swarm_state_round_trips_and_marks_running_stale() {
     let dir = tempfile::TempDir::new().expect("tempdir");
     let _env = test_env(&dir);

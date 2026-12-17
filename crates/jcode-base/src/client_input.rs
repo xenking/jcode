@@ -1,10 +1,8 @@
 //! Client-input handoff files (`~/.jcode/client-input-<session>`).
 //!
-//! When a client queues a startup submission for a session (e.g. a headed
-//! spawn or a reload), it is persisted to a small JSON file that the next
-//! client process restores on launch. This writer lives below the TUI layer so
-//! non-TUI producers (notably the server, when preparing a visible spawn) can
-//! stage a startup message without depending on `tui::App`.
+//! The TUI persists startup submissions for another client process to restore
+//! on launch, including submissions with staged attachments. Swarm workers
+//! start their first turn on the server and do not use this handoff.
 
 /// Persist a startup submission for `session_id` to be restored on next launch.
 ///

@@ -1,8 +1,8 @@
 use super::*;
 
 #[tokio::test]
-async fn headless_spawn_is_running_before_its_first_turn() {
-    assert_headless_initial_status(true, "running").await;
+async fn worker_is_spawned_until_its_first_turn_starts() {
+    assert_headless_initial_status(true, "spawned").await;
 }
 
 #[tokio::test]
@@ -181,331 +181,6 @@ async fn stop_target_rejects_ambiguous_friendly_name() {
     assert!(err.contains("Ambiguous swarm session 'bear'"));
 }
 
-#[tokio::test]
-async fn register_visible_spawned_member_marks_startup_as_running() {
-    let swarm_members = Arc::new(RwLock::new(HashMap::new()));
-    let swarms_by_id = Arc::new(RwLock::new(HashMap::new()));
-    let event_history = Arc::new(RwLock::new(VecDeque::new()));
-    let event_counter = Arc::new(AtomicU64::new(0));
-    let (swarm_event_tx, _swarm_event_rx) = broadcast::channel(8);
-
-    register_visible_spawned_member(
-        "child-1",
-        "swarm-1",
-        Some("/tmp/worktree"),
-        true,
-        Some("owner"),
-        None,
-        Default::default(),
-        &swarm_members,
-        &swarms_by_id,
-        &event_history,
-        &event_counter,
-        &swarm_event_tx,
-    )
-    .await;
-
-    let members = swarm_members.read().await;
-    let member = members.get("child-1").expect("spawned member should exist");
-    assert_eq!(member.status, "running");
-    assert_eq!(member.detail.as_deref(), Some("startup queued"));
-    assert_eq!(member.swarm_id.as_deref(), Some("swarm-1"));
-    assert_eq!(
-        member.working_dir.as_deref(),
-        Some(std::path::Path::new("/tmp/worktree"))
-    );
-    drop(members);
-
-    assert!(
-        swarms_by_id
-            .read()
-            .await
-            .get("swarm-1")
-            .is_some_and(|members| members.contains("child-1"))
-    );
-
-    let history = event_history.read().await;
-    assert!(history.iter().any(|event| {
-            event.session_id == "child-1"
-                && matches!(event.event, SwarmEventType::MemberChange { ref action } if action == "joined")
-        }));
-}
-
-#[test]
-fn prepare_visible_spawn_session_persists_startup_before_launch() {
-    let _guard = crate::storage::lock_test_env();
-    let temp_home = tempfile::TempDir::new().expect("temp home");
-    crate::env::set_var("JCODE_HOME", temp_home.path());
-
-    let worktree = tempfile::TempDir::new().expect("temp worktree");
-    let startup = "Please start by auditing prompt delivery.";
-
-    let (session_id, launched) = prepare_visible_spawn_session(
-        Some(worktree.path().to_str().expect("utf8 worktree path")),
-        &Default::default(),
-        None,
-        None,
-        false,
-        Some(startup),
-        |session_id, _cwd: &std::path::Path, _selfdev, provider_key| {
-            assert_eq!(provider_key, None);
-            let path = crate::storage::jcode_dir()
-                .expect("jcode dir")
-                .join(format!("client-input-{}", session_id));
-            let data = std::fs::read_to_string(&path).expect("startup file should exist");
-            assert!(
-                data.contains(startup),
-                "startup payload should be written before launch"
-            );
-            assert!(
-                data.contains(r#""submit_on_restore":true"#),
-                "startup payload should auto-submit on restore"
-            );
-            Ok(true)
-        },
-    )
-    .expect("visible spawn preparation should succeed");
-
-    assert!(launched);
-    let path = crate::storage::jcode_dir()
-        .expect("jcode dir")
-        .join(format!("client-input-{}", session_id));
-    assert!(
-        path.exists(),
-        "startup file should remain for launched visible session"
-    );
-
-    crate::env::remove_var("JCODE_HOME");
-}
-
-#[test]
-fn prepare_visible_spawn_session_cleans_startup_when_launch_not_started() {
-    let _guard = crate::storage::lock_test_env();
-    let temp_home = tempfile::TempDir::new().expect("temp home");
-    crate::env::set_var("JCODE_HOME", temp_home.path());
-
-    let worktree = tempfile::TempDir::new().expect("temp worktree");
-
-    let (session_id, launched) = prepare_visible_spawn_session(
-        Some(worktree.path().to_str().expect("utf8 worktree path")),
-        &Default::default(),
-        None,
-        None,
-        false,
-        Some("Do the thing."),
-        |session_id, _cwd: &std::path::Path, _selfdev, _provider_key| {
-            crate::session_env::set_session_env(
-                session_id,
-                HashMap::from([("SPAWN_SECRET".into(), "test-only".into())]),
-            )
-            .unwrap();
-            Ok(false)
-        },
-    )
-    .expect("visible spawn preparation should succeed even when launch is skipped");
-
-    assert!(!launched);
-    assert!(crate::session_env::session_env(&session_id).is_empty());
-    let path = crate::storage::jcode_dir()
-        .expect("jcode dir")
-        .join(format!("client-input-{}", session_id));
-    assert!(
-        !path.exists(),
-        "startup file should be removed when visible launch does not start"
-    );
-    assert!(
-        !crate::session::session_exists(&session_id),
-        "prepared session should be cleaned up when visible launch does not start"
-    );
-
-    crate::env::remove_var("JCODE_HOME");
-}
-
-#[test]
-fn prepare_visible_spawn_session_cleans_session_when_launch_errors() {
-    let _guard = crate::storage::lock_test_env();
-    let temp_home = tempfile::TempDir::new().expect("temp home");
-    crate::env::set_var("JCODE_HOME", temp_home.path());
-
-    let worktree = tempfile::TempDir::new().expect("temp worktree");
-
-    let error = prepare_visible_spawn_session(
-        Some(worktree.path().to_str().expect("utf8 worktree path")),
-        &Default::default(),
-        None,
-        None,
-        false,
-        Some("Do the thing."),
-        |_session_id, _cwd: &std::path::Path, _selfdev, _provider_key| {
-            Err(anyhow::anyhow!("launch failed"))
-        },
-    )
-    .expect_err("visible spawn preparation should surface launch error");
-
-    assert!(error.to_string().contains("launch failed"));
-    let sessions_dir = crate::storage::jcode_dir()
-        .expect("jcode dir")
-        .join("sessions");
-    let remaining_sessions = std::fs::read_dir(&sessions_dir)
-        .map(|entries| entries.count())
-        .unwrap_or(0);
-    assert_eq!(
-        remaining_sessions, 0,
-        "failed visible launch should not leave orphan prepared sessions"
-    );
-
-    crate::env::remove_var("JCODE_HOME");
-}
-
-#[test]
-fn prepare_visible_spawn_session_persists_and_launches_provider_key_for_openrouter_model() {
-    let _guard = crate::storage::lock_test_env();
-    let temp_home = tempfile::TempDir::new().expect("temp home");
-    crate::env::set_var("JCODE_HOME", temp_home.path());
-
-    let worktree = tempfile::TempDir::new().expect("temp worktree");
-    let (session_id, launched) = prepare_visible_spawn_session(
-        Some(worktree.path().to_str().expect("utf8 worktree path")),
-        &crate::server::spawn_model_selection::SwarmSpawnSelection {
-            model: Some("openai/gpt-5.4@OpenAI".into()),
-            ..Default::default()
-        },
-        None,
-        None,
-        false,
-        None,
-        |_session_id, _cwd: &std::path::Path, _selfdev, provider_key| {
-            assert_eq!(provider_key, Some("openrouter"));
-            Ok(true)
-        },
-    )
-    .expect("visible spawn preparation should succeed");
-
-    assert!(launched);
-    let session = crate::session::Session::load(&session_id).expect("prepared session should save");
-    assert_eq!(session.model(), Some("openai/gpt-5.4@OpenAI"));
-    assert_eq!(session.provider_key(), Some("openrouter"));
-
-    crate::env::remove_var("JCODE_HOME");
-}
-
-#[test]
-fn visible_selfdev_spawn_inherits_session_model_overrides_before_launch() {
-    let _guard = crate::storage::lock_test_env();
-    let home = tempfile::TempDir::new().unwrap();
-    let previous = jcode_env::var_os("JCODE_HOME");
-    crate::env::set_var("JCODE_HOME", home.path());
-    let mut parent = crate::session::Session::create_with_id("visible-parent".into(), None, None);
-    parent.set_canary("self-dev");
-    parent
-        .set_agent_model_override("review", Some("review-override".into()))
-        .unwrap();
-    parent.save_prepared().unwrap();
-    let (id, launched) = prepare_visible_spawn_session(
-        Some(home.path().to_str().unwrap()),
-        &Default::default(),
-        None,
-        None,
-        true,
-        None,
-        |id, _, selfdev, _| {
-            assert!(selfdev);
-            super::super::inherit_visible_spawn_preferences(parent.id(), id)?;
-            let child = crate::session::Session::load_startup_stub(id)?;
-            assert!(child.is_canary());
-            assert_eq!(
-                child
-                    .effective_agent_model("review", Some("global".into()))
-                    .as_deref(),
-                Some("review-override")
-            );
-            Ok(true)
-        },
-    )
-    .unwrap();
-    assert!(launched);
-    assert_eq!(
-        crate::session::Session::load_startup_stub(&id)
-            .unwrap()
-            .agent_model_overrides()
-            .get("review")
-            .map(String::as_str),
-        Some("review-override")
-    );
-    if let Some(previous) = previous {
-        crate::env::set_var("JCODE_HOME", previous);
-    } else {
-        crate::env::remove_var("JCODE_HOME");
-    }
-}
-
-#[test]
-fn prepare_visible_spawn_session_persists_requested_effort() {
-    let _guard = crate::storage::lock_test_env();
-    let temp_home = tempfile::TempDir::new().expect("temp home");
-    crate::env::set_var("JCODE_HOME", temp_home.path());
-
-    let worktree = tempfile::TempDir::new().expect("temp worktree");
-    let (session_id, launched) = prepare_visible_spawn_session(
-        Some(worktree.path().to_str().expect("utf8 worktree path")),
-        &crate::server::spawn_model_selection::SwarmSpawnSelection {
-            model: Some("gpt-5.5".into()),
-            ..Default::default()
-        },
-        Some("low"),
-        None,
-        false,
-        None,
-        |_session_id, _cwd: &std::path::Path, _selfdev, _provider_key| Ok(true),
-    )
-    .expect("visible spawn preparation should succeed");
-
-    assert!(launched);
-    let session = crate::session::Session::load(&session_id).expect("prepared session should save");
-    assert_eq!(session.model(), Some("gpt-5.5"));
-    assert!(session.is_swarm_worker());
-    assert_eq!(
-        session.reasoning_effort(),
-        Some("low"),
-        "requested effort should persist so the headed client restores it"
-    );
-
-    crate::env::remove_var("JCODE_HOME");
-}
-
-#[test]
-fn prepare_visible_spawn_session_prefers_parent_provider_key_over_model_guess() {
-    let _guard = crate::storage::lock_test_env();
-    let temp_home = tempfile::TempDir::new().expect("temp home");
-    crate::env::set_var("JCODE_HOME", temp_home.path());
-
-    let worktree = tempfile::TempDir::new().expect("temp worktree");
-    let (session_id, launched) = prepare_visible_spawn_session(
-        Some(worktree.path().to_str().expect("utf8 worktree path")),
-        &crate::server::spawn_model_selection::SwarmSpawnSelection {
-            model: Some("gpt-5.4".into()),
-            provider_key: Some("ollama".into()),
-            ..Default::default()
-        },
-        None,
-        None,
-        false,
-        None,
-        |_session_id, _cwd: &std::path::Path, _selfdev, provider_key| {
-            assert_eq!(provider_key, Some("ollama"));
-            Ok(true)
-        },
-    )
-    .expect("visible spawn preparation should succeed");
-
-    assert!(launched);
-    let session = crate::session::Session::load(&session_id).expect("prepared session should save");
-    assert_eq!(session.model(), Some("gpt-5.4"));
-    assert_eq!(session.provider_key(), Some("ollama"));
-
-    crate::env::remove_var("JCODE_HOME");
-}
-
 fn coordinator_identity(
     model: Option<&str>,
     provider_key: Option<&str>,
@@ -521,7 +196,7 @@ fn coordinator_identity(
 }
 
 #[test]
-fn inherited_serverless_policy_reaches_visible_worker_but_not_override() {
+fn spawn_selection_preserves_inherited_serverless_policy_but_not_override() {
     let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     let mut parent = coordinator_identity(
         Some("gpt-future"),
@@ -530,14 +205,8 @@ fn inherited_serverless_policy_reaches_visible_worker_but_not_override() {
     );
     parent.allow_account_failover = true;
     let selection = resolve_swarm_spawn_selection(None, None, &parent);
-    let (id, _) =
-        prepare_visible_spawn_session(None, &selection, None, None, false, None, |_, _, _, _| {
-            Ok(true)
-        })
-        .unwrap();
-    let saved = crate::session::Session::load_startup_stub(&id).unwrap();
-    assert!(saved.allow_account_failover);
-    assert_eq!(saved.route_api_method(), parent.route_api_method.as_deref());
+    assert!(selection.allow_account_failover);
+    assert_eq!(selection.route_api_method, parent.route_api_method);
     for request in [
         "openai-api:gpt-future",
         "openai-oauth@a:gpt-future",
@@ -992,6 +661,104 @@ async fn swarm_speed_keeps_sibling_requests_independent_and_survives_restore() {
 #[tokio::test]
 async fn swarm_speed_auto_lane_requires_owner_before_first_request() {
     assert_premium_worker_approval("acceleratable-lane", true, Some(SpeedMode::Fast)).await;
+}
+
+#[tokio::test]
+#[cfg(unix)]
+async fn visible_worker_runs_startup_once_without_an_attached_client() {
+    use crate::server::SwarmEventType;
+    use std::os::unix::fs::PermissionsExt;
+
+    let _env = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let home_env = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
+    let hook = home.path().join("window-hook");
+    std::fs::write(
+        &hook,
+        "#!/bin/sh\nprintf '%s' \"$JCODE_SPAWN_SESSION_ID\" > visible-worker\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let spawn_env = jcode_env::EnvVarGuard::set("JCODE_SPAWN_HOOK", hook);
+    crate::config::invalidate_config_cache();
+
+    let coordinator = "session_lead_2_visible_startup";
+    let sessions = Arc::new(crate::server::session_manager::SessionManager::from_agents(
+        HashMap::new(),
+    ));
+    let requests = FakeRequests::default();
+    let provider: Arc<dyn Provider> = Arc::new(RoutingProvider {
+        requests: Some(Arc::clone(&requests)),
+        ..RoutingProvider::new("mock")
+    });
+    let (parent, _receiver) = member(coordinator, Some("swarm"), "coordinator");
+    let state = crate::server::SwarmState::new(
+        HashMap::from([(coordinator.into(), parent)]),
+        HashMap::from([("swarm".into(), HashSet::from([coordinator.into()]))]),
+        HashMap::new(),
+        HashMap::new(),
+    );
+    let pool = Arc::new(crate::mcp::SharedMcpPool::new(Default::default()));
+    let (events, mut event_rx) = broadcast::channel(16);
+    let worker = super::super::spawn_swarm_agent(
+        coordinator,
+        "swarm",
+        None,
+        Some(home.path().to_string_lossy().into_owned()),
+        None,
+        Some("Run the startup turn".into()),
+        Some(crate::config::SwarmSpawnMode::Visible),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        "visible-no-client",
+        &sessions,
+        &Arc::new(RwLock::new(String::new())),
+        &provider,
+        &state.members,
+        &state.swarms_by_id,
+        &state.coordinators,
+        &state.plans,
+        &Arc::new(RwLock::new(VecDeque::new())),
+        &Arc::new(AtomicU64::new(0)),
+        &events,
+        &pool,
+        &Arc::new(RwLock::new(HashMap::new())),
+        &Arc::new(RwLock::new(HashMap::new())),
+    )
+    .await
+    .unwrap();
+    let status = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            let event = event_rx.recv().await.unwrap();
+            if event.session_id == worker
+                && let SwarmEventType::StatusChange { new_status, .. } = event.event
+                && matches!(
+                    new_status.as_str(),
+                    "ready" | "failed" | "crashed" | "stopped"
+                )
+            {
+                break new_status;
+            }
+        }
+    })
+    .await;
+    let launched_worker = std::fs::read_to_string(home.path().join("visible-worker"));
+    let startup_handoff = home.path().join(format!("client-input-{worker}")).exists();
+    drop((home_env, spawn_env));
+    crate::config::invalidate_config_cache();
+
+    assert_eq!(
+        requests.lock().unwrap().len(),
+        1,
+        "worker status: {status:?}"
+    );
+    assert_eq!(launched_worker.unwrap(), worker);
+    assert!(!startup_handoff);
+    assert_eq!(status.unwrap(), "ready");
 }
 
 #[tokio::test]

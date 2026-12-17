@@ -73,20 +73,6 @@ pub(in crate::server) struct SwarmSpawnSelection {
     pub allow_account_failover: bool,
 }
 
-impl SwarmSpawnSelection {
-    pub(in crate::server) fn apply_to(self, session: &mut Session) {
-        session.apply_route_with_failover(
-            crate::session::Route {
-                model: self.model,
-                provider_key: self.provider_key,
-                route_api_method: self.route_api_method,
-                ..session.route()
-            },
-            self.allow_account_failover,
-        );
-    }
-}
-
 /// Resolve the coordinator's model/auth identity without blocking on its agent
 /// mutex. During an active coordinator turn the agent lock is held for the
 /// whole turn, so `try_lock` fails exactly when a spawn is issued. We fall back

@@ -431,6 +431,12 @@ fn recover_member_status(
     is_headless: bool,
 ) -> (SwarmLifecycleStatus, Option<String>) {
     if status == SwarmLifecycleStatus::Running {
+        if !is_headless && detail.as_deref() == Some("startup queued") {
+            return (
+                SwarmLifecycleStatus::Failed,
+                Some("Worker never started: startup was left in a client handoff".to_string()),
+            );
+        }
         return (
             SwarmLifecycleStatus::Crashed,
             append_recovery_detail(detail, "recovered after reload while running"),
