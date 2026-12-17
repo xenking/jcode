@@ -48,6 +48,33 @@ fn the_recorded_credit_balance_is_a_pool_without_a_reset_or_a_capacity() {
 }
 
 #[test]
+fn a_capped_seat_is_no_prepaid_balance_pool() {
+    let mut json: serde_json::Value = serde_json::from_str(RECORDED).unwrap();
+    json["credits"]["balance"] = serde_json::json!("0");
+    json["spend_control"]["individual_limit"] = serde_json::json!({
+        "limit": "50000", "used": "1968.35", "reset_at": 1_796_083_200
+    });
+    let parsed = openai_helpers::parse_openai_usage_payload(&json);
+    let data = openai_usage_data_from_provider_report(&ProviderUsage {
+        provider_name: "OpenAI (ChatGPT)".into(),
+        limits: parsed.limits,
+        hard_limit_reached: parsed.hard_limit_reached,
+        openai_credit_overage: parsed.credit_overage,
+        credits: parsed.credits,
+        ..Default::default()
+    });
+    assert_eq!(
+        data.credits.as_ref().unwrap().balance,
+        Some(48031.65),
+        "the capped seat reports the monthly cap remaining"
+    );
+    assert!(
+        openai_balances(&data).is_empty(),
+        "a monthly cap remaining resets monthly and is not a prepaid balance pool"
+    );
+}
+
+#[test]
 fn payloads_that_state_no_balance_are_no_pool() {
     let no_figure = usage_from(|json| json["credits"]["balance"] = serde_json::Value::Null);
     assert!(openai_balances(&no_figure).is_empty());

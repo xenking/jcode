@@ -62,20 +62,34 @@ fn individual_cap(json: &Value) -> Option<&Value> {
     .find(|value| value.is_object())
 }
 
-/// ChatGPT `/wham/usage`: `credits.balance` for a prepaid balance, and
-/// `spend_control.individual_limit` for a workspace seat's monthly credit cap.
-/// Both can be null while `has_credits` is true, which means credits exist but
-/// the response does not say how many. A cap of zero states no cap.
+/// Remaining room in a stated spend cap: `limit - used`, never negative.
+/// A separate prepaid balance is not this allowance.
+pub(super) fn cap_remaining(used: Option<f64>, limit: Option<f64>) -> Option<f64> {
+    used.zip(limit).map(|(used, limit)| (limit - used).max(0.0))
+}
+
+/// ChatGPT `/wham/usage`: `credits.balance` for a prepaid balance when the
+/// login has no monthly cap, and `spend_control.individual_limit` for a
+/// workspace seat's monthly credit cap. Both can be null while `has_credits`
+/// is true, which means credits exist but the response does not say how many.
+/// A cap of zero states no cap. When a cap states its spend, the remaining
+/// room in that cap is the balance: the prepaid balance is a different pool
+/// and is often zero on a capped seat.
 pub(super) fn openai_credits(json: &Value) -> Option<CreditsReport> {
     let credits = json.get("credits").filter(|value| value.is_object());
     let cap = individual_cap(json);
     let has_credits = flag(credits.and_then(|c| c.get("has_credits")));
     let unlimited = flag(credits.and_then(|c| c.get("unlimited")));
-    let balance = number(credits.and_then(|c| c.get("balance")));
+    let stated_balance = number(credits.and_then(|c| c.get("balance")));
     let limit = number(cap.and_then(|c| c.get("limit"))).filter(|limit| *limit > 0.0);
     let used = number(cap.and_then(|c| c.get("used")));
+    let balance = if unlimited {
+        stated_balance
+    } else {
+        cap_remaining(used, limit).or(stated_balance)
+    };
     // A plan with ordinary limits and no credits has nothing to report.
-    if !has_credits && !unlimited && cap.is_none() && balance.is_none_or(|b| b <= 0.0) {
+    if !has_credits && !unlimited && cap.is_none() && stated_balance.is_none_or(|b| b <= 0.0) {
         return None;
     }
     let known = unlimited || balance.is_some() || limit.is_some() || used.is_some();
@@ -390,19 +404,74 @@ mod tests {
     }
 
     #[test]
+    fn chatgpt_business_seat_reports_the_monthly_cap_remaining_not_an_empty_prepaid_balance() {
+        for balance in [
+            serde_json::json!(null),
+            serde_json::json!("0"),
+            serde_json::json!("0.0000000000"),
+        ] {
+            let json = serde_json::json!({
+                "plan_type": "business",
+                "credits": {
+                    "has_credits": true,
+                    "unlimited": false,
+                    "overage_limit_reached": false,
+                    "balance": balance
+                },
+                "spend_control": {
+                    "reached": false,
+                    "individual_limit": {
+                        "source": "group_based_spend_controls",
+                        "unit": "credit",
+                        "limit": "50000",
+                        "used": "1968.35",
+                        "remaining": "48031.65",
+                        "used_percent": 4,
+                        "remaining_percent": 96,
+                        "reset_after_seconds": 1147691,
+                        "reset_at": 1796083200
+                    }
+                }
+            });
+            let credits = openai_credits(&json).expect("credits");
+            assert_eq!(
+                (credits.used, credits.limit),
+                (Some(1968.35), Some(50000.0)),
+                "{balance}"
+            );
+            assert_eq!(
+                credits.balance,
+                Some(48031.65),
+                "the monthly cap's remaining room, not the empty prepaid balance: {balance}"
+            );
+            assert_eq!(
+                credits_line(&credits),
+                "48031.65 credits left \u{b7} 1968.35 of 50000 credits used",
+                "{balance}"
+            );
+        }
+    }
+
+    #[test]
     fn chatgpt_business_seat_reports_its_monthly_credit_cap() {
         let json = fixture(include_str!("fixtures/chatgpt_business_spend_control.json"));
         let credits = openai_credits(&json).expect("credits");
         assert_eq!(credits.state, CreditsState::Known);
         assert_eq!(credits.unit, CreditUnit::Credits);
-        assert_eq!(credits.balance, None, "a null balance is unknown, not zero");
+        assert!(
+            (credits.balance.expect("remaining cap balance") - 1601.6138050556183).abs() < 1e-6,
+            "the monthly cap's remaining room, not a missing prepaid balance"
+        );
         assert_eq!(credits.limit, Some(2500.0));
         assert!((credits.used.unwrap() - 898.386).abs() < 0.001);
         assert_eq!(
             credits.resets_at.as_deref(),
             Some("2026-12-01T00:00:00+00:00")
         );
-        assert_eq!(credits_line(&credits), "898.39 of 2500 credits used");
+        assert_eq!(
+            credits_line(&credits),
+            "1601.61 credits left \u{b7} 898.39 of 2500 credits used"
+        );
     }
 
     #[test]

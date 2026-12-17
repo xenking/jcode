@@ -81,7 +81,25 @@ fn monthly_payload_never_turns_an_unreadable_spend_into_zero() {
 }
 
 #[test]
-fn seat_figures_win_over_wham_but_keep_its_balance_and_reset() {
+fn a_capped_seat_takes_the_monthly_remaining_even_with_a_zero_prepaid_balance() {
+    let wham = openai_credits_fixture(json!({
+        "credits": {"has_credits": true, "balance": "0"},
+        "spend_control": {"individual_limit": null}
+    }));
+    let merged = with_seat_monthly(
+        Some(wham),
+        Some(SeatMonthly {
+            used: 1968.35,
+            limit: Some(50000.0),
+        }),
+    )
+    .unwrap();
+    assert_eq!((merged.used, merged.limit), (Some(1968.35), Some(50000.0)));
+    assert_eq!(merged.balance, Some(48031.65));
+}
+
+#[test]
+fn seat_figures_win_over_wham_and_carry_their_remaining_balance() {
     let wham = openai_credits_fixture(json!({
         "credits": {"has_credits": true, "balance": "40"},
         "spend_control": {"individual_limit": {
@@ -98,7 +116,7 @@ fn seat_figures_win_over_wham_but_keep_its_balance_and_reset() {
     .unwrap();
     assert_eq!(
         (merged.used, merged.limit, merged.balance),
-        (Some(450.0), Some(2500.0), Some(40.0))
+        (Some(450.0), Some(2500.0), Some(2050.0))
     );
     assert_eq!(
         merged.resets_at.as_deref(),

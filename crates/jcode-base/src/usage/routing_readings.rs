@@ -226,9 +226,11 @@ fn seat_monthly_reading(usage: &OpenAIUsageData, aged: bool, now: i64) -> Option
     })
 }
 
-/// The prepaid credit balance a ChatGPT login holds. `/wham/usage` states no
-/// date for it, so it never resets: it is spent after every pool that does.
-/// A balance the response does not state (credits on, no figure), an
+/// The prepaid credit balance a ChatGPT login holds beside its plan windows.
+/// `/wham/usage` states no date for it, so it never resets: it is spent after
+/// every pool that does. A capped seat's remaining monthly cap is not this
+/// pool: it resets each month and is already a calendar-month credits
+/// reading. A balance the response does not state (credits on, no figure), an
 /// unlimited one and an empty one are no pool. A balance only shrinks or is
 /// topped up, so a sample older than the polling interval no longer says how
 /// much is left. `pays_past_limits` is the provider's own statement, taken at
@@ -245,7 +247,9 @@ pub(crate) fn openai_balances(usage: &OpenAIUsageData) -> Vec<Balance> {
     usage
         .credits
         .as_ref()
-        .filter(|credits| credits.state == CreditsState::Known && !credits.unlimited)
+        .filter(|credits| {
+            credits.state == CreditsState::Known && !credits.unlimited && credits.limit.is_none()
+        })
         .and_then(|credits| credits.balance)
         .filter(|remaining| *remaining > 0.0)
         .map(|remaining| Balance {
