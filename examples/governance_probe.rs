@@ -1,5 +1,5 @@
 //! Exercise the governance ALPN without routing through an owner's SDK client.
-//! Read one JSON request from stdin and print its replies as JSON lines.
+//! Read JSON request lines from stdin and print replies as JSON lines.
 
 #[cfg(not(feature = "iroh"))]
 fn main() {
@@ -11,7 +11,7 @@ fn main() {
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() -> anyhow::Result<()> {
     use std::{
-        io::{self, Write},
+        io::{self, BufRead, Read, Write},
         time::Duration,
     };
 
@@ -41,13 +41,23 @@ async fn main() -> anyhow::Result<()> {
         .await?;
     let connection = timeout(Duration::from_secs(15), endpoint.connect(ticket, ALPN)).await??;
     let (mut send, mut recv) = connection.open_bi().await?;
-    let mut line = String::new();
-    io::stdin().read_line(&mut line)?;
-    let bytes = line.trim().as_bytes();
-    anyhow::ensure!(bytes.len() <= 1 << 20, "oversized frame");
-    send.write_all(&u32::try_from(bytes.len())?.to_be_bytes())
-        .await?;
-    send.write_all(bytes).await?;
+    if std::env::args().nth(2).as_deref() == Some("--framed") {
+        let mut frames = Vec::new();
+        io::stdin().take(4 << 20).read_to_end(&mut frames)?;
+        send.write_all(&frames).await?;
+    } else {
+        let lines = io::stdin()
+            .lock()
+            .lines()
+            .collect::<std::io::Result<Vec<_>>>()?;
+        for line in lines {
+            let bytes = line.trim().as_bytes();
+            anyhow::ensure!(bytes.len() <= 1 << 20, "oversized frame");
+            send.write_all(&u32::try_from(bytes.len())?.to_be_bytes())
+                .await?;
+            send.write_all(bytes).await?;
+        }
+    }
     send.finish()?;
     let mut stdout = io::stdout().lock();
     loop {

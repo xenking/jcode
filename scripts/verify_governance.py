@@ -93,6 +93,43 @@ def call(connect, request):
         return receive()
 
 
+def local_batch(path, token_file, frames):
+    with unix_socket(path) as conn, conn.makefile("rb") as body:
+        conn.sendall(framed(Path(token_file).read_text().strip()) + frames)
+        conn.shutdown(socket.SHUT_WR)
+        replies = []
+        while header := body.read(4):
+            size = struct.unpack(">I", header)[0]
+            replies.append(json.loads(read_exact(body, size)))
+        return replies
+
+
+def remote_batch(probe, target, home, frames):
+    completed = subprocess.run([probe, target, "--framed"], env=isolated_env(home),
+                               input=frames, capture_output=True, timeout=25, check=True)
+    return [json.loads(line) for line in completed.stdout.splitlines()]
+
+
+def check_future_requests(batch, snapshot, inspect, seat):
+    op = uuid.uuid4().hex
+    selector = dict(swarm=inspect["swarm"], seat=seat)
+    cases = (
+        dict(type="future_request"),
+        dict(inspect, future_field=True),
+        dict(type="submit", op=op, seat=selector, command=dict(kind="future_command")),
+        dict(type="submit", op=op, seat=selector, command=dict(kind="stop", future_field=True)),
+        inspect,
+    )
+    refused = dict(type="refused", reason="unsupported")
+    submitted = dict(type="submitted", outcome=dict(kind="refused", op=op, reason="unsupported"))
+    replies = batch(b"".join(map(framed, cases)))
+    assert replies == [refused, refused, submitted, submitted, snapshot], replies
+    for invalid in (b"\0\0\0\x01{", struct.pack(">I", (1 << 20) + 1)):
+        replies = batch(invalid)
+        assert replies == [dict(type="refused", reason="invalid_request")], replies
+    return op
+
+
 def ensure(connect):
     request = dict(type="ensure_swarm", op=uuid.uuid4().hex, mission="main", spec={})
     reply = call(connect, request)
@@ -109,13 +146,17 @@ def next_event(receive):
             return item
 
 
-def live(connect, other, seats, marker):
+def live(connect, other, seats, marker, batch):
     swarm = ensure(connect)
-    snapshot = call(connect, dict(type="inspect", swarm=swarm))
+    inspect = dict(type="inspect", swarm=swarm)
+    snapshot = call(connect, inspect)
     assert len(snapshot["seats"]) == seats, snapshot
     assert call(other, dict(type="inspect", swarm=swarm)) == {"type": "refused", "reason": "not_visible"}
     seat = snapshot["seats"][0]["id"]
-    submit = dict(type="submit", op=uuid.uuid4().hex, seat=dict(swarm=swarm, seat=seat),
+    op = check_future_requests(batch, snapshot, inspect, seat)
+    # An unsupported command does not reserve its ID. Prove this against the
+    # same seat by using that ID for the real Send below.
+    submit = dict(type="submit", op=op, seat=dict(swarm=swarm, seat=seat),
                   command=dict(kind="send", text=marker))
     subscribe = dict(type="subscribe", swarm=swarm, after=snapshot["cursor"])
     with connect(subscribe) as witness:
@@ -132,7 +173,14 @@ def live(connect, other, seats, marker):
             assert after == next_event(witness), after
             assert after["seat"] == seat and after["status"] == "ready", after
             assert first["cursor"] < after["cursor"], (first, after)
-    print(json.dumps(dict(status="pass", swarm=swarm, seats=seats, first=first, after=after, marker=marker)), flush=True)
+    stop = dict(type="submit", op=uuid.uuid4().hex, seat=submit["seat"], command=dict(kind="stop"))
+    stopped = call(connect, stop)
+    assert stopped["outcome"]["effect"]["kind"] == "stop_accepted", stopped
+    assert call(connect, stop) == stopped
+    new_send = dict(submit, op=uuid.uuid4().hex)
+    assert call(connect, new_send) == dict(type="submitted", outcome=dict(kind="refused", reason="seat_stopped", op=new_send["op"]))
+    assert call(other, new_send) == dict(type="submitted", outcome=dict(kind="refused", reason="not_visible", op=new_send["op"]))
+    print(json.dumps(dict(status="pass", swarm=swarm, seats=seats, first=first, after=after, marker=marker, forward_compatibility=True, stopped_refusal=True)), flush=True)
 
 
 def native_seats(path, cwd, count):
@@ -212,11 +260,13 @@ def main():
         native_seats(args.socket, args.cwd, args.seats)
     elif args.mode == "local":
         live(lambda request: local(args.socket, args.token_file, request),
-             lambda request: local(args.socket, args.other, request), args.seats, args.marker)
+             lambda request: local(args.socket, args.other, request), args.seats, args.marker,
+             lambda frames: local_batch(args.socket, args.token_file, frames))
     elif args.mode == "iroh":
         target = Path(args.target_file).read_text().strip()
         live(lambda request: remote(args.probe, target, args.probe_home, request),
-             lambda request: remote(args.probe, target, args.other, request), args.seats, args.marker)
+             lambda request: remote(args.probe, target, args.other, request), args.seats, args.marker,
+             lambda frames: remote_batch(args.probe, target, args.probe_home, frames))
     else:
         measure(args.baseline, lambda request: local(args.socket, args.token_file, request))
 
