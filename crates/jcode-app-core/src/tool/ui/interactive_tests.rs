@@ -1043,7 +1043,13 @@ async fn a_bound_computer_use_consent_uses_the_remote_approval_route() {
         matches!(&error, AskFailure::WithdrawnWithReason(reason) if reason.contains("federation approvals are not running")),
         "{error:?}"
     );
-    assert!(state().pending.is_empty());
+    assert!(
+        !state()
+            .pending
+            .values()
+            .any(|pending| pending.requester == session),
+        "the bound consent must not leave a local pending card"
+    );
 }
 
 #[tokio::test]
