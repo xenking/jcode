@@ -14,10 +14,13 @@
 
 #[cfg(feature = "federation-blobs")]
 pub mod blobs;
+mod budget;
 mod inbox;
 mod links;
 mod observed;
 mod presentation;
+mod request;
+pub mod roster;
 mod send;
 #[cfg(test)]
 mod tests;
@@ -30,17 +33,26 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+#[cfg(debug_assertions)]
+pub use budget::budget_test;
+#[cfg(test)]
+pub(crate) use budget::register_bound_session;
+pub(crate) use budget::{
+    Effect as BudgetEffect, Permit as BudgetPermit, has_binding as has_budget_binding,
+};
 pub use jcode_federation_types as wire;
 use jcode_federation_types::{
-    Cursor, DaemonId, Event, Hello, Refusal, RefusalKind, Reply, Request,
+    Command, Cursor, DaemonId, Event, Hello, OpId, Refusal, RefusalKind, Reply, Request,
+    roster::{RosterReply, SeatBinding, SeatEvent},
 };
 pub use links::{Link, Links, RemoteAddress};
-pub use send::Outgoing;
+pub use request::Outgoing;
 pub(in crate::server) use send::{linked_target, send_direct_message};
 use tokio::sync::{broadcast, mpsc};
 
 use inbox::Inbox;
 use observed::Observed;
+use request::Outbox;
 use wake::SessionWakes;
 
 /// How often unsettled deliveries are checked while any exist.
@@ -48,7 +60,9 @@ const SETTLE_EVERY: Duration = Duration::from_secs(1);
 
 pub struct Federation {
     hello: Hello,
+    roster: Arc<roster::Roster>,
     inbox: Arc<Inbox<SessionWakes>>,
+    budget: Arc<budget::Budget>,
     observed: Observed,
     outbox: Mutex<Option<mpsc::UnboundedReceiver<Outgoing>>>,
     #[cfg(feature = "federation-blobs")]
@@ -60,29 +74,42 @@ impl Federation {
     /// start routing outgoing remote messages to the returned handle.
     pub(in crate::server) fn open(
         home: &Path,
-        sessions: crate::server::SessionAgents,
+        handles: &crate::server::ServerHandles,
         swarm: crate::server::live_turn::LiveTurnSwarmContext,
+        stop_hosted: roster::HostedStop,
     ) -> Result<Arc<Self>> {
         let dir = home.join("federation");
         let boot = next_boot(&dir.join("boot"))?;
-        let inbox = Arc::new(Inbox::open(
+        let roster = roster::Roster::new(dir.clone());
+        let inbox = Inbox::open(
             dir.join("inbox"),
             dir.join("links"),
-            SessionWakes { sessions, swarm },
-        )?);
-        tokio::spawn(settle_forever(Arc::clone(&inbox)));
+            SessionWakes {
+                sessions: Arc::clone(&handles.sessions),
+                swarm,
+            },
+        )?;
         #[cfg(feature = "federation-blobs")]
         let blobs = Arc::new(blobs::BlobStore::open(&dir.join("blobs"))?);
+        let (outbox, outgoing) = Outbox::channel();
+        let budget = Arc::new(budget::Budget::start(home, outbox.clone())?);
+        let inbox = Arc::new(inbox.with_budget(Arc::clone(&budget)));
+        roster::start(&roster, handles, stop_hosted, outbox.clone());
+        tokio::spawn(settle_forever(Arc::clone(&inbox)));
         #[cfg(feature = "federation-blobs")]
         tokio::spawn(reap_blobs(Arc::clone(&blobs)));
+        send::register(
+            outbox,
+            #[cfg(feature = "federation-blobs")]
+            Arc::clone(&blobs),
+        );
         Ok(Arc::new(Self {
             hello: Hello::new(boot),
+            roster,
             inbox,
+            budget,
             observed: Observed::new(dir.join("observed")),
-            outbox: Mutex::new(Some(send::open_outbox(
-                #[cfg(feature = "federation-blobs")]
-                Arc::clone(&blobs),
-            ))),
+            outbox: Mutex::new(Some(outgoing)),
             #[cfg(feature = "federation-blobs")]
             blobs,
         }))
@@ -105,6 +132,9 @@ impl Federation {
     where
         F: std::future::Future<Output = Result<blobs::VerifiedBlob>>,
     {
+        if self.roster.uses_stop_op(peer, command.op) {
+            return budget::op_conflict();
+        }
         blobs::dm::receive(
             self.inbox.clone(),
             self.blobs.clone(),
@@ -121,17 +151,87 @@ impl Federation {
         self.hello.clone()
     }
 
+    pub fn roster_bindings(&self) -> Vec<(DaemonId, SeatBinding)> {
+        self.roster.subscriptions()
+    }
+
+    pub fn roster_resume_cursor(&self, peer: DaemonId, binding: &SeatBinding) -> Option<Cursor> {
+        self.roster.cursor(peer, binding)
+    }
+
+    pub fn observe_roster(
+        &self,
+        peer: DaemonId,
+        binding: &SeatBinding,
+        reply: RosterReply,
+        path: roster::PathKind,
+    ) -> Result<bool> {
+        self.roster.ingest(peer, binding, reply, path)
+    }
+
+    pub fn stream_roster(
+        &self,
+        peer: DaemonId,
+        binding: &SeatBinding,
+        after: Cursor,
+    ) -> Result<(Vec<SeatEvent>, broadcast::Receiver<SeatEvent>), Refusal> {
+        self.roster.hosted_events(peer, binding, after)
+    }
+
+    pub fn roster_head(&self, peer: DaemonId, binding: &SeatBinding) -> Result<Cursor, Refusal> {
+        self.roster
+            .hosted_event(peer, binding)
+            .map(|event| event.map_or(Cursor(0), |event| event.cursor))
+    }
+
     /// Answer one request from an authenticated `daemon` peer. `Subscribe` is
     /// a stream, served through [`Self::events_after`].
     pub fn handle(&self, peer: DaemonId, request: Request) -> Reply {
         match request {
             Request::Hello(_) => Reply::Hello(self.hello()),
-            Request::Command(command) => self.inbox.command(peer, command),
-            Request::GetReceipt { op } => self.inbox.receipt(peer, op),
+            Request::Command(command) => self.command(peer, command),
+            Request::GetReceipt { op } => self.receipt(peer, op),
+            Request::Roster(wire::roster::RosterRequest::Stop(stop)) => {
+                if self.inbox.uses_op(peer, stop.op) {
+                    return budget::op_conflict();
+                }
+                match self.budget.receipt(peer, stop.op) {
+                    Ok(Some(_)) => return budget::op_conflict(),
+                    Ok(None) => {}
+                    Err(error) => return budget::unavailable(error),
+                }
+                self.roster
+                    .handle(peer, wire::roster::RosterRequest::Stop(stop))
+            }
+            Request::Roster(request) => self.roster.handle(peer, request),
             Request::Subscribe { .. } => Reply::Refused(Refusal::new(
                 RefusalKind::Unsupported,
                 "subscribe opens an event stream",
             )),
+        }
+    }
+
+    fn command(&self, peer: DaemonId, command: Command) -> Reply {
+        if self.roster.uses_stop_op(peer, command.op) {
+            return budget::op_conflict();
+        }
+        if let Some(action) = budget::split(&command) {
+            return self.inbox.apply_budget(peer, command.op, || {
+                self.budget.command(peer, command, action)
+            });
+        }
+        self.inbox.command(peer, command)
+    }
+
+    fn receipt(&self, peer: DaemonId, op: OpId) -> Reply {
+        let message = self.inbox.receipt(peer, op);
+        if matches!(message, Reply::Receipt(_)) {
+            return message;
+        }
+        match self.budget.receipt(peer, op) {
+            Ok(Some(receipt)) => Reply::BudgetReceipt(receipt),
+            Ok(None) => message,
+            Err(error) => budget::unavailable(error),
         }
     }
 

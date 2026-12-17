@@ -1,3 +1,7 @@
+pub use jcode_protocol::swarm_roster::{
+    CursorRange as RosterCursorRange, Execution as RosterExecution, RosterLifecycle, RosterLink,
+    RosterPath, RosterRow, RosterSnapshot, RosterStop,
+};
 use serde::{Deserialize, Serialize};
 
 /// Live ownership and lifecycle facts. Transcript metadata cannot establish

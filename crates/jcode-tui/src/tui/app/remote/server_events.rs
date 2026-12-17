@@ -67,13 +67,12 @@ fn handle_server_event_inner(
     event: ServerEvent,
     remote: &mut impl RemoteEventState,
 ) -> bool {
-    // Pure presence/catalog/telemetry traffic must not defeat a 30-minute idle
-    // period. Every other event may mutate the transcript or start active work.
     if !matches!(
         &event,
         ServerEvent::Pong { .. }
             | ServerEvent::Ack { .. }
             | ServerEvent::SwarmStatus { .. }
+            | ServerEvent::FederatedRoster(_)
             | ServerEvent::SidePanelState { .. }
             | ServerEvent::Todos { .. }
             | ServerEvent::AccountUsage { .. }
@@ -1090,13 +1089,13 @@ fn handle_server_event_inner(
             app.remote_todos_pushed = pushes;
             app.receive_remote_todos(session_id, payload)
         }
+        ServerEvent::FederatedRoster(snapshot) => {
+            app.federated_roster = Some(snapshot);
+            true
+        }
         ServerEvent::SwarmStatus { members } => {
             if app.swarm_enabled {
-                // Surface member lifecycle transitions (done/failed/blocked/
-                // stopped) as a status notice, the same way plan syncs are
-                // surfaced. Diff within the subtree this session manages (the
-                // same scoping the inline strip uses), so agents belonging to
-                // other sessions in a shared swarm stay silent.
+                // Notify only for members this session manages.
                 let self_id = if app.is_remote {
                     app.remote_session_id.clone()
                 } else {

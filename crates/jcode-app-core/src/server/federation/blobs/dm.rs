@@ -165,12 +165,6 @@ where
     let Operation::AttachedDirectMessage(dm) = &command.body else {
         return refuse(RefusalKind::Unsupported, "expected attachments");
     };
-    let total = match validate(&dm.attachments) {
-        Ok(total) => total,
-        Err(error) => {
-            return Reply::Refused(Refusal::new(RefusalKind::Unsupported, error.to_string()));
-        }
-    };
     let preflight = {
         let inbox = inbox.clone();
         let command = command.clone();
@@ -182,6 +176,12 @@ where
         Ok(Err(reply)) => return reply,
         Err(error) => return unavailable(peer, error.into()),
     }
+    let total = match validate(&dm.attachments) {
+        Ok(total) => total,
+        Err(error) => {
+            return Reply::Refused(Refusal::new(RefusalKind::Unsupported, error.to_string()));
+        }
+    };
     if let Some(reply) = attempt.commit_refusal() {
         return reply;
     }

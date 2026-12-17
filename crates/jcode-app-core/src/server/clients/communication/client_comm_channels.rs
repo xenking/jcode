@@ -103,6 +103,7 @@ pub(super) async fn handle_comm_channel_members(
         let _ = client_event_tx.send(ServerEvent::CommMembers {
             id,
             members: entries,
+            federated: Vec::new(),
         });
     } else {
         let _ = client_event_tx.send(ServerEvent::Error {

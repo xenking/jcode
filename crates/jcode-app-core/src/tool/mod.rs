@@ -1029,7 +1029,7 @@ impl Registry {
             .map(str::trim)
             .filter(|reason| !reason.is_empty())
             .map(str::to_owned);
-        let input = crate::hooks::transform_tool_input(
+        let mut input = crate::hooks::transform_tool_input(
             &ctx.session_id,
             working_dir.as_deref(),
             resolved_name,
@@ -1037,7 +1037,6 @@ impl Registry {
         )
         .await;
 
-        let mut input = input;
         let reporting = !is_custom && budget_reporting_call(resolved_name, &input);
         let tool_budget = jcode_base::worker_budget::admit_tool(&ctx.session_id, reporting)?;
         let mut gate_context: Vec<String> = Vec::new();
@@ -1154,37 +1153,36 @@ impl Registry {
             }
         };
 
-        let started_at = std::time::Instant::now();
+        let routed = !is_custom && remote_exec::routes(resolved_name, &ctx.session_id);
+        let reporting = !is_custom && budget_reporting_call(resolved_name, &input);
+        let dispatch = crate::server::harness_listener::federation::BudgetEffect::tool(
+            &ctx.session_id,
+            reporting,
+            routed,
+        )
+        .await?;
         if let Some((ledger, seq)) = codemode {
             ledger.dispatched(
                 seq,
                 resolved_name,
                 &input,
                 &ctx.session_id,
-                started_at,
+                dispatch.started_at(),
                 !is_custom,
             );
         }
-        // Hooks, policy, telemetry and the context guard stay in the runtime.
-        // Only the workspace side effect moves to the execution environment.
-        let result = if !is_custom && remote_exec::routes(resolved_name, &ctx.session_id) {
+        let result = if routed {
             remote_exec::execute(resolved_name, input.clone(), &ctx).await
         } else if resolved_name == "macos_computer_use" && !is_custom {
-            let (result, note) = interactive::COMPUTER_REASONING
-                .scope(std::cell::Cell::new(None), async {
-                    let result = tool.execute(input.clone(), ctx.clone()).await;
-                    (
-                        result,
-                        interactive::COMPUTER_REASONING.with(std::cell::Cell::take),
-                    )
-                })
-                .await;
+            let (result, note) =
+                interactive::capture_computer_reasoning(tool.execute(input.clone(), ctx.clone()))
+                    .await;
             approval_note = note;
             result
         } else {
             tool.execute(input.clone(), ctx.clone()).await
         };
-        let latency_ms = started_at.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
+        let latency_ms = dispatch.finish();
         if let Some((ledger, seq)) = codemode {
             ledger.finished(seq, latency_ms, &input, &result);
         }

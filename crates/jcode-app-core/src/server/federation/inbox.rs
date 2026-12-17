@@ -17,7 +17,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     fs, io,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex},
 };
 
 use anyhow::{Context, Result};
@@ -28,7 +28,7 @@ use jcode_federation_types::{
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
-use super::{Links, RemoteAddress, presentation};
+use super::{Links, RemoteAddress, budget, presentation};
 use crate::server::live_turn::LiveTurnInput;
 
 /// One message the receiver owes a turn in one local session.
@@ -129,6 +129,7 @@ pub(super) struct Inbox<W> {
     dir: PathBuf,
     links: PathBuf,
     wakes: W,
+    budget: Option<Arc<budget::Budget>>,
     senders: Mutex<HashMap<DaemonId, SenderLog>>,
     events: broadcast::Sender<(DaemonId, Event)>,
 }
@@ -146,9 +147,38 @@ impl<W: Wakes> Inbox<W> {
             dir,
             links,
             wakes,
+            budget: None,
             senders: Mutex::new(senders),
             events: broadcast::channel(256).0,
         })
+    }
+
+    pub(super) fn with_budget(mut self, budget: Arc<budget::Budget>) -> Self {
+        self.budget = Some(budget);
+        self
+    }
+
+    pub(super) fn apply_budget(
+        &self,
+        sender: DaemonId,
+        op: OpId,
+        apply: impl FnOnce() -> Reply,
+    ) -> Reply {
+        // Share the OpId claim lock with message commits, not with blob pulls.
+        let senders = self.lock();
+        if senders
+            .get(&sender)
+            .is_some_and(|log| log.records.contains_key(&op))
+        {
+            return budget::op_conflict();
+        }
+        apply()
+    }
+
+    pub(super) fn uses_op(&self, sender: DaemonId, op: OpId) -> bool {
+        self.lock()
+            .get(&sender)
+            .is_some_and(|log| log.records.contains_key(&op))
     }
 
     /// Apply a command from an authenticated sender at most once.
@@ -159,17 +189,18 @@ impl<W: Wakes> Inbox<W> {
                 "required attachments were not prepared",
             ));
         };
-        if crate::session::image_catalog::contains_markers(&message.text) {
-            return Reply::Refused(Refusal::new(
-                RefusalKind::Unsupported,
-                "send image markers with their attachments",
-            ));
-        }
         self.commit(
             sender,
             &command,
             message,
-            || None,
+            || {
+                crate::session::image_catalog::contains_markers(&message.text).then(|| {
+                    Reply::Refused(Refusal::new(
+                        RefusalKind::Unsupported,
+                        "send image markers with their attachments",
+                    ))
+                })
+            },
             |address, _| Ok(presentation::recipient_input(address, message)),
             |_, _| Ok(()),
         )
@@ -290,11 +321,15 @@ impl<W: Wakes> Inbox<W> {
             return Err(if record.receipt.payload == payload {
                 Reply::Receipt(record.receipt.clone())
             } else {
-                Reply::Refused(Refusal::new(
-                    RefusalKind::OpConflict,
-                    "this operation ID was used with a different payload",
-                ))
+                budget::op_conflict()
             });
+        }
+        if let Some(budget) = &self.budget {
+            match budget.receipt(sender, op) {
+                Ok(None) => {}
+                Ok(Some(_)) => return Err(budget::op_conflict()),
+                Err(error) => return Err(budget::unavailable(error)),
+            }
         }
         let address = match Links::load(&self.links) {
             Ok(links) => links

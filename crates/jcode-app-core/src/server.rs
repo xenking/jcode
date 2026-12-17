@@ -1062,11 +1062,7 @@ impl Server {
 
         crate::logging::info("Accept loop tasks spawned");
 
-        // Signal readiness to the spawning client only after the accept loops
-        // are live, so a "ready" server can immediately handle requests.
-        //
-        // A custom-socket server publishes its own reload normally; the policy
-        // only stops it from clearing a marker another process owns.
+        // Signal readiness after the accept loops start. Keep other servers' reload markers.
         publish_reload_socket_ready(reload_marker_policy(&self.socket_path));
         signal_ready_fd();
         if let Err(error) = rollout::reconcile_on_startup() {
@@ -1082,7 +1078,11 @@ impl Server {
         self.spawn_registry_metadata_publisher(registry_info);
 
         self.spawn_gateway(runtime.clone()).await;
-        self.spawn_harness_listener(&runtime).await;
+        self.spawn_harness_listener(&runtime, |handles, session| {
+            let handles = handles.clone();
+            Box::pin(async move { comm_session::stop_federated_seat(&handles, &session).await })
+        })
+        .await;
 
         // Startup recovery can be expensive in multi-session reloads. Run it
         // only after the replacement daemon is already accepting reconnects.

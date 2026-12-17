@@ -215,6 +215,7 @@ pub(super) async fn handle_comm_read(
 )]
 pub(super) async fn handle_comm_list(
     id: u64,
+    federated: Vec<crate::protocol::swarm_roster::RosterRow>,
     req_session_id: String,
     client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
     swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
@@ -358,12 +359,24 @@ pub(super) async fn handle_comm_list(
         let _ = client_event_tx.send(ServerEvent::CommMembers {
             id,
             members: member_list,
+            federated,
         });
-    } else {
+    } else if federated.is_empty() {
         let _ = client_event_tx.send(ServerEvent::Error {
             id,
             message: "Not in a swarm. Use a git repository to enable swarm features.".to_string(),
             retry_after_secs: None,
         });
+    } else {
+        if client_event_tx
+            .send(ServerEvent::CommMembers {
+                id,
+                members: Vec::new(),
+                federated,
+            })
+            .is_err()
+        {
+            crate::logging::debug("swarm roster requester disconnected");
+        }
     }
 }

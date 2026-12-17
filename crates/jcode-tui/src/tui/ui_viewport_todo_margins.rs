@@ -63,7 +63,44 @@ pub(crate) fn pinned_todo_band_lines(
             width as usize,
         ));
     }
-    (lines, more)
+    let rows = app.federated_roster_rows();
+    if rows.is_empty() || width == 0 {
+        return (lines, more);
+    }
+    merge_roster_band(lines, more, rows, width, viewport_height)
+}
+
+fn merge_roster_band(
+    mut lines: Vec<Line<'static>>,
+    more: Option<usize>,
+    rows: &[crate::protocol::swarm_roster::RosterRow],
+    width: u16,
+    viewport_height: u16,
+) -> (Vec<Line<'static>>, Option<usize>) {
+    let budget = viewport_height.saturating_sub(1);
+    lines.truncate(usize::from(budget.saturating_sub(1)));
+    let more = more.filter(|index| *index < lines.len());
+    let roster = crate::tui::swarm_roster::lines(rows, width, budget - lines.len() as u16);
+    let added = roster.len();
+    lines.splice(..0, roster);
+    (lines, more.map(|index| index + added))
+}
+
+#[cfg(test)]
+#[test]
+fn federated_rows_and_todos_reserve_chat_height_together() {
+    let row: crate::protocol::swarm_roster::RosterRow = serde_json::from_value(serde_json::json!({
+        "seat_id": "seat", "address": "fox@host", "host": "host", "link": "connecting", "hosted_here": false
+    })).unwrap();
+    let todos = vec![Line::from("todo"); 3];
+    let rows = vec![row; 9];
+    let (combined, more) = merge_roster_band(todos.clone(), Some(2), &rows, 40, 10);
+    assert_eq!(combined.len(), 9);
+    assert_eq!(more, Some(8));
+    assert!(combined[0].to_string().contains("fox@host"));
+    let (combined, more) = merge_roster_band(todos, Some(2), &rows, 40, 2);
+    assert_eq!(combined.len(), 1);
+    assert_eq!(more, None);
 }
 
 fn project_pinned_todo_card<R>(
