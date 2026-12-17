@@ -1,0 +1,88 @@
+use serde::{Deserialize, Serialize};
+
+pub use crate::SeatId;
+use crate::{OpId, Receipt};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct CreditId(pub OpId);
+
+/// Quantities, never tariffs, floating-point amounts or wall clock deadlines.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Envelope {
+    pub requests: u64,
+    pub tool_calls: u64,
+    pub runtime_quanta: u64,
+    pub currency_micros: u64,
+}
+
+impl Envelope {
+    pub const ZERO: Self = Self {
+        requests: 0,
+        tool_calls: 0,
+        runtime_quanta: 0,
+        currency_micros: 0,
+    };
+    pub const REQUEST: Self = Self {
+        requests: 1,
+        ..Self::ZERO
+    };
+    pub const TOOL_CALL: Self = Self {
+        tool_calls: 1,
+        ..Self::ZERO
+    };
+}
+
+/// A copy of one reservation, addressed to an already paired seat. Receiving
+/// a credit does not pair a session or authorize remote execution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Credit {
+    pub id: CreditId,
+    pub seat: SeatId,
+    pub amount: Envelope,
+}
+
+/// All counters are cumulative. `debited - settled - unknown` is still in
+/// flight. An unknown debit stays charged even if no effect reached its target.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageCheckpoint {
+    pub sequence: u64,
+    pub debited: Envelope,
+    pub settled: Envelope,
+    pub unknown: Envelope,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum BudgetOperation {
+    RequestBudget {
+        seat: SeatId,
+        amount: Envelope,
+    },
+    Credit {
+        credit: Credit,
+        request: Option<OpId>,
+    },
+    UsageCheckpoint {
+        credit: CreditId,
+        usage: UsageCheckpoint,
+    },
+    SealCredit {
+        credit: CreditId,
+        usage: UsageCheckpoint,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BudgetResult {
+    BudgetBlocked,
+    GrantChanged,
+    UsageChanged,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BudgetReceipt {
+    pub receipt: Receipt,
+    pub result: BudgetResult,
+}

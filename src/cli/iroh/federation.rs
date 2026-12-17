@@ -5,7 +5,7 @@
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex as SyncMutex},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, anyhow};
@@ -13,17 +13,21 @@ use iroh::{
     Endpoint, EndpointAddr, EndpointId,
     endpoint::{Connection, RecvStream, SendStream},
 };
-use serde::{Serialize, de::DeserializeOwned};
 use tokio::sync::{
     Mutex,
     broadcast::{self, error::RecvError},
 };
+use tokio::time::Instant as AsyncInstant;
 
-use super::{PeerRole, policy::Policy};
+use super::frames::{read_frame, write_frame};
+use super::{PeerRole, blobs, policy::Policy};
 use crate::server::harness_listener::federation::{
     Federation, Outgoing,
+    blobs::AttachmentAttempt,
     wire::{
-        self, Cursor, DaemonId, Event, FEDERATION_ALPN, Refusal, RefusalKind, Reply, Request,
+        self, Command, Cursor, DaemonId, Event, FEDERATION_ALPN, Operation, Refusal, RefusalKind,
+        Reply, Request,
+        blob::{MAX_PULL_TIME, REPLY_MARGIN},
         roster::{RosterRequest, SeatBinding, SeatEvent},
     },
 };
@@ -33,6 +37,23 @@ mod roster_stream;
 
 /// What the listener serves to an admitted `daemon` peer.
 pub(super) trait Inbound: Send + Sync + 'static {
+    fn blob_store(&self) -> Option<Arc<super::blobs::BlobStore>> {
+        None
+    }
+
+    fn attached(
+        &self,
+        _peer: DaemonId,
+        _command: Command,
+        _endpoint: Endpoint,
+        _attempt: AttachmentAttempt,
+    ) -> impl Future<Output = Reply> + Send {
+        std::future::ready(Reply::Refused(Refusal::new(
+            RefusalKind::Unsupported,
+            "attachments unavailable",
+        )))
+    }
+
     fn handle(&self, peer: DaemonId, request: Request) -> Reply;
     fn stream_roster(
         &self,
@@ -53,8 +74,26 @@ pub(super) trait Inbound: Send + Sync + 'static {
 }
 
 impl Inbound for Federation {
+    fn blob_store(&self) -> Option<Arc<super::blobs::BlobStore>> {
+        Some(Federation::blob_store(self))
+    }
+
     fn handle(&self, peer: DaemonId, request: Request) -> Reply {
         Federation::handle(self, peer, request)
+    }
+
+    async fn attached(
+        &self,
+        peer: DaemonId,
+        command: Command,
+        endpoint: Endpoint,
+        attempt: AttachmentAttempt,
+    ) -> Reply {
+        let fetcher = blobs::Fetcher::new(endpoint, self.blob_store(), peer);
+        self.receive_attached(peer, command, attempt, fetcher.limits(), |offer| {
+            fetcher.pull(offer)
+        })
+        .await
     }
 
     fn stream_roster(
@@ -87,23 +126,11 @@ pub(super) fn daemon_id(id: EndpointId) -> DaemonId {
     DaemonId::from_bytes(*id.as_bytes())
 }
 
-async fn read_frame<T: DeserializeOwned>(recv: &mut RecvStream) -> Result<T> {
-    let mut header = [0; 4];
-    recv.read_exact(&mut header).await?;
-    let mut body = vec![0; wire::frame_len(header)?];
-    recv.read_exact(&mut body).await?;
-    Ok(wire::decode_frame(&body)?)
-}
-
-async fn write_frame<T: Serialize>(send: &mut SendStream, value: &T) -> Result<()> {
-    send.write_all(&wire::encode_frame(value)?).await?;
-    Ok(())
-}
-
 /// Answer one stream from an admitted `daemon` peer.
 pub(super) async fn serve_stream<F: Inbound>(
     peer: DaemonId,
     federation: Arc<F>,
+    endpoint: Endpoint,
     mut send: SendStream,
     mut recv: RecvStream,
 ) -> Result<()> {
@@ -113,6 +140,27 @@ pub(super) async fn serve_stream<F: Inbound>(
         }
         Request::Roster(RosterRequest::Subscribe { binding, after }) => {
             roster_stream::serve(peer, federation.as_ref(), &binding, after, &mut send).await
+        }
+        Request::Command(command)
+            if matches!(command.body, Operation::AttachedDirectMessage(_)) =>
+        {
+            let budget = command
+                .pull_timeout_ms
+                .map_or(MAX_PULL_TIME, |ms| Duration::from_millis(u64::from(ms)));
+            let (attempt, _response) = AttachmentAttempt::open(budget);
+            let reply = tokio::select! {
+                biased;
+                stopped = send.stopped() => {
+                    if let Err(error) = stopped {
+                        crate::logging::debug(&format!("attached message stream from {peer} closed: {error}"));
+                    }
+                    return Ok(());
+                }
+                reply = federation.attached(peer, command, endpoint, attempt) => reply,
+            };
+            write_frame(&mut send, &reply).await?;
+            send.finish()?;
+            Ok(())
         }
         request => {
             let reply =
@@ -199,7 +247,8 @@ async fn carry_requests(
     while let Some(Outgoing {
         peer,
         request,
-        reply,
+        reply_deadline,
+        mut reply,
     }) = outbox.recv().await
     {
         let (endpoint, policy, federation, pool) = (
@@ -209,11 +258,15 @@ async fn carry_requests(
             Arc::clone(pool),
         );
         tokio::spawn(async move {
-            let result = carry(&endpoint, &policy, &federation, &pool, peer, &request).await;
-            if reply.send(result).is_err() {
-                crate::logging::debug(&format!(
-                    "federation reply from {peer} dropped: the sender stopped waiting"
-                ));
+            tokio::select! {
+                result = carry(&endpoint, &policy, &federation, &pool, peer, request, reply_deadline) => {
+                    if reply.send(result).is_err() {
+                        crate::logging::debug(&format!(
+                            "federation reply from {peer} dropped: the sender stopped waiting"
+                        ));
+                    }
+                }
+                () = reply.closed() => {}
             }
         });
     }
@@ -225,7 +278,8 @@ async fn carry(
     federation: &Arc<Federation>,
     pool: &Pool,
     peer: DaemonId,
-    request: &Request,
+    mut request: Request,
+    reply_deadline: AsyncInstant,
 ) -> Result<Reply> {
     let connected = match peer_connection(endpoint, policy, federation, pool, peer).await? {
         Ok(connected) => connected,
@@ -239,6 +293,15 @@ async fn carry(
             RefusalKind::Unsupported,
             "peer does not support the federation roster",
         )));
+    }
+    if let Request::Command(command) = &mut request
+        && matches!(command.body, Operation::AttachedDirectMessage(_))
+    {
+        let budget = reply_deadline
+            .saturating_duration_since(AsyncInstant::now())
+            .saturating_sub(REPLY_MARGIN)
+            .min(MAX_PULL_TIME);
+        command.pull_timeout_ms = Some(budget.as_millis() as u32);
     }
     let result = exchange(&connected.conn, request).await;
     if result.is_err() {

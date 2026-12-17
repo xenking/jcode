@@ -9,6 +9,7 @@ use crate::protocol::swarm_roster::{
     RosterStop,
 };
 
+use super::super::request::Outbox;
 use super::super::wire::roster::{SeatEvent, SeatLifecycle};
 use super::{
     Phase, Roster, StopIntent,
@@ -72,14 +73,20 @@ pub(in crate::server) fn start(
     roster: &Arc<Roster>,
     handles: &ServerHandles,
     stop_hosted: super::HostedStop,
+    requests: Outbox,
 ) {
     let roster = Arc::downgrade(roster);
     *ACTIVE.lock().unwrap_or_else(PoisonError::into_inner) = roster.clone();
     let handles = handles.clone();
-    tokio::spawn(async move { maintain(roster, handles, stop_hosted).await });
+    tokio::spawn(async move { maintain(roster, handles, stop_hosted, requests).await });
 }
 
-async fn maintain(roster: Weak<Roster>, handles: ServerHandles, stop_hosted: super::HostedStop) {
+async fn maintain(
+    roster: Weak<Roster>,
+    handles: ServerHandles,
+    stop_hosted: super::HostedStop,
+    requests: Outbox,
+) {
     let mut refresh = tokio::time::interval(Duration::from_secs(1));
     let mut tick = tokio::time::interval(Duration::from_millis(100));
     refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -115,7 +122,7 @@ async fn maintain(roster: Weak<Roster>, handles: ServerHandles, stop_hosted: sup
             _ = tick.tick() => {
                 let Some(roster) = roster.upgrade() else { return; };
                 sample_hosts(&roster, &handles, false).await;
-                stops.tick(&roster, &handles, stop_hosted);
+                stops.tick(&roster, &handles, stop_hosted, &requests);
                 publish(&roster, &handles, &mut previous).await;
             }
         }

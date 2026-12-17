@@ -417,7 +417,7 @@ impl Agent {
 impl Agent {
     /// Check whether memory features are enabled for this session.
     pub fn memory_enabled(&self) -> bool {
-        self.memory_enabled
+        self.memory_enabled && self.can_use_unmetered_provider()
     }
 
     /// Enable or disable memory features for this session.
@@ -425,6 +425,18 @@ impl Agent {
         self.memory_enabled = enabled;
         if !enabled {
             crate::memory::clear_pending_memory(self.session.id());
+        }
+    }
+
+    pub(super) fn can_use_unmetered_provider(&self) -> bool {
+        match crate::server::harness_listener::federation::has_budget_binding(self.session.id()) {
+            Ok(bound) => !bound,
+            Err(error) => {
+                logging::warn(&format!(
+                    "Skipping provider sidecar: budget binding is unavailable: {error:#}"
+                ));
+                false
+            }
         }
     }
 }

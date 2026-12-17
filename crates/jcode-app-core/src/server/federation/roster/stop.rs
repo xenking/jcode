@@ -4,7 +4,7 @@ use anyhow::{Result, anyhow};
 use tokio::task::JoinSet;
 
 use super::super::{
-    send,
+    request::Outbox,
     wire::{
         DaemonId, OpId, RefusalKind, Reply, Request, SeatId,
         roster::{RosterReply, RosterRequest, SeatLifecycle, StopSeat},
@@ -169,6 +169,7 @@ impl StopJobs {
         roster: &Arc<Roster>,
         handles: &ServerHandles,
         stop_hosted: HostedStop,
+        requests: &Outbox,
     ) {
         while let Some(done) = self.jobs.try_join_next() {
             match done {
@@ -187,15 +188,22 @@ impl StopJobs {
             }
             let roster = Arc::clone(roster);
             let handles = handles.clone();
+            let requests = requests.clone();
             self.jobs.spawn(async move {
-                run_stop(&roster, &handles, work, stop_hosted).await;
+                run_stop(&roster, &handles, work, stop_hosted, requests).await;
                 id
             });
         }
     }
 }
 
-async fn run_stop(roster: &Roster, handles: &ServerHandles, work: Work, stop_hosted: HostedStop) {
+async fn run_stop(
+    roster: &Roster,
+    handles: &ServerHandles,
+    work: Work,
+    stop_hosted: HostedStop,
+    requests: Outbox,
+) {
     let mut pause = Duration::from_millis(250);
     loop {
         let pending = roster
@@ -207,7 +215,7 @@ async fn run_stop(roster: &Roster, handles: &ServerHandles, work: Work, stop_hos
         }
         let result = match &work {
             Work::Local(request) => execute_stop(roster, handles, request, stop_hosted).await,
-            Work::Remote { peer, request } => send_stop(roster, *peer, request).await,
+            Work::Remote { peer, request } => send_stop(roster, *peer, request, &requests).await,
         };
         match result {
             Ok(()) => return,
@@ -230,9 +238,15 @@ async fn execute_stop(
     roster.record_local_completion(&stopped)
 }
 
-async fn send_stop(roster: &Roster, peer: DaemonId, request: &StopSeat) -> Result<()> {
+async fn send_stop(
+    roster: &Roster,
+    peer: DaemonId,
+    request: &StopSeat,
+    requests: &Outbox,
+) -> Result<()> {
     let frame = Request::Roster(RosterRequest::Stop(request.clone()));
-    let answer = tokio::time::timeout(Duration::from_secs(3), send::request(peer, frame)).await??;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    let answer = requests.request(peer, frame, deadline).await?;
     let disposition = match answer {
         Reply::Roster(RosterReply::StopAccepted) => StopIntent::Accepted,
         Reply::Refused(refusal) if refusal.kind == RefusalKind::Unavailable => {

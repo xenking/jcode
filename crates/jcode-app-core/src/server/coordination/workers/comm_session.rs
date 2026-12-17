@@ -464,6 +464,10 @@ pub(super) async fn spawn_swarm_agent(
         !crate::turn_activity::session_is_stopped(req_session_id),
         "Stopped sessions cannot spawn workers"
     );
+    anyhow::ensure!(
+        !crate::server::harness_listener::federation::has_budget_binding(req_session_id)?,
+        "Local worker spawning is not admitted for a federated budget seat"
+    );
     // Check before resolving a mutable default route. A replay must never start
     // another worker, even if the configured default changed after the first run.
     let (replay, existing_worker) = super::premium_spawn::SpawnReplay::load(spawn_key)?;

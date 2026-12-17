@@ -1,3 +1,4 @@
+use crate::server::harness_listener::federation::{BudgetEffect, BudgetPermit, has_budget_binding};
 use crate::session::Session;
 use crate::turn_cancel_registry::{self, ActiveTurnGuard, StopIntent, TurnInterruptionReason};
 use anyhow::{Context, Result, bail};
@@ -59,6 +60,7 @@ pub(super) struct WorkerBudget<'turn> {
     closing: Option<(Limit, u64)>,
     _runtime: Option<RuntimeMeter>,
     native_requests: bool,
+    federated: bool,
     /// How the current dispatch answers its provider's replay requests.
     replay_verdicts: Option<ReplayVerdicts>,
 }
@@ -87,6 +89,7 @@ impl<'turn> WorkerBudget<'turn> {
             closing: None,
             _runtime: None,
             native_requests: false,
+            federated: has_budget_binding(session.id())?,
             replay_verdicts: None,
         };
         if let Some(limits) = session.spawn_limits()
@@ -117,11 +120,20 @@ impl<'turn> WorkerBudget<'turn> {
         Ok(budget)
     }
 
+    pub(super) fn is_federated(&self) -> bool {
+        self.federated
+    }
+
     /// A swarm worker's model and effort are pinned. A budgeted worker's
     /// provider must ask before it replays a request that failed mid-stream.
     pub(super) fn request_scope(&mut self, session: &Session) -> WorkerRequest {
-        let (gate, verdicts) = jcode_provider_core::request_scope::replay_gate();
-        let budgeted = session.is_swarm_worker() || session.spawn_limits().is_some();
+        let (gate, verdicts) = if self.federated {
+            jcode_provider_core::request_scope::replay_gate_for_every_attempt()
+        } else {
+            jcode_provider_core::request_scope::replay_gate()
+        };
+        let budgeted =
+            self.federated || session.is_swarm_worker() || session.spawn_limits().is_some();
         self.replay_verdicts = budgeted.then_some(verdicts);
         WorkerRequest {
             pinned: session.is_swarm_worker(),
@@ -135,15 +147,24 @@ impl<'turn> WorkerBudget<'turn> {
         &mut self,
         session: &mut Session,
         estimated_tokens: u64,
-    ) -> Result<()> {
-        let admitted = match self.before_round(session) {
+        cancelled: impl Future<Output = ()>,
+    ) -> Result<Option<BudgetPermit>> {
+        let local = match self.before_round(session) {
             Ok(_) => self.reserve_request(session, estimated_tokens).await,
             Err(err) => Err(err),
         };
+        let local_allows = matches!(local, Ok(true));
+        let admitted = match local {
+            Ok(true) if self.federated => BudgetEffect::provider(session.id(), cancelled)
+                .await
+                .map(Some),
+            Ok(_) => Ok(None),
+            Err(err) => Err(err),
+        };
         if let Some(verdicts) = &self.replay_verdicts {
-            let _ = verdicts.send(matches!(admitted, Ok(true)));
+            let _ = verdicts.send(local_allows && admitted.is_ok());
         }
-        admitted.map(|_| ())
+        admitted
     }
 
     pub(super) fn before_round(&mut self, session: &mut Session) -> Result<Option<String>> {

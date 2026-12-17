@@ -17,18 +17,18 @@ use std::{
     collections::{BTreeMap, HashMap},
     fs, io,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex},
 };
 
 use anyhow::{Context, Result};
 use jcode_federation_types::{
-    Command, Cursor, DaemonId, Event, EventKind, MessageId, OpId, Operation, Receipt, Refusal,
-    RefusalKind, Reply, SessionKey,
+    Command, Cursor, DaemonId, Digest, DirectMessage, Event, EventKind, MessageId, OpId, Operation,
+    Receipt, Refusal, RefusalKind, Reply, SessionKey,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
-use super::{Links, presentation};
+use super::{Links, RemoteAddress, budget, presentation};
 use crate::server::live_turn::LiveTurnInput;
 
 /// One message the receiver owes a turn in one local session.
@@ -125,6 +125,7 @@ pub(super) struct Inbox<W> {
     dir: PathBuf,
     links: PathBuf,
     wakes: W,
+    budget: Option<Arc<budget::Budget>>,
     senders: Mutex<HashMap<DaemonId, SenderLog>>,
     events: broadcast::Sender<(DaemonId, Event)>,
 }
@@ -142,52 +143,119 @@ impl<W: Wakes> Inbox<W> {
             dir,
             links,
             wakes,
+            budget: None,
             senders: Mutex::new(senders),
             events: broadcast::channel(256).0,
         })
     }
 
+    pub(super) fn with_budget(mut self, budget: Arc<budget::Budget>) -> Self {
+        self.budget = Some(budget);
+        self
+    }
+
+    pub(super) fn apply_budget(
+        &self,
+        sender: DaemonId,
+        op: OpId,
+        apply: impl FnOnce() -> Reply,
+    ) -> Reply {
+        // Share the OpId claim lock with message commits, not with blob pulls.
+        let senders = self.lock();
+        if senders
+            .get(&sender)
+            .is_some_and(|log| log.records.contains_key(&op))
+        {
+            return budget::op_conflict();
+        }
+        apply()
+    }
+
     /// Apply a command from an authenticated sender at most once.
     pub(super) fn command(&self, sender: DaemonId, command: Command) -> Reply {
-        let Command { op, body } = command;
-        let payload = match body.digest() {
-            Ok(payload) => payload,
-            Err(error) => {
-                return Reply::Refused(Refusal::new(RefusalKind::Unsupported, error.to_string()));
-            }
-        };
-        let Operation::DirectMessage(message) = body;
-        let mut senders = self.lock();
-        let log = senders.entry(sender).or_default();
-        if let Some(record) = log.records.get(&op) {
-            return if record.receipt.payload == payload {
-                Reply::Receipt(record.receipt.clone())
-            } else {
-                Reply::Refused(Refusal::new(
-                    RefusalKind::OpConflict,
-                    "this operation ID was used with a different payload",
-                ))
-            };
-        }
-        let link = match Links::load(&self.links) {
-            Ok(links) => links
-                .inbound(sender, &message.from, &message.to)
-                .map(|link| link.address.clone()),
-            Err(error) => {
-                crate::logging::warn(&format!("federation links are unreadable: {error:#}"));
-                None
-            }
-        };
-        let Some(address) = link.filter(|_| self.wakes.session_exists(&message.to)) else {
+        let Operation::DirectMessage(message) = &command.body else {
             return Reply::Refused(Refusal::new(
-                RefusalKind::NotVisible,
-                "no link here pairs that sender with that session",
+                RefusalKind::Unsupported,
+                "required attachments were not prepared",
             ));
         };
+        self.commit(
+            sender,
+            &command,
+            message,
+            || {
+                crate::session::image_catalog::contains_markers(&message.text).then(|| {
+                    Reply::Refused(Refusal::new(
+                        RefusalKind::Unsupported,
+                        "send image markers with their attachments",
+                    ))
+                })
+            },
+            |address, _| Ok(presentation::recipient_input(address, message)),
+        )
+    }
+
+    #[cfg(feature = "federation-blobs")]
+    pub(super) fn preflight(
+        &self,
+        sender: DaemonId,
+        command: &Command,
+        message: &DirectMessage,
+    ) -> Result<(), Reply> {
+        let payload = Self::payload(command)?;
+        self.check(
+            self.lock().get(&sender),
+            sender,
+            command.op,
+            payload,
+            message,
+        )?;
+        Ok(())
+    }
+
+    fn payload(command: &Command) -> Result<Digest, Reply> {
+        command.body.digest().map_err(|error| {
+            Reply::Refused(Refusal::new(RefusalKind::Unsupported, error.to_string()))
+        })
+    }
+
+    pub(super) fn commit(
+        &self,
+        sender: DaemonId,
+        command: &Command,
+        message: &DirectMessage,
+        commit_refusal: impl Fn() -> Option<Reply>,
+        input: impl FnOnce(&RemoteAddress, &MessageId) -> Result<LiveTurnInput>,
+    ) -> Reply {
+        let op = command.op;
+        let payload = match Self::payload(command) {
+            Ok(digest) => digest,
+            Err(reply) => return reply,
+        };
+        let mut senders = self.lock();
+        let log = senders.entry(sender).or_default();
+        let address = match self.check(Some(log), sender, op, payload, message) {
+            Ok(address) => address,
+            Err(reply) => return reply,
+        };
+        if let Some(reply) = commit_refusal() {
+            return reply;
+        }
+        let message_id = MessageId::derive(sender, op);
+        let input = match input(&address, &message_id) {
+            Ok(input) => input,
+            Err(error) => {
+                crate::logging::warn(&format!("federation input preparation failed: {error:#}"));
+                return Reply::Refused(Refusal::new(
+                    RefusalKind::Unavailable,
+                    "the receiver could not register the attachments",
+                ));
+            }
+        };
         let delivery = Delivery {
-            message: MessageId::derive(sender, op),
+            message: message_id,
             session: message.to.clone(),
-            input: presentation::recipient_input(&address, &message),
+            input,
         };
         let receipt = Receipt {
             op,
@@ -201,12 +269,12 @@ impl<W: Wakes> Inbox<W> {
             queued: false,
             settled: None,
         };
+        if let Some(reply) = commit_refusal() {
+            return reply;
+        }
         if let Err(error) = self.write(sender, &record) {
             crate::logging::error(&format!("federation inbox commit failed: {error:#}"));
-            return Reply::Refused(Refusal::new(
-                RefusalKind::Unavailable,
-                "the receiver could not store the message",
-            ));
+            return Reply::OutcomeUnknown { op };
         }
         log.last = record.accepted;
         // Publish under the lock that allocated the cursor, so live events
@@ -217,6 +285,47 @@ impl<W: Wakes> Inbox<W> {
         drop(senders);
         self.queue(sender, op, &delivery);
         Reply::Receipt(receipt)
+    }
+
+    fn check(
+        &self,
+        log: Option<&SenderLog>,
+        sender: DaemonId,
+        op: OpId,
+        payload: Digest,
+        message: &DirectMessage,
+    ) -> Result<RemoteAddress, Reply> {
+        if let Some(record) = log.and_then(|log| log.records.get(&op)) {
+            return Err(if record.receipt.payload == payload {
+                Reply::Receipt(record.receipt.clone())
+            } else {
+                budget::op_conflict()
+            });
+        }
+        if let Some(budget) = &self.budget {
+            match budget.receipt(sender, op) {
+                Ok(None) => {}
+                Ok(Some(_)) => return Err(budget::op_conflict()),
+                Err(error) => return Err(budget::unavailable(error)),
+            }
+        }
+        let address = match Links::load(&self.links) {
+            Ok(links) => links
+                .inbound(sender, &message.from, &message.to)
+                .map(|link| link.address.clone()),
+            Err(error) => {
+                crate::logging::warn(&format!("federation links are unreadable: {error:#}"));
+                None
+            }
+        };
+        address
+            .filter(|_| self.wakes.session_exists(&message.to))
+            .ok_or_else(|| {
+                Reply::Refused(Refusal::new(
+                    RefusalKind::NotVisible,
+                    "no link here pairs that sender with that session",
+                ))
+            })
     }
 
     pub(super) fn receipt(&self, sender: DaemonId, op: OpId) -> Reply {
