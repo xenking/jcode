@@ -665,3 +665,59 @@ async fn a_stop_of_a_bound_seat_publishes_proof_and_leaves_the_budget_reserved()
         }
     );
 }
+
+#[test]
+fn a_stop_op_is_claimed_for_its_peer_and_refused_for_another_seat() {
+    let dir = tempfile::tempdir().unwrap();
+    let other = SeatId(OpId::from_bytes([4; 16]));
+    std::fs::write(
+        dir.path().join("roster-seats"),
+        format!(
+            "execute {} session_root session_worker {ROOT} root@coordinator\n\
+             execute {} session_root_two session_other {ROOT} root@coordinator\n",
+            SEAT.0, other.0
+        ),
+    )
+    .unwrap();
+    let worker = Roster::new(dir.path().to_owned());
+    worker.refresh_bindings().unwrap();
+    worker
+        .note_hosted_phase(SEAT, SeatLifecycle::Running)
+        .unwrap();
+    worker
+        .note_hosted_phase(other, SeatLifecycle::Running)
+        .unwrap();
+    let op = OpId::from_bytes([7; 16]);
+    let stop = StopSeat {
+        op,
+        binding: binding(),
+    };
+    assert_eq!(
+        worker.receive_stop(ROOT, stop.clone()).unwrap(),
+        RosterReply::StopAccepted
+    );
+    assert!(worker.uses_stop_op(ROOT, op));
+    assert!(!worker.uses_stop_op(WORKER, op));
+    let other_binding = SeatBinding {
+        seat: other,
+        coordinator: "session_root_two".parse().unwrap(),
+        executor: "session_other".parse().unwrap(),
+    };
+    assert!(matches!(
+        worker.receive_stop(
+            ROOT,
+            StopSeat {
+                op,
+                binding: other_binding
+            }
+        ),
+        Err(Refusal {
+            kind: RefusalKind::OpConflict,
+            ..
+        })
+    ));
+    assert_eq!(
+        worker.receive_stop(ROOT, stop).unwrap(),
+        RosterReply::StopAccepted
+    );
+}

@@ -17,7 +17,7 @@ use std::{
 use anyhow::{Context, Result};
 
 use super::wire::{
-    Cursor, DaemonId, Refusal, RefusalKind, Reply, SeatId,
+    Cursor, DaemonId, OpId, Refusal, RefusalKind, Reply, SeatId,
     roster::{RosterReply, RosterRequest, SeatBinding, SeatLifecycle},
 };
 use bindings::{Binding, Role};
@@ -112,6 +112,16 @@ impl Roster {
                 Phase::Observe { projection, .. } => Some(projection.applied()),
                 Phase::Execute(_) => None,
             }
+        })
+    }
+
+    /// Whether a stop already sent by `peer` claims `op` on one of its hosted seats.
+    pub fn uses_stop_op(&self, peer: DaemonId, op: OpId) -> bool {
+        self.seats.access(|seats| {
+            seats.values().any(|seat| {
+                seat.binding.peer == peer
+                    && matches!(&seat.phase, Phase::Execute(hosted) if hosted.uses_op(op))
+            })
         })
     }
 

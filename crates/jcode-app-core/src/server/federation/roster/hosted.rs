@@ -37,6 +37,13 @@ impl HostedSeat {
         self.record.pending
     }
 
+    pub(super) fn uses_op(&self, op: OpId) -> bool {
+        self.record.pending == Some(op)
+            || self.record.latest.is_some_and(|event| {
+                matches!(event.lifecycle, SeatLifecycle::Stopped { proof } if proof.op == op)
+            })
+    }
+
     fn commit(&mut self, next: Hosted) {
         if let Some(event) = next
             .latest
@@ -99,6 +106,17 @@ impl Roster {
         request: StopSeat,
     ) -> Result<RosterReply, Refusal> {
         self.seats.access(|seats| {
+            let claimed_elsewhere = seats.values().any(|seat| {
+                seat.binding.peer == peer
+                    && seat.binding.wire.seat != request.binding.seat
+                    && matches!(&seat.phase, Phase::Execute(hosted) if hosted.uses_op(request.op))
+            });
+            if claimed_elsewhere {
+                return Err(Refusal::new(
+                    RefusalKind::OpConflict,
+                    "this operation ID was used with a different payload",
+                ));
+            }
             let seat = matching_mut(seats, peer, &request.binding).ok_or_else(not_hosted)?;
             let Phase::Execute(state) = &mut seat.phase else {
                 return Err(not_hosted());

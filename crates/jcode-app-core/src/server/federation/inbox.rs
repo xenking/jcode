@@ -171,6 +171,12 @@ impl<W: Wakes> Inbox<W> {
         apply()
     }
 
+    pub(super) fn uses_op(&self, sender: DaemonId, op: OpId) -> bool {
+        self.lock()
+            .get(&sender)
+            .is_some_and(|log| log.records.contains_key(&op))
+    }
+
     /// Apply a command from an authenticated sender at most once.
     pub(super) fn command(&self, sender: DaemonId, command: Command) -> Reply {
         let Operation::DirectMessage(message) = &command.body else {
