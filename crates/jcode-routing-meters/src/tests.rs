@@ -723,6 +723,116 @@ fn request_history_forecasts_owner_demand_and_calibrates_multiplier() {
     assert_eq!(history.measured_scale(&team, &tiny, NOW), None);
 }
 
+/// The indexed text-range queries answer exactly what the old
+/// `julianday()`/`lower()` queries did, on mixed-case providers and window
+/// edges, and the planner serves them from `requests_provider_at`.
+#[test]
+fn request_history_queries_match_julianday_lower_and_use_the_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = request_history(&dir.path().join("request-usage-v1.sqlite3"));
+    db.execute_batch("CREATE INDEX requests_provider_at ON requests(provider COLLATE NOCASE, at);")
+        .unwrap();
+    let (from, to) = ("2026-12-10T00:00:00+00:00", "2026-12-17T00:00:00+00:00");
+    let stamps = [
+        "2026-12-09T23:59:59+00:00",
+        "2026-12-09T23:59:59.999999+00:00",
+        "2026-12-10T00:00:00+00:00",
+        "2026-12-10T00:00:00.000+00:00",
+        "2026-12-10T00:00:00.000001+00:00",
+        "2026-12-14T12:00:00.123456789+00:00",
+        "2026-12-16T23:59:59+00:00",
+        "2026-12-17T00:00:00+00:00",
+        "2026-12-17T00:00:00.500+00:00",
+        "2026-12-17T00:00:01+00:00",
+    ];
+    let providers = [
+        "Claude",
+        "claude",
+        "CLAUDE",
+        "OpenAI",
+        "Cursor",
+        "claude-oauth",
+    ];
+    let mut n = 0;
+    for stamp in stamps {
+        for provider in providers {
+            n += 1;
+            db.execute(
+                "INSERT INTO requests(request_id, session_id, at, provider, model, api_method)
+                 VALUES (?1, 's', ?2, ?3, 'm', ?4)",
+                rusqlite::params![format!("r{n}"), stamp, provider, "api@x"],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO request_stats(request_id, cost_micros) VALUES (?1, ?2)",
+                rusqlite::params![format!("r{n}"), n * 10],
+            )
+            .unwrap();
+        }
+    }
+    let families: Vec<String> = vec!["claude".into(), "claude-oauth".into()];
+    let marks = crate::history::placeholders(3, families.len());
+    let args: Vec<String> = [from, to]
+        .iter()
+        .map(|s| s.to_string())
+        .chain(families.clone())
+        .collect();
+    let run = |sql: &str| -> (i64, i64, i64) {
+        db.query_row(sql, rusqlite::params_from_iter(args.iter()), |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .unwrap()
+    };
+    let old = run(&format!(
+        "SELECT COUNT(*), COUNT(s.cost_micros), COALESCE(SUM(s.cost_micros), 0)
+         FROM requests r LEFT JOIN request_stats s USING(request_id)
+         WHERE julianday(r.at) >= julianday(?1) AND julianday(r.at) <= julianday(?2)
+           AND lower(r.provider) IN ({marks})"
+    ));
+    let new_sql = crate::history::spend_sql("", &marks);
+    assert_eq!(run(&new_sql), old);
+    assert!(old.0 > 0 && old.0 < i64::try_from(stamps.len() * 4).unwrap());
+
+    let plan = |sql: &str, params: &[String]| -> String {
+        let mut stmt = db.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        stmt.query_map(rusqlite::params_from_iter(params.iter()), |r| {
+            r.get::<_, String>(3)
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect::<Vec<_>>()
+        .join("\n")
+    };
+    for sql in [new_sql, crate::history::forecast_sql(&marks)] {
+        let plan = plan(&sql, &args);
+        assert!(
+            plan.contains("SEARCH r USING INDEX requests_provider_at"),
+            "{plan}"
+        );
+    }
+    let plan = plan(
+        "SELECT MIN(at) FROM requests WHERE provider COLLATE NOCASE = ?1",
+        &["claude".to_string()],
+    );
+    assert!(plan.contains("requests_provider_at"), "{plan}");
+
+    let old_earliest: String = db
+        .query_row(
+            "SELECT at FROM requests WHERE lower(provider) IN (?1, ?2) ORDER BY julianday(at) LIMIT 1",
+            rusqlite::params_from_iter(families.iter()),
+            |r| r.get(0),
+        )
+        .unwrap();
+    let want = chrono::DateTime::parse_from_rfc3339(&old_earliest)
+        .unwrap()
+        .timestamp();
+    assert_eq!(crate::history::earliest_request(&db, &families), Some(want));
+    assert_eq!(
+        crate::history::earliest_request(&db, &["nobody".to_string()]),
+        None
+    );
+}
+
 #[test]
 fn build_joins_request_history_into_the_snapshot() {
     let dir = tempfile::tempdir().unwrap();

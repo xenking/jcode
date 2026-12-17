@@ -15,6 +15,16 @@ pub(super) async fn reply(id: u64) -> ServerEvent {
     }
 }
 
+/// Run a slow reply off the connection loop and deliver it on the client event channel.
+pub(super) fn spawn_reply(
+    build: impl std::future::Future<Output = ServerEvent> + Send + 'static,
+    tx: tokio::sync::mpsc::UnboundedSender<ServerEvent>,
+) {
+    crate::runtime_activity::spawn(async move {
+        let _ = tx.send(build.await);
+    });
+}
+
 /// Set or clear one account's multiplier override, then return the view it
 /// changed. The config write and the refreshed view share one blocking task.
 pub(super) async fn apply_multiplier(
@@ -60,6 +70,24 @@ mod tests {
             .find(|account| account.id == id)
             .and_then(|account| account.capacity.as_ref())
             .expect("account capacity")
+    }
+
+    #[tokio::test]
+    async fn blocked_build_does_not_block_the_caller() {
+        let gate = std::sync::Arc::new(tokio::sync::Notify::new());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let g = gate.clone();
+        spawn_reply(
+            async move {
+                g.notified().await;
+                ServerEvent::Done { id: 7 }
+            },
+            tx,
+        );
+        // Caller returned already; a "ping" proceeds while the build is blocked.
+        assert!(rx.try_recv().is_err());
+        gate.notify_one();
+        assert!(matches!(rx.recv().await, Some(ServerEvent::Done { id: 7 })));
     }
 
     #[tokio::test]

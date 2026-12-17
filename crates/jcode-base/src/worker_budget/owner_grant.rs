@@ -141,14 +141,31 @@ impl Budget {
     }
 }
 
-pub fn spawn_grant_state(session: &str) -> Result<(Option<SpawnGrantEdit>, Option<SpawnLimits>)> {
+pub type SpawnGrantState = (Option<SpawnGrantEdit>, Option<SpawnLimits>);
+
+pub fn spawn_grant_state(session: &str) -> Result<SpawnGrantState> {
+    spawn_grant_states([session])?
+        .remove(session)
+        .context("missing spawn grant state")?
+}
+
+/// Live grant state of many sessions from one connection and transaction.
+/// The outer error is a ledger failure; a bad row only fails its own session.
+pub fn spawn_grant_states<'a>(
+    sessions: impl IntoIterator<Item = &'a str>,
+) -> Result<HashMap<String, Result<SpawnGrantState>>> {
+    let sessions = sessions.into_iter();
     let Some(mut db) = open(false)? else {
-        return Ok((None, None));
+        return Ok(sessions.map(|s| (s.to_owned(), Ok((None, None)))).collect());
     };
     let tx = db.transaction()?;
-    let grant = load_edit(&tx, session)?;
-    let limits = load(&tx, session)?.map(|budget| budget.limits);
-    Ok((grant, limits))
+    Ok(sessions
+        .map(|session| {
+            let state = load_edit(&tx, session)
+                .and_then(|grant| Ok((grant, load(&tx, session)?.map(|budget| budget.limits))));
+            (session.to_owned(), state)
+        })
+        .collect())
 }
 
 fn load_edit(db: &Connection, session: &str) -> Result<Option<SpawnGrantEdit>> {

@@ -51,6 +51,18 @@ pub(super) async fn broadcast_swarm_status_now(
     // Resolve recipients and publish under one guard. Besides avoiding a lock
     // and full payload clone per session, this keeps an older snapshot from
     // being queued after a concurrent newer snapshot on the same channel.
+    // The grant ledger read is blocking I/O, so it happens before the members
+    // lock; `publication` keeps that read inside the same ordering.
+    static PUBLICATION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _publication = PUBLICATION.lock().await;
+    let grant_states = {
+        let ids = session_ids.clone();
+        tokio::task::spawn_blocking(move || {
+            crate::server::comm_session::owner_grant::load_states(ids)
+        })
+        .await
+        .unwrap_or_default()
+    };
     let mut members_guard = swarm_members.write().await;
     let mut targets = Vec::new();
     for sid in &session_ids {
@@ -114,7 +126,10 @@ pub(super) async fn broadcast_swarm_status_now(
                         todo_progress: m.todo_progress,
                         todo_items: m.todo_items.clone(),
                         runtime: crate::protocol::SwarmMemberRuntime {
-                            spawn_grant: crate::server::comm_session::owner_grant::snapshot(m),
+                            spawn_grant: crate::server::comm_session::owner_grant::snapshot(
+                                m,
+                                &grant_states,
+                            ),
                             isolation: m.runtime.isolation,
                             working_dir: m
                                 .working_dir

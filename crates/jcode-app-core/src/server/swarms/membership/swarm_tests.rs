@@ -1003,9 +1003,12 @@ async fn swarm_status_immediate_broadcasts_preserve_snapshot_order() {
             statuses.push(members[0].status.clone());
         }
     }
+    // A's grant-ledger read yields before it publishes, so it may observe the
+    // mutation too. Either order is fine; the newest status must come last.
+    assert_eq!(statuses.len(), 2);
     assert_eq!(
-        statuses,
-        vec!["ready".to_string(), "running".to_string()],
+        statuses.last().map(String::as_str),
+        Some("running"),
         "snapshot publication must not invert newer and older statuses"
     );
     assert!(timestamps.windows(2).all(|pair| pair[0] < pair[1]));
