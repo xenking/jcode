@@ -322,7 +322,9 @@ pub(super) async fn process_reserved_message_with_server_failover(
     // the ones that asked for server-side failover.
     let enabled = enabled || (result.is_err() && super::routing_turn::owns_failover(&guard));
     if !enabled && result.is_err() && fallbacks.is_empty() {
-        return seal_failed_turn(&mut guard, result);
+        let result = seal_failed_turn(&mut guard, result);
+        guard.finish_transcript_turn(result.as_ref().err());
+        return result;
     }
     let allowed = effective_worker_allowed_models(&guard);
     let result = if enabled {
@@ -352,7 +354,9 @@ pub(super) async fn process_reserved_message_with_server_failover(
         },
     )
     .await;
-    seal_failed_turn(&mut guard, result)?;
+    let result = seal_failed_turn(&mut guard, result);
+    guard.finish_transcript_turn(result.as_ref().err());
+    result?;
     let reload = is_reload_continuation(guard.session_id(), content, reminder.as_deref());
     run_reserved_followups(&mut guard, lease, event_tx, reload).await
 }
@@ -409,7 +413,9 @@ pub(super) async fn process_reserved_resume_with_server_failover(
         },
     )
     .await;
-    seal_failed_turn(&mut guard, result)?;
+    let result = seal_failed_turn(&mut guard, result);
+    guard.finish_transcript_turn(result.as_ref().err());
+    result?;
     run_reserved_followups(&mut guard, lease, event_tx, true).await?;
     Ok(outcome)
 }
@@ -505,7 +511,9 @@ pub(super) async fn process_reserved_locked_message_with_swarm_fallbacks(
         },
     )
     .await;
-    seal_failed_turn(agent, result)?;
+    let result = seal_failed_turn(agent, result);
+    agent.finish_transcript_turn(result.as_ref().err());
+    result?;
     let reload = is_reload_continuation(agent.session_id(), content, reminder.as_deref());
     run_reserved_followups(agent, lease, event_tx, reload).await
 }
@@ -846,7 +854,9 @@ pub(super) async fn process_reserved_locked_context_with_server_failover(
         },
     )
     .await;
-    seal_failed_turn(agent, result)?;
+    let result = seal_failed_turn(agent, result);
+    agent.finish_transcript_turn(result.as_ref().err());
+    result?;
     let reload = is_reload_continuation(agent.session_id(), content, reminder.as_deref());
     run_reserved_followups(agent, lease, event_tx, reload).await
 }

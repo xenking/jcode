@@ -23,7 +23,6 @@ impl Agent {
         let result = self
             .run_turn_streaming_from_boundary_inner(lease, raw_event_tx, unstarted)
             .await;
-        self.finish_transcript_turn(result.as_ref().err());
         result
     }
 

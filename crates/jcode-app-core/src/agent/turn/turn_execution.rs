@@ -10,7 +10,7 @@ mod session_restore;
 impl Agent {
     /// Emit the turn-level transcript records from the exit that knows the
     /// outcome. Non-observed sessions pay one atomic observation check.
-    pub(super) fn finish_transcript_turn(&self, error: Option<&anyhow::Error>) {
+    pub(crate) fn finish_transcript_turn(&self, error: Option<&anyhow::Error>) {
         use crate::server::harness_listener::federation::governance::TurnOutcome;
         use crate::turn_cancel_registry::TurnInterruptionReason;
         if !crate::server::harness_listener::federation::governance::observes(self.session.id()) {
@@ -198,17 +198,20 @@ impl Agent {
         display_role: Option<crate::session::StoredDisplayRole>,
     ) -> Result<()> {
         let lease = self.claim_server_turn()?;
-        self.run_reserved_streaming_mpsc(
-            &lease,
-            user_message,
-            images,
-            system_reminder,
-            event_tx,
-            display_role,
-            None,
-            None,
-        )
-        .await
+        let result = self
+            .run_reserved_streaming_mpsc(
+                &lease,
+                user_message,
+                images,
+                system_reminder,
+                event_tx,
+                display_role,
+                None,
+                None,
+            )
+            .await;
+        self.finish_transcript_turn(result.as_ref().err());
+        result
     }
 
     #[allow(clippy::too_many_arguments)]

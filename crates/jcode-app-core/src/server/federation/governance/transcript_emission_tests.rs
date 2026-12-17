@@ -49,7 +49,7 @@ impl Drop for HomeGuard {
 }
 
 #[derive(Clone)]
-enum Step {
+pub(super) enum Step {
     Events(Vec<StreamEvent>),
     Error(String),
     Block {
@@ -60,14 +60,14 @@ enum Step {
 }
 
 #[derive(Clone)]
-struct Scripted {
+pub(super) struct Scripted {
     calls: Arc<AtomicU64>,
     steps: Arc<StdMutex<Vec<Step>>>,
     model: Arc<StdMutex<String>>,
 }
 
 impl Scripted {
-    fn new(steps: Vec<Step>) -> Arc<Self> {
+    pub(super) fn new(steps: Vec<Step>) -> Arc<Self> {
         Arc::new(Self {
             calls: Arc::new(AtomicU64::new(0)),
             steps: Arc::new(StdMutex::new(steps)),
@@ -80,7 +80,7 @@ impl Scripted {
     }
 }
 
-fn text_turn(text: &str, input: u64, output: u64) -> Step {
+pub(super) fn text_turn(text: &str, input: u64, output: u64) -> Step {
     Step::Events(vec![
         StreamEvent::TextDelta(text.to_owned()),
         StreamEvent::TokenUsage {
@@ -103,6 +103,11 @@ impl Provider for Scripted {
 
     fn model(&self) -> String {
         self.model.lock().unwrap().clone()
+    }
+
+    fn set_model(&self, model: &str) -> Result<()> {
+        *self.model.lock().unwrap() = model.to_owned();
+        Ok(())
     }
 
     fn fork(&self) -> Arc<dyn Provider> {
@@ -143,19 +148,19 @@ impl Provider for Scripted {
     }
 }
 
-struct Harness {
-    home: tempfile::TempDir,
+pub(super) struct Harness {
+    pub(super) home: tempfile::TempDir,
     _home: HomeGuard,
-    agent: Arc<Mutex<Agent>>,
+    pub(super) agent: Arc<Mutex<Agent>>,
     sessions: Arc<SessionManager>,
-    gov: Arc<Governance>,
-    swarm: SwarmId,
-    seat: SeatId,
-    session: String,
-    events: mpsc::UnboundedReceiver<ServerEvent>,
+    pub(super) gov: Arc<Governance>,
+    pub(super) swarm: SwarmId,
+    pub(super) seat: SeatId,
+    pub(super) session: String,
+    pub(super) events: mpsc::UnboundedReceiver<ServerEvent>,
 }
 
-async fn harness(provider: Arc<Scripted>) -> Harness {
+pub(super) async fn harness(provider: Arc<Scripted>) -> Harness {
     super::transcript::reset_for_test();
     let home = tempfile::tempdir().unwrap();
     let _home = HomeGuard::set(home.path());
@@ -260,7 +265,7 @@ async fn await_flag(flag: &AtomicBool) {
     .expect("provider did not reach the blocking call");
 }
 
-async fn await_done(rx: &mut mpsc::UnboundedReceiver<ServerEvent>) {
+pub(super) async fn await_done(rx: &mut mpsc::UnboundedReceiver<ServerEvent>) {
     tokio::time::timeout(Duration::from_secs(30), async {
         while let Some(event) = rx.recv().await {
             let event = match event {
@@ -279,7 +284,7 @@ async fn await_done(rx: &mut mpsc::UnboundedReceiver<ServerEvent>) {
     .expect("provider turn did not complete");
 }
 
-async fn subscribe(
+pub(super) async fn subscribe(
     gov: &Arc<Governance>,
     session: &str,
     swarm: SwarmId,
@@ -298,7 +303,7 @@ async fn subscribe(
     (reader, task)
 }
 
-async fn submit_send(gov: &Arc<Governance>, seat: SeatSelector, op: OpId, text: &str) {
+pub(super) async fn submit_send(gov: &Arc<Governance>, seat: SeatSelector, op: OpId, text: &str) {
     assert!(matches!(
         tests::request(
             gov,
@@ -331,7 +336,7 @@ fn transcript_kind(item: &ReplayItem) -> Option<&'static str> {
     }
 }
 
-async fn next_transcript(client: &mut DuplexStream) -> ReplayItem {
+pub(super) async fn next_transcript(client: &mut DuplexStream) -> ReplayItem {
     tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             match tests::reply(client).await {
@@ -359,7 +364,7 @@ async fn optional_transcript(client: &mut DuplexStream, window: Duration) -> Opt
     }
 }
 
-async fn collect_turn(client: &mut DuplexStream) -> Vec<ReplayItem> {
+pub(super) async fn collect_turn(client: &mut DuplexStream) -> Vec<ReplayItem> {
     let mut items = Vec::new();
     loop {
         let item = next_transcript(client).await;
@@ -391,7 +396,7 @@ fn last_position(items: &[ReplayItem]) -> Position {
     last
 }
 
-fn prompt_texts(items: &[ReplayItem]) -> Vec<&str> {
+pub(super) fn prompt_texts(items: &[ReplayItem]) -> Vec<&str> {
     items
         .iter()
         .filter_map(|item| match item {
