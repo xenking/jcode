@@ -1,0 +1,225 @@
+//! Governance requests use the federation length-prefixed framing on a
+//! separate listener. A frame never carries its authority or a session ID.
+
+use std::fmt;
+use std::str::FromStr;
+
+use serde::{Deserialize, Serialize};
+
+pub use crate::SeatId;
+use crate::{Cursor, Digest, MessageId, OpId};
+
+pub const ALPN: &[u8] = b"jcode/governance/1";
+/// While the stream is healthy even an idle swarm sends heartbeats. Apply a
+/// client-side read deadline greater than this interval and resume on expiry.
+pub const HEARTBEAT: std::time::Duration = std::time::Duration::from_secs(2);
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct MissionKey(String);
+
+impl FromStr for MissionKey {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        if value.is_empty()
+            || value.len() > 96
+            || !value
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+        {
+            return Err("mission key must be 1 to 96 ASCII letters, digits, '-', '_' or '.'");
+        }
+        Ok(Self(value.to_owned()))
+    }
+}
+
+impl TryFrom<String> for MissionKey {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        value.parse()
+    }
+}
+
+impl From<MissionKey> for String {
+    fn from(key: MissionKey) -> Self {
+        key.0
+    }
+}
+
+impl fmt::Display for MissionKey {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(out)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SwarmId(pub OpId);
+
+/// The manifest digest, identical to the object name in `jcode/blobs/1`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ObjectRef(pub Digest);
+
+/// G1 cannot provision a seat. The host binds an existing runtime swarm or
+/// leaves this mission's swarm empty until seat provisioning is available.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SwarmSpec {}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SeatSelector {
+    pub swarm: SwarmId,
+    pub seat: SeatId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Command {
+    Start,
+    Restore,
+    Send { text: String },
+    Stop,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Request {
+    EnsureSwarm {
+        op: OpId,
+        mission: MissionKey,
+        spec: SwarmSpec,
+    },
+    Submit {
+        op: OpId,
+        seat: SeatSelector,
+        command: Command,
+    },
+    Inspect {
+        swarm: SwarmId,
+    },
+    Subscribe {
+        swarm: SwarmId,
+        after: Cursor,
+    },
+    GetObject {
+        swarm: SwarmId,
+        object: ObjectRef,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Reply {
+    Ensured { swarm: SwarmId },
+    Submitted { outcome: SubmitOutcome },
+    Snapshot(Snapshot),
+    Replay { item: ReplayItem },
+    Refused { reason: Refusal },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SubmitOutcome {
+    Receipt(Receipt),
+    /// No effect was committed for this request.
+    Refused {
+        reason: Refusal,
+    },
+    /// An effect may have committed. Retry with this operation ID and payload.
+    Unknown {
+        op: OpId,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Receipt {
+    pub op: OpId,
+    pub seat: SeatSelector,
+    pub effect: Effect,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Effect {
+    MessageAccepted {
+        message: MessageId,
+    },
+    /// Stop intent is durable and the runtime was asked to cancel. Not proof
+    /// of process exit or of a tool's external effects ending.
+    StopAccepted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Refusal {
+    NotVisible,
+    OpConflict,
+    InvalidCommand,
+    Unavailable,
+    SeatLifecycleRequiresF4d,
+    ObjectTransferRequiresF3a,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Snapshot {
+    pub swarm: SwarmId,
+    pub seats: Vec<Seat>,
+    pub cursor: Cursor,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Seat {
+    pub id: SeatId,
+    pub label: Option<String>,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ReplayItem {
+    SeatStatus {
+        cursor: Cursor,
+        seat: SeatId,
+        status: String,
+    },
+    SeatJoined {
+        cursor: Cursor,
+        seat: SeatId,
+        label: Option<String>,
+    },
+    SeatLeft {
+        cursor: Cursor,
+        seat: SeatId,
+    },
+    /// The cursor was evicted or the daemon restarted. Re-inspect before
+    /// applying the retained events that follow this marker.
+    Gap {
+        resume_after: Cursor,
+    },
+    /// Liveness only. Does not advance the client's applied cursor.
+    Heartbeat,
+}
+
+/// Names a derived runtime key in a caller-chosen domain. Length-prefix each
+/// component so that two different tuples cannot hash the same input bytes.
+pub fn derived_id(domain: &str, parts: &[&str]) -> OpId {
+    let mut bytes = domain.as_bytes().to_vec();
+    bytes.push(0);
+    for part in parts {
+        bytes.extend_from_slice(&(part.len() as u64).to_be_bytes());
+        bytes.extend_from_slice(part.as_bytes());
+    }
+    OpId::from_bytes(
+        Digest::of(&bytes).as_bytes()[..16]
+            .try_into()
+            .expect("16 bytes"),
+    )
+}
+
+pub fn payload_digest(value: &impl Serialize) -> Result<Digest, serde_json::Error> {
+    serde_json::to_vec(value).map(|bytes| Digest::of(&bytes))
+}
