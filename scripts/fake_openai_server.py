@@ -736,6 +736,17 @@ class H(BaseHTTPRequestHandler):
             else:
                 reply = next(text_of(m) for m in reversed(msgs) if m.get("role") == "tool")
                 text = f"FEDERATION_SENT {token} {reply}"
+        elif CONTROL and (match := re.search(r"\[e2e:transcript-tools:([0-9]+)\]", flat)):
+            # One transcript-measurement turn with a fixed number of sequential
+            # tool calls. The last request has no tool call and ends the turn.
+            total = int(match.group(1))
+            done = sum(1 for m in msgs if m.get("role") == "tool"
+                       and str(m.get("tool_call_id", "")).startswith("call_transcript_"))
+            if done < total:
+                tool_calls = [{"id": f"call_transcript_{done}", "type": "function", "function": {
+                    "name": "read", "arguments": json.dumps({
+                        "file_path": f"transcript-fixture-{done}.txt",
+                        "intent": "Transcript measurement fixture tool call"})}}]
         elif CONTROL and (match := re.search(r"\[e2e:hold:([a-z0-9_-]+)\]", prompt)):
             if not self.hold(match.group(1)):
                 return
