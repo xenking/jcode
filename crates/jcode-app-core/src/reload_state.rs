@@ -76,24 +76,20 @@ pub fn reload_marker_active(max_age: Duration) -> bool {
     )
 }
 
+/// The marker is one file shared by every reader, and each reader passes its own
+/// `max_age` (5s to 600s). A read must never delete it: the first 30s reader to
+/// look at a reload that drains for longer would erase the state that startup
+/// recovery (600s) needs to tell a reload from a cold start. Stale markers are
+/// cleared by the owner (`clear_reload_marker_if_stale_for_pid`).
 pub fn recent_reload_state(max_age: Duration) -> Option<ReloadState> {
-    let path = reload_marker_path();
     let state = ReloadState::load()?;
-    let Ok(metadata) = std::fs::metadata(&path) else {
-        return None;
-    };
-    let Ok(modified) = metadata.modified() else {
-        let _ = std::fs::remove_file(&path);
-        return None;
-    };
-    let Ok(elapsed) = modified.elapsed() else {
-        return Some(state);
-    };
-    if elapsed <= max_age {
-        Some(state)
-    } else {
-        let _ = std::fs::remove_file(&path);
-        None
+    let modified = std::fs::metadata(reload_marker_path())
+        .ok()?
+        .modified()
+        .ok()?;
+    match modified.elapsed() {
+        Ok(elapsed) if elapsed > max_age => None,
+        _ => Some(state),
     }
 }
 

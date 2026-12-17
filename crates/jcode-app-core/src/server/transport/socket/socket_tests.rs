@@ -546,7 +546,7 @@ fn existing_server_start_errors_are_detected() {
 }
 
 #[test]
-fn reload_marker_active_expires_stale_marker() {
+fn reload_marker_active_ignores_stale_marker_without_deleting_it() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().expect("tempdir");
     let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
@@ -560,7 +560,11 @@ fn reload_marker_active_expires_stale_marker() {
     assert!(reload_marker_active(Duration::from_secs(30)));
     std::thread::sleep(Duration::from_millis(5));
     assert!(!reload_marker_active(Duration::ZERO));
-    assert!(!marker.exists(), "stale reload marker should be cleaned up");
+    assert!(
+        marker.exists(),
+        "a reader that finds the marker too old must leave it for readers with a longer max age"
+    );
+    assert!(reload_marker_active(Duration::from_secs(30)));
 
     if let Some(prev_runtime) = prev_runtime {
         crate::env::set_var("JCODE_RUNTIME_DIR", prev_runtime);

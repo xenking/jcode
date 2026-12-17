@@ -649,9 +649,10 @@ pub(super) async fn await_reload_signal(
                     &signal.request_id,
                     blocking_card_handoff,
                     || {
-                        if signal.rollout.is_some() {
-                            mark_reload_starting(&signal);
-                        }
+                        // The drain can outlast every reader's max age. Age the
+                        // marker from the exec so the replacement still reads it
+                        // as a reload in flight.
+                        mark_reload_starting(&signal);
                         prepare_server_exec(&mut cmd, &socket);
                         crate::platform::replace_process(&mut cmd)
                     },
