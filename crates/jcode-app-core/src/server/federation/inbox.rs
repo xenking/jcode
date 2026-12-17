@@ -8,7 +8,7 @@
 //!
 //! After the commit the inbox asks [`Wakes`] to queue the turn. Both steps are
 //! keyed by the message ID, so a crash on either side of the commit converges:
-//! before it, nothing exists and the sender retries the same operation; after
+//! before it, the sender retries the same operation; after
 //! it, [`Inbox::settle`] finds the record unsettled and queues the wake again,
 //! which is a no-op if the wake is queued or the transcript already holds the
 //! input. A settled record is retired with a delivered or dropped event.
@@ -58,6 +58,10 @@ pub(super) enum Progress {
 /// can be tested without one.
 pub(super) trait Wakes: Send + Sync + 'static {
     fn session_exists(&self, session: &SessionKey) -> bool;
+    #[cfg(feature = "federation-blobs")]
+    fn working_dir(&self, _: &SessionKey) -> Result<PathBuf> {
+        anyhow::bail!("the receiving session has no working directory")
+    }
     /// Queue a turn for the delivery. Idempotent by message ID.
     fn wake(&self, delivery: &Delivery) -> Result<()>;
     fn progress(&self, delivery: &Delivery) -> Result<Progress>;
@@ -167,6 +171,7 @@ impl<W: Wakes> Inbox<W> {
             message,
             || None,
             |address, _| Ok(presentation::recipient_input(address, message)),
+            |_, _| Ok(()),
         )
     }
 
@@ -194,6 +199,11 @@ impl<W: Wakes> Inbox<W> {
         })
     }
 
+    #[cfg(feature = "federation-blobs")]
+    pub(super) fn working_dir(&self, session: &SessionKey) -> Result<PathBuf> {
+        self.wakes.working_dir(session)
+    }
+
     pub(super) fn commit(
         &self,
         sender: DaemonId,
@@ -201,6 +211,7 @@ impl<W: Wakes> Inbox<W> {
         message: &DirectMessage,
         commit_refusal: impl Fn() -> Option<Reply>,
         input: impl FnOnce(&RemoteAddress, &MessageId) -> Result<LiveTurnInput>,
+        publish: impl FnOnce(&mut LiveTurnInput, &MessageId) -> Result<(), Reply>,
     ) -> Reply {
         let op = command.op;
         let payload = match Self::payload(command) {
@@ -217,7 +228,7 @@ impl<W: Wakes> Inbox<W> {
             return reply;
         }
         let message_id = MessageId::derive(sender, op);
-        let input = match input(&address, &message_id) {
+        let mut input = match input(&address, &message_id) {
             Ok(input) => input,
             Err(error) => {
                 crate::logging::warn(&format!("federation input preparation failed: {error:#}"));
@@ -227,6 +238,14 @@ impl<W: Wakes> Inbox<W> {
                 ));
             }
         };
+        if let Some(reply) = commit_refusal() {
+            return reply;
+        }
+        // After publication starts there is no deadline or link refusal. A
+        // failed durable write has an unknown outcome, and retries use this ID.
+        if let Err(reply) = publish(&mut input, &message_id) {
+            return reply;
+        }
         let delivery = Delivery {
             message: message_id,
             session: message.to.clone(),
@@ -244,9 +263,6 @@ impl<W: Wakes> Inbox<W> {
             queued: false,
             settled: None,
         };
-        if let Some(reply) = commit_refusal() {
-            return reply;
-        }
         if let Err(error) = self.write(sender, &record) {
             crate::logging::error(&format!("federation inbox commit failed: {error:#}"));
             return Reply::OutcomeUnknown { op };

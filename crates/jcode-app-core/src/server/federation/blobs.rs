@@ -1,4 +1,5 @@
 mod attempt;
+pub(in crate::server) mod commits;
 pub(super) mod dm;
 mod registered;
 mod space;
