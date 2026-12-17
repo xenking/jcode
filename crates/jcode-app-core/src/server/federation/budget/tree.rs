@@ -173,15 +173,12 @@ impl BudgetTree {
 
     /// Move part of a parent seat's credit to a nested child. Ancestor
     /// envelopes and caps stay unchanged; the parent keeps the remainder.
-    pub(super) fn move_credit_to_child(
-        &mut self,
+    pub(super) fn plan_move_to_child(
+        &self,
         parent_credit: CreditId,
-        child_credit: CreditId,
-        child: SeatId,
         parent: SeatId,
-        executor: DaemonId,
         amount: Envelope,
-    ) -> Result<(Credit, Envelope, DaemonId)> {
+    ) -> Result<(Envelope, DaemonId)> {
         ensure!(amount != Envelope::ZERO, "empty child budget");
         let allocation = self
             .allocations
@@ -201,7 +198,20 @@ impl BudgetTree {
             remaining.contains(allocation.usage.debited),
             "child budget exceeds the parent's unspent credit"
         );
-        let parent_executor = self.executor(parent)?;
+        Ok((remaining, self.executor(parent)?))
+    }
+
+    pub(super) fn move_credit_to_child(
+        &mut self,
+        parent_credit: CreditId,
+        child_credit: CreditId,
+        child: SeatId,
+        parent: SeatId,
+        executor: DaemonId,
+        amount: Envelope,
+    ) -> Result<(Credit, Envelope, DaemonId)> {
+        let (remaining, parent_executor) =
+            self.plan_move_to_child(parent_credit, parent, amount)?;
         let Entry::Vacant(entry) = self.seats.entry(child) else {
             anyhow::bail!("seat already exists");
         };

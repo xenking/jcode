@@ -181,6 +181,8 @@ impl Hosted {
             stop_op: None,
             stop_sessions: Vec::new(),
             effort: request.effort.clone(),
+            message_daemon: None,
+            message_address: None,
         };
         self.store
             .commit(|tx| {
@@ -222,6 +224,12 @@ impl Hosted {
                 ));
             }
         };
+        if seat.coordinator_daemon != peer {
+            return Err(Refusal::new(
+                SpawnRefusalKind::NotVisible,
+                "this peer does not coordinate that seat",
+            ));
+        }
         if seat.attempt.generation != request.attempt.generation {
             return Err(Refusal::new(
                 SpawnRefusalKind::StaleAttempt,
@@ -283,6 +291,8 @@ impl Hosted {
         next.commit_op = Some(op);
         next.coordinator_daemon = peer;
         next.coordinator_address = request.coordinator_address.clone();
+        next.message_daemon = request.message_daemon;
+        next.message_address = request.message_address.clone();
         next.address = request.address.clone();
         let Some(committed) = committed_outcome(&next) else {
             return Err(Refusal::new(

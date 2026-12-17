@@ -199,9 +199,26 @@ pub(super) fn spawn_send_credit(home: &Path, credit: Credit, executor: DaemonId)
     })
 }
 
-/// Reserve a nested child from its parent's existing credit. No ancestor
-/// envelope or cap grows; the parent's credit and executor ceiling shrink.
-pub(super) fn spawn_reserve_child(
+/// Plan a nested child's budget transfer from the parent's existing credit.
+/// The caller must get this reduction acknowledged by the parent's executor
+/// before calling [`apply_child_move`] and funding the child.
+pub(super) fn child_move_plan(
+    home: &Path,
+    parent: SeatId,
+    parent_credit: CreditId,
+    amount: Envelope,
+) -> Result<(Envelope, DaemonId)> {
+    let store = Store::new(home);
+    if !store.exists()? {
+        store.initialize()?;
+    }
+    let tree = store::tree(&store.connect()?)?;
+    tree.plan_move_to_child(parent_credit, parent, amount)
+}
+
+/// Apply an acknowledged nested child budget transfer. Ancestor envelopes
+/// and caps do not grow; the parent's credit keeps the remainder.
+pub(super) fn apply_child_move(
     home: &Path,
     parent: SeatId,
     parent_credit: CreditId,
@@ -210,30 +227,16 @@ pub(super) fn spawn_reserve_child(
     amount: Envelope,
 ) -> Result<Credit> {
     let store = Store::new(home);
-    if !store.exists()? {
-        store.initialize()?;
-    }
     store.commit(|db| {
         let mut tree = store::tree(db)?;
         let op = outbox::fresh_id();
-        let (credit, remaining, parent_executor) = tree.move_credit_to_child(
+        let (credit, _, _) = tree.move_credit_to_child(
             parent_credit,
             CreditId(op),
             child,
             parent,
             executor,
             amount,
-        )?;
-        let reduce_op = outbox::fresh_id();
-        outbox::enqueue(
-            db,
-            &format!("spawn-reduce:{}:{reduce_op}", parent_credit.0),
-            parent_executor,
-            reduce_op,
-            BudgetOperation::ReduceCredit {
-                credit: parent_credit,
-                amount: remaining,
-            },
         )?;
         store::save_tree(db, &tree)?;
         Ok(credit)

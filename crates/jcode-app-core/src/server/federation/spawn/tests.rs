@@ -6,8 +6,9 @@ use std::{
 };
 
 use jcode_federation_types::{
-    DaemonId, OpId, Refusal, RefusalKind, Reply, Request, SeatId, SessionKey,
-    budget::Envelope,
+    DaemonId, MessageId, OpId, Operation, Receipt, Refusal, RefusalKind, Reply, Request, SeatId,
+    SessionKey,
+    budget::{BudgetOperation, BudgetReceipt, BudgetResult, Envelope},
     spawn::{
         AttemptId, CommitRequest, LeaseChallenge, Placement, PrepareRequest, SpawnCommand,
         SpawnOperation, SpawnOutcome, SpawnRefusalKind, StopRequest,
@@ -138,6 +139,23 @@ impl Transport for Loopback {
                     RefusalKind::Unsupported,
                     "no lease in loopback",
                 ))),
+                Request::Command(command) => match &command.body {
+                    Operation::Budget(BudgetOperation::ReduceCredit { .. }) => {
+                        let payload = command.body.digest()?;
+                        Ok(Reply::BudgetReceipt(BudgetReceipt {
+                            receipt: Receipt {
+                                op: command.op,
+                                payload,
+                                message: MessageId::derive(peer, command.op),
+                            },
+                            result: BudgetResult::GrantChanged,
+                        }))
+                    }
+                    _ => Ok(Reply::Refused(Refusal::new(
+                        RefusalKind::Unsupported,
+                        "unsupported",
+                    ))),
+                },
                 _ => Ok(Reply::Refused(Refusal::new(
                     RefusalKind::Unsupported,
                     "unsupported",
@@ -194,6 +212,8 @@ fn commit_cmd(op: u8, seat: SeatId, generation: u64) -> SpawnCommand {
             label: Some("fox".into()),
             address: "fox@w".into(),
             coordinator_address: "coordinator@11111111".into(),
+            message_daemon: None,
+            message_address: None,
         }),
     }
 }

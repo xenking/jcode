@@ -92,6 +92,10 @@ pub(super) struct HostSeat {
     pub stop_op: Option<OpId>,
     pub stop_sessions: Vec<SessionKey>,
     pub effort: Option<String>,
+    #[serde(default)]
+    pub message_daemon: Option<DaemonId>,
+    #[serde(default)]
+    pub message_address: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

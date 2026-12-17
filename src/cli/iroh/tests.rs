@@ -442,6 +442,8 @@ fn spawn_request(kind: &str) -> wire::Request {
             label: None,
             address: "fox@w".into(),
             coordinator_address: "coordinator@11111111".into(),
+            message_daemon: None,
+            message_address: None,
         }),
         _ => SpawnOperation::Stop(StopRequest {
             attempt,

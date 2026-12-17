@@ -1,8 +1,9 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use jcode_federation_types::{OpId, SeatId};
 
-use super::store::CoordinatorSeat;
+use super::store::{CoordinatorSeat, RemoteState};
+use crate::protocol::swarm_roster::RosterLink;
 
 pub(super) fn format_time(ms: u64) -> String {
     chrono::DateTime::from_timestamp_millis(ms as i64)
@@ -81,6 +82,89 @@ pub(super) fn descendants(seats: &BTreeMap<SeatId, CoordinatorSeat>, root: SeatI
                 out.push(seat.attempt.seat);
             }
         }
+    }
+    out
+}
+
+pub(super) fn remote_members(
+    seats: &BTreeMap<SeatId, CoordinatorSeat>,
+    coordinator: &str,
+    requested: &[String],
+    target_status: &[String],
+    rows: &[crate::protocol::swarm_roster::RosterRow],
+) -> Vec<crate::protocol::AwaitedMemberStatus> {
+    let roots: Vec<SeatId> = seats
+        .values()
+        .filter(|seat| seat.coordinator.as_str() == coordinator)
+        .map(|seat| seat.attempt.seat)
+        .collect();
+    let mut included = BTreeSet::new();
+    for root in roots {
+        for id in descendants(&seats, root) {
+            included.insert(id);
+        }
+    }
+    let mut out = Vec::new();
+    for id in included {
+        let Some(seat) = seats.get(&id) else {
+            continue;
+        };
+        if !matches!(
+            seat.state,
+            RemoteState::Committed
+                | RemoteState::StopPending
+                | RemoteState::StopUnconfirmed
+                | RemoteState::Stopped
+        ) {
+            continue;
+        }
+        let address = seat.address.clone();
+        let requested_as = if requested.is_empty() {
+            None
+        } else {
+            requested.iter().find(|target| {
+                let target = target.as_str();
+                target == address
+                    || target == seat.attempt.seat.0.to_string()
+                    || seat
+                        .executor
+                        .as_ref()
+                        .is_some_and(|session| session.as_str() == target)
+            })
+        };
+        if !requested.is_empty() && requested_as.is_none() {
+            continue;
+        }
+        let row = rows.iter().find(|row| row.address == address);
+        let unreachable = row.is_some_and(|row| row.link == RosterLink::Unreachable);
+        let status = if seat.state == RemoteState::Stopped {
+            "stopped".to_string()
+        } else if unreachable || seat.state == RemoteState::StopUnconfirmed {
+            "unreachable".to_string()
+        } else if let Some(status) = &seat.reported_status {
+            status.clone()
+        } else {
+            // Without an executor report the roster lifecycle alone cannot
+            // prove the worker finished; wait for the report that carries it.
+            let derived = row
+                .and_then(|row| row.execution.as_ref())
+                .map(|execution| lifecycle_status(&execution.lifecycle))
+                .unwrap_or_else(|| "running".to_string());
+            if derived == "ready" || derived == "completed" {
+                "running".to_string()
+            } else {
+                derived
+            }
+        };
+        let done = status == "unreachable" || target_status.iter().any(|s| s == &status);
+        let friendly = address.split('@').next().map(str::to_string);
+        out.push(crate::protocol::AwaitedMemberStatus {
+            session_id: requested_as.cloned().unwrap_or(address),
+            friendly_name: friendly,
+            status,
+            done,
+            completion_report: seat.report.clone(),
+        });
     }
     out
 }

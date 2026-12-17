@@ -154,18 +154,22 @@ impl Coordinator {
             let parent_credit = match self.store.current_seat_logged(parent) {
                 Some(SeatBody::Coordinator(seat)) => seat.credit,
                 _ => None,
+            };
+            match parent_credit {
+                Some(parent_credit) => {
+                    super::child_budget::reserve(
+                        &self.home,
+                        self.transport.as_ref(),
+                        parent,
+                        parent_credit,
+                        seat,
+                        spec.placement.peer,
+                        spec.budget,
+                    )
+                    .await
+                }
+                None => Err(anyhow!("the parent seat has no credit to move to a child")),
             }
-            .ok_or_else(|| anyhow!("the parent seat has no credit to move to a child"));
-            parent_credit.and_then(|parent_credit| {
-                budget::spawn_reserve_child(
-                    &self.home,
-                    parent,
-                    parent_credit,
-                    seat,
-                    spec.placement.peer,
-                    spec.budget,
-                )
-            })
         } else {
             let parent = coordinator_seat(&spec.coordinator);
             budget::spawn_reserve(
@@ -254,6 +258,13 @@ impl Coordinator {
         record: &CoordinatorSeat,
         address: &str,
     ) -> Result<SpawnedRemote, SpawnFailure> {
+        let message =
+            record
+                .parent
+                .and_then(|parent| match self.store.current_seat_logged(parent) {
+                    Some(SeatBody::Coordinator(parent)) => Some((parent.peer, parent.address)),
+                    _ => None,
+                });
         let command = SpawnCommand {
             op: record.commit_op,
             body: SpawnOperation::Commit(CommitRequest {
@@ -262,6 +273,8 @@ impl Coordinator {
                 label: record.label.clone(),
                 address: address.to_string(),
                 coordinator_address: self.coordinator_address(),
+                message_daemon: message.as_ref().map(|(daemon, _)| *daemon),
+                message_address: message.map(|(_, address)| address),
             }),
         };
         match self.send_command(record.peer, command).await {
@@ -309,7 +322,8 @@ impl Coordinator {
         })?;
         // R's link for both directions: outbound coordinator -> worker and
         // inbound worker -> coordinator use the same line.
-        if let Ok(local) = record.coordinator.as_str().parse::<SessionKey>()
+        if record.parent.is_none()
+            && let Ok(local) = record.coordinator.as_str().parse::<SessionKey>()
             && let Ok(remote) = address.parse::<super::super::RemoteAddress>()
         {
             let link = super::super::Link {
@@ -941,80 +955,7 @@ impl Coordinator {
         let Ok(seats) = self.coordinator_seats() else {
             return Vec::new();
         };
-        let roots: Vec<SeatId> = seats
-            .values()
-            .filter(|seat| seat.coordinator.as_str() == coordinator)
-            .map(|seat| seat.attempt.seat)
-            .collect();
-        let mut included = BTreeSet::new();
-        for root in roots {
-            for id in descendants(&seats, root) {
-                included.insert(id);
-            }
-        }
-        let mut out = Vec::new();
-        for id in included {
-            let Some(seat) = seats.get(&id) else {
-                continue;
-            };
-            if !matches!(
-                seat.state,
-                RemoteState::Committed
-                    | RemoteState::StopPending
-                    | RemoteState::StopUnconfirmed
-                    | RemoteState::Stopped
-            ) {
-                continue;
-            }
-            let address = seat.address.clone();
-            let requested_as = if requested.is_empty() {
-                None
-            } else {
-                requested.iter().find(|target| {
-                    let target = target.as_str();
-                    target == address
-                        || target == seat.attempt.seat.0.to_string()
-                        || seat
-                            .executor
-                            .as_ref()
-                            .is_some_and(|session| session.as_str() == target)
-                })
-            };
-            if !requested.is_empty() && requested_as.is_none() {
-                continue;
-            }
-            let row = rows.iter().find(|row| row.address == address);
-            let unreachable = row.is_some_and(|row| row.link == RosterLink::Unreachable);
-            let status = if seat.state == RemoteState::Stopped {
-                "stopped".to_string()
-            } else if unreachable || seat.state == RemoteState::StopUnconfirmed {
-                "unreachable".to_string()
-            } else if let Some(status) = &seat.reported_status {
-                status.clone()
-            } else {
-                // Without an executor report the roster lifecycle alone cannot
-                // prove the worker finished; wait for the report that carries it.
-                let derived = row
-                    .and_then(|row| row.execution.as_ref())
-                    .map(|execution| lifecycle_status(&execution.lifecycle))
-                    .unwrap_or_else(|| "running".to_string());
-                if derived == "ready" || derived == "completed" {
-                    "running".to_string()
-                } else {
-                    derived
-                }
-            };
-            let done = status == "unreachable" || target_status.iter().any(|s| s == &status);
-            let friendly = address.split('@').next().map(str::to_string);
-            out.push(crate::protocol::AwaitedMemberStatus {
-                session_id: requested_as.cloned().unwrap_or(address),
-                friendly_name: friendly,
-                status,
-                done,
-                completion_report: seat.report.clone(),
-            });
-        }
-        out
+        super::stop_helpers::remote_members(&seats, coordinator, requested, target_status, rows)
     }
 
     pub(crate) fn attempt_for_link(&self, local: &str, address: &str) -> Option<AttemptId> {

@@ -1,6 +1,7 @@
 //! The daemon side of remote spawn: lifecycle, routing and the public entry
 //! points the rest of the server calls.
 
+mod child_budget;
 mod enroll;
 mod hosted;
 mod hosted_runtime;
@@ -351,7 +352,7 @@ pub(in crate::server) async fn spawn_remote(
             op: store::fresh_op(),
             body: SpawnOperation::Child(ChildSpawn {
                 parent: host.attempt,
-                parent_session,
+                parent_session: parent_session.clone(),
                 placement: Placement { peer, workspace },
                 label: label.to_owned(),
                 prompt: prompt.to_owned(),
@@ -367,7 +368,16 @@ pub(in crate::server) async fn spawn_remote(
             .context("the coordinator did not answer the child spawn")?;
         return match reply {
             Reply::Spawn(SpawnReply::Receipt(receipt)) => match receipt.outcome {
-                wire::spawn::SpawnOutcome::Child(child) => Ok(child.address),
+                wire::spawn::SpawnOutcome::Child(child) => {
+                    write_spawn_link(
+                        &spawn.home,
+                        &parent_session,
+                        &child.address,
+                        peer,
+                        &child.session,
+                    );
+                    Ok(child.address)
+                }
                 other => Err(anyhow!("unexpected child spawn reply: {other:?}")),
             },
             Reply::Spawn(SpawnReply::Refused(refusal)) => Err(anyhow!("{}", refusal.detail)),
@@ -581,6 +591,38 @@ pub(in crate::server) fn remote_spawn_info(
         _ => WorkerIsolation::Shared,
     };
     Some((isolation, Some(seat.workspace)))
+}
+
+/// Pair a local parent session with a nested child on another daemon.
+pub(super) fn write_spawn_link(
+    home: &Path,
+    local: &SessionKey,
+    address: &str,
+    daemon: DaemonId,
+    remote: &SessionKey,
+) {
+    let (Ok(address), Ok(local)) = (
+        address.parse::<RemoteAddress>(),
+        local.as_str().parse::<SessionKey>(),
+    ) else {
+        return;
+    };
+    let link = Link {
+        local,
+        address,
+        daemon,
+        remote: remote.clone(),
+    };
+    let path = home.join("federation").join("links");
+    let existing = load_links(home);
+    if existing.outbound(link.local.as_str(), &link.address) != Some(&link) {
+        if let Err(error) = Links::unlink(&path, &link.local, &link.address) {
+            crate::logging::debug(&format!("federation spawn link replace: {error:#}"));
+        }
+        if let Err(error) = Links::link(&path, link) {
+            crate::logging::warn(&format!("federation spawn link write: {error:#}"));
+        }
+    }
 }
 
 /// Replace or append one binding line in `$JCODE_HOME/federation/roster-seats`.

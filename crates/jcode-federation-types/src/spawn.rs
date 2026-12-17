@@ -98,6 +98,12 @@ pub struct CommitRequest {
     pub address: String,
     /// How W names the coordinator, for example `coordinator@1a2b3c4d`.
     pub coordinator_address: String,
+    /// Where the worker sends direct messages when that is not the control
+    /// coordinator (a nested child's parent worker on another daemon).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_daemon: Option<crate::DaemonId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_address: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
