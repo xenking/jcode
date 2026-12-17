@@ -98,6 +98,8 @@ pub(super) struct HostSeat {
     pub message_address: Option<String>,
     #[serde(default)]
     pub spawn_depth: Option<u8>,
+    #[serde(default)]
+    pub initial_prompt: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

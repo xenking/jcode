@@ -208,6 +208,7 @@ impl Hosted {
             message_daemon: None,
             message_address: None,
             spawn_depth: None,
+            initial_prompt: None,
         };
         self.store
             .commit(|tx| {
@@ -319,6 +320,7 @@ impl Hosted {
         next.message_daemon = request.message_daemon;
         next.message_address = request.message_address.clone();
         next.spawn_depth = request.spawn_depth;
+        next.initial_prompt = Some(request.prompt.clone());
         next.address = request.address.clone();
         let Some(committed) = committed_outcome(&next) else {
             return Err(Refusal::new(
@@ -694,6 +696,11 @@ impl Hosted {
                         );
                     self.runtime.mark_restarted(&seat);
                     self.runtime.write_execute_binding(&seat);
+                    if let (Some(session), Some(prompt)) =
+                        (&seat.session, seat.initial_prompt.as_deref())
+                    {
+                        self.runtime.start_first_turn(&seat, session, prompt);
+                    }
                     if !self.runtime.roster_waiting(&seat, true) {
                         self.announce
                             .lock()

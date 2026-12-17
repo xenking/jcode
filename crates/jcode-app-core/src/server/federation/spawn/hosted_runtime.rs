@@ -197,8 +197,10 @@ impl WorkerRuntime for RealRuntime {
         }
     }
 
-    fn start_first_turn(&self, _seat: &HostSeat, session: &SessionKey, prompt: &str) {
+    fn start_first_turn(&self, seat: &HostSeat, session: &SessionKey, prompt: &str) {
         let handles = self.handles.clone();
+        let home = self.home.clone();
+        let attempt = seat.attempt;
         let session = session.as_str().to_owned();
         let prompt = prompt.to_owned();
         tokio::spawn(async move {
@@ -223,6 +225,21 @@ impl WorkerRuntime for RealRuntime {
             {
                 let input = wake_input(&prompt, None);
                 spawn_live_turn(&session, agent, input, swarm, None).await;
+            }
+            let store = super::store::Store::new(&home);
+            if let Ok(Some(super::store::SeatBody::Host(mut seat))) =
+                store.load_seat(attempt.seat, attempt.generation)
+                && seat.initial_prompt.take().is_some()
+            {
+                let _ = store.commit(|tx| {
+                    store.save_seat(
+                        tx,
+                        attempt.seat,
+                        attempt.generation,
+                        &super::store::SeatBody::Host(seat.clone()),
+                    )?;
+                    Ok(())
+                });
             }
         });
     }

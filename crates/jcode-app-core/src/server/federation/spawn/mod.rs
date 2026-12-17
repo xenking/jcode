@@ -523,10 +523,13 @@ pub(in crate::server) fn attempt_for_dm(local: &str, address: &str) -> Option<At
     if let Some(attempt) = spawn.coordinator.attempt_for_link(local, address) {
         return Some(attempt);
     }
-    spawn
-        .hosted
-        .host_for_session(local)
-        .map(|host| host.attempt)
+    let host = spawn.hosted.host_for_session(local)?;
+    let same_coordinator = address
+        .parse::<RemoteAddress>()
+        .ok()
+        .and_then(|address| load_links(&spawn.home).outbound(local, &address).cloned())
+        .is_some_and(|link| link.daemon == host.coordinator_daemon);
+    same_coordinator.then_some(host.attempt)
 }
 
 pub(in crate::server) fn check_dm_attempt(
