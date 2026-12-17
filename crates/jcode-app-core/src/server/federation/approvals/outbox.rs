@@ -20,22 +20,26 @@ pub(super) enum Delivery {
     Rejected(String),
 }
 
-pub(super) fn due(db: &Connection, now: i64) -> Result<Vec<(DaemonId, OpId, Command)>> {
+pub(super) fn due(db: &Connection, now: i64) -> Result<Vec<(String, DaemonId, OpId, Command)>> {
     let mut query = db.prepare(
-        "SELECT peer,body FROM outbox WHERE rejection IS NULL
+        "SELECT job,peer,body FROM outbox WHERE rejection IS NULL
          AND (retry_after_ms <= ?1 OR retry_after_ms > ?2)
          ORDER BY retry_after_ms,rowid LIMIT 32",
     )?;
     query
         .query_map(params![now, now.saturating_add(MAX_BACKOFF_MS)], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
         })?
         .map(|row| {
-            let (peer, body) = row?;
+            let (job, peer, body) = row?;
             let peer: DaemonId = peer.parse()?;
             let command: Command = serde_json::from_str(&body)?;
             let op = command.op;
-            Ok((peer, op, command))
+            Ok((job, peer, op, command))
         })
         .collect::<Result<Vec<_>>>()
 }
@@ -135,12 +139,24 @@ pub(super) async fn deliver_batch(approvals: &Approvals) -> Result<()> {
         due(&store.connect()?, store::now_ms())
     })
     .await??;
-    let outcomes =
-        futures::future::join_all(pending.into_iter().map(|(peer, op, command)| async move {
-            let outcome = deliver(&approvals.outbox, peer, command).await;
-            (peer, op, outcome)
-        }))
-        .await;
+    // Per approval, an earlier job must be accepted before a later one for the
+    // same approval is attempted (request before withdraw or decision).
+    let mut outcomes = Vec::with_capacity(pending.len());
+    let mut blocked: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for (job, peer, op, command) in pending {
+        let approval = match job.split_once(':') {
+            Some((_, approval)) => approval.to_owned(),
+            None => String::new(),
+        };
+        if !approval.is_empty() && blocked.contains(&approval) {
+            continue;
+        }
+        let outcome = deliver(&approvals.outbox, peer, command).await;
+        if !matches!(outcome, Ok(Delivery::Accepted)) && !approval.is_empty() {
+            blocked.insert(approval);
+        }
+        outcomes.push((peer, op, outcome));
+    }
     if outcomes.is_empty() {
         return Ok(());
     }

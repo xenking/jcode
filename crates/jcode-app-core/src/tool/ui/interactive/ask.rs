@@ -62,42 +62,44 @@ async fn prepare(
     waiter: Option<Waiter>,
 ) -> Result<Pin<Box<dyn Future<Output = Result<AnsweredAsk, AskFailure>> + Send>>, AskFailure> {
     if let Some(route) = fed::approval_route_for_ask(&request.requester, request.kind) {
-        let parks_turn = request.parks_turn;
+        validate_card(request.kind, &request.questions, body.as_deref())
+            .map_err(|error| AskFailure::Invalid(error.to_string()))?;
         let requester = request.requester.clone();
         let call = call.clone();
+        if let Some(scope) = &mcp_scope
+            && scope.already_granted(&requester)
+        {
+            let questions = request.questions;
+            return Ok(Box::pin(std::future::ready(Ok(AnsweredAsk {
+                questions,
+                response: covered_reply(0, None),
+                by: "a saved grant".into(),
+            }))));
+        }
+        let parks_turn = request.parks_turn;
         let questions = request.questions.clone();
-        let scope = mcp_scope;
+        let kind = request.kind;
+        let (approval, mapped) =
+            fed::raise_remote_approval(route, kind, questions.clone(), body.clone())?;
+        let (entry, answer_rx) = register_remote(
+            requester.clone(),
+            call.clone(),
+            questions,
+            body,
+            kind,
+            request.chain,
+            mcp_scope,
+            waiter,
+            false,
+            approval,
+        )
+        .await?;
+        let answer_rx = answer_rx.ok_or_else(|| {
+            AskFailure::Invalid("a blocking ask must register an answer receiver".into())
+        })?;
+        remote::spawn_remote_bridge(&entry.request_id, entry.generation, mapped);
         return Ok(Box::pin(async move {
-            if let Some(scope) = &scope
-                && scope.already_granted(&requester)
-            {
-                return Ok(AnsweredAsk {
-                    questions,
-                    response: covered_reply(0, None),
-                    by: "a saved grant".into(),
-                });
-            }
-            let wait = fed::ask_remote(route, request, body);
-            let answered = if parks_turn {
-                crate::turn_activity::global()
-                    .wait_for_ask(&requester, &call, wait)
-                    .await?
-            } else {
-                wait.await?
-            };
-            if let Some(scope) = &scope {
-                let choice = mcp_decision(&answered.response);
-                let gated = scope.server_gated && choice != ApprovalChoice::AllowForSession;
-                if !gated && SavedGrant::from_choice(choice).is_some() {
-                    scope.save(&requester, choice).map_err(|error| {
-                        AskFailure::ApprovalNotSaved(format!(
-                            "MCP tool '{}' on server '{}' was not run: the grant could not be saved ({error:#}). Answer \"Allow once\" to run it once.",
-                            scope.tool, scope.server
-                        ))
-                    })?;
-                }
-            }
-            Ok(answered)
+            wait_for_answer(entry, answer_rx, &requester, &call, None, parks_turn).await
         }));
     }
     let (requester, attach_wait, parks_turn) = (
@@ -175,13 +177,27 @@ pub(crate) async fn open(
     body: Option<Box<View>>,
 ) -> Result<String, AskFailure> {
     if let Some(route) = fed::approval_route_for_ask(&request.requester, request.kind) {
-        let requester = request.requester.clone();
-        let generation = NEXT.fetch_add(1, Ordering::Relaxed);
-        let (request_id, answer) = fed::open_remote_deferred(route, request, body)?;
-        state().deferred.insert(
-            request_id.clone(),
-            Deferred::open(requester, generation, answer),
-        );
+        validate_card(request.kind, &request.questions, body.as_deref())
+            .map_err(|error| AskFailure::Invalid(error.to_string()))?;
+        let questions = request.questions.clone();
+        let kind = request.kind;
+        let (approval, mapped) =
+            fed::raise_remote_approval(route, kind, questions.clone(), body.clone())?;
+        let (entry, _) = register_remote(
+            request.requester.clone(),
+            request.call.clone(),
+            questions,
+            body,
+            kind,
+            request.chain,
+            None,
+            None,
+            true,
+            approval,
+        )
+        .await?;
+        let request_id = entry.request_id.clone();
+        remote::spawn_remote_bridge(&request_id, entry.generation, mapped);
         return Ok(request_id);
     }
     Ok(register(request, body, true, None, None, None)
@@ -400,6 +416,85 @@ pub(super) async fn register(
     Ok((entry, answer_rx))
 }
 
+#[allow(clippy::too_many_arguments)]
+async fn register_remote(
+    requester: String,
+    call: String,
+    questions: Vec<AskQuestion>,
+    body: Option<Box<View>>,
+    kind: AskKind,
+    chain: Option<Vec<String>>,
+    mcp_scope: Option<Scope>,
+    waiter: Option<Waiter>,
+    deferred: bool,
+    approval: jcode_federation_types::approval::ApprovalId,
+) -> Result<(Entry, Option<AnswerRx>), AskFailure> {
+    let info = spawn_info(&requester).await;
+    let worker = worker_name(&requester, info.label.as_deref());
+    let chain = chain.unwrap_or(info.ancestors);
+    let generation = NEXT.fetch_add(1, Ordering::Relaxed);
+    let request_id = if deferred {
+        format!("remote-deferred-{}", approval.0)
+    } else {
+        format!("remote-blocking-{}", approval.0)
+    };
+    let (answer_tx, answer_rx) = oneshot::channel();
+    let (returned, deferred_rx) = if deferred {
+        (None, Some(answer_rx))
+    } else {
+        (Some(answer_rx), None)
+    };
+    {
+        let mut state = state();
+        if let Some(rx) = deferred_rx {
+            state.deferred.insert(
+                request_id.clone(),
+                Deferred::open(requester.clone(), generation, rx),
+            );
+        }
+        state.pending.insert(
+            request_id.clone(),
+            Pending {
+                generation,
+                request_id: request_id.clone(),
+                call,
+                requester: requester.clone(),
+                chain,
+                worker,
+                questions,
+                revision: 0,
+                body,
+                kind,
+                direct: None,
+                presented_to: None,
+                ever_presented: false,
+                shown_on: Vec::new(),
+                deferred,
+                answer: answer_tx,
+                context_reply: None,
+                mcp_scope,
+                closed: CancellationToken::new(),
+                opener: None,
+                remote: Some(remote::RemoteCard::hidden()),
+            },
+        );
+        if let Some(waiter) = waiter {
+            state.parked.insert(
+                request_id.clone(),
+                ParkedCard::bind(generation, requester, waiter),
+            );
+        }
+    }
+    Ok((
+        Entry {
+            request_id,
+            generation,
+            withdraw_on_drop: !deferred,
+        },
+        returned,
+    ))
+}
+
 pub(super) async fn wait_for_answer(
     mut entry: Entry,
     answer_rx: AnswerRx,
@@ -436,7 +531,7 @@ pub(super) async fn wait_for_answer(
         wait.await
     };
     complete(&mut state(), &entry.request_id, entry.generation);
-    if result.is_ok() || entry.request_id.starts_with("remote-deferred-") {
+    if result.is_ok() || entry.request_id.starts_with("remote-") {
         entry.withdraw_on_drop = false;
     }
     remote::timing("resumed");

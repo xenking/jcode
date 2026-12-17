@@ -18,6 +18,17 @@ pub(super) struct RemoteCard {
     pub(super) sessions: Vec<String>,
 }
 
+impl RemoteCard {
+    /// A hidden local entry on W for an approval whose card lives on R.
+    pub(super) fn hidden() -> Self {
+        Self {
+            label: "remote".into(),
+            status: None,
+            sessions: Vec::new(),
+        }
+    }
+}
+
 /// Every live owner-UI client on this daemon is a target for a remote card.
 pub(super) fn reachable(state: &State, pending: &Pending) -> Option<(String, Vec<Target>)> {
     let sessions = &pending.remote.as_ref()?.sessions;
@@ -214,9 +225,11 @@ pub(super) fn sender(state: &State, session_id: &str) -> Option<ClientTx> {
 
 /// Withdraw a remote deferred card when its waiting future is cancelled.
 pub(super) fn withdraw_deferred_on_drop(request_id: &str) {
-    if let Some(op) = request_id
+    let rest = request_id
         .strip_prefix("remote-deferred-")
-        .and_then(|id| id.parse::<jcode_federation_types::OpId>().ok())
+        .or_else(|| request_id.strip_prefix("remote-blocking-"));
+    if let Some(rest) = rest
+        && let Ok(op) = rest.parse::<jcode_federation_types::OpId>()
         && let Err(error) = crate::server::harness_listener::federation::withdraw_remote_approval(
             jcode_federation_types::approval::ApprovalId(op),
             "the asking call was cancelled",
@@ -242,6 +255,48 @@ pub(super) fn take_remote_deferred(state: &mut State, session_id: &str) -> Vec<S
 pub(super) fn withdraw_remote_cards(ids: Vec<String>) {
     for id in ids {
         withdraw_deferred_on_drop(&id);
+    }
+}
+
+pub(super) fn spawn_remote_bridge(
+    request_id: &str,
+    generation: u64,
+    mapped: oneshot::Receiver<Result<AskResponse, AskFailure>>,
+) {
+    let request_id = request_id.to_owned();
+    tokio::spawn(async move {
+        let result = match mapped.await {
+            Ok(result) => result,
+            Err(_) => Err(AskFailure::Withdrawn),
+        };
+        complete_remote_pending(&request_id, generation, result);
+    });
+}
+
+pub(super) fn complete_remote_pending(
+    request_id: &str,
+    generation: u64,
+    result: Result<AskResponse, AskFailure>,
+) {
+    let mut state = state();
+    let Some(pending) = state
+        .pending
+        .get(request_id)
+        .filter(|pending| pending.generation == generation)
+    else {
+        return;
+    };
+    let response = match result {
+        Ok(response) => match pending.validate_reply(response) {
+            Ok(response) => Ok(response),
+            Err(error) => Err(AskFailure::Invalid(format!("{error:?}"))),
+        },
+        Err(error) => Err(error),
+    };
+    if let Err(reason) = finish_answer(&mut state, request_id, response, Answerer::Client(None)) {
+        crate::logging::warn(&format!(
+            "remote approval answer was not accepted: {reason:?}"
+        ));
     }
 }
 

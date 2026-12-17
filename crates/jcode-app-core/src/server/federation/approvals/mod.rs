@@ -44,7 +44,7 @@ use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
 use super::{Links, budget, request::Outbox};
-pub(crate) use interactive::{ask_remote, open_remote_deferred, withdraw_remote_approval};
+pub(crate) use interactive::{raise_remote_approval, withdraw_remote_approval};
 use store::Store;
 
 /// The attempt generation of a fixture-bound seat until F4d supplies real
@@ -86,6 +86,7 @@ pub(crate) struct RemoteRoute {
 /// arrives from R or R refuses the card.
 pub(crate) struct Raised {
     pub(crate) approval: ApprovalId,
+    #[allow(dead_code)]
     pub(crate) digest: Digest,
     pub(crate) answer: oneshot::Receiver<Result<OwnerDecision, ApprovalRefusal>>,
 }

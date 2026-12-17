@@ -36,8 +36,7 @@ use anyhow::{Context, Result};
 #[cfg(debug_assertions)]
 pub use approvals::fixture::approval_test;
 pub(crate) use approvals::{
-    ask_remote, open_remote_deferred, route_for_ask as approval_route_for_ask,
-    withdraw_remote_approval,
+    raise_remote_approval, route_for_ask as approval_route_for_ask, withdraw_remote_approval,
 };
 #[cfg(debug_assertions)]
 pub use budget::budget_test;

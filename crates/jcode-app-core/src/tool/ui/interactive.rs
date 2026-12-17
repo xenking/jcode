@@ -18,7 +18,6 @@
 //!
 //! A safe reload checkpoints the turn and transfers its original card to the
 //! replayed waiter, rather than transferring the waiter itself.
-
 use super::StdinInputRequest;
 use crate::protocol::{
     ApprovalChoice, AskAnswer, AskAnswerRejection, AskClosure, AskKind, AskOpener, AskQuestion,
@@ -158,7 +157,7 @@ struct Pending {
     /// did not. Only that path may update or withdraw it, and a message typed
     /// in the chat never answers it: it is not the turn's question.
     opener: Option<AskOpener>,
-    /// A card raised by a remote seat on R: shown only to a local owner UI.
+    /// Set for a card whose answer lives on R (hidden locally on W).
     remote: Option<remote::RemoteCard>,
 }
 
@@ -176,7 +175,7 @@ impl Pending {
     }
 
     fn validate_reply(&self, mut response: AskResponse) -> Result<AskResponse, AskAnswerRejection> {
-        if self.revision != response.revision.unwrap_or(0) {
+        if self.remote.is_none() && self.revision != response.revision.unwrap_or(0) {
             return Err(AskAnswerRejection::RevisionChanged);
         }
         if response.is_declined() {
@@ -843,7 +842,7 @@ pub(crate) fn withdraw(session_id: &str) {
         let mut state = state();
         ask::withdraw_session(&mut state, session_id);
         state.spawn_chains.remove(session_id);
-        let remote = remote::take_remote_deferred(&mut state, session_id);
+        let mut remote = remote::take_remote_deferred(&mut state, session_id);
         state.deferred.retain(|_, ask| ask.requester != session_id);
         let ids = by_generation(&state, |pending| pending.requester == session_id);
         let withdrawn: Vec<Pending> = ids
@@ -851,11 +850,13 @@ pub(crate) fn withdraw(session_id: &str) {
             .filter_map(|id| state.pending.remove(id))
             .collect();
         for pending in &withdrawn {
+            if pending.remote.is_some() {
+                remote.push(pending.request_id.clone());
+            }
             announce_closed(&state, pending, &pending.withdrawal("session"), None);
         }
-        // Cards a descendant still has open on this session move on to the
-        // next reachable one. The stopped session is skipped, so they wait
-        // unshown rather than land on a session that must not wake.
+        // Cards a descendant still has open move to the next reachable
+        // session; a stopped session must not wake and is skipped.
         for id in by_generation(&state, |pending| {
             pending.presented_to.as_deref() == Some(session_id)
         }) {
