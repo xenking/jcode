@@ -343,10 +343,14 @@ impl HostPolicy {
     }
 
     fn allows_tool(&self, name: &str) -> bool {
-        self.tools_allowed
-            .as_ref()
-            .is_none_or(|allowed| allowed.contains(name))
-            && !self.tools_disabled.contains(name)
+        self.tools_allowed.as_ref().is_none_or(|allowed| {
+            allowed
+                .iter()
+                .any(|selector| crate::tool::tool_selector_covers(selector, name))
+        }) && !self
+            .tools_disabled
+            .iter()
+            .any(|denied| crate::tool::tool_selector_covers(denied, name))
     }
 }
 

@@ -786,6 +786,69 @@ fn an_unrankable_executor_cap_omits_the_route() {
 }
 
 #[test]
+fn tool_selectors_cover_mcp_descendants() {
+    let table = fake_table(
+        &[("gpt-5.5", &["low"])],
+        &["mcp__files__read", "mcp__files__write", "read"],
+    );
+    let owner = OwnerPolicy {
+        tools_allowed: Some(vec!["mcp__files".into()]),
+        tools_disabled: vec!["mcp__files__write".into()],
+        ..OwnerPolicy::default()
+    };
+    let mut ask = request("openai-compatible:gpt-5.5");
+    ask.required_tools = vec!["mcp__files__read".into()];
+    ask.optional_tools = vec!["mcp__files__write".into()];
+    let placement = resolve(
+        &AgentsConfig::default(),
+        &owner,
+        &GrantConstraints::open(),
+        &table,
+        &ask,
+    )
+    .unwrap();
+    assert_eq!(placement.tools, vec!["mcp__files__read"]);
+    assert_eq!(placement.dropped_optional_tools, vec!["mcp__files__write"]);
+
+    let grant = GrantConstraints {
+        tools: Some(vec!["mcp".into()]),
+        ..GrantConstraints::open()
+    };
+    ask.optional_tools = Vec::new();
+    let placement = resolve(
+        &AgentsConfig::default(),
+        &OwnerPolicy::default(),
+        &grant,
+        &table,
+        &ask,
+    )
+    .unwrap();
+    assert!(placement.tools.contains(&"mcp__files__read".to_string()));
+
+    let host = HostPolicy {
+        allowed_models: Vec::new(),
+        tools_allowed: Some(["mcp__files".to_string()].into_iter().collect()),
+        tools_disabled: Default::default(),
+    };
+    assert!(host.allows_tool("mcp__files__read"));
+    assert!(!host.allows_tool("mcp__other__read"));
+}
+
+#[test]
+fn ancestor_grant_tool_selectors_intersect_by_coverage() {
+    let first = jcode_session_types::SpawnGrant {
+        tools: Some(vec!["mcp__files".into()]),
+        ..Default::default()
+    };
+    let second = jcode_session_types::SpawnGrant {
+        tools: Some(vec!["mcp__files__read".into()]),
+        ..Default::default()
+    };
+    let combined = GrantConstraints::from_grants([&first, &second]).unwrap();
+    assert_eq!(combined.tools, Some(vec!["mcp__files__read".to_string()]));
+}
+
+#[test]
 fn requester_and_executor_pools_are_intersected() {
     let table = fake_table(&[("gpt-5.5", &["high"])], &["read"]);
     let ask = PlacementRequest {

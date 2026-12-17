@@ -5,7 +5,7 @@
 //! the same inputs. Effort lowering reuses the local spawn rule verbatim
 //! ([`crate::agent::provider::capped_worker_effort`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use jcode_federation_types::offers::{
     OfferTable, PlacementCause, PlacementRefusal, ResolvedPlacement, RouteAvailability, RouteOffer,
@@ -118,12 +118,15 @@ impl GrantConstraints {
             combined.route_allowlists.extend(one.route_allowlists);
             combined.effort_cap = stricter_cap(combined.effort_cap, one.effort_cap)?;
             combined.tools = match (combined.tools, one.tools) {
-                (Some(leader), Some(next)) => Some(
-                    leader
-                        .into_iter()
-                        .filter(|name| next.contains(name))
-                        .collect(),
-                ),
+                (Some(leader), Some(next)) => {
+                    let leader: HashSet<String> = leader.into_iter().collect();
+                    let next: HashSet<String> = next.into_iter().collect();
+                    crate::tool::intersect_tool_allowlists(Some(&leader), Some(&next)).map(|set| {
+                        let mut names: Vec<String> = set.into_iter().collect();
+                        names.sort();
+                        names
+                    })
+                }
                 (Some(leader), None) => Some(leader),
                 (None, Some(next)) => Some(next),
                 (None, None) => None,
@@ -477,26 +480,30 @@ fn resolve_effort(
 
 fn tool_permitted(owner: &OwnerPolicy, grant: &GrantConstraints, name: &str) -> bool {
     if let Some(allowed) = &owner.tools_allowed
-        && !allowed.iter().any(|entry| canonical_tool(entry) == name)
+        && !allowed
+            .iter()
+            .any(|entry| crate::tool::tool_selector_covers(&canonical_tool(entry), name))
     {
         return false;
     }
     if owner
         .tools_disabled
         .iter()
-        .any(|entry| canonical_tool(entry) == name)
+        .any(|entry| crate::tool::tool_selector_covers(&canonical_tool(entry), name))
     {
         return false;
     }
     if let Some(ceiling) = &grant.tools
-        && !ceiling.iter().any(|entry| canonical_tool(entry) == name)
+        && !ceiling
+            .iter()
+            .any(|entry| crate::tool::tool_selector_covers(&canonical_tool(entry), name))
     {
         return false;
     }
     !grant
         .exclude_tools
         .iter()
-        .any(|entry| canonical_tool(entry) == name)
+        .any(|entry| crate::tool::tool_selector_covers(&canonical_tool(entry), name))
 }
 
 fn choose_pool_effort(
