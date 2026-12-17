@@ -145,6 +145,7 @@ impl Governance {
                 // The executor completed this stop locally, so a roster
                 // binding on this host records its proof; an observed bound
                 // seat still waits for its executor's proof.
+                crate::logging::debug("federation governance stop records executor roster proof");
                 crate::server::harness_listener::federation::roster::publish_local_stop(vec![
                     session,
                 ])
