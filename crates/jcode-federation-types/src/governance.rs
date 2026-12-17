@@ -181,7 +181,10 @@ fn read_known_metadata<'de, D: serde::Deserializer<'de>, T: serde::de::Deseriali
     deserializer: D,
 ) -> Result<Option<T>, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
-    Ok(serde_json::from_value(value).ok())
+    match serde_json::from_value(value) {
+        Ok(value) => Ok(Some(value)),
+        Err(_) => Ok(None),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
