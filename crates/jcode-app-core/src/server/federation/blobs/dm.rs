@@ -1,13 +1,13 @@
 mod share;
 
-use std::{collections::HashSet, fmt::Write as _, future::Future, sync::Arc};
+use std::{collections::HashSet, fmt::Write as _, future::Future, sync::Arc, time::Instant};
 
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use jcode_federation_types::{
     AttachedDirectMessage, AttachmentOffer, Command, DaemonId, DirectMessage, Operation, Refusal,
     RefusalKind, Reply,
-    blob::{MAX_BYTES, ObjectKind, TransferLimits},
+    blob::{GIT_PACK_MEDIA_TYPE, MAX_BYTES, ObjectKind, TransferLimits},
 };
 
 use crate::{
@@ -20,7 +20,11 @@ use super::super::{
     inbox::{Inbox, Wakes},
     presentation,
 };
-use super::{AttachmentAttempt, BlobStore, VerifiedBlob, attempt, registered::Registration};
+use super::{
+    AttachmentAttempt, BlobStore, VerifiedBlob, attempt,
+    commits::{self, ImportTarget, PublishError, VerifiedImport},
+    registered::Registration,
+};
 
 const MAX_ATTACHMENTS: usize = 8;
 
@@ -29,7 +33,8 @@ pub(in super::super) fn seal(
     peer: DaemonId,
     mut message: DirectMessage,
 ) -> Result<Operation> {
-    let (text, shares) = share::parse(&message.text)?;
+    let marker_text = std::mem::take(&mut message.text);
+    let (text, shares) = share::parse(&marker_text)?;
     let images: Vec<_> = image_catalog::compose(message.from.as_str(), &text)?
         .into_iter()
         .flatten()
@@ -41,6 +46,14 @@ pub(in super::super) fn seal(
     ensure!(
         shares.len() + images.len() <= MAX_ATTACHMENTS,
         "too many DM attachments"
+    );
+    ensure!(
+        shares
+            .iter()
+            .filter(|share| matches!(share, share::Share::Commits { .. }))
+            .count()
+            <= 1,
+        "send at most one commit range per DM"
     );
     message.text = text;
     if shares.is_empty() && images.is_empty() {
@@ -68,20 +81,29 @@ pub(in super::super) fn seal(
         let cwd = session
             .working_dir()
             .context("the sending session has no working directory")?;
-        for path in shares {
-            let (name, file) = share::open(cwd.as_ref(), &path)?;
-            let (permit, manifest) = store.offer(
-                peer,
-                ObjectKind::Attachment,
-                "application/octet-stream".into(),
-                file.metadata()?.len(),
-                file,
-            )?;
-            attachments.push(AttachmentOffer {
-                name,
-                permit,
-                manifest,
-            });
+        for share in shares {
+            let offer = match share {
+                share::Share::File(path) => {
+                    let (name, file) = share::open(cwd.as_ref(), &path)?;
+                    let (permit, manifest) = store.offer(
+                        peer,
+                        ObjectKind::Attachment,
+                        "application/octet-stream".into(),
+                        file.metadata()?.len(),
+                        file,
+                    )?;
+                    AttachmentOffer {
+                        name,
+                        permit,
+                        manifest,
+                    }
+                }
+                share::Share::Commits { base, head } => {
+                    let range = commits::resolve(cwd.as_ref(), head, base)?;
+                    commits::offer(store, peer, cwd.as_ref(), range)?
+                }
+            };
+            attachments.push(offer);
         }
     }
     validate(&attachments)?;
@@ -98,6 +120,7 @@ fn validate(attachments: &[AttachmentOffer]) -> Result<u64> {
     );
     let mut permits = HashSet::new();
     let mut total = 0;
+    let mut pack = false;
     for offer in attachments {
         let manifest = &offer.manifest;
         ensure!(
@@ -105,16 +128,21 @@ fn validate(attachments: &[AttachmentOffer]) -> Result<u64> {
             "repeated DM attachment permit"
         );
         ensure!(share::valid_name(&offer.name), "invalid DM attachment name");
-        ensure!(
-            manifest.kind == ObjectKind::Attachment && manifest.is_valid(),
-            "invalid DM attachment manifest"
-        );
-        if manifest.media_type.starts_with("image/") {
-            ensure!(
+        ensure!(manifest.is_valid(), "invalid DM attachment manifest");
+        match manifest.kind {
+            ObjectKind::Attachment if manifest.media_type.starts_with("image/") => ensure!(
                 is_provider_media_type(&manifest.media_type)
                     && manifest.bytes <= MODEL_IMAGE_MAX_BYTES as u64,
                 "unsupported or oversized DM image"
-            );
+            ),
+            ObjectKind::Attachment => {}
+            ObjectKind::GitPack(_) => {
+                ensure!(
+                    !pack && manifest.media_type == GIT_PACK_MEDIA_TYPE && manifest.bytes >= 32,
+                    "invalid or repeated DM commit pack"
+                );
+                pack = true;
+            }
         }
         total += manifest.bytes;
     }
@@ -157,7 +185,21 @@ where
     if let Some(reply) = attempt.commit_refusal() {
         return reply;
     }
-    let (registration, verified) = match tokio::time::timeout_at(attempt.deadline(), async {
+    let (registration, verified, import) = match tokio::time::timeout_at(attempt.deadline(), async {
+        let import = match dm.attachments.iter().find_map(|offer| match offer.manifest.kind {
+            ObjectKind::GitPack(range) => Some(range),
+            ObjectKind::Attachment => None,
+        }) {
+            None => None,
+            Some(range) => {
+                let inbox = Arc::clone(&inbox);
+                let recipient = dm.message.to.clone();
+                Some(tokio::task::spawn_blocking(move || {
+                    ImportTarget::open(&inbox.working_dir(&recipient)?, range)
+                }).await.map_err(|error| unavailable(peer, error.into()))?
+                    .map_err(|error| commit_error(peer, error))?)
+            }
+        };
         let offers = dm.attachments.clone();
         let registration = tokio::task::spawn_blocking(move || store.reserve_registration(&offers))
             .await.map_err(|error| unavailable(peer, error.into()))?
@@ -187,7 +229,7 @@ where
             }.await.map_err(|error| unavailable(peer, error))?;
             verified.push(fetched);
         }
-        Ok((registration, verified))
+        Ok((registration, verified, import))
     }).await {
         Ok(Ok(prepared)) => prepared,
         Ok(Err(reply)) => return reply,
@@ -195,9 +237,15 @@ where
     };
     let op = command.op;
     match tokio::task::spawn_blocking(move || {
-        commit_verified(&inbox, peer, command, registration, verified, || {
-            attempt.commit_refusal()
-        })
+        commit_verified(
+            &inbox,
+            peer,
+            command,
+            registration,
+            verified,
+            import,
+            || attempt.commit_refusal(),
+        )
     })
     .await
     {
@@ -216,15 +264,54 @@ pub(super) fn commit_verified<W: Wakes>(
     peer: DaemonId,
     command: Command,
     mut registration: Registration,
-    verified: Vec<VerifiedBlob>,
+    mut verified: Vec<VerifiedBlob>,
+    import: Option<ImportTarget>,
     commit_refusal: impl Fn() -> Option<Reply>,
 ) -> Reply {
     let Operation::AttachedDirectMessage(dm) = &command.body else {
         return refuse(RefusalKind::Unsupported, "expected attachments");
     };
+    if let Some(reply) = commit_refusal() {
+        registration.finish(&reply);
+        return reply;
+    }
     let images = match verified_images(&dm.attachments, &verified) {
         Ok(images) => images,
         Err(error) => return unavailable(peer, error),
+    };
+    let started = Instant::now();
+    let pack = match prepare_import(import, &dm.attachments, &mut verified, &commit_refusal) {
+        Ok(pack) => pack,
+        Err(error) => {
+            if let Some(reply) = commit_refusal() {
+                registration.finish(&reply);
+                return reply;
+            }
+            return commit_error(peer, error);
+        }
+    };
+    let (imported, pack_blob, pack_charge) = match pack {
+        Some(PreparedPack {
+            import,
+            blob,
+            wire_bytes,
+        }) => {
+            let charge = import.stored_bytes();
+            if let Some(bytes) = charge {
+                match registration.extend_for_pack(wire_bytes, bytes) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        return refuse(
+                            RefusalKind::AttachmentQuotaExceeded,
+                            "the receiver's registered attachment byte quota would be exceeded by the Git pack and index",
+                        );
+                    }
+                    Err(error) => return commit_error(peer, error),
+                }
+            }
+            (Some(import), Some(blob), charge)
+        }
+        None => (None, None, None),
     };
     let reply = inbox.commit(
         peer,
@@ -234,7 +321,12 @@ pub(super) fn commit_verified<W: Wakes>(
         |address, message_id| {
             let mut input = presentation::recipient_input(address, &dm.message);
             input.images = images;
-            for (index, (offer, blob)) in dm.attachments.iter().zip(verified).enumerate() {
+            let files = dm
+                .attachments
+                .iter()
+                .enumerate()
+                .filter(|(_, offer)| offer.manifest.kind == ObjectKind::Attachment);
+            for ((index, offer), blob) in files.zip(verified) {
                 let path = registration.register(&dm.message.to, message_id, index, offer, blob)?;
                 if !offer.manifest.media_type.starts_with("image/") {
                     write!(
@@ -244,11 +336,74 @@ pub(super) fn commit_verified<W: Wakes>(
                     )?;
                 }
             }
+            if let Some(bytes) = pack_charge {
+                registration.register_pack_charge(message_id, bytes)?;
+            }
             Ok(input)
+        },
+        |input, message_id| {
+            if let Some(import) = imported {
+                let commits = import.publish(message_id).map_err(|error| match error {
+                    PublishError::Refused(error) => commit_error(peer, error),
+                    PublishError::Unknown(error) => {
+                        crate::logging::error(&format!(
+                            "federation commit pack publication for {}: {error:#}",
+                            command.op
+                        ));
+                        Reply::OutcomeUnknown { op: command.op }
+                    }
+                })?;
+                input.message.push_str(&format!("\n\n{commits}"));
+                crate::logging::info(&format!(
+                    "federation commit pack import op={} elapsed_us={}",
+                    command.op,
+                    started.elapsed().as_micros()
+                ));
+            }
+            Ok(())
         },
     );
     registration.finish(&reply);
+    if matches!(reply, Reply::Receipt(_))
+        && let Some(blob) = pack_blob
+        && let Err(error) = blob.complete()
+    {
+        crate::logging::warn(&format!(
+            "federation commit pack staging cleanup: {error:#}"
+        ));
+    }
     reply
+}
+
+struct PreparedPack {
+    import: VerifiedImport,
+    blob: VerifiedBlob,
+    wire_bytes: u64,
+}
+
+fn prepare_import(
+    target: Option<ImportTarget>,
+    offers: &[AttachmentOffer],
+    verified: &mut Vec<VerifiedBlob>,
+    commit_refusal: &impl Fn() -> Option<Reply>,
+) -> Result<Option<PreparedPack>> {
+    let Some((index, offer)) = offers
+        .iter()
+        .enumerate()
+        .find(|(_, offer)| matches!(offer.manifest.kind, ObjectKind::GitPack(_)))
+    else {
+        return Ok(None);
+    };
+    let blob = verified.remove(index);
+    let expired = || commit_refusal().is_some();
+    let import = target
+        .context("no repository for this commit pack")?
+        .verify(&blob, &expired)?;
+    Ok(Some(PreparedPack {
+        import,
+        blob,
+        wire_bytes: offer.manifest.bytes,
+    }))
 }
 
 fn verified_images(
@@ -277,6 +432,11 @@ fn unavailable(peer: DaemonId, error: anyhow::Error) -> Reply {
         RefusalKind::Unavailable,
         "required attachments could not be fetched or verified",
     )
+}
+
+fn commit_error(peer: DaemonId, error: anyhow::Error) -> Reply {
+    crate::logging::warn(&format!("federation Git commits from {peer}: {error:#}"));
+    refuse(RefusalKind::Unavailable, &error.to_string())
 }
 
 fn refuse(kind: RefusalKind, detail: &str) -> Reply {

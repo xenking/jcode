@@ -141,7 +141,7 @@ mod skill;
 #[path = "todo/todo.rs"]
 pub(crate) mod todo;
 #[path = "ui/user_response.rs"]
-mod user_response;
+pub(crate) mod user_response;
 #[path = "web/webfetch.rs"]
 pub(crate) mod webfetch;
 #[path = "web/websearch.rs"]
@@ -567,12 +567,14 @@ impl Registry {
             defs.retain(|def| !self.tool_is_disabled(&policy.disabled_tools, &def.name));
         }
         defs.retain(|def| !is_fixed_mcp_tool(&def.name));
-        // Same rule as the provider tool surface. This catalog is read at call
-        // time, so a client that attaches later is picked up.
-        if !interactive::has_user_response_client(session_id)
-            && !sdk::custom(session_id, "user_response")
+        // Same rule as a new session's provider tool surface: the setting and
+        // an opted-in client, or an SDK definition. Read at call time, so this
+        // catalog never touches the cached prefix.
+        if !(crate::config::config().tools.user_response
+            && interactive::has_user_response_client(session_id))
+            && !sdk::custom(session_id, user_response::NAME)
         {
-            defs.retain(|def| def.name != "user_response");
+            defs.retain(|def| def.name != user_response::NAME);
         }
         defs.retain(|def| creation_allows(session_id, &def.name));
         defs

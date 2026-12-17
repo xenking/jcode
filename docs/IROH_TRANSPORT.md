@@ -49,6 +49,23 @@ The receiver reserves space for all attachments before starting a pull. Saved an
 
 Saved attachments are not deleted automatically. A process crash between file publication and the inbox write can leave an unreferenced file that counts toward the quota. Startup cleanup of those files is outside F3a.
 
+## Observe and stop a seat on another daemon
+
+Both daemons need the `daemon` role for each other and an explicit seat binding. Bind only existing sessions. A direct-message link does not grant this access.
+
+Put one of these lines in `$JCODE_HOME/federation/roster-seats` on each daemon. Use the same 32-digit lowercase hexadecimal seat ID and the same two session IDs on both ends. Use a new seat ID for a different pairing.
+
+```text
+# Coordinator's daemon
+observe SEAT_ID COORDINATOR_SESSION EXECUTOR_SESSION EXECUTOR_ENDPOINT fox@executor
+# Executor's daemon
+execute SEAT_ID COORDINATOR_SESSION EXECUTOR_SESSION COORDINATOR_ENDPOINT root@coordinator LOCAL_OWNER_SESSION
+```
+
+The last field is optional. Without it, the executor's own session is the local roster viewer. With it, attach the TUI to that local owner session. It sees the seat and can stop it without attaching to the executor's session. Use a mode `0600` file and replace it atomically. Remove the binding on both ends to stop sharing the seat.
+
+The TUI shows roster rows with the pinned swarm activity. Run `/swarm stop <address>` with the address shown in the row. The `swarm` tool also shows those rows with `action=list` and can stop a seat by its qualified address from the coordinator. `Stop pending` means the request is durable, not that the executor has stopped. `Stopped` appears only after the executor confirms its local stop procedure completed. A missed heartbeat marks the link `Unreachable` separately, without changing the last reported lifecycle. `Direct` or `Relayed` identifies the selected iroh path when it is known. A snapshot repairs current state after missed events and leaves a history gap marker.
+
 ## Revoke a key
 
 Run `jcode iroh revoke ENDPOINT_ID` on the daemon machine. The running daemon re-reads `peers` and `published` every second and when a peer connects. A revoked key's live connections close, and so do the connections of a key whose role changed. The client sees a lost connection. A missing list allows nobody. A malformed list stops the listener from starting, and if it turns malformed while the daemon runs, every peer is refused until it is fixed.

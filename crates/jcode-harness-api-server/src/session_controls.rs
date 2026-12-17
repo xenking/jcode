@@ -408,3 +408,185 @@ pub(super) async fn daemon_routing_view(socket: &std::path::Path) -> ApiEvent {
         },
     }
 }
+
+/// Sets or clears one account's multiplier override and returns the updated
+/// view. The daemon owns the config write, so a paired host behaves like the
+/// local one.
+pub(super) async fn daemon_set_routing_multiplier(
+    socket: &std::path::Path,
+    account: String,
+    multiplier: Option<f64>,
+) -> ApiEvent {
+    let response = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        let mut stream = Stream::connect(socket).await?;
+        write_json_line(
+            &mut stream,
+            &serde_json::json!({
+                "type": "set_routing_multiplier",
+                "id": 1,
+                "account": account,
+                "multiplier": multiplier,
+            }),
+        )
+        .await?;
+        let mut line = String::new();
+        read_frame(&mut BufReader::new(stream), &mut line).await?;
+        let reply: Value = serde_json::from_str(&line)?;
+        anyhow::ensure!(reply["id"] == 1, "Unexpected routing view reply ID");
+        match reply["type"].as_str() {
+            Some("routing_view") => Ok(ApiEvent::RoutingView {
+                view: serde_json::from_value(reply["view"].clone())?,
+            }),
+            Some("error") => anyhow::bail!(
+                "{}",
+                reply["message"]
+                    .as_str()
+                    .unwrap_or("Routing multiplier failed")
+            ),
+            _ => anyhow::bail!("Unexpected routing view reply"),
+        }
+    })
+    .await;
+    match response {
+        Ok(Ok(event)) => event,
+        Ok(Err(error)) => ApiEvent::Error {
+            code: ErrorCode::Internal,
+            message: error.to_string(),
+        },
+        Err(error) => ApiEvent::Error {
+            code: ErrorCode::Internal,
+            message: error.to_string(),
+        },
+    }
+}
+
+#[cfg(all(test, unix))]
+#[tokio::test]
+async fn routing_multiplier_roundtrips_over_the_daemon_socket() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("daemon.sock");
+    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    let daemon = tokio::spawn(async move {
+        for (multiplier, effective) in [(Some(20.0), 20.0), (None, 1.0)] {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut line = String::new();
+            read_frame(&mut BufReader::new(&mut stream), &mut line)
+                .await
+                .unwrap();
+            let request: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(request["type"], "set_routing_multiplier");
+            assert_eq!(request["account"], "claude:team");
+            assert_eq!(request["multiplier"], serde_json::json!(multiplier));
+            let view = serde_json::json!({
+                "mode": "auto",
+                "paid": "off",
+                "accounts": [{
+                    "id": "claude:team",
+                    "kind": "subscription",
+                    "on_limit": "switch",
+                    "capacity": {
+                        "multiplier": effective,
+                        "effective_scale": effective,
+                        "scale_source": "plan default",
+                        "use_or_lose": false
+                    }
+                }]
+            });
+            write_json_line(
+                &mut stream,
+                &serde_json::json!({"type": "routing_view", "id": 1, "view": view}),
+            )
+            .await
+            .unwrap();
+        }
+    });
+
+    for (multiplier, expected) in [(Some(20.0), 20.0), (None, 1.0)] {
+        let ApiEvent::RoutingView { view } =
+            daemon_set_routing_multiplier(&socket, "claude:team".into(), multiplier).await
+        else {
+            panic!("expected routing view");
+        };
+        assert_eq!(
+            view.accounts[0].capacity.as_ref().unwrap().multiplier,
+            expected
+        );
+    }
+    daemon.await.unwrap();
+}
+
+/// One-shot read of the skills a new session in `working_dir` would offer.
+/// Needs no session, so a draft lists the runtime machine's own skills.
+pub(super) async fn daemon_draft_skills(
+    socket: &std::path::Path,
+    working_dir: Option<String>,
+) -> ApiEvent {
+    let query = async {
+        let mut stream = Stream::connect(socket).await?;
+        let mut request = serde_json::json!({"type": "list_skills", "id": 1});
+        if let Some(dir) = working_dir {
+            request["working_dir"] = Value::String(dir);
+        }
+        write_json_line(&mut stream, &request).await?;
+        let mut reader = BufReader::new(stream);
+        let mut line = String::new();
+        while read_frame(&mut reader, &mut line).await? != 0 {
+            let reply: Value = serde_json::from_str(&line)?;
+            if reply["id"] != 1 {
+                continue;
+            }
+            match reply["type"].as_str() {
+                Some("skill_list") => {
+                    return Ok(ApiEvent::DraftSkills {
+                        skills: serde_json::from_value(reply["skills"].clone())?,
+                    });
+                }
+                Some("error") => anyhow::bail!(
+                    "{}",
+                    reply["message"]
+                        .as_str()
+                        .unwrap_or("skill list unavailable")
+                ),
+                _ => {}
+            }
+        }
+        anyhow::bail!("daemon closed before returning the skill list")
+    };
+    match tokio::time::timeout(std::time::Duration::from_secs(4), query).await {
+        Ok(Ok(event)) => event,
+        Ok(Err(error)) => ApiEvent::Error {
+            code: ErrorCode::Internal,
+            message: error.to_string(),
+        },
+        Err(_) => ApiEvent::Error {
+            code: ErrorCode::Internal,
+            message: "Draft skill list timed out".into(),
+        },
+    }
+}
+#[cfg(all(test, unix))]
+#[tokio::test]
+async fn draft_skills_relays_the_folder_and_the_daemon_listing() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("daemon.sock");
+    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    let daemon = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut line = String::new();
+        read_frame(&mut BufReader::new(&mut stream), &mut line)
+            .await
+            .unwrap();
+        let request: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(request["type"], "list_skills");
+        assert_eq!(request["working_dir"], "/work/project");
+        let reply = serde_json::json!({"type": "skill_list", "id": 1,
+            "skills": [{"name": "work-review", "description": "Review", "mode": false}]});
+        write_json_line(&mut stream, &reply).await.unwrap();
+    });
+    let event = daemon_draft_skills(&socket, Some("/work/project".into())).await;
+    daemon.await.unwrap();
+    let ApiEvent::DraftSkills { skills } = event else {
+        panic!("expected draft skills, got {event:?}")
+    };
+    assert_eq!(skills[0]["name"], "work-review");
+}

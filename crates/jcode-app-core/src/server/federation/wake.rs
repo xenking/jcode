@@ -31,6 +31,15 @@ impl Wakes for SessionWakes {
         saved || tokio::runtime::Handle::current().block_on(self.sessions.contains(id))
     }
 
+    #[cfg(feature = "federation-blobs")]
+    fn working_dir(&self, session: &SessionKey) -> Result<std::path::PathBuf> {
+        use anyhow::Context as _;
+        crate::session::Session::load(session.as_str())?
+            .working_dir()
+            .map(std::path::PathBuf::from)
+            .context("the receiving session has no working directory")
+    }
+
     fn wake(&self, delivery: &Delivery) -> Result<()> {
         if crate::wake_store::wake_path(delivery.message.as_str())?.try_exists()? {
             return Ok(());

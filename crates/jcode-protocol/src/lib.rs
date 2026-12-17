@@ -44,6 +44,8 @@ impl std::fmt::Debug for ProviderOAuthEmail {
 mod routing;
 pub use routing::*;
 mod prompt_preview;
+#[path = "wire/swarm_roster.rs"]
+pub mod swarm_roster;
 pub use prompt_preview::*;
 mod screen;
 pub use screen::*;
@@ -962,6 +964,8 @@ impl Request {
             Request::RoutingGateAnswer { id, .. } => *id,
             Request::RoutingIntent { id, .. } => *id,
             Request::RoutingView { id } => *id,
+            Request::SetRoutingMultiplier { id, .. } => *id,
+            Request::ListSkills { id, .. } => *id,
             Request::DesktopStateGet { id, .. }
             | Request::DesktopStateSubscribe { id, .. }
             | Request::DesktopStatePut { id, .. } => *id,
@@ -1019,6 +1023,8 @@ impl Request {
                 | Request::SessionContextBreakdown { .. }
                 | Request::ListSideQuestions { .. }
                 | Request::RoutingView { .. }
+                | Request::SetRoutingMultiplier { .. }
+                | Request::ListSkills { .. }
                 | Request::GetSideQuestionHistory { .. }
                 | Request::PromoteSideQuestion { .. }
                 | Request::SessionShakeTools { .. }

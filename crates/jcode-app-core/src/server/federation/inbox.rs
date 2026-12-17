@@ -8,7 +8,7 @@
 //!
 //! After the commit the inbox asks [`Wakes`] to queue the turn. Both steps are
 //! keyed by the message ID, so a crash on either side of the commit converges:
-//! before it, nothing exists and the sender retries the same operation; after
+//! before it, the sender retries the same operation; after
 //! it, [`Inbox::settle`] finds the record unsettled and queues the wake again,
 //! which is a no-op if the wake is queued or the transcript already holds the
 //! input. A settled record is retired with a delivered or dropped event.
@@ -28,7 +28,7 @@ use jcode_federation_types::{
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
-use super::{Links, RemoteAddress, budget, presentation};
+use super::{Links, RemoteAddress, budget, presentation, roster::Roster};
 use crate::server::live_turn::LiveTurnInput;
 
 /// One message the receiver owes a turn in one local session.
@@ -58,6 +58,10 @@ pub(super) enum Progress {
 /// can be tested without one.
 pub(super) trait Wakes: Send + Sync + 'static {
     fn session_exists(&self, session: &SessionKey) -> bool;
+    #[cfg(feature = "federation-blobs")]
+    fn working_dir(&self, _: &SessionKey) -> Result<PathBuf> {
+        anyhow::bail!("the receiving session has no working directory")
+    }
     /// Queue a turn for the delivery. Idempotent by message ID.
     fn wake(&self, delivery: &Delivery) -> Result<()>;
     fn progress(&self, delivery: &Delivery) -> Result<Progress>;
@@ -126,6 +130,7 @@ pub(super) struct Inbox<W> {
     links: PathBuf,
     wakes: W,
     budget: Option<Arc<budget::Budget>>,
+    roster: Option<Arc<Roster>>,
     senders: Mutex<HashMap<DaemonId, SenderLog>>,
     events: broadcast::Sender<(DaemonId, Event)>,
 }
@@ -144,6 +149,7 @@ impl<W: Wakes> Inbox<W> {
             links,
             wakes,
             budget: None,
+            roster: None,
             senders: Mutex::new(senders),
             events: broadcast::channel(256).0,
         })
@@ -151,6 +157,11 @@ impl<W: Wakes> Inbox<W> {
 
     pub(super) fn with_budget(mut self, budget: Arc<budget::Budget>) -> Self {
         self.budget = Some(budget);
+        self
+    }
+
+    pub(super) fn with_roster(mut self, roster: Arc<Roster>) -> Self {
+        self.roster = Some(roster);
         self
     }
 
@@ -167,6 +178,36 @@ impl<W: Wakes> Inbox<W> {
             .is_some_and(|log| log.records.contains_key(&op))
         {
             return budget::op_conflict();
+        }
+        if self
+            .roster
+            .as_ref()
+            .is_some_and(|roster| roster.uses_stop_op(sender, op))
+        {
+            return budget::op_conflict();
+        }
+        apply()
+    }
+
+    pub(super) fn claim_roster_stop(
+        &self,
+        sender: DaemonId,
+        op: OpId,
+        apply: impl FnOnce() -> Reply,
+    ) -> Reply {
+        let senders = self.lock();
+        if senders
+            .get(&sender)
+            .is_some_and(|log| log.records.contains_key(&op))
+        {
+            return budget::op_conflict();
+        }
+        if let Some(budget) = &self.budget {
+            match budget.receipt(sender, op) {
+                Ok(None) => {}
+                Ok(Some(_)) => return budget::op_conflict(),
+                Err(error) => return budget::unavailable(error),
+            }
         }
         apply()
     }
@@ -192,6 +233,7 @@ impl<W: Wakes> Inbox<W> {
                 })
             },
             |address, _| Ok(presentation::recipient_input(address, message)),
+            |_, _| Ok(()),
         )
     }
 
@@ -219,6 +261,11 @@ impl<W: Wakes> Inbox<W> {
         })
     }
 
+    #[cfg(feature = "federation-blobs")]
+    pub(super) fn working_dir(&self, session: &SessionKey) -> Result<PathBuf> {
+        self.wakes.working_dir(session)
+    }
+
     pub(super) fn commit(
         &self,
         sender: DaemonId,
@@ -226,6 +273,7 @@ impl<W: Wakes> Inbox<W> {
         message: &DirectMessage,
         commit_refusal: impl Fn() -> Option<Reply>,
         input: impl FnOnce(&RemoteAddress, &MessageId) -> Result<LiveTurnInput>,
+        publish: impl FnOnce(&mut LiveTurnInput, &MessageId) -> Result<(), Reply>,
     ) -> Reply {
         let op = command.op;
         let payload = match Self::payload(command) {
@@ -242,7 +290,7 @@ impl<W: Wakes> Inbox<W> {
             return reply;
         }
         let message_id = MessageId::derive(sender, op);
-        let input = match input(&address, &message_id) {
+        let mut input = match input(&address, &message_id) {
             Ok(input) => input,
             Err(error) => {
                 crate::logging::warn(&format!("federation input preparation failed: {error:#}"));
@@ -252,6 +300,14 @@ impl<W: Wakes> Inbox<W> {
                 ));
             }
         };
+        if let Some(reply) = commit_refusal() {
+            return reply;
+        }
+        // After publication starts there is no deadline or link refusal. A
+        // failed durable write has an unknown outcome, and retries use this ID.
+        if let Err(reply) = publish(&mut input, &message_id) {
+            return reply;
+        }
         let delivery = Delivery {
             message: message_id,
             session: message.to.clone(),
@@ -269,9 +325,6 @@ impl<W: Wakes> Inbox<W> {
             queued: false,
             settled: None,
         };
-        if let Some(reply) = commit_refusal() {
-            return reply;
-        }
         if let Err(error) = self.write(sender, &record) {
             crate::logging::error(&format!("federation inbox commit failed: {error:#}"));
             return Reply::OutcomeUnknown { op };
@@ -301,6 +354,13 @@ impl<W: Wakes> Inbox<W> {
             } else {
                 budget::op_conflict()
             });
+        }
+        if self
+            .roster
+            .as_ref()
+            .is_some_and(|roster| roster.uses_stop_op(sender, op))
+        {
+            return Err(budget::op_conflict());
         }
         if let Some(budget) = &self.budget {
             match budget.receipt(sender, op) {

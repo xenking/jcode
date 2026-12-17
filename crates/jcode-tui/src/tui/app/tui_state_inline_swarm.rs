@@ -31,4 +31,54 @@ impl App {
             None => Vec::new(),
         }
     }
+    pub(in crate::tui::app) fn has_inline_swarm_members_now(&self) -> bool {
+        if self.debug_force_inline_gallery {
+            return !self.remote_swarm_members.is_empty();
+        }
+        let session_id = if self.is_remote {
+            self.remote_session_id.as_deref()
+        } else {
+            Some(self.session.id())
+        };
+        self.swarm_enabled
+            && session_id.is_some_and(|id| {
+                crate::tui::app::swarm_subtree::has_inline_swarm_descendants(
+                    &self.remote_swarm_members,
+                    id,
+                )
+            })
+    }
+
+    pub(in crate::tui::app) fn inline_swarm_members_ticked(
+        &self,
+    ) -> Vec<crate::protocol::SwarmMemberStatus> {
+        let mut members = self.inline_swarm_members_unticked();
+        // Server snapshots only arrive on state changes, so advance active
+        // workers' stopwatches locally to make them tick every second.
+        if let Some(received_at) = self.remote_swarm_members_received_at {
+            let since = received_at.elapsed().as_secs();
+            for member in &mut members {
+                if jcode_tui_render::swarm_gallery::is_active_status(&member.status)
+                    && let Some(elapsed) = member.runtime.elapsed_secs.as_mut()
+                {
+                    *elapsed = elapsed.saturating_add(since);
+                }
+            }
+        }
+        members
+    }
+
+    pub(in crate::tui::app) fn roster_rows_for_session(
+        &self,
+    ) -> &[crate::protocol::swarm_roster::RosterRow] {
+        let session = if self.is_remote {
+            self.remote_session_id.as_deref()
+        } else {
+            Some(self.session.id())
+        };
+        self.federated_roster
+            .as_ref()
+            .filter(|snapshot| Some(snapshot.session_id.as_str()) == session)
+            .map_or(&[], |snapshot| snapshot.rows.as_slice())
+    }
 }

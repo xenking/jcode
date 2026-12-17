@@ -170,6 +170,11 @@ impl Config {
             self.tools.codemode = parsed;
             self.features.code_mode = parsed;
         }
+        if let Ok(v) = jcode_env::var("JCODE_USER_RESPONSE")
+            && let Some(parsed) = parse_env_bool(&v)
+        {
+            self.tools.user_response = parsed;
+        }
 
         // ACP adapter
         if let Ok(v) = jcode_env::var("JCODE_ACP_PROFILE") {

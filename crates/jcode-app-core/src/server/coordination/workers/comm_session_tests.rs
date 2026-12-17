@@ -674,6 +674,131 @@ async fn wait_for_worker_requests(
     .unwrap();
 }
 
+#[tokio::test]
+async fn federation_budget_refuses_local_spawn_from_a_bound_seat() {
+    let _env = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let previous = jcode_env::var_os("JCODE_HOME");
+    crate::env::set_var("JCODE_HOME", home.path());
+    let coordinator = "session_bound_spawn_test";
+    crate::server::harness_listener::federation::register_bound_session(home.path(), coordinator);
+    let sessions = Arc::new(crate::server::session_manager::SessionManager::from_agents(
+        HashMap::new(),
+    ));
+    let provider: Arc<dyn Provider> = Arc::new(RoutingProvider::new("mock"));
+    let (parent, _receiver) = member(coordinator, Some("swarm"), "coordinator");
+    let state = crate::server::SwarmState::new(
+        HashMap::from([(coordinator.into(), parent)]),
+        HashMap::from([("swarm".into(), HashSet::from([coordinator.into()]))]),
+        HashMap::new(),
+        HashMap::new(),
+    );
+    let pool = Arc::new(crate::mcp::SharedMcpPool::new(Default::default()));
+    let result = super::spawn_swarm_agent(
+        coordinator,
+        "swarm",
+        None,
+        Some(home.path().to_string_lossy().into_owned()),
+        None,
+        None,
+        Some(crate::config::SwarmSpawnMode::Headless),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        "bound-seat-spawn-test",
+        &sessions,
+        &Arc::new(RwLock::new(String::new())),
+        &provider,
+        &state.members,
+        &state.swarms_by_id,
+        &state.coordinators,
+        &state.plans,
+        &Arc::new(RwLock::new(VecDeque::new())),
+        &Arc::new(AtomicU64::new(0)),
+        &broadcast::channel(16).0,
+        &pool,
+        &Arc::new(RwLock::new(HashMap::new())),
+        &Arc::new(RwLock::new(HashMap::new())),
+    )
+    .await;
+    if let Some(previous) = previous {
+        crate::env::set_var("JCODE_HOME", previous);
+    } else {
+        crate::env::remove_var("JCODE_HOME");
+    }
+    let error = result.expect_err("a budget-bound seat must not spawn a local worker");
+    assert!(
+        error.to_string().contains("federated budget seat"),
+        "{error:#}"
+    );
+    assert_eq!(state.members.read().await.len(), 1);
+}
+
+#[tokio::test]
+async fn federation_budget_allows_unbound_spawn_in_a_home_with_a_store() {
+    let _env = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let previous = jcode_env::var_os("JCODE_HOME");
+    crate::env::set_var("JCODE_HOME", home.path());
+    let coordinator = "session_unbound_spawn_test";
+    crate::server::harness_listener::federation::register_bound_session(
+        home.path(),
+        "someone_else",
+    );
+    let sessions = Arc::new(crate::server::session_manager::SessionManager::from_agents(
+        HashMap::new(),
+    ));
+    let provider: Arc<dyn Provider> = Arc::new(RoutingProvider::new("mock"));
+    let (parent, _receiver) = member(coordinator, Some("swarm"), "coordinator");
+    let state = crate::server::SwarmState::new(
+        HashMap::from([(coordinator.into(), parent)]),
+        HashMap::from([("swarm".into(), HashSet::from([coordinator.into()]))]),
+        HashMap::new(),
+        HashMap::new(),
+    );
+    let pool = Arc::new(crate::mcp::SharedMcpPool::new(Default::default()));
+    let result = super::spawn_swarm_agent(
+        coordinator,
+        "swarm",
+        None,
+        Some(home.path().to_string_lossy().into_owned()),
+        None,
+        None,
+        Some(crate::config::SwarmSpawnMode::Headless),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        "unbound-seat-spawn-test",
+        &sessions,
+        &Arc::new(RwLock::new(String::new())),
+        &provider,
+        &state.members,
+        &state.swarms_by_id,
+        &state.coordinators,
+        &state.plans,
+        &Arc::new(RwLock::new(VecDeque::new())),
+        &Arc::new(AtomicU64::new(0)),
+        &broadcast::channel(16).0,
+        &pool,
+        &Arc::new(RwLock::new(HashMap::new())),
+        &Arc::new(RwLock::new(HashMap::new())),
+    )
+    .await;
+    if let Some(previous) = previous {
+        crate::env::set_var("JCODE_HOME", previous);
+    } else {
+        crate::env::remove_var("JCODE_HOME");
+    }
+    let worker = result.unwrap();
+    assert!(!worker.is_empty());
+}
+
 #[path = "comm_session_effort_tests.rs"]
 mod effort;
 

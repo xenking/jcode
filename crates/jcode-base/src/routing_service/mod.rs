@@ -320,6 +320,7 @@ impl RoutingService {
                 egress: None,
                 on_limit: OnLimit::Block,
                 weight: 1.0,
+                multiplier: 1.0,
             });
         }
         let now = self.env.now();

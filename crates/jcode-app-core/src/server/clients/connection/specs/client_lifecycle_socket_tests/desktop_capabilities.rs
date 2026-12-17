@@ -78,10 +78,9 @@ pub(super) async fn assert_desktop_capability_contract(
             panic!("expected tool list")
         };
         assert!(tools.iter().any(|tool| tool.name == "applet"));
-        assert_eq!(
-            tools.iter().any(|tool| tool.name == "user_response"),
-            capability
-        );
+        // Retired in this fork: a new session never lists it, whatever the
+        // client supports. Execution keeps working for restored sessions.
+        assert!(!tools.iter().any(|tool| tool.name == "user_response"));
         let catalog = serde_json::to_value(
             tools
                 .into_iter()
@@ -106,9 +105,10 @@ pub(super) async fn assert_desktop_capability_contract(
             if supported {
                 assert!(result.is_ok(), "{name}: {result:?}");
                 if name == "user_response" {
+                    // Desktop renders the input; the model gets a receipt.
+                    // Without Desktop the Markdown comes back for a text reply.
                     let output = result.unwrap().output;
-                    assert_eq!(output == "# Hello", capability);
-                    assert!(output.contains("# Hello"));
+                    assert_eq!(output.contains("# Hello"), !capability, "{output}");
                 }
             } else {
                 assert!(

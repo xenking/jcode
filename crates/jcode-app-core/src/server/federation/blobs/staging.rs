@@ -108,6 +108,15 @@ pub struct VerifiedBlob {
 }
 
 impl VerifiedBlob {
+    pub(super) fn open(&self) -> Result<File> {
+        Ok(File::open(self.lease.payload())?)
+    }
+
+    pub(super) fn complete(self) -> Result<()> {
+        fs::remove_file(self.lease.payload())?;
+        self.lease.remove_empty_entry()
+    }
+
     pub(super) fn read(&self) -> Result<Vec<u8>> {
         Ok(fs::read(self.lease.payload())?)
     }

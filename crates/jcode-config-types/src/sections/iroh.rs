@@ -20,7 +20,7 @@ impl Default for IrohConfig {
         Self {
             enabled: false,
             relay_only: false,
-            relay_blob_kib_per_sec: NonZeroU32::new(64).expect("nonzero relay rate"),
+            relay_blob_kib_per_sec: NonZeroU32::new(64).unwrap_or(NonZeroU32::MIN),
         }
     }
 }

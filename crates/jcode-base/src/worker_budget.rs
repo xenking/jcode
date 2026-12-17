@@ -9,10 +9,13 @@ use jcode_session_types::{SpawnGrant, SpawnGrantEdit, SpawnLimits};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
+pub mod exhaustion;
 mod owner_grant;
 mod pending;
 mod provider_requests;
-pub use owner_grant::{set_spawn_grant, spawn_grant_state};
+pub use owner_grant::{
+    extend_worker_budget, set_spawn_grant, spawn_grant_state, worker_budget_meter,
+};
 use pending::Notice;
 pub use pending::{
     BudgetPhase, BudgetStatus, PendingBudget, advance_notice, is_pending, pending_requests,
@@ -27,6 +30,8 @@ struct Budget {
     limits: SpawnLimits,
     started_at: i64,
     usage: BudgetUsage,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    hits: Vec<exhaustion::LimitHit>,
     pending: Option<BudgetRequest>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pending_baseline: Option<BudgetDelta>,
@@ -215,6 +220,7 @@ fn register(
         limits,
         started_at,
         usage: BudgetUsage::default(),
+        hits: Vec::new(),
         pending: None,
         pending_baseline: None,
         notice: Notice::default(),
@@ -346,8 +352,10 @@ fn update_clock_in(
     clock.accrue(now_ms, budget.pending.is_none());
     change(&mut clock);
     budget.clock = Some(clock);
+    let changed = budget.record_hits(now_ms.div_euclid(1000));
     store(&tx, worker, &budget)?;
     tx.commit()?;
+    exhaustion::committed(changed);
     Ok(Some(budget.runtime_use(now_ms.div_euclid(1000))))
 }
 
@@ -526,6 +534,11 @@ fn admit(db: &mut Connection, worker: &str, reporting: bool, now: i64) -> Result
         if let Some(limit) = limit
             && used >= limit
         {
+            if budget.record_hits(now) {
+                store(&tx, worker, &budget)?;
+                tx.commit()?;
+                exhaustion::committed(true);
+            }
             return Err(Exhausted {
                 resource,
                 used,
@@ -536,8 +549,10 @@ fn admit(db: &mut Connection, worker: &str, reporting: bool, now: i64) -> Result
         }
     }
     budget.usage.tool_calls = budget.usage.tool_calls.saturating_add(1);
+    let changed = budget.record_hits(now);
     store(&tx, worker, &budget)?;
     tx.commit()?;
+    exhaustion::committed(changed);
     Ok(scope)
 }
 
@@ -627,9 +642,7 @@ fn decide_in(
                 *extra != BudgetDelta::default() && extra.fits(pending.extra),
                 "grant must be positive and within the requested extension"
             );
-            if extra.requests > 0 {
-                budget.extend_provider_requests(extra.requests)?;
-            }
+            budget.apply_extension(*extra, now)?;
             if let Some(mut parent) = load(&tx, actor)? {
                 if extra.requests > 0 {
                     parent.restore_provider_requests(actor)?;
@@ -662,15 +675,6 @@ fn decide_in(
                     .saturating_add(extra.runtime_secs);
                 store(&tx, actor, &parent)?;
             }
-            extend(&mut budget.limits.tool_calls, extra.tool_calls)?;
-            if extra.runtime_secs != 0 {
-                let [_, (_, used, _)] = budget.measurements(now);
-                budget.limits.runtime_secs =
-                    budget.limits.runtime_secs.map(|limit| limit.max(used));
-            }
-            extend(&mut budget.limits.runtime_secs, extra.runtime_secs)?;
-            budget.usage.warned = false;
-            budget.denial = None;
         }
         BudgetDecision::Deny { reason } => {
             ensure!(
@@ -687,6 +691,24 @@ fn decide_in(
     store(&tx, worker, &budget)?;
     tx.commit()?;
     Ok(pending)
+}
+
+impl Budget {
+    fn apply_extension(&mut self, extra: BudgetDelta, now: i64) -> Result<()> {
+        if extra.requests > 0 {
+            self.extend_provider_requests(extra.requests)?;
+        }
+        extend(&mut self.limits.tool_calls, extra.tool_calls)?;
+        if extra.runtime_secs != 0 {
+            let [_, (_, used, _)] = self.measurements(now);
+            self.limits.runtime_secs = self.limits.runtime_secs.map(|limit| limit.max(used));
+        }
+        extend(&mut self.limits.runtime_secs, extra.runtime_secs)?;
+        self.discard_obsolete_hits();
+        self.usage.warned = false;
+        self.denial = None;
+        Ok(())
+    }
 }
 
 fn extend(limit: &mut Option<u64>, extra: u64) -> Result<()> {

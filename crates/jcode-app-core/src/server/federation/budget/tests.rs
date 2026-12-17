@@ -33,7 +33,7 @@ async fn federation_budget_latency_fixture() -> Result<()> {
         Reply::BudgetReceipt(_)
     ));
 
-    let endpoint = reqwest::Url::parse(&std::env::var("F4B_BENCH_URL")?)?;
+    let endpoint = reqwest::Url::parse(&jcode_env::var("F4B_BENCH_URL")?)?;
     ensure!(endpoint.scheme() == "http" && endpoint.host_str() == Some("127.0.0.1"));
     let http = reqwest::Client::builder().no_proxy().build()?;
     let request = serde_json::json!({"model":"fake-model","messages":[{"role":"user","content":"f4b latency"}],"stream":false});

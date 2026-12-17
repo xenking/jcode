@@ -87,7 +87,7 @@ fn compacted_replay_preserves_and_refreshes_phased_todo_plan() {
     )
     .unwrap();
     let initial = manager
-        .messages_for_api_session(&mut session, false, false)
+        .messages_for_api_session(&mut session, false, CompactionReplayFormat::PlainText)
         .messages;
     let snapshot = text(&initial[1]);
     for expected in [
@@ -105,7 +105,7 @@ fn compacted_replay_preserves_and_refreshes_phased_todo_plan() {
     todo.status = "completed".into();
     crate::todo::save_todos(&session_id, std::slice::from_ref(&todo)).unwrap();
     let refreshed = manager
-        .messages_for_api_session(&mut session, false, false)
+        .messages_for_api_session(&mut session, false, CompactionReplayFormat::PlainText)
         .messages;
     assert!(!refreshed.iter().any(|message| text(message) == snapshot));
     assert!(text(refreshed.last().unwrap()).contains("1 completed (not listed)"));
@@ -114,7 +114,7 @@ fn compacted_replay_preserves_and_refreshes_phased_todo_plan() {
     todo.status = "in_progress".into();
     crate::todo::save_todos(&session_id, &[todo]).unwrap();
     let native = manager
-        .messages_for_api_session(&mut session, false, true)
+        .messages_for_api_session(&mut session, false, CompactionReplayFormat::OpenAiResponses)
         .messages;
     assert!(matches!(
         &native[0].content[..],
@@ -125,7 +125,7 @@ fn compacted_replay_preserves_and_refreshes_phased_todo_plan() {
 
     crate::todo::save_todos(&session_id, &[]).unwrap();
     let cleared = manager
-        .messages_for_api_session(&mut session, false, false)
+        .messages_for_api_session(&mut session, false, CompactionReplayFormat::PlainText)
         .messages;
     assert!(text(cleared.last().unwrap()).contains("The todo plan is now empty"));
 }
@@ -157,7 +157,7 @@ fn compacted_todo_updates_extend_the_full_responses_prefix() {
                    session: &mut crate::session::Session,
                    nudge: bool| {
         let mut messages = manager
-            .messages_for_api_session(session, false, true)
+            .messages_for_api_session(session, false, CompactionReplayFormat::OpenAiResponses)
             .messages;
         assert!(messages.iter().all(|message| !message.is_request_only()));
         if nudge {
@@ -321,7 +321,11 @@ fn responses_replay_sends_only_a_small_delta_for_a_large_plan_edit() {
     manager.restore_persisted_state(&checkpoint, session.message_count());
     session.adopt_compaction(Some(checkpoint));
     let wire = |manager: &mut CompactionManager, session: &mut crate::session::Session| {
-        let replay = manager.messages_for_api_session(session, false, true);
+        let replay = manager.messages_for_api_session(
+            session,
+            false,
+            CompactionReplayFormat::OpenAiResponses,
+        );
         jcode_provider_openai::request::build_responses_input(&replay.messages)
     };
     let original = wire(&mut manager, &mut session);

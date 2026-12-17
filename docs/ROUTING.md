@@ -61,6 +61,28 @@ provider. Ids accept ASCII letters, digits and `- _ . @`.
 `credits` and `metered` are "paid": the automatic path uses them only when paid
 routing is allowed (section 4).
 
+### Capacity multiplier
+
+Subscription percent windows are compared in absolute capacity units. One unit
+is one API-equivalent USD. Every percent window has an effective scale in USD
+per percent; its room is `percent left x effective scale`. The plan multiplier
+is a ratio, not a dollar scale: Claude Max 20x is 20, Max 5x and team seats are
+5, other unknown plans are 1; `[[routing.accounts]] multiplier` overrides one
+account. The three scale sources rank:
+
+1. **measured**: when `request-usage-v1.sqlite3` has complete priced history
+   covering a percent window that moved at least 5 points, the account's own
+   API-equivalent cost divided by percent moved is its USD-per-percent scale.
+2. **derived from calibrated siblings**: per provider, calibrated accounts
+   establish the base USD-per-percent for one plan multiplier unit as the
+   median of `measured / plan multiplier` over those accounts. An uncalibrated
+   account of that provider gets `plan multiplier x base`, so a calibrated 20x
+   at $3.00 per percent gives an uncalibrated 5x sibling $0.75 per percent.
+   Status names the calibrated account(s) it was derived from.
+3. **plan default**: only when no account of that provider is calibrated, the
+   documented $1-per-percent per 1x plan fallback applies (`plan multiplier x
+   $1`).
+
 ### Priority
 
 Lower number wins. `priority = 2` is flat. `priority = { fable = 1, default = 2 }`
@@ -151,6 +173,12 @@ from caches (`routing_meters.rs`):
   Cursor's dollar pool and Anthropic's organization grants are not read as balances yet.
 - Reset grants (earned weekly or Fable resets) come from cached metadata
   only, and only unexpired, non-imported ones count.
+- Request history (`request-usage-v1.sqlite3`) already records each completed
+  turn's time, provider, route (`api_method`, `@label` for a routed login) and
+  API-equivalent cost. The snapshot reads it for the owner's trailing 7-day
+  demand rate across all accounts of the routed provider (API-equivalent USD
+  per wall-clock second) and for per-account measured USD-per-percent scale.
+  No new store is written.
 - Per-account state learned over time (`routing-health.json`): each account's
   consecutive-failure count and eviction deadline. It survives daemon reloads.
 - Egress availability (`EgressDown` when a `required` proxy is unreachable) is
@@ -174,14 +202,18 @@ context. In order:
    from the automatic candidates. Pins, switches and holds can still name them.
    Candidates are the accounts that are ready and not at a limit.
 3. **Rank candidates** by, in order:
-   1. *room that would be lost*: accounts whose every pool is behind its pace line
-      (section 6) first, soonest reset first. This is the only thing that beats
-      priority, because the alternative is throwing quota away;
-   2. *priority* for the request's model class;
-   3. *price* λ (lower first, see section 6);
-   4. the *current* account;
-   5. lighter *load* (highest percent reading, known before unknown);
-   6. *config order*.
+   1. *use-or-lose* accounts first: an account whose room in its longest percent
+      window is at least what it can absorb before its deadline (section 6).
+      Among them the earliest deadline wins, then priority. The current account
+      stays use-or-lose until its room falls below 0.7 of that absorb amount
+      (hysteresis, no flapping);
+   2. without any use-or-lose account, the legacy non-percent losing-room order
+      for credit/ledger pools behind their pace line and balances with a reset,
+      soonest loss first;
+   3. *priority* for the request's model class;
+   4. plan room before a balance with no reset (`on_balance`), then *price* λ
+      (lower first, see section 6), the *current* account, lighter *load*
+      (highest percent reading, known before unknown), then *config order*.
 4. **Child start**: a subagent's first turn starts on its parent's account if
    that is allowed and ready, so both share the cached prompt prefix.
 5. **At the wall**: if the current account reached a limit, first try to redeem
@@ -195,14 +227,14 @@ context. In order:
    reason; if every account is `block` the decision is a block.
 
 The reason string of a decision names the cause, for example `claude:b ranks
-first`, `claude:b resets soon and its room would be lost`, `a reset grant on
-claude:b would expire unused`, `pinned to claude:a`, `claude:a cannot serve
-(claude:a 5h 99%), moving to claude:b`. A forced move always names why the old
-account could not serve: the window and percent, an eviction, a down proxy or a
-`block` budget. Room that would be lost at a reset drains first only where the
-session has nothing to lose: at its start (a new session has no account to leave,
-the reason never names one) or with a cold cache. A warm session is never moved
-for pace.
+first`, `claude:b: 115 units would be lost at its reset in 8h`, `grant on
+claude:b expires in 60h; 115 units would be lost`, `pinned to claude:a`,
+`claude:a cannot serve (claude:a 5h 99%), moving to claude:b`. A forced move
+always names why the old account could not serve: the window and percent, an
+eviction, a down proxy or a `block` budget. Use-or-lose room drains first only
+where the session has nothing to lose: at its start (a new session has no
+account to leave, the reason never names one) or with a cold cache. A warm
+session is never moved for use-or-lose.
 
 ### Limits (when an account counts as spent)
 
@@ -226,8 +258,8 @@ A session is at a **seam**: `start` (no history), `cold` (cache TTL expired,
 right after a compaction or a model switch, or after a failed turn) or `warm`.
 A cold seam moves for free. A warm session **stays on an account that can still
 serve** and leaves only when that account is hard-blocked, or when a person pins,
-switches or holds. A merely better account (higher priority, behind its pace
-line, past the soft `limit_pct` ceiling) becomes `pending` and is taken at the
+switches or holds. A merely better account (higher priority, use-or-lose, past
+the soft `limit_pct` ceiling) becomes `pending` and is taken at the
 next start or cold seam. Hard-blocked means a percent window at 99% or more, a
 provider cap reached, a `block` budget, an evicted account or a down egress
 proxy.
@@ -293,22 +325,34 @@ seconds. The next check is up to 12 hours away and includes five seconds of
 slack after a nearer reset. Repeating Wait keeps the deadline. Cancel remains
 available until `routing_gate_closed`.
 
-## 6. Pace-based selection
+## 6. Capacity, use-or-lose and prices
 
-Every pool whose unused room is lost at its reset (a subscription window, a
-credit grant or a ledger budget with a reset date) is *paced*: it should be
-fully spent by its own reset, like a linear line from 0 % at the window start to
-100 % at the reset. A pool with no known reset time is never behind pace.
+Subscription capacity is absolute. A percent window's room in units is
+`percent left x effective scale`, where the effective USD-per-percent scale is
+the account's own measurement, otherwise its plan multiplier times the median
+calibrated provider base, otherwise the `$1 x plan multiplier` plan default
+(section 2). Status labels the source `measured`, `derived from <account>` or
+`plan default`.
 
-A pool is **behind pace** (room would be lost) when it still has room and
+All of an account's percent windows take part. The longer window(s) hold the
+room; the shorter (for example 5h) windows cap throughput:
 
-`used/capacity < 1 - left_share`, where
-`left_share = (resets_at - now) / window_length` (clamped to 0..1; a month
-counts as 30 days). An account is *behind pace* only when all of its pools are; its soonest
-reset orders such accounts. The reason shown is
-`behind pace, room would be lost at the reset` (or `a reset grant would expire
-unused` when a grant makes the room free). Accounts that are ahead of pace fall
-back to priority.
+- **Deadline** is the holding window's reset or the expiry of an unredeemed
+  reset grant that clears it, whichever is sooner. Throwing the room away before
+  a grant lapses lets the grant refill a full window instead.
+- **Absorb** before the deadline is `min(forecast demand rate x time to
+  deadline, throughput the shorter windows allow in that time)`. The forecast
+  is the owner's own trailing 7-day API-equivalent spend across all accounts of
+  the routed provider divided by 604800 seconds (nights and weekends included).
+  Throughput is each shorter window's current room plus full window capacity
+  for each reset inside the deadline; without a shorter window the forecast
+  term alone bounds absorb.
+- An account is **use-or-lose** when its holding room is at least absorb. The
+  current account uses the same test with `0.7 x absorb` as its threshold, so
+  spending it does not immediately hand the session back. With no history
+  (`forecast = None`) no account is use-or-lose and priority decides.
+- Use-or-lose accounts beat priority; among them the earliest deadline wins,
+  then priority. The remaining tie-breaks are unchanged (§4).
 
 ### Prices (λ)
 
@@ -336,8 +380,8 @@ The code and its tests refer to these by number (`economics_tests.rs`,
    compact-then-switch and wait. Interactive sessions see the gate; subagents and
    headless runs block.
 5. Reset grants are never wasted: the sweep redeems one ten minutes before expiry
-   if that restores used quota, and until then routing counts it as free room so
-   load drains there first.
+   if that restores used quota, and until then its expiry shortens the holding
+   window's deadline so use-or-lose room drains there first.
 6. Keepalive pings follow the ping-versus-rebuild rule in the Keepalive subsection.
 7. Children start on their parent's account when it can serve them. A resumed
    session starts on the account that last served it (an OAuth login through the
@@ -559,7 +603,8 @@ is not a saved login is kept as written.
 | `egress` | unset | name of an `[egress.*]` entry that must exist |
 | `on_limit` | `"switch"` | `switch`, `ask`, `block` |
 | `weight` | `1.0` | multiplies the price of credits/metered accounts. > 0 |
-| `drain_before_reset_h`, `drain_limit_pct`, `pacing`, `pacing_slack_pct` | retired | ignored: pools behind pace drain first on their own |
+| `multiplier` | the saved plan's (Max 20x 20, Max 5x / team 5, else 1) | plan multiplier ratio for percent windows (effective USD/percent is derived per Capacity multiplier, section 2), > 0 |
+| `drain_before_reset_h`, `drain_limit_pct`, `pacing`, `pacing_slack_pct` | retired | ignored: absolute capacity and use-or-lose choose the account |
 
 ### `[[routing.budgets]]`
 
@@ -627,7 +672,10 @@ action = "ask"
   the table and the notes; they are also logged once per daemon start and never
   shown in the Desktop.
 - `jcode routing paid auto|off|<dur>`, `hold <id> [dur]|off`, `ack <id> [dur]`,
-  `unstick`.
+  `multiplier <id> <x|auto>`, `unstick`. `multiplier` persists the account's
+  `[[routing.accounts]] multiplier` override (`20x` or `20`) or clears it with
+  `auto`; the same server operation backs the Desktop routing panel's inline
+  multiplier control.
 - No `pin`/`switch`: those are per session.
 
 ### `/acct` in a session (TUI and Desktop)
@@ -682,7 +730,7 @@ network I/O and reads no key value.
 - **No transcript dump.** The routing table is never written into the chat. The
   Desktop popover (opened by the chip) has at most three lines: `Running on
   <account name>`, one plain reason only when a move happened (`Moved from
-  claude-otter: claude-fox resets soon and its room would be lost`; with no move,
+  claude-otter: claude-fox: 115 units would be lost at its reset in 8h`; with no move,
   the first warning if there is one), and a **Manage accounts** action that opens
   the accounts page. No table, no mode, no `paid:` line, no config note. The table
   and the notes are `/acct status` in a session (a typed command's answer replaces

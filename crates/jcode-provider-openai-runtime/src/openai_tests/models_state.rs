@@ -208,15 +208,14 @@ fn test_persistent_ws_idle_policy_thresholds() {
         WEBSOCKET_PERSISTENT_HEALTHCHECK_IDLE_SECS
     )));
 
-    // Default idle-reconnect window: reuse below threshold, reconnect at/above it.
-    let default = WEBSOCKET_PERSISTENT_IDLE_RECONNECT_SECS_DEFAULT;
+    // Explicit idle-reconnect window: reuse below threshold, reconnect at/above it.
     assert!(!idle_requires_reconnect_with(
-        Some(default),
-        Duration::from_secs(default - 1)
+        Some(600),
+        Duration::from_secs(599)
     ));
     assert!(idle_requires_reconnect_with(
-        Some(default),
-        Duration::from_secs(default)
+        Some(600),
+        Duration::from_secs(600)
     ));
 
     // Disabled (None / env=0): never force a reconnect on idle alone.
@@ -227,31 +226,25 @@ fn test_persistent_ws_idle_policy_thresholds() {
 }
 
 #[tokio::test]
-async fn persistent_ws_response_idle_expiry_ignores_recent_ping_activity() {
+async fn persistent_ws_long_tool_wait_with_recent_ping_stays_healthy() {
     let (mut state, server) = test_persistent_ws_state().await;
     state.last_activity_at = Instant::now();
-    state.last_response_completed_at =
-        Instant::now() - Duration::from_secs(WEBSOCKET_PERSISTENT_IDLE_RECONNECT_SECS_DEFAULT);
+    state.last_response_completed_at = Instant::now() - Duration::from_secs(680);
 
     let outcome = ensure_persistent_ws_is_healthy(&mut state, false)
         .await
         .expect("idle policy should not require websocket I/O");
-    assert!(matches!(
-        outcome,
-        PersistentWsHealth::Reconnect {
-            reset_reason: "idle_reconnect",
-            ..
-        }
-    ));
+    assert!(matches!(outcome, PersistentWsHealth::Healthy));
     server.abort();
 }
 
 #[tokio::test]
-async fn persistent_ws_background_keepalive_round_trips_and_answers_server_ping() {
+async fn persistent_ws_background_keepalive_survives_long_tool_wait() {
     let (mut state, server, ping_notify, pong_notify) =
         test_persistent_ws_state_with_ping_notify().await;
     state.last_activity_at =
         Instant::now() - Duration::from_secs(WEBSOCKET_PERSISTENT_HEALTHCHECK_IDLE_SECS + 1);
+    state.last_response_completed_at = Instant::now() - Duration::from_secs(680);
     let connection_started_at = state.connected_at;
     let persistent_ws = Arc::new(Mutex::new(Some(state)));
 

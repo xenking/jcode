@@ -4,7 +4,7 @@
 use anyhow::{Context, Result, bail};
 use jcode_routing_policy::config::RoutingMode;
 use jcode_routing_policy::state::{PaidEntry, RoutingState, parse_duration_secs};
-use jcode_routing_policy::{AccountId, Policy, Priority};
+use jcode_routing_policy::{AccountId, DeadlineKind, Policy, Priority, account_capacity};
 
 use super::args::RoutingCommand;
 
@@ -61,6 +61,36 @@ pub(crate) fn run(action: RoutingCommand) -> Result<()> {
             println!("hold cleared");
             Ok(())
         }
+        RoutingCommand::Multiplier {
+            account,
+            multiplier,
+        } => {
+            let account = known_account(&account)?;
+            let value = match multiplier.trim() {
+                "auto" => None,
+                raw => {
+                    let number = raw
+                        .strip_suffix('x')
+                        .or_else(|| raw.strip_suffix('X'))
+                        .unwrap_or(raw);
+                    let value = number.parse::<f64>().with_context(|| {
+                        format!("`{raw}` is not a multiplier like 20x, 5 or auto")
+                    })?;
+                    if !(value.is_finite() && value > 0.0) {
+                        bail!("multiplier must be a positive number");
+                    }
+                    Some(value)
+                }
+            };
+            crate::routing_accounts::set_multiplier(account.as_str(), value)?;
+            match value {
+                Some(value) => {
+                    println!("{}: multiplier {}x", named(&account), number_text(value))
+                }
+                None => println!("{}: multiplier auto", named(&account)),
+            }
+            Ok(())
+        }
     }
 }
 
@@ -95,6 +125,10 @@ fn status(json: bool, now: i64) -> Result<()> {
     let config = crate::config::config();
     let routing = crate::routing_accounts::routing();
     let policy = Policy::from_config(&routing, &config.egress);
+    let snapshot = policy
+        .as_ref()
+        .map(|policy| crate::routing_meters::snapshot(policy, now))
+        .unwrap_or_default();
     let mut state = crate::routing_state::load();
     state.prune(now);
     let manual = !crate::auth::account_pool::AccountPool::load().auto_switch();
@@ -106,7 +140,7 @@ fn status(json: bool, now: i64) -> Result<()> {
         .chain(config.cache.retired_keys())
         .collect();
     if json {
-        let mut status = status_json(config.routing.mode, &policy, &state, now);
+        let mut status = status_json(config.routing.mode, &policy, &snapshot, &state, now);
         status["manual"] = manual.into();
         status["notes"] = notes.into();
         println!("{}", serde_json::to_string_pretty(&status)?);
@@ -170,6 +204,7 @@ fn status(json: bool, now: i64) -> Result<()> {
         println!("no saved accounts: log in to add one");
     }
     for account in &policy.accounts {
+        let capacity = account_capacity(&snapshot, account, None, None, now);
         let title = title_of(account.id.as_str())
             .map(|title| format!(" ({title})"))
             .unwrap_or_default();
@@ -190,6 +225,35 @@ fn status(json: bool, now: i64) -> Result<()> {
         if let Some(egress) = &account.egress {
             line.push_str(&format!("  via {egress}"));
         }
+        line.push_str(&format!(
+            "  multiplier {}",
+            number_text(capacity.multiplier)
+        ));
+        line.push_str(&format!(
+            "  scale {} usd/% {}",
+            number_text(capacity.effective_scale),
+            capacity.scale_source.describe()
+        ));
+        match capacity.room_units {
+            Some(room) => line.push_str(&format!("  room {} units", number_text(room))),
+            None => line.push_str("  room unknown"),
+        }
+        match (capacity.deadline, capacity.deadline_kind) {
+            (Some(at), kind) => {
+                let kind = match kind {
+                    Some(DeadlineKind::Grant) => "grant",
+                    Some(DeadlineKind::Reset) => "reset",
+                    None => "deadline",
+                };
+                line.push_str(&format!("  deadline {kind} in {}", until_text(at, now)));
+            }
+            (None, _) => line.push_str("  deadline unknown"),
+        }
+        line.push_str(if capacity.use_or_lose {
+            "  use-or-lose yes"
+        } else {
+            "  use-or-lose no"
+        });
         println!("{line}");
     }
     for budget in &policy.budgets {
@@ -212,6 +276,7 @@ fn status(json: bool, now: i64) -> Result<()> {
 fn status_json(
     mode: RoutingMode,
     policy: &Result<Policy, Vec<jcode_routing_policy::PolicyError>>,
+    snapshot: &jcode_routing_policy::Snapshot,
     state: &RoutingState,
     now: i64,
 ) -> serde_json::Value {
@@ -227,6 +292,7 @@ fn status_json(
                 .accounts
                 .iter()
                 .map(|account| {
+                    let capacity = account_capacity(snapshot, account, None, None, now);
                     serde_json::json!({
                         "id": account.id.as_str(),
                         "icon": crate::routing_accounts::resolved_account_icon(account.id.as_str()),
@@ -238,6 +304,18 @@ fn status_json(
                         "priority": priority_text(&account.priority),
                         "egress": account.egress,
                         "on_limit": format!("{:?}", account.on_limit).to_lowercase(),
+                        "multiplier": capacity.multiplier,
+                        "scale": capacity.effective_scale,
+                        "measured_scale": capacity.measured_scale,
+                        "scale_source": capacity.scale_source.describe(),
+                        "room_units": capacity.room_units,
+                        "deadline_at": capacity.deadline,
+                        "deadline_kind": capacity.deadline_kind.map(|kind| match kind {
+                            DeadlineKind::Reset => "reset",
+                            DeadlineKind::Grant => "grant",
+                        }),
+                        "absorb_units": capacity.absorb_units,
+                        "use_or_lose": capacity.use_or_lose,
                     })
                 })
                 .collect()
@@ -265,6 +343,19 @@ fn priority_text(priority: &Priority) -> String {
             }
             parts.join(",")
         }
+    }
+}
+
+fn number_text(value: f64) -> String {
+    if !value.is_finite() {
+        return "?".into();
+    }
+    if (value - value.round()).abs() < 0.005 {
+        format!("{value:.0}")
+    } else if value.abs() < 10.0 {
+        format!("{value:.2}")
+    } else {
+        format!("{value:.1}")
     }
 }
 

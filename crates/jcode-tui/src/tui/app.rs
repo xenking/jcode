@@ -1420,7 +1420,7 @@ pub struct App {
     /// Cached image-set signature. Text-only transcript changes must not
     /// invalidate this because rebuilding it materializes every image payload.
     side_pane_images_signature_cache: std::cell::Cell<Option<(usize, u64)>>,
-    // Swarm member status snapshots (remote mode only)
+    federated_roster: Option<crate::protocol::swarm_roster::RosterSnapshot>,
     remote_swarm_members: Vec<crate::protocol::SwarmMemberStatus>,
     /// When `remote_swarm_members` last arrived, so worker stopwatches can
     /// tick locally between server snapshots.

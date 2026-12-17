@@ -15,15 +15,16 @@ pub mod blob;
 pub mod budget;
 mod ids;
 mod replay;
+pub mod roster;
 
-pub use ids::{DaemonId, Digest, InvalidId, MessageId, OpId, SeatId, SessionKey};
+pub use ids::{DaemonId, Digest, GitOid, InvalidId, MessageId, OpId, SeatId, SessionKey};
 pub use replay::EventOrder;
 use serde::{Deserialize, Serialize};
 
 /// The QUIC ALPN. An incompatible major version gets a new ALPN.
 pub const FEDERATION_ALPN: &[u8] = b"jcode/federation/1";
 /// The highest minor version this build speaks.
-pub const MINOR: u16 = 0;
+pub const MINOR: u16 = roster::MINOR;
 /// The largest frame either side sends or accepts.
 pub const MAX_FRAME_BYTES: usize = 1 << 20;
 
@@ -41,6 +42,7 @@ pub enum Request {
     Subscribe {
         after: Cursor,
     },
+    Roster(roster::RosterRequest),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,6 +59,7 @@ pub enum Reply {
         op: OpId,
     },
     Event(Event),
+    Roster(roster::RosterReply),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

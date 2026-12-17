@@ -6,6 +6,7 @@ use std::{
 
 use anyhow::Result;
 use jcode_federation_types::{AttachmentOffer, MessageId, Reply, SessionKey};
+use tempfile::Builder;
 
 use super::{
     space::private_dir,
@@ -41,21 +42,29 @@ impl Registered {
             .iter()
             .map(|offer| charged(offer.manifest.bytes))
             .sum();
+        if !self.reserve_bytes(charge)? {
+            return Ok(None);
+        }
+        Ok(Some(Registration {
+            registry: self.clone(),
+            charge,
+            key: uuid::Uuid::new_v4(),
+            files: Vec::new(),
+            pack_charge: None,
+        }))
+    }
+
+    fn reserve_bytes(&self, charge: u64) -> Result<bool> {
         let mut reserved = self.reserved.lock().unwrap_or_else(PoisonError::into_inner);
         if disk_usage(&self.root, 2)?
             .saturating_add(*reserved)
             .saturating_add(charge)
             > BYTE_CEILING
         {
-            return Ok(None);
+            return Ok(false);
         }
         *reserved += charge;
-        Ok(Some(Registration {
-            registry: self.clone(),
-            charge,
-            key: uuid::Uuid::new_v4(),
-            files: Vec::new(),
-        }))
+        Ok(true)
     }
 }
 
@@ -64,9 +73,37 @@ pub(super) struct Registration {
     charge: u64,
     key: uuid::Uuid,
     files: Vec<RegisteredFile>,
+    pack_charge: Option<PathBuf>,
 }
 
 impl Registration {
+    pub(super) fn extend_for_pack(&mut self, wire_bytes: u64, stored_bytes: u64) -> Result<bool> {
+        let extra = charged(stored_bytes).saturating_sub(charged(wire_bytes));
+        if extra != 0 && !self.registry.reserve_bytes(extra)? {
+            return Ok(false);
+        }
+        self.charge += extra;
+        Ok(true)
+    }
+
+    pub(super) fn register_pack_charge(&mut self, message: &MessageId, bytes: u64) -> Result<()> {
+        // The registry charges logical bytes. This sparse file accounts for
+        // the pack and index without keeping a second copy of either.
+        let ticket = Builder::new()
+            .prefix(&format!("git-pack-{}-", message.as_str()))
+            .tempfile_in(&self.registry.root)?;
+        ticket.as_file().set_len(bytes)?;
+        ticket.as_file().sync_all()?;
+        self.pack_charge = Some(ticket.into_temp_path().keep()?);
+        self.sync_root()
+    }
+
+    fn sync_root(&self) -> Result<()> {
+        #[cfg(unix)]
+        fs::File::open(&self.registry.root)?.sync_all()?;
+        Ok(())
+    }
+
     pub(super) fn register(
         &mut self,
         session: &SessionKey,
@@ -92,6 +129,16 @@ impl Registration {
     }
 
     pub(super) fn finish(mut self, reply: &Reply) {
+        // Keep the debit unless publication was definitely refused. It may
+        // cover objects already in Git even if the inbox reply was lost.
+        if matches!(reply, Reply::Refused(_))
+            && let Some(charge) = self.pack_charge.take()
+            && let Err(error) = fs::remove_file(charge)
+                .map_err(anyhow::Error::from)
+                .and_then(|()| self.sync_root())
+        {
+            crate::logging::warn(&format!("federation Git quota rollback: {error:#}"));
+        }
         for file in self.files.drain(..) {
             let result = match reply {
                 Reply::Receipt(_) => file.complete(),

@@ -15,7 +15,7 @@
 use std::time::Duration;
 
 use chrono::Local;
-use jcode_routing_meters::{Ledger, Meters, SnapshotCache, SpendRow};
+use jcode_routing_meters::{Ledger, Meters, SnapshotCache, SpendRow, UsageHistory};
 use jcode_routing_policy::{AccountId, Balance, Grant, Policy, Reading, Snapshot};
 
 use crate::usage::{self, MultiAccountProviderKind};
@@ -33,6 +33,14 @@ fn now_unix() -> i64 {
 pub fn ledger() -> Option<Ledger> {
     let dir = crate::storage::jcode_dir().ok()?;
     Some(Ledger::at(dir.join("spend-ledger-v1.sqlite3")))
+}
+
+/// The request ledger that already records every completed turn's timestamp,
+/// route and API-equivalent cost, when the home has one.
+pub fn usage_history() -> Option<UsageHistory> {
+    let dir = crate::storage::jcode_dir().ok()?;
+    let path = dir.join("request-usage-v1.sqlite3");
+    path.exists().then(|| UsageHistory::at(path))
 }
 
 /// Meters read from caches only.
@@ -102,7 +110,15 @@ pub fn snapshot(policy: &Policy, now: i64) -> Snapshot {
 
 pub(crate) fn fresh_snapshot(policy: &Policy, now: i64) -> Snapshot {
     let ledger = ledger();
-    jcode_routing_meters::build(policy, now, &CachedMeters, ledger.as_ref(), &Local)
+    let history = usage_history();
+    jcode_routing_meters::build(
+        policy,
+        now,
+        &CachedMeters,
+        ledger.as_ref(),
+        history.as_ref(),
+        &Local,
+    )
 }
 
 /// Forget the shared snapshot, so a test that changes a cache sees it at once.

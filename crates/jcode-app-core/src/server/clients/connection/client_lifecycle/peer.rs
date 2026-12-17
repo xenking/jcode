@@ -42,6 +42,10 @@ impl Peer {
     }
 
     pub(super) fn can_change_server_route_pin(self) -> bool {
+        self.has_same_user_credentials()
+    }
+
+    pub(super) fn has_same_user_credentials(self) -> bool {
         matches!(self, Self::SameUser | Self::JcodeBuild)
     }
 
@@ -93,6 +97,14 @@ fn runs_jcode_build(stream: &Stream) -> bool {
 #[cfg(test)]
 mod tests {
     use super::Peer;
+
+    #[test]
+    fn worker_budget_credentials_exclude_phone_and_unverified_peers() {
+        assert!(Peer::SameUser.has_same_user_credentials());
+        assert!(Peer::JcodeBuild.has_same_user_credentials());
+        assert!(!Peer::PhoneGateway.has_same_user_credentials());
+        assert!(!Peer::Unverified.has_same_user_credentials());
+    }
 
     #[test]
     fn owner_ui_is_the_local_tui_or_a_local_desktop_panel() {

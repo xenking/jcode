@@ -126,7 +126,7 @@ use self::utils::trace_enabled;
 use crate::build;
 use crate::bus::{Bus, BusEvent, SubagentStatus, ToolEvent, ToolStatus};
 use crate::cache_tracker::CacheTracker;
-use crate::compaction::CompactionEvent;
+use crate::compaction::{CompactionEvent, CompactionReplayFormat};
 use crate::id;
 use crate::logging;
 use crate::message::{
@@ -827,7 +827,9 @@ impl Agent {
         self.cache_tracker.reset();
         self.kv_cache_monitor.reset();
         self.last_usage = TokenUsage::default();
-        self.tool_lock.unlock();
+        // A new or restored session starts cold; a restore re-reads the
+        // sent tool list afterwards.
+        self.tool_lock.unlock_cold();
         self.sent_tool_surface = None;
         self.compaction_persist_pending = false;
         self.tool_lock.rearm_late_register();
@@ -968,7 +970,7 @@ impl Agent {
 
         self.cache_tracker.reset();
         self.kv_cache_monitor.reset();
-        self.tool_lock.unlock();
+        self.tool_lock.unlock_cold();
         self.tool_lock.rearm_late_register();
         self.provider_session_id = None;
         self.session.forget_provider_session();
@@ -1280,8 +1282,8 @@ impl Agent {
                         &model,
                     );
                 }
-                let accepts_native =
-                    crate::compaction::openai_native_replay_route(self.provider.name(), &model);
+                let replay_format = CompactionReplayFormat::for_route(self.provider.name(), &model);
+                let accepts_native = replay_format.accepts_native_summary();
                 let supports_archive = crate::compaction::snapcompact_pages_usable(
                     self.provider.supports_image_input(),
                     &model,
@@ -1302,7 +1304,7 @@ impl Agent {
                             &model,
                             reason,
                             supports_archive,
-                            accepts_native,
+                            replay_format,
                             event_tx,
                         )
                         .await?,
@@ -1413,7 +1415,7 @@ impl Agent {
                 let replay = manager.messages_for_api_session(
                     &mut self.session,
                     supports_archive,
-                    accepts_native,
+                    replay_format,
                 );
                 let mut messages = Self::restore_folded_guidance(replay.messages);
                 self.compaction_persist_pending |= replay.appended_plan_update.is_some();
@@ -1457,7 +1459,7 @@ impl Agent {
                     let replay = manager.messages_for_api_session(
                         &mut self.session,
                         supports_archive,
-                        accepts_native,
+                        replay_format,
                     );
                     messages = Self::restore_folded_guidance(replay.messages);
                     if replay.appended_plan_update.is_some() {
