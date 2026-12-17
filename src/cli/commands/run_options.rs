@@ -207,11 +207,13 @@ pub(in crate::cli) struct RunOutput<'a> {
     pub(in crate::cli) last_message: Option<&'a Path>,
 }
 
-pub(super) fn write_last_message<'a>(
-    path: &Path,
-    messages: impl DoubleEndedIterator<Item = &'a StoredMessage>,
-) -> Result<()> {
+pub(super) fn write_last_message(path: &Path, messages: &[StoredMessage]) -> Result<()> {
+    // A turn answered by a shown `user_response` has no closing text.
+    if let Some(answer) = jcode_session_types::assistant_text::shown_user_response(messages) {
+        return write_text(path, answer);
+    }
     let text = messages
+        .iter()
         .rev()
         .filter(|message| message.role == Role::Assistant)
         .find_map(|message| {
@@ -226,6 +228,10 @@ pub(super) fn write_last_message<'a>(
             (!text.is_empty()).then_some(text)
         })
         .unwrap_or_else(String::new);
+    write_text(path, &text)
+}
+
+fn write_text(path: &Path, text: &str) -> Result<()> {
     let result = (|| -> Result<()> {
         let directory = path
             .parent()

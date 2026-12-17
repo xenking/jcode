@@ -258,8 +258,9 @@ pub use jcode_harness_api::{
 };
 pub use jcode_harness_api::{
     ROUTE_PIN_CAPABILITY, ROUTING_CAPABILITY, RoutingAccountView, RoutingApiKeyView,
-    RoutingBudgetView, RoutingGateChoice, RoutingGateLimit, RoutingGateModelChoice,
-    RoutingGateOption, RoutingGateTarget, RoutingGateWait, RoutingIntentAction, RoutingKeyView,
-    RoutingRoutePin, RoutingRoutePinScope, RoutingView, RoutingWindowView,
+    RoutingBudgetView, RoutingCapacityView, RoutingGateChoice, RoutingGateLimit,
+    RoutingGateModelChoice, RoutingGateOption, RoutingGateTarget, RoutingGateWait,
+    RoutingIntentAction, RoutingKeyView, RoutingRoutePin, RoutingRoutePinScope, RoutingView,
+    RoutingWindowView,
 };
 pub use jcode_harness_api::{SIDE_QUESTIONS_CAPABILITY, SideQuestionTopic};

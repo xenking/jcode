@@ -561,6 +561,10 @@ fn transcribe_audio_wire_shape_and_debug_hides_the_recording() {
 fn request_roundtrip() {
     let reqs = [
         ApiRequest::ListDraftModels,
+        ApiRequest::ListDraftSkills { working_dir: None },
+        ApiRequest::ListDraftSkills {
+            working_dir: Some("/work".into()),
+        },
         ApiRequest::ListProjectDirectories {
             directory: "/work".into(),
         },

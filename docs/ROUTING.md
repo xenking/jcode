@@ -672,7 +672,10 @@ action = "ask"
   the table and the notes; they are also logged once per daemon start and never
   shown in the Desktop.
 - `jcode routing paid auto|off|<dur>`, `hold <id> [dur]|off`, `ack <id> [dur]`,
-  `unstick`.
+  `multiplier <id> <x|auto>`, `unstick`. `multiplier` persists the account's
+  `[[routing.accounts]] multiplier` override (`20x` or `20`) or clears it with
+  `auto`; the same server operation backs the Desktop routing panel's inline
+  multiplier control.
 - No `pin`/`switch`: those are per session.
 
 ### `/acct` in a session (TUI and Desktop)

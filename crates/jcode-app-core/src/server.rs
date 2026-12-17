@@ -144,6 +144,8 @@ pub(crate) mod reload_recovery;
 mod reload_transcript;
 #[path = "server/execution/routing/routing_view_request.rs"]
 mod routing_view_request;
+#[path = "server/runtime_support/control/skill_list_request.rs"]
+mod skill_list_request;
 pub use reload_recovery::owner_stop;
 #[path = "server/runtime_support/supervision.rs"]
 pub mod supervision;

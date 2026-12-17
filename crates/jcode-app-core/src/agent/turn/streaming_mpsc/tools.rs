@@ -17,6 +17,9 @@ pub(super) enum ToolRoundEnd {
     NextRequest,
     /// The turn ended inside the round (cancelled or interrupted by reload).
     TurnOver,
+    /// A lone `user_response` Desktop showed answered the turn. Another
+    /// request would only make the model restate it.
+    Answered,
 }
 
 /// Everything one tool round needs from the streaming turn that produced it.
@@ -45,6 +48,38 @@ impl Drop for ForegroundToolAbortGuard {
 }
 
 impl Agent {
+    /// Graceful shutdown arrived after the model asked for tools. Answer every
+    /// call (the API requires a result for each `tool_use`) without running it.
+    pub(super) fn skip_tools_for_shutdown(
+        &mut self,
+        tool_calls: &[ToolCall],
+        turn_cancel_guard: &crate::turn_cancel_registry::ActiveTurnGuard,
+    ) -> Result<()> {
+        logging::info(&format!(
+            "Graceful shutdown - skipping {} tool call(s)",
+            tool_calls.len()
+        ));
+        let content = if turn_cancel_guard.interruption_reason()
+            == Some(crate::turn_cancel_registry::TurnInterruptionReason::Reload)
+        {
+            "[Skipped - server reloading]"
+        } else {
+            "[Skipped - cancelled by the user]"
+        };
+        for tc in tool_calls {
+            self.add_message(
+                Role::User,
+                vec![ContentBlock::ToolResult {
+                    tool_use_id: tc.id.clone(),
+                    content: content.to_string(),
+                    is_error: Some(true),
+                }],
+            );
+        }
+        self.session.save()?;
+        Ok(())
+    }
+
     pub(super) async fn run_boundary_tools(
         &mut self,
         unstarted: &[String],
@@ -169,6 +204,7 @@ impl Agent {
         let mut malformed_calls: Vec<MalformedToolCallInfo> = Vec::new();
         let mut executed_valid_call = false;
         let mut tool_results_dirty = false;
+        let mut answered = false;
         let mut parallel_reads = super::parallel_reads::ParallelReads::default();
         if sdk_tool_results.is_empty() && !self.wait_at_rollout_boundary(tool_calls).await? {
             return Ok(ToolRoundEnd::TurnOver);
@@ -494,6 +530,8 @@ impl Agent {
 
                 match result {
                     Ok(output) => {
+                        answered =
+                            crate::tool::user_response::round_answer(tool_calls, &output).is_some();
                         let output = self.shape_tool_output_for_history(&tc.name, output);
                         let codemode =
                             crate::tool::codemode_ledger::output_summary(&tc.name, &output);
@@ -818,6 +856,19 @@ impl Agent {
             consecutive_malformed_tool_rounds,
             tools,
         )?;
+
+        if answered {
+            // Like a turn that ends without tool calls: only input the user
+            // queued meanwhile earns another request (point B semantics).
+            let injected = self.inject_soft_interrupts();
+            if injected.is_empty() {
+                return Ok(ToolRoundEnd::Answered);
+            }
+            for event in Self::build_soft_interrupt_events(injected, "B", None) {
+                let _ = event_tx.send(event);
+            }
+            return Ok(ToolRoundEnd::NextRequest);
+        }
 
         // === INJECTION POINT D: All tools done, before next API call ===
         // This is the safest point for non-urgent injection since all tool_results

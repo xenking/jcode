@@ -416,7 +416,7 @@ impl Agent {
         crate::cache_keepalive::invalidate(self.session.id());
         self.cache_tracker.reset();
         self.kv_cache_monitor.reset_for_compaction();
-        self.tool_lock.unlock();
+        self.tool_lock.unlock_cold();
         self.provider_session_id = None;
         self.session.forget_provider_session();
         self.restore_pinned_skill();
@@ -754,7 +754,7 @@ impl Agent {
 
         self.cache_tracker.reset();
         self.kv_cache_monitor.reset_for_compaction();
-        self.tool_lock.unlock();
+        self.tool_lock.unlock_cold();
         self.provider_session_id = None;
         self.session.forget_provider_session();
 
@@ -922,7 +922,7 @@ impl Agent {
 
         self.cache_tracker.reset();
         self.kv_cache_monitor.reset_for_compaction();
-        self.tool_lock.unlock();
+        self.tool_lock.unlock_cold();
         self.provider_session_id = None;
         self.session.forget_provider_session();
 

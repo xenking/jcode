@@ -1,9 +1,26 @@
 //! User-facing Markdown responses rendered inline by Desktop from tool input.
 use super::{Tool, ToolContext, ToolOutput};
+use crate::message::ToolCall;
 use anyhow::Result;
 use async_trait::async_trait;
+use jcode_session_types::assistant_text::USER_RESPONSE_SHOWN as SHOWN;
 use serde::Deserialize;
 use serde_json::{Value, json};
+
+pub(crate) use jcode_session_types::assistant_text::USER_RESPONSE_TOOL as NAME;
+
+/// The Markdown a round answered with when it ends the turn: `calls` is one
+/// `user_response` call and `output` is its receipt. A mixed round, a failed
+/// call or a disconnected Desktop (whose result asks for a plain reply) keep
+/// the loop going.
+pub(crate) fn round_answer<'a>(calls: &'a [ToolCall], output: &ToolOutput) -> Option<&'a str> {
+    let [call] = calls else {
+        return None;
+    };
+    (call.name == NAME && output.output == SHOWN)
+        .then(|| call.input.get("content")?.as_str())
+        .flatten()
+}
 
 pub(super) struct UserResponseTool;
 
@@ -25,7 +42,7 @@ impl Tool for UserResponseTool {
     }
 
     fn name(&self) -> &str {
-        "user_response"
+        NAME
     }
 
     fn description(&self) -> &str {
@@ -47,11 +64,15 @@ impl Tool for UserResponseTool {
 
     async fn execute(&self, input: Value, ctx: ToolContext) -> Result<ToolOutput> {
         let input: Input = serde_json::from_value(input)?;
-        let mut output = ToolOutput::new(input.content);
+        let mut output = if super::interactive::has_user_response_client(&ctx.session_id) {
+            ToolOutput::new(SHOWN)
+        } else {
+            ToolOutput::new(format!(
+                "Desktop is disconnected. Send this Markdown as your normal assistant reply instead:\n\n{}",
+                input.content
+            ))
+        };
         output.title = input.title;
-        if !super::interactive::has_user_response_client(&ctx.session_id) {
-            output.output.insert_str(0, "Desktop is disconnected. Send this Markdown as your normal assistant reply instead:\n\n");
-        }
         Ok(output)
     }
 }
@@ -73,8 +94,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn user_response_preserves_markdown_and_optional_title() {
+    async fn user_response_acknowledges_without_echoing_the_markdown() {
         let _desktop = crate::tool::interactive::attach_desktop(&context().session_id);
+        let mut outputs = Vec::new();
         for title in [None, Some("Summary")] {
             let content = "# Answer\n\n**Markdown** with Unicode: 日本語\n";
             let result = UserResponseTool
@@ -87,17 +109,22 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            assert_eq!(result.output, content);
+            // Desktop renders the call's input. The model needs only a receipt.
+            assert!(!result.output.is_empty());
+            assert!(!result.output.contains("**Markdown**"), "{}", result.output);
             assert_eq!(result.title.as_deref(), title);
             assert!(result.metadata.is_none());
             assert!(result.images.is_empty());
+            outputs.push(result.output);
         }
         let result = UserResponseTool
             .execute(json!({"content": ""}), context())
             .await
             .unwrap();
-        assert_eq!(result.output, "");
+        outputs.push(result.output);
         assert!(result.title.is_none());
+        outputs.dedup();
+        assert_eq!(outputs.len(), 1, "the receipt is fixed: {outputs:?}");
     }
 
     #[tokio::test]

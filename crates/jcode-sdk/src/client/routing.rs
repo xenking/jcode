@@ -89,4 +89,24 @@ impl JcodeClient {
             other => Err(unexpected("routing_view", &other)),
         }
     }
+
+    /// Set or clear one account's capacity multiplier override, returning the
+    /// updated routing view. `multiplier: None` follows the plan's multiplier.
+    pub fn set_routing_multiplier(
+        &self,
+        account: &str,
+        multiplier: Option<f64>,
+    ) -> Result<RoutingView> {
+        self.require_routing()?;
+        match self
+            .request_ok(ApiRequest::SetRoutingMultiplier {
+                account: account.to_string(),
+                multiplier,
+            })?
+            .event
+        {
+            ApiEvent::RoutingView { view } => Ok(view),
+            other => Err(unexpected("routing_view", &other)),
+        }
+    }
 }

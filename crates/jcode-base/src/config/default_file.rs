@@ -513,6 +513,10 @@ mcp_tools_token_threshold = 8000
 # parallelize calls, and keep intermediate results out of the conversation.
 # Env override: JCODE_CODEMODE=0 to disable.
 codemode = true
+# Offer the `user_response` tool, which shows an answer as a Desktop card.
+# Off by default. A change applies to new sessions and after a compaction.
+# Env override: JCODE_USER_RESPONSE=1 to enable.
+user_response = false
 
 [compaction]
 # Reactive uses fixed thresholds. Proactive predicts future growth.
@@ -1142,6 +1146,7 @@ mod tests {
         let config =
             toml::from_str::<Config>(&template).expect("the shipped config template must parse");
         assert!(config.tools.codemode);
+        assert!(!config.tools.user_response);
         assert_eq!(config.compaction.reactive_threshold, 0.80);
         assert_eq!(config.compaction.reactive_threshold_tokens, Some(400_000));
         assert_eq!(config.compaction.proactive_floor, 0.40);
@@ -1185,6 +1190,19 @@ mod tests {
         let encoded = toml::to_string(&disabled).unwrap();
         let restored: Config = toml::from_str(&encoded).unwrap();
         assert!(!restored.tools.codemode);
+    }
+
+    #[test]
+    fn user_response_defaults_off_and_can_be_enabled() {
+        assert!(!ToolConfig::default().user_response);
+        for contents in ["", "[tools]\n", "[tools]\nuser_response = false\n"] {
+            let config: Config = toml::from_str(contents).unwrap();
+            assert!(!config.tools.user_response);
+        }
+        let enabled: Config = toml::from_str("[tools]\nuser_response = true\n").unwrap();
+        assert!(enabled.tools.user_response);
+        let restored: Config = toml::from_str(&toml::to_string(&enabled).unwrap()).unwrap();
+        assert!(restored.tools.user_response);
     }
 
     #[test]

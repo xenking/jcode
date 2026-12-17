@@ -61,6 +61,36 @@ pub(crate) fn run(action: RoutingCommand) -> Result<()> {
             println!("hold cleared");
             Ok(())
         }
+        RoutingCommand::Multiplier {
+            account,
+            multiplier,
+        } => {
+            let account = known_account(&account)?;
+            let value = match multiplier.trim() {
+                "auto" => None,
+                raw => {
+                    let number = raw
+                        .strip_suffix('x')
+                        .or_else(|| raw.strip_suffix('X'))
+                        .unwrap_or(raw);
+                    let value = number.parse::<f64>().with_context(|| {
+                        format!("`{raw}` is not a multiplier like 20x, 5 or auto")
+                    })?;
+                    if !(value.is_finite() && value > 0.0) {
+                        bail!("multiplier must be a positive number");
+                    }
+                    Some(value)
+                }
+            };
+            crate::routing_accounts::set_multiplier(account.as_str(), value)?;
+            match value {
+                Some(value) => {
+                    println!("{}: multiplier {}x", named(&account), number_text(value))
+                }
+                None => println!("{}: multiplier auto", named(&account)),
+            }
+            Ok(())
+        }
     }
 }
 

@@ -1,15 +1,20 @@
 use super::*;
 use jcode_routing_policy::AccountId;
 
-fn assistant_output_tail_after<'a>(
-    messages: impl IntoIterator<
-        Item = &'a StoredMessage,
-        IntoIter: DoubleEndedIterator + ExactSizeIterator,
-    >,
-    start_index: usize,
-) -> Option<String> {
+/// The Markdown of a turn at or after `start_index` that ended on a shown
+/// `user_response`. That turn has no closing assistant text, so every reader
+/// of the turn's answer checks this first.
+fn shown_answer(messages: &[StoredMessage], start_index: usize) -> Option<String> {
+    jcode_session_types::assistant_text::shown_user_response(messages.get(start_index..)?)
+        .map(str::to_owned)
+}
+
+fn assistant_output_tail_after(messages: &[StoredMessage], start_index: usize) -> Option<String> {
+    if let Some(answer) = shown_answer(messages, start_index) {
+        return jcode_swarm_core::normalize_completion_report(Some(answer));
+    }
     messages
-        .into_iter()
+        .iter()
         .skip(start_index)
         .rev()
         .filter(|message| message.role == Role::Assistant)
@@ -148,6 +153,9 @@ impl Agent {
     }
 
     pub fn last_assistant_text(&self) -> Option<String> {
+        if let Some(answer) = shown_answer(self.session.iter_messages().as_slice(), 0) {
+            return Some(answer);
+        }
         self.session
             .iter_messages()
             .rev()
@@ -169,6 +177,9 @@ impl Agent {
 
     /// Latest non-empty assistant text added at or after `start_index`.
     pub fn latest_assistant_text_after(&self, start_index: usize) -> Option<String> {
+        if let Some(answer) = shown_answer(self.session.iter_messages().as_slice(), start_index) {
+            return Some(answer);
+        }
         self.session
             .iter_messages()
             .enumerate()
@@ -195,12 +206,15 @@ impl Agent {
     /// Tail of the latest non-empty assistant text response at or after `start_index`.
     /// Earlier commentary, tool activity, reasoning, and results are excluded.
     pub fn recent_assistant_output_tail_after(&self, start_index: usize) -> Option<String> {
-        assistant_output_tail_after(self.session.iter_messages(), start_index)
+        assistant_output_tail_after(self.session.iter_messages().as_slice(), start_index)
     }
 
     /// The final visible assistant prose of this turn (its answer), used for
     /// notification previews. Tool calls and reasoning are excluded.
     pub fn final_assistant_text_after(&self, start_index: usize) -> Option<String> {
+        if let Some(answer) = shown_answer(self.session.iter_messages().as_slice(), start_index) {
+            return Some(answer);
+        }
         self.session
             .iter_messages()
             .skip(start_index)
