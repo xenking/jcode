@@ -207,6 +207,9 @@ struct ScanState {
     replays: usize,
     #[serde(default)]
     last_message_time: Option<i64>,
+    /// Message id at `messages - 1`, used to detect a rewound history.
+    #[serde(default)]
+    anchor: Option<String>,
     #[serde(default)]
     pending: HashMap<String, String>,
     #[serde(default)]
@@ -224,9 +227,9 @@ struct SwarmJournal {
     entries: Vec<JournalLine>,
     loaded: bool,
     stamps: HashMap<SeatId, FileStamp>,
-    /// Crash recovery only: retained journal sources that a stale state file
-    /// does not yet count as emitted.
-    reconcile: HashMap<SeatId, HashMap<String, u64>>,
+    /// Crash recovery: candidates already committed to the journal by a
+    /// batch whose state file write did not happen.
+    reconcile: HashMap<SeatId, u64>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -285,11 +288,13 @@ impl Fold {
         messages: usize,
         replays: usize,
         last_message_time: Option<i64>,
+        anchor: Option<String>,
     ) -> ScanState {
         ScanState {
             messages,
             replays,
             last_message_time,
+            anchor,
             pending: self.pending,
             usage: self.usage,
         }
@@ -548,7 +553,8 @@ fn derive(
     if let Some(cutoff) = filter_after {
         out.retain(|candidate| candidate.time >= cutoff);
     }
-    let scan = fold.into_scan(messages.len(), replays.len(), last_message_time);
+    let anchor = messages.last().map(|message| message.id.clone());
+    let scan = fold.into_scan(messages.len(), replays.len(), last_message_time, anchor);
     (out, scan)
 }
 
@@ -631,7 +637,6 @@ impl Transcript {
             file.set_len(valid as u64)
                 .with_context(|| format!("truncate {}", path.display()))?;
         }
-        let mut loaded: HashMap<SeatId, HashMap<String, u64>> = HashMap::new();
         let mut first_position: HashMap<SeatId, u64> = HashMap::new();
         let mut last_position: HashMap<SeatId, u64> = HashMap::new();
         for line in data[..valid].split(|byte| *byte == b'\n') {
@@ -642,10 +647,6 @@ impl Transcript {
                 .with_context(|| format!("parse transcript journal {}", path.display()))?;
             let seat = parsed.item.seat;
             let position = parsed.item.position.0;
-            loaded
-                .entry(seat)
-                .or_default()
-                .insert(parsed.source.clone(), position);
             first_position
                 .entry(seat)
                 .and_modify(|first| *first = (*first).min(position))
@@ -670,7 +671,6 @@ impl Transcript {
             let key = seat_key(seat);
             let first = first_position.get(&seat).copied();
             let last = last_position.get(&seat).copied();
-            let mut ahead = false;
             if let Some(floor) = journal.floors.get_mut(&key) {
                 if let Some(first) = first {
                     floor.evicted = floor.evicted.max(first.saturating_sub(1));
@@ -679,15 +679,14 @@ impl Transcript {
                     && last > floor.emitted
                 {
                     // A crash after the journal append and before the state
-                    // write: count the durable lines and fold the missing
-                    // candidates from the saved scan cursor.
+                    // write: every candidate between the saved emitted count
+                    // and the last durable position was already committed,
+                    // including ones retention may have evicted since.
+                    let committed = last - floor.emitted;
                     floor.emitted = last;
                     floor.next_position = floor.next_position.max(last.saturating_add(1));
-                    ahead = true;
+                    reconcile.insert(seat, committed);
                 }
-            }
-            if ahead && let Some(sources) = loaded.get(&seat) {
-                reconcile.insert(seat, sources.clone());
             }
         }
         journal.reconcile = reconcile;
@@ -813,6 +812,7 @@ impl Transcript {
                     } else {
                         None
                     };
+                    let scan_anchor = anchor.clone();
                     floor_changed = true;
                     SeatFloor {
                         session: session_id.clone(),
@@ -828,6 +828,7 @@ impl Transcript {
                             messages,
                             replays: replays.len(),
                             last_message_time,
+                            anchor: scan_anchor,
                             pending: HashMap::new(),
                             usage: UsageFold::default(),
                         },
@@ -839,46 +840,80 @@ impl Transcript {
                     .message_at(floor.messages - 1)
                     .map(|message| &message.id)
                     != floor.anchor.as_ref();
-            let mut reset_scan = false;
-            if message_count < floor.messages || replays.len() < floor.replays || moved {
+            let activation_moved =
+                message_count < floor.messages || replays.len() < floor.replays || moved;
+            let scan_moved = floor.scan.messages > 0
+                && session
+                    .message_at(floor.scan.messages - 1)
+                    .map(|message| &message.id)
+                    != floor.scan.anchor.as_ref();
+            if activation_moved {
                 // Compaction rewrote the stored history. Fold from zero but
                 // keep only records from activation onward.
                 floor.messages = 0;
                 floor.replays = 0;
                 floor.anchor = None;
                 floor.filtered = true;
-                floor.scan = ScanState::default();
-                reset_scan = true;
                 floor_changed = true;
             }
-            let filter_after = floor
-                .filtered
-                .then_some(floor.activated_at.timestamp_micros());
-            let start_scan = if reset_scan {
-                ScanState::default()
+            let mut rebuild = activation_moved;
+            if scan_moved && !activation_moved {
+                // A rewind replaced messages after the activation anchor.
+                // Rebuild from that anchor and skip sources already journaled.
+                rebuild = true;
+            }
+            let rebuild_start = if rebuild {
+                if activation_moved {
+                    ScanState::default()
+                } else {
+                    let last_message_time = if floor.messages > 0 {
+                        session
+                            .message_at(floor.messages - 1)
+                            .and_then(|message| message.timestamp)
+                            .map(|timestamp| timestamp.timestamp_micros())
+                    } else {
+                        None
+                    };
+                    ScanState {
+                        messages: floor.messages,
+                        replays: floor.replays,
+                        last_message_time,
+                        anchor: floor.anchor.clone(),
+                        pending: HashMap::new(),
+                        usage: UsageFold::default(),
+                    }
+                }
             } else {
                 floor.scan.clone()
             };
-            let (candidates, new_scan) = derive(&session, &start_scan, filter_after);
-            let mut skip = if reset_scan {
-                usize::try_from(floor.emitted).unwrap_or(usize::MAX)
-            } else {
-                0
-            };
-            let reconcile = journal.reconcile.get(&seat).cloned();
+            let rebuild_map = rebuild.then(|| {
+                journal
+                    .entries
+                    .iter()
+                    .filter(|line| line.item.seat == seat)
+                    .map(|line| (line.source.clone(), line.item.position.0))
+                    .collect::<HashMap<_, _>>()
+            });
+            let filter_after = floor
+                .filtered
+                .then_some(floor.activated_at.timestamp_micros());
+            let (candidates, new_scan) = derive(&session, &rebuild_start, filter_after);
+            let mut crash_skip = journal.reconcile.get(&seat).copied().unwrap_or(0);
             let mut next_position = floor.next_position.max(1);
             let mut emitted = floor.emitted;
             let mut new_lines = Vec::new();
             for candidate in candidates {
-                if skip > 0 {
-                    skip -= 1;
-                    continue;
-                }
-                if let Some(sources) = &reconcile
-                    && let Some(position) = sources.get(&candidate.source)
-                {
-                    emitted = emitted.max(*position);
-                    next_position = next_position.max(position.saturating_add(1));
+                if let Some(sources) = &rebuild_map {
+                    if let Some(position) = sources.get(&candidate.source) {
+                        emitted = emitted.max(*position);
+                        next_position = next_position.max(position.saturating_add(1));
+                        continue;
+                    }
+                } else if crash_skip > 0 {
+                    // This candidate was committed to the journal before the
+                    // state write was lost; retention may even have evicted
+                    // its line since.
+                    crash_skip -= 1;
                     continue;
                 }
                 let position_value = next_position.max(emitted.saturating_add(1));
@@ -908,7 +943,7 @@ impl Transcript {
             floor.scan = new_scan;
             journal.floors.insert(key, floor);
             journal.reconcile.remove(&seat);
-            if floor_changed || appended || reset_scan {
+            if floor_changed || appended || rebuild {
                 // Keep the journal bounded independently of delivery.
                 if trim(&mut journal.entries, &mut journal.floors) {
                     rewrite(&self.journal_path(swarm), &journal.entries)?;
