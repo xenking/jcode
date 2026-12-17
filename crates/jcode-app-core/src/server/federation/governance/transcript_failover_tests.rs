@@ -3,6 +3,7 @@ use jcode_federation_types::{
     governance::{ReplayItem, SeatSelector, TurnStop},
 };
 
+use super::Governance;
 use super::transcript_emission_tests::{
     Harness, Scripted, Step, await_done, collect_turn, context, harness, insert_member,
     next_transcript, prompt_texts, submit_send, subscribe, text_turn,
@@ -91,7 +92,7 @@ async fn second_pending_append_failure_survives_restart_and_writes_its_own_gap()
         text_turn("lost again", 3, 3),
         text_turn("kept again", 4, 4),
     ]);
-    let h = harness(provider).await;
+    let mut h = harness(provider).await;
     let selector = SeatSelector {
         swarm: h.swarm,
         seat: h.seat,
@@ -124,14 +125,13 @@ async fn second_pending_append_failure_survives_restart_and_writes_its_own_gap()
     drop(reader);
     let Harness {
         home,
-        _home,
         agent,
         sessions,
         gov,
         swarm,
         seat,
         session,
-        events: _,
+        ..
     } = h;
     drop(gov);
     super::transcript::reset_for_test();
