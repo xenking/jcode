@@ -3,15 +3,20 @@
 //! the same operation until the receiver answers with a receipt or a refusal.
 
 use std::{
+    fmt,
     sync::{Mutex, PoisonError},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow};
 use jcode_federation_types::{
-    Command, DaemonId, DirectMessage, OpId, Operation, Receipt, RefusalKind, Reply, Request,
+    Command, DaemonId, DirectMessage, OpId, Operation, Receipt, Refusal, RefusalKind, Reply,
+    Request,
 };
-use tokio::sync::{mpsc, oneshot};
+use tokio::{
+    sync::{mpsc, oneshot},
+    time::Instant,
+};
 
 use super::{Link, Links, RemoteAddress};
 
@@ -20,6 +25,7 @@ use super::{Link, Links, RemoteAddress};
 pub struct Outgoing {
     pub peer: DaemonId,
     pub request: Request,
+    pub reply_deadline: Instant,
     pub reply: oneshot::Sender<Result<Reply>>,
 }
 
@@ -29,11 +35,61 @@ const SEND_DEADLINE: Duration = Duration::from_secs(120);
 const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(20);
 const RETRY_PAUSE: Duration = Duration::from_millis(500);
 
-static OUTBOX: Mutex<Option<mpsc::UnboundedSender<Outgoing>>> = Mutex::new(None);
+#[derive(Debug)]
+struct DeliveryUnknown(OpId);
 
-pub(super) fn open_outbox() -> mpsc::UnboundedReceiver<Outgoing> {
+impl fmt::Display for DeliveryUnknown {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "delivery unknown (operation {}). Do not resend the same content as a new message.",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for DeliveryUnknown {}
+
+#[derive(Debug)]
+struct DeliveryRefused(Refusal);
+
+impl fmt::Display for DeliveryRefused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "delivery refused. Nothing was committed. A new send is safe. {}",
+            self.0.detail
+        )
+    }
+}
+
+impl std::error::Error for DeliveryRefused {}
+
+fn failed_send(op: OpId, missing_reply: bool, refusal: Option<Refusal>) -> anyhow::Error {
+    match refusal.filter(|_| !missing_reply) {
+        Some(refusal) => DeliveryRefused(refusal).into(),
+        None => DeliveryUnknown(op).into(),
+    }
+}
+
+#[derive(Clone)]
+struct Outbox {
+    sender: mpsc::UnboundedSender<Outgoing>,
+    #[cfg(feature = "federation-blobs")]
+    blobs: std::sync::Arc<super::blobs::BlobStore>,
+}
+
+static OUTBOX: Mutex<Option<Outbox>> = Mutex::new(None);
+
+pub(super) fn open_outbox(
+    #[cfg(feature = "federation-blobs")] blobs: std::sync::Arc<super::blobs::BlobStore>,
+) -> mpsc::UnboundedReceiver<Outgoing> {
     let (sender, receiver) = mpsc::unbounded_channel();
-    *OUTBOX.lock().unwrap_or_else(PoisonError::into_inner) = Some(sender);
+    *OUTBOX.lock().unwrap_or_else(PoisonError::into_inner) = Some(Outbox {
+        sender,
+        #[cfg(feature = "federation-blobs")]
+        blobs,
+    });
     receiver
 }
 
@@ -57,28 +113,49 @@ pub(in crate::server) async fn send_direct_message(
     text: String,
     tldr: Option<String>,
 ) -> Result<Receipt> {
+    let outbox = OUTBOX
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+        .context("remote messages need `[iroh] enabled = true` and an iroh build")?;
+    let message = DirectMessage {
+        from: link.local.clone(),
+        to: link.remote.clone(),
+        text,
+        tldr,
+    };
+    #[cfg(feature = "federation-blobs")]
+    let body = if message.text.contains("[#") {
+        let (blobs, peer) = (outbox.blobs.clone(), link.daemon);
+        tokio::task::spawn_blocking(move || super::blobs::dm::seal(&blobs, peer, message)).await??
+    } else {
+        Operation::DirectMessage(message)
+    };
+    #[cfg(not(feature = "federation-blobs"))]
+    let body = Operation::DirectMessage(message);
+    let attempt_timeout = if matches!(body, Operation::AttachedDirectMessage(_)) {
+        SEND_DEADLINE - Duration::from_secs(1)
+    } else {
+        ATTEMPT_TIMEOUT
+    };
     let command = Command {
         op: OpId::from_bytes(uuid::Uuid::new_v4().into_bytes()),
-        body: Operation::DirectMessage(DirectMessage {
-            from: link.local.clone(),
-            to: link.remote.clone(),
-            text,
-            tldr,
-        }),
+        body,
+        pull_timeout_ms: None,
     };
     let payload = command.body.digest()?;
+    let request = Request::Command(command.clone());
+    jcode_federation_types::encode_frame(&request)?;
     let started = Instant::now();
     let mut attempts = 0u32;
+    let mut missing_reply = false;
     loop {
         attempts += 1;
         let sent = Instant::now();
-        let outcome = tokio::time::timeout(
-            ATTEMPT_TIMEOUT,
-            request(link.daemon, Request::Command(command.clone())),
-        )
-        .await
-        .unwrap_or_else(|_| Err(anyhow!("no reply within {ATTEMPT_TIMEOUT:?}")));
-        let error = match outcome {
+        let wait = attempt_timeout.min(SEND_DEADLINE.saturating_sub(started.elapsed()));
+        let deadline = sent + wait;
+        let outcome = outbox.request(link.daemon, request.clone(), deadline).await;
+        let (error, refusal) = match outcome {
             Ok(Reply::Receipt(receipt))
                 if receipt.op == command.op && receipt.payload == payload =>
             {
@@ -96,17 +173,30 @@ pub(in crate::server) async fn send_direct_message(
                 return Ok(receipt);
             }
             Ok(Reply::Refused(refusal)) if refusal.kind != RefusalKind::Unavailable => {
-                bail!("{} refused the message: {}", link.address, refusal.detail)
+                return Err(failed_send(command.op, missing_reply, Some(refusal)));
             }
-            Ok(Reply::Refused(refusal)) => anyhow!(refusal.detail),
-            Ok(other) => bail!("{} sent an unexpected reply: {other:?}", link.address),
-            Err(error) => error,
+            Ok(Reply::Refused(refusal)) => (anyhow!(refusal.detail.clone()), Some(refusal)),
+            Ok(Reply::OutcomeUnknown { op }) if op == command.op => {
+                missing_reply = true;
+                (
+                    anyhow!("{} could not confirm the inbox write", link.address),
+                    None,
+                )
+            }
+            Ok(other) => {
+                missing_reply = true;
+                (
+                    anyhow!("{} sent an unexpected reply: {other:?}", link.address),
+                    None,
+                )
+            }
+            Err(error) => {
+                missing_reply = true;
+                (error, None)
+            }
         };
         if started.elapsed() + RETRY_PAUSE >= SEND_DEADLINE {
-            return Err(error.context(format!(
-                "could not reach {} after {attempts} attempts",
-                link.address
-            )));
+            return Err(failed_send(command.op, missing_reply, refusal));
         }
         crate::logging::event_warn(
             "FEDERATION_SEND",
@@ -122,21 +212,52 @@ pub(in crate::server) async fn send_direct_message(
     }
 }
 
-pub(super) async fn request(peer: DaemonId, request: Request) -> Result<Reply> {
+pub(super) async fn request(peer: DaemonId, request: Request, wait: Duration) -> Result<Reply> {
     let outbox = OUTBOX
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .clone()
         .context("remote messages need `[iroh] enabled = true` and an iroh build")?;
-    let (reply, answer) = oneshot::channel();
-    outbox
-        .send(Outgoing {
-            peer,
-            request,
-            reply,
-        })
-        .map_err(|_| anyhow!("the iroh listener has stopped"))?;
-    answer
-        .await
-        .context("the iroh listener dropped the request")?
+    outbox.request(peer, request, Instant::now() + wait).await
+}
+
+impl Outbox {
+    async fn request(
+        &self,
+        peer: DaemonId,
+        request: Request,
+        reply_deadline: Instant,
+    ) -> Result<Reply> {
+        let (reply, answer) = oneshot::channel();
+        self.sender
+            .send(Outgoing {
+                peer,
+                request,
+                reply_deadline,
+                reply,
+            })
+            .map_err(|_| anyhow!("the iroh listener has stopped"))?;
+        tokio::time::timeout_at(reply_deadline, answer)
+            .await
+            .context("the federation reply deadline elapsed")?
+            .context("the iroh listener dropped the request")?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lost_reply_stays_unknown_even_after_another_attempt_is_refused() {
+        let op = OpId::from_bytes([0x25; 16]);
+        let refusal = Refusal::new(RefusalKind::AttachmentDeadlineExceeded, "pull timed out");
+        let definite = failed_send(op, false, Some(refusal.clone()));
+        assert!(definite.is::<DeliveryRefused>());
+        let unknown = failed_send(op, true, Some(refusal));
+        assert_eq!(unknown.downcast_ref::<DeliveryUnknown>().unwrap().0, op);
+        let message = unknown.to_string();
+        assert!(message.contains("delivery unknown") && message.contains(&op.to_string()));
+        assert!(message.contains("Do not resend"));
+    }
 }

@@ -13,11 +13,14 @@ use jcode_sdk::{ConnectOptions, IROH_HARNESS_ALPN, IrohIdentity, JcodeClient};
 use tokio::{sync::watch, task::JoinSet};
 
 use crate::server::harness_listener::federation::{
-    Federation, Link, Links, RemoteAddress, wire::FEDERATION_ALPN,
+    Federation, Link, Links, RemoteAddress,
+    wire::{FEDERATION_ALPN, blob},
 };
 
+mod blobs;
 mod federation;
 use federation::Inbound;
+mod frames;
 mod peers;
 mod policy;
 use peers::{PeerAllowlist, PeerRole};
@@ -169,7 +172,11 @@ pub(super) fn serve(
         }
         let endpoint = builder
             .secret_key(identity.into_secret_key())
-            .alpns(vec![IROH_HARNESS_ALPN.to_vec(), FEDERATION_ALPN.to_vec()])
+            .alpns(vec![
+                IROH_HARNESS_ALPN.to_vec(),
+                FEDERATION_ALPN.to_vec(),
+                blob::ALPN.to_vec(),
+            ])
             .transport_config(
                 QuicTransportConfig::builder()
                     .max_idle_timeout(Some(Duration::from_secs(10).try_into()?))
@@ -223,6 +230,9 @@ async fn accept<F: Inbound>(
     federation: Arc<F>,
 ) {
     let mut clients = JoinSet::new();
+    let relay_pacer = Arc::new(blobs::RelayPacer::new(
+        crate::config::config().iroh.relay_blob_kib_per_sec,
+    ));
     loop {
         tokio::select! {
             Some(_) = clients.join_next(), if !clients.is_empty() => {}
@@ -231,6 +241,8 @@ async fn accept<F: Inbound>(
                 let policy = Arc::clone(&policy);
                 let socket = socket.clone();
                 let federation = Arc::clone(&federation);
+                let endpoint = endpoint.clone();
+                let relay_pacer = Arc::clone(&relay_pacer);
                 clients.spawn(async move {
                     let Ok(connection) = incoming.await else { return };
                     // Read the files now so a key revoked a moment ago is
@@ -241,14 +253,26 @@ async fn accept<F: Inbound>(
                         connection.close(1u32.into(), b"peer not allowed");
                         return;
                     };
-                    if connection.alpn() == FEDERATION_ALPN {
+                    if matches!(connection.alpn(), FEDERATION_ALPN | blob::ALPN) {
                         if role != PeerRole::Daemon {
                             connection.close(3u32.into(), b"federation needs the daemon role");
                             return;
                         }
                         let peer = federation::daemon_id(connection.remote_id());
+                        if connection.alpn() == blob::ALPN {
+                            let Some(store) = federation.blob_store() else {
+                                connection.close(3u32.into(), b"blobs not available");
+                                return;
+                            };
+                            let connection_for_streams = connection.clone();
+                            serve_peer(connection, role, peers, |send, recv| {
+                                blobs::serve(peer, Arc::clone(&store), connection_for_streams.clone(), Arc::clone(&relay_pacer), send, recv)
+                                    .boxed()
+                            }).await;
+                            return;
+                        }
                         serve_peer(connection, role, peers, |send, recv| {
-                            federation::serve_stream(peer, Arc::clone(&federation), send, recv)
+                            federation::serve_stream(peer, Arc::clone(&federation), endpoint.clone(), send, recv)
                                 .map(|result| {
                                     if let Err(error) = result {
                                         crate::logging::debug(&format!(

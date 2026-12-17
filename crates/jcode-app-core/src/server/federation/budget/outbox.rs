@@ -30,6 +30,7 @@ pub(super) fn enqueue(
     let command = Command {
         op,
         body: Operation::Budget(body),
+        pull_timeout_ms: None,
     };
     db.execute(
         "INSERT INTO outbox(job,peer,op,body) VALUES(?1,?2,?3,?4)
@@ -148,12 +149,10 @@ fn record_delivery(
 async fn deliver(peer: DaemonId, command: Command) -> Result<Delivery> {
     let payload = command.body.digest()?;
     let op = command.op;
-    let reply = tokio::time::timeout(
-        Duration::from_secs(20),
-        super::super::send::request(peer, Request::Command(command)),
-    )
-    .await
-    .context("budget command timed out")??;
+    let reply =
+        super::super::send::request(peer, Request::Command(command), Duration::from_secs(20))
+            .await
+            .context("budget command did not receive a reply")?;
     classify_reply(reply, op, payload)
 }
 

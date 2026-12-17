@@ -112,6 +112,7 @@ jemalloc-prof = ["jcode-app-core/jemalloc-prof"]
 embeddings = ["jcode-app-core/embeddings"]
 pdf = ["jcode-app-core/pdf"]
 bedrock = ["jcode-app-core/bedrock"]
+federation-blobs = ["jcode-app-core/federation-blobs"]
 linux-compat-vendored-openssl = ["jcode-app-core/linux-compat-vendored-openssl"]
 mmdr-size-api = ["jcode-tui-mermaid/mmdr-size-api"]
 # Forwards the application core's `test-support` feature (and onward to

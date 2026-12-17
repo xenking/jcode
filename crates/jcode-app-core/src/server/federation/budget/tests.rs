@@ -120,6 +120,7 @@ fn federation_budget_wire_round_trips_all_operations() {
         let request = Request::Command(Command {
             op,
             body: Operation::Budget(action),
+            pull_timeout_ms: None,
         });
         let frame = encode_frame(&request).unwrap();
         assert_eq!(decode_frame::<Request>(&frame[4..]).unwrap(), request);
@@ -163,6 +164,7 @@ fn command(op: OpId, action: BudgetOperation) -> Command {
     Command {
         op,
         body: Operation::Budget(action),
+        pull_timeout_ms: None,
     }
 }
 

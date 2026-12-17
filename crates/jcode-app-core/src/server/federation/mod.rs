@@ -12,6 +12,8 @@
 //! State lives under `$JCODE_HOME/federation/`: `links`, `inbox/`,
 //! `observed/` and `boot`.
 
+#[cfg(feature = "federation-blobs")]
+pub mod blobs;
 mod budget;
 mod inbox;
 mod links;
@@ -55,10 +57,11 @@ const SETTLE_EVERY: Duration = Duration::from_secs(1);
 pub struct Federation {
     hello: Hello,
     inbox: Arc<Inbox<SessionWakes>>,
-    budget: budget::Budget,
-    commands: Mutex<()>,
+    budget: Arc<budget::Budget>,
     observed: Observed,
     outbox: Mutex<Option<mpsc::UnboundedReceiver<Outgoing>>>,
+    #[cfg(feature = "federation-blobs")]
+    blobs: Arc<blobs::BlobStore>,
 }
 
 impl Federation {
@@ -71,20 +74,61 @@ impl Federation {
     ) -> Result<Arc<Self>> {
         let dir = home.join("federation");
         let boot = next_boot(&dir.join("boot"))?;
-        let inbox = Arc::new(Inbox::open(
-            dir.join("inbox"),
-            dir.join("links"),
-            SessionWakes { sessions, swarm },
-        )?);
+        let budget = Arc::new(budget::Budget::start(home)?);
+        let inbox = Arc::new(
+            Inbox::open(
+                dir.join("inbox"),
+                dir.join("links"),
+                SessionWakes { sessions, swarm },
+            )?
+            .with_budget(Arc::clone(&budget)),
+        );
         tokio::spawn(settle_forever(Arc::clone(&inbox)));
+        #[cfg(feature = "federation-blobs")]
+        let blobs = Arc::new(blobs::BlobStore::open(&dir.join("blobs"))?);
+        #[cfg(feature = "federation-blobs")]
+        tokio::spawn(reap_blobs(Arc::clone(&blobs)));
         Ok(Arc::new(Self {
             hello: Hello::new(boot),
             inbox,
-            budget: budget::Budget::start(home)?,
-            commands: Mutex::new(()),
+            budget,
             observed: Observed::new(dir.join("observed")),
-            outbox: Mutex::new(Some(send::open_outbox())),
+            outbox: Mutex::new(Some(send::open_outbox(
+                #[cfg(feature = "federation-blobs")]
+                Arc::clone(&blobs),
+            ))),
+            #[cfg(feature = "federation-blobs")]
+            blobs,
         }))
+    }
+
+    #[cfg(feature = "federation-blobs")]
+    pub fn blob_store(&self) -> Arc<blobs::BlobStore> {
+        self.blobs.clone()
+    }
+
+    #[cfg(feature = "federation-blobs")]
+    pub async fn receive_attached<F>(
+        &self,
+        peer: DaemonId,
+        command: wire::Command,
+        attempt: blobs::AttachmentAttempt,
+        limits: impl std::future::Future<Output = Result<wire::blob::TransferLimits>>,
+        pull: impl FnMut(wire::AttachmentOffer) -> F,
+    ) -> Reply
+    where
+        F: std::future::Future<Output = Result<blobs::VerifiedBlob>>,
+    {
+        blobs::dm::receive(
+            self.inbox.clone(),
+            self.blobs.clone(),
+            peer,
+            command,
+            attempt,
+            limits,
+            pull,
+        )
+        .await
     }
 
     pub fn hello(&self) -> Hello {
@@ -106,21 +150,12 @@ impl Federation {
     }
 
     fn command(&self, peer: DaemonId, command: Command) -> Reply {
-        // One OpId namespace across operation families. Each family commits
-        // its own state and receipt in one write while this lock excludes a
-        // competing claim of the same ID in another store.
-        let _guard = self.commands.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(action) = budget::split(&command) {
-            if matches!(self.inbox.receipt(peer, command.op), Reply::Receipt(_)) {
-                return budget::op_conflict();
-            }
-            return self.budget.command(peer, command, action);
+            return self.inbox.apply_budget(peer, command.op, || {
+                self.budget.command(peer, command, action)
+            });
         }
-        match self.budget.receipt(peer, command.op) {
-            Ok(None) => self.inbox.command(peer, command),
-            Ok(Some(_)) => budget::op_conflict(),
-            Err(error) => budget::unavailable(error),
-        }
+        self.inbox.command(peer, command)
     }
 
     fn receipt(&self, peer: DaemonId, op: OpId) -> Reply {
@@ -160,6 +195,19 @@ impl Federation {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take()
+    }
+}
+
+#[cfg(feature = "federation-blobs")]
+async fn reap_blobs(store: Arc<blobs::BlobStore>) {
+    loop {
+        let store = Arc::clone(&store);
+        match tokio::task::spawn_blocking(move || store.reap()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => crate::logging::warn(&format!("federation blob expiry: {error:#}")),
+            Err(error) => crate::logging::warn(&format!("federation blob expiry task: {error:#}")),
+        }
+        tokio::time::sleep(Duration::from_secs(60)).await;
     }
 }
 
