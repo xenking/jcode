@@ -92,9 +92,11 @@ def host_resources():
         stats = bounded_output(["/usr/bin/vm_stat"])
         page_size, = re.findall(rb"page size of (\d+) bytes", stats)
         free, = re.findall(rb"^Pages free:\s+(\d+)\.", stats, re.M)
-        # vm_stat reports speculative pages separately from free pages.
-        speculative, = re.findall(rb"^Pages speculative:\s+(\d+)\.", stats, re.M)
-        memory = (int(free) + int(speculative)) * int(page_size)
+        file_backed, = re.findall(rb"^File-backed pages:\s+(\d+)\.", stats, re.M)
+        purgeable, = re.findall(rb"^Pages purgeable:\s+(\d+)\.", stats, re.M)
+        # File-backed pages already include speculative reads. Inactive pages
+        # also include anonymous memory, which may need to be compressed or swapped.
+        memory = (int(free) + int(file_backed) + int(purgeable)) * int(page_size)
     elif sys.platform == "linux":
         stats = Path("/proc/meminfo").read_bytes()
         available_kib, = re.findall(rb"^MemAvailable:\s+(\d+) kB$", stats, re.M)
