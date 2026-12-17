@@ -206,25 +206,20 @@ pub(super) async fn handle_clear_session(
         }
     };
     if retire_source {
-        if let Some(ref swarm_id) = swarm_id_for_update {
-            let mut swarms = swarms_by_id.write().await;
-            if let Some(swarm) = swarms.get_mut(swarm_id) {
-                swarm.remove(&old_session_id);
-                if swarm.is_empty() {
-                    swarms.remove(swarm_id);
-                }
-            }
-        }
-        file_touch.clear_session(&old_session_id).await;
-        remove_session_channel_subscriptions(
+        retire_cleared_membership(
             &old_session_id,
+            swarm_id_for_update.clone(),
+            friendly_name.clone(),
+            swarms_by_id,
+            file_touch,
             channel_subscriptions,
             channel_subscriptions_by_session,
+            swarm_plans,
+            event_history,
+            event_counter,
+            swarm_event_tx,
         )
         .await;
-        if let Some(ref swarm_id) = swarm_id_for_update {
-            remove_plan_participant(swarm_id, &old_session_id, swarm_plans).await;
-        }
     }
     // The connection remains subscribed across `/clear`, so there is no later
     // subscribe request to register the replacement session. Register it as a
@@ -1156,6 +1151,9 @@ pub(super) async fn handle_resume_session(
                 channel_subscriptions_by_session,
                 swarm_plans,
                 swarm_coordinators,
+                event_history,
+                event_counter,
+                swarm_event_tx,
             )
             .await;
         }
