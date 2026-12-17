@@ -145,6 +145,12 @@ async fn follow(
         .await;
         if let Err(error) = result {
             crate::logging::debug(&format!("federation roster stream from {peer}: {error:#}"));
+            // A dropped connection can stay in the pool without a close reason;
+            // drop it so the next attempt dials the peer fresh.
+            if let Ok(id) = EndpointId::from_bytes(peer.as_bytes()) {
+                let slot = pool.slot(id);
+                *slot.lock().await = None;
+            }
         }
         tokio::time::sleep(pause).await;
         pause = (pause * 2).min(MAX_RETRY);

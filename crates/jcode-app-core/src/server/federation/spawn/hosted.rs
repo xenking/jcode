@@ -37,7 +37,7 @@ pub(crate) trait WorkerRuntime: Send + Sync {
     fn stop_tree(&self, session: &SessionKey, subtree: bool) -> Result<Vec<SessionKey>>;
     fn write_execute_binding(&self, seat: &HostSeat);
     fn bind_budget(&self, seat: &HostSeat, session: &SessionKey, root: DaemonId) -> Result<()>;
-    fn roster_waiting(&self, seat: &HostSeat, restart: bool);
+    fn roster_waiting(&self, seat: &HostSeat, restart: bool) -> bool;
     fn roster_stopped(&self, seat: &HostSeat, op: OpId);
     fn start_first_turn(&self, seat: &HostSeat, session: &SessionKey, prompt: &str);
     fn resume_wakes(&self, session: &SessionKey);
@@ -50,6 +50,7 @@ pub(crate) struct Hosted {
     runtime: Arc<dyn WorkerRuntime>,
     gates: Mutex<HashMap<SeatId, TurnGate>>,
     nonce: Mutex<u64>,
+    announce: Mutex<Vec<HostSeat>>,
 }
 
 impl Hosted {
@@ -60,6 +61,7 @@ impl Hosted {
             runtime,
             gates: Mutex::new(HashMap::new()),
             nonce: Mutex::new(0),
+            announce: Mutex::new(Vec::new()),
         }
     }
 
@@ -650,7 +652,12 @@ impl Hosted {
                         );
                     self.runtime.mark_restarted(&seat);
                     self.runtime.write_execute_binding(&seat);
-                    self.runtime.roster_waiting(&seat, true);
+                    if !self.runtime.roster_waiting(&seat, true) {
+                        self.announce
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .push(seat.clone());
+                    }
                 }
                 HostState::Stopping => {
                     if let Some(session) = &seat.session
@@ -682,6 +689,29 @@ impl Hosted {
         match self.store.current_seat_logged(seat)? {
             SeatBody::Host(host) => Some(host.attempt.generation),
             SeatBody::Coordinator(_) => None,
+        }
+    }
+
+    /// Retry the restart announcement until the roster has loaded the seat.
+    pub(crate) fn retry_announcements(&self) {
+        let pending = {
+            let mut pending = self.announce.lock().unwrap_or_else(PoisonError::into_inner);
+            std::mem::take(&mut *pending)
+        };
+        if pending.is_empty() {
+            return;
+        }
+        let mut keep = Vec::new();
+        for seat in pending {
+            if !self.runtime.roster_waiting(&seat, true) {
+                keep.push(seat);
+            }
+        }
+        if !keep.is_empty() {
+            self.announce
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .extend(keep);
         }
     }
 

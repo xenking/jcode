@@ -159,12 +159,17 @@ impl WorkerRuntime for RealRuntime {
         super::super::budget::spawn_bind(&self.home, seat.attempt.seat, session.as_str(), root)
     }
 
-    fn roster_waiting(&self, seat: &HostSeat, _restart: bool) {
-        if let Err(error) = self
+    fn roster_waiting(&self, seat: &HostSeat, _restart: bool) -> bool {
+        match self
             .roster
             .mark_spawn_phase(seat.attempt.seat, SeatLifecycle::Waiting)
         {
-            crate::logging::warn(&format!("federation spawn roster phase: {error:#}"));
+            Ok(true) => true,
+            Ok(false) => false,
+            Err(error) => {
+                crate::logging::warn(&format!("federation spawn roster phase: {error:#}"));
+                true
+            }
         }
     }
 

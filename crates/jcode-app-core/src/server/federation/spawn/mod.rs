@@ -104,6 +104,7 @@ impl Spawn {
                     return;
                 };
                 let elapsed = spawn.started.elapsed();
+                spawn.hosted.retry_announcements();
                 for seat in spawn.hosted.committed_seats() {
                     let attempt = seat.attempt;
                     if let Some((peer, challenge)) = spawn.hosted.begin_challenge(attempt, elapsed)

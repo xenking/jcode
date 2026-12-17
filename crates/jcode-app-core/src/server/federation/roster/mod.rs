@@ -166,8 +166,8 @@ impl Roster {
         &self,
         seat: SeatId,
         phase: SeatLifecycle,
-    ) -> Result<()> {
-        self.note_hosted_phase(seat, phase)
+    ) -> Result<bool> {
+        self.note_hosted_phase_checked(seat, phase)
     }
 
     pub fn subscriptions(&self) -> Vec<(DaemonId, SeatBinding)> {

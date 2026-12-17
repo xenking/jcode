@@ -198,12 +198,20 @@ impl Roster {
     }
 
     pub(super) fn note_hosted_phase(&self, id: SeatId, phase: SeatLifecycle) -> anyhow::Result<()> {
+        self.note_hosted_phase_checked(id, phase).map(|_| ())
+    }
+
+    pub(super) fn note_hosted_phase_checked(
+        &self,
+        id: SeatId,
+        phase: SeatLifecycle,
+    ) -> anyhow::Result<bool> {
         self.seats.access(|seats| {
             let Some(seat) = seats.get_mut(&id) else {
-                return Ok(());
+                return Ok(false);
             };
             let Phase::Execute(state) = &mut seat.phase else {
-                return Ok(());
+                return Ok(false);
             };
             let mut next = state.record.clone();
             if next.phase(phase) {
@@ -214,7 +222,7 @@ impl Roster {
                 state.commit(next);
             }
             state.needs_sample = false;
-            Ok(())
+            Ok(true)
         })
     }
 

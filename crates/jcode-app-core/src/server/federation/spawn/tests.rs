@@ -75,7 +75,9 @@ impl WorkerRuntime for FakeRuntime {
     ) -> anyhow::Result<()> {
         Ok(())
     }
-    fn roster_waiting(&self, _seat: &super::store::HostSeat, _restart: bool) {}
+    fn roster_waiting(&self, _seat: &super::store::HostSeat, _restart: bool) -> bool {
+        true
+    }
     fn roster_stopped(&self, _seat: &super::store::HostSeat, _op: OpId) {}
     fn start_first_turn(
         &self,
