@@ -849,6 +849,42 @@ fn ancestor_grant_tool_selectors_intersect_by_coverage() {
 }
 
 #[test]
+fn an_invalid_requester_cap_is_not_overwritten_by_the_executor() {
+    let table = OfferTable::build(
+        vec![
+            RouteOffer::new(id(1), FAKE_METHOD, "gpt-5.5", Vec::new(), None)
+                .unwrap()
+                .with_effort_cap(Some("high".into()))
+                .unwrap(),
+        ],
+        vec![
+            ToolManifestEntry::new("read", &serde_json::json!({"type": "object"}), false).unwrap(),
+        ],
+    )
+    .unwrap();
+    let mut agents = AgentsConfig::default();
+    agents
+        .swarm_effort_caps
+        .insert("openai-compatible:gpt-5.5".into(), "hgh".into());
+    let mut ask = request("openai-compatible:gpt-5.5");
+    ask.effort = Some("high".into());
+    let refusal = resolve(
+        &agents,
+        &OwnerPolicy::default(),
+        &GrantConstraints::open(),
+        &table,
+        &ask,
+    )
+    .unwrap_err();
+    assert_eq!(refusal.cause, PlacementCause::EffortUnsupported);
+    assert!(
+        refusal.detail.contains("invalid requester effort cap"),
+        "{}",
+        refusal.detail
+    );
+}
+
+#[test]
 fn requester_and_executor_pools_are_intersected() {
     let table = fake_table(&[("gpt-5.5", &["high"])], &["read"]);
     let ask = PlacementRequest {

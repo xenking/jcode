@@ -84,6 +84,9 @@ impl Offers {
                 None,
             )
             .await;
+        registry
+            .wait_for_cold_mcp_servers(Duration::from_secs(10))
+            .await;
         let definitions = registry.definitions(None).await;
         let mut entries = Vec::with_capacity(definitions.len());
         for definition in definitions {

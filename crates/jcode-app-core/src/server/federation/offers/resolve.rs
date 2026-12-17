@@ -377,6 +377,17 @@ fn resolve_effort(
         .as_deref()
         .filter(|cap| jcode_provider_core::reasoning_effort_rank(cap).is_some());
     let w_rank = w_cap.and_then(jcode_provider_core::reasoning_effort_rank);
+    if owner_cap.is_some() && owner_rank.is_none() {
+        return Err(refuse(
+            PlacementCause::EffortUnsupported,
+            format!(
+                "invalid requester effort cap {:?} for {}",
+                owner_cap.map(String::as_str).unwrap_or_default(),
+                offer.route
+            ),
+            available.clone(),
+        ));
+    }
     let mut capped_agents = agents.clone();
     if let Some(level) = w_cap
         && owner_rank.is_none_or(|rank| w_rank.is_some_and(|w_rank| w_rank < rank))
