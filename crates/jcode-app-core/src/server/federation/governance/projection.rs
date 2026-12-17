@@ -32,7 +32,7 @@ impl Epoch {
         Ok(Self(u32::try_from(boot)?))
     }
 
-    fn base(self) -> Cursor {
+    pub(super) fn base(self) -> Cursor {
         Cursor(u64::from(self.0) << 32)
     }
 
@@ -54,6 +54,12 @@ impl Epoch {
         after: Cursor,
         binding_floor: Cursor,
     ) -> (Cursor, Vec<ReplayItem>) {
+        let Some(native) = native else {
+            let base = self.base();
+            let gap = (after != Cursor(0) && after != base)
+                .then_some(ReplayItem::Gap { resume_after: base });
+            return (base, gap.into_iter().collect());
+        };
         let floor = history
             .front()
             .map_or(self.base(), |event| Cursor(self.event(event).0 - 2))
@@ -70,37 +76,33 @@ impl Epoch {
         } else {
             after
         };
-        if let Some(native) = native {
-            items.extend(history.iter().filter_map(|event| {
-                let cursor = self.event(event);
-                if cursor <= after || event.swarm_id.as_deref() != Some(native) {
-                    return None;
+        items.extend(history.iter().filter_map(|event| {
+            let cursor = self.event(event);
+            if cursor <= after || event.swarm_id.as_deref() != Some(native) {
+                return None;
+            }
+            match &event.event {
+                SwarmEventType::StatusChange { new_status, .. } => Some(ReplayItem::SeatStatus {
+                    cursor,
+                    seat: seat_id(swarm, &event.session_id),
+                    status: new_status.clone().into(),
+                }),
+                SwarmEventType::MemberChange { action } if action == "joined" => {
+                    Some(ReplayItem::SeatJoined {
+                        cursor,
+                        seat: seat_id(swarm, &event.session_id),
+                        label: event.session_name.clone(),
+                    })
                 }
-                match &event.event {
-                    SwarmEventType::StatusChange { new_status, .. } => {
-                        Some(ReplayItem::SeatStatus {
-                            cursor,
-                            seat: seat_id(swarm, &event.session_id),
-                            status: new_status.clone().into(),
-                        })
-                    }
-                    SwarmEventType::MemberChange { action } if action == "joined" => {
-                        Some(ReplayItem::SeatJoined {
-                            cursor,
-                            seat: seat_id(swarm, &event.session_id),
-                            label: event.session_name.clone(),
-                        })
-                    }
-                    SwarmEventType::MemberChange { action } if action == "left" => {
-                        Some(ReplayItem::SeatLeft {
-                            cursor,
-                            seat: seat_id(swarm, &event.session_id),
-                        })
-                    }
-                    _ => None,
+                SwarmEventType::MemberChange { action } if action == "left" => {
+                    Some(ReplayItem::SeatLeft {
+                        cursor,
+                        seat: seat_id(swarm, &event.session_id),
+                    })
                 }
-            }));
-        }
+                _ => None,
+            }
+        }));
         (latest, items)
     }
 }

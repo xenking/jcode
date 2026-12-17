@@ -323,6 +323,10 @@ async fn governance_first_binding_invalidates_open_and_resumed_cursors() {
         }
     );
     event(&gov, "newly-visible", "running").await;
+    assert_eq!(
+        request(&gov, OTHER, Request::Inspect { swarm }).await,
+        Reply::Snapshot(before.clone())
+    );
 
     enroll(
         home.path(),

@@ -279,10 +279,12 @@ impl Governance {
     }
 
     async fn inspect(&self, swarm: SwarmId, native: Option<&str>) -> Snapshot {
-        let cursor = {
+        let cursor = if native.is_some() {
             let history = self.swarm.event_history.read().await;
             let latest = self.epoch.latest(&history);
             latest.max(self.binding_floors.floor(native, latest))
+        } else {
+            self.epoch.base()
         };
         let mut seats = Vec::new();
         if let Some(native) = native {
