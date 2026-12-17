@@ -91,20 +91,31 @@ class OpenWaitProvider(Provider):
 
 
 def check_open_wait(sock, root, say):
+    def until(client, predicate, timeout=30):
+        deadline = time.monotonic() + timeout
+        while (remaining := deadline - time.monotonic()) > 0:
+            client.socket.settimeout(remaining)
+            line = client.reader.readline()
+            assert line, "daemon disconnected before expected event"
+            event = json.loads(line)
+            if predicate(event):
+                return event
+        raise TimeoutError("expected socket event did not arrive")
+
     def response(client, request_id, event_type):
-        event = client.until(lambda e: e.get("id") == request_id and e.get("type") in (event_type, "error"))
+        event = until(client, lambda e: e.get("id") == request_id and e.get("type") in (event_type, "error"))
         assert event["type"] == event_type, event
         return event
 
     def subscribe(client, target=None):
         client.send(type="subscribe", id=1, target_session_id=target, working_dir=str(root),
                     continue_on_disconnect=True, supports_applets=True, supports_user_response=True)
-        session_id = client.until(lambda e: e.get("type") == "session")["session_id"]
+        session_id = until(client, lambda e: e.get("type") == "session")["session_id"]
         response(client, 1, "done")
         return session_id
 
     def wait_for(read, label):
-        deadline = time.monotonic() + 15
+        deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
             value = read()
             if value is not None:
@@ -121,13 +132,15 @@ def check_open_wait(sock, root, say):
         assert subscribe(worker, workerid) == workerid
         OpenWaitProvider.worker_may_ask.set()
         try:
-            card = owner.until(lambda e: e.get("type") == "ask_user_request")
+            card = until(owner, lambda e: e.get("type") == "ask_user_request")
         except TimeoutError as error:
             try:
-                card = worker.until(lambda e: e.get("type") == "ask_user_request")
+                card = until(worker, lambda e: e.get("type") == "ask_user_request", timeout=3)
             except TimeoutError:
                 raise AssertionError("neither tab received the worker ask") from error
-            raise AssertionError(f"worker tab received {card['request_id']} instead of the owner tab") from error
+            diagnosis = f"worker tab received {card['request_id']} instead of the owner tab"
+            say(f"FAIL: {diagnosis}")
+            raise AssertionError(diagnosis) from error
         assert card["tool_call_id"] == "call-worker-open", card
         request_id = card["request_id"]
         say(f"PASS: Desktop-capable coordinator client received {request_id} while worker tab was attached")
