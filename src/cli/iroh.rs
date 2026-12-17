@@ -23,6 +23,7 @@ mod federation;
 use federation::Inbound;
 mod frames;
 mod governance;
+mod offers;
 mod peers;
 mod policy;
 use peers::{PeerAllowlist, PeerRole};
@@ -72,6 +73,8 @@ pub(crate) enum Command {
     ApprovalTest { input: String },
     /// Enroll a scoped service for governance, never owner or daemon access.
     Governance(governance::EnrollArgs),
+    /// Show what a peer can run and, with --model, what this machine resolves
+    Offers(offers::OffersArgs),
 }
 
 pub(super) async fn run(command: Command) -> Result<()> {
@@ -175,6 +178,7 @@ pub(super) async fn run(command: Command) -> Result<()> {
             println!("pong");
         }
         Command::Governance(args) => governance::enroll(args)?,
+        Command::Offers(args) => offers::run(args).await?,
     }
     Ok(())
 }
