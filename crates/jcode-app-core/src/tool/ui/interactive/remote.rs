@@ -207,12 +207,19 @@ pub(super) fn sender(state: &State, session_id: &str) -> Option<ClientTx> {
 /// Test helper: drop remote cards so a restarted coordinator test starts from
 /// an empty in-process UI, as a new process would.
 #[cfg(test)]
-pub(crate) fn clear_remote_cards_for_test() {
+pub(crate) fn clear_remote_cards_for_test(owner_session: &str) {
     let mut state = state();
     let ids: Vec<String> = state
         .pending
         .iter()
-        .filter(|(_, pending)| pending.remote.is_some())
+        .filter(|(_, pending)| {
+            pending.remote.as_ref().is_some_and(|remote| {
+                remote
+                    .sessions
+                    .iter()
+                    .any(|session| session == owner_session)
+            })
+        })
         .map(|(id, _)| id.clone())
         .collect();
     for id in ids {

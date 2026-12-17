@@ -209,7 +209,7 @@ impl World {
     async fn restart_r(&self) {
         *self.r_slot.lock().unwrap() = None;
         tokio::time::sleep(Duration::from_millis(80)).await;
-        crate::tool::interactive::clear_remote_cards_for_test();
+        crate::tool::interactive::clear_remote_cards_for_test(&self.owner);
         let r = Approvals::start_isolated(&self.r_home, self.r_outbox.clone()).unwrap();
         *self.r_slot.lock().unwrap() = Some(r);
     }
@@ -225,7 +225,7 @@ impl World {
 impl Drop for World {
     fn drop(&mut self) {
         self.pump.abort();
-        crate::tool::interactive::clear_remote_cards_for_test();
+        crate::tool::interactive::clear_remote_cards_for_test(&self.owner);
     }
 }
 
