@@ -23,7 +23,6 @@ async fn eof_cleanup_cancels_and_archives_only_opted_in_owned_session() {
             None,
             None,
             enabled,
-            BridgeOrigin::Local,
         ));
 
         tokio::time::timeout(Duration::from_secs(10), async {

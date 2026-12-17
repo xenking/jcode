@@ -641,6 +641,7 @@ try {
 | `invalid_option` | A client-only option is outside its allowed range. | Correct the named option, such as `discoveryIntervalMs` or `maxBufferedEvents`. |
 | `unsupported` | The runtime does not advertise the capability the method needs (`session_tools`, `transcribe_v1`, ...). | Update both the jcode daemon and API bridge before using that feature. |
 | `busy` | Another tool configuration request is in flight for this session. | Await the previous configuration before submitting another. |
+| `permission_denied` | The connection's peer role does not allow the request. | Use a connection with a role that permits the request, or ask its owner to grant one. Retrying on the same connection cannot succeed. |
 | `transcription_not_configured` | The selected `[dictation] backend` has no key or account on that machine, or records on its own (`command`) and cannot take uploaded audio. | Configure the backend on the machine; falling back to typed text is up to the caller. |
 | `transcription_unavailable` | The dictation backend failed, rejected the key or audio, or could not be reached. | Retry later; check the machine's network and provider balance. |
 | `transcription_timeout` | The backend gave no answer within `[dictation] timeout_secs` (at most 600 seconds). | Retry with a shorter recording. |

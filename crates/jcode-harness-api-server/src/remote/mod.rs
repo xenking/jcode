@@ -1,6 +1,26 @@
-use super::{BridgeOrigin, run_bridge_stream_with_cleanup, transcribe};
-use anyhow::Result;
-use std::path::PathBuf;
+//! The Harness API for an authenticated network peer.
+
+use super::{read_frame, run_bridge_stream};
+use anyhow::{Context, Result};
+use serde_json::Value;
+use std::{io::Cursor, path::PathBuf, time::Duration};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, BufReader};
+
+mod inspect;
+pub use inspect::PublishedSessions;
+
+/// The client name the daemon sees for every network peer, whatever the peer
+/// claims, so a peer never becomes the local owner UI.
+const REMOTE_CLIENT: &str = "jcode-harness-remote";
+
+/// What an authenticated network peer may do. Neither kind is the local owner UI.
+pub enum RemoteAccess {
+    /// The owner's own device: the full Harness API as a remote client.
+    Full,
+    /// Another daemon: `hello`, `ping`, and `list_sessions` limited to the
+    /// published sessions. Every other request gets `permission_denied`.
+    Inspect(PublishedSessions),
+}
 
 /// Serve a network client without forwarding a caller-supplied local UI role
 /// to the daemon. The caller must authenticate the remote peer first.
@@ -8,19 +28,46 @@ pub async fn run_remote_bridge_stream<R, W>(
     read_half: R,
     write_half: W,
     legacy_socket: PathBuf,
+    access: RemoteAccess,
 ) -> Result<()>
 where
-    R: tokio::io::AsyncRead + Unpin,
-    W: tokio::io::AsyncWrite + Unpin,
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
 {
-    run_bridge_stream_with_cleanup(
-        read_half,
-        write_half,
-        legacy_socket,
-        None,
-        transcribe::installed(),
-        false,
-        BridgeOrigin::Remote,
-    )
-    .await
+    let reader = BufReader::new(read_half);
+    match access {
+        RemoteAccess::Full => run_full(reader, write_half, legacy_socket).await,
+        RemoteAccess::Inspect(published) => {
+            inspect::run(reader, write_half, legacy_socket, published).await
+        }
+    }
+}
+
+async fn run_full<R, W>(
+    mut reader: BufReader<R>,
+    write_half: W,
+    legacy_socket: PathBuf,
+) -> Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let mut line = String::new();
+    tokio::time::timeout(Duration::from_secs(5), read_frame(&mut reader, &mut line))
+        .await
+        .context("API client hello timed out")??;
+    let hello = Cursor::new(claim_remote_client(line));
+    run_bridge_stream(hello.chain(reader), write_half, legacy_socket).await
+}
+
+/// Replace the `client` of a hello frame. Anything that is not a JSON object
+/// passes unchanged, so the bridge reports the malformed hello itself.
+fn claim_remote_client(line: String) -> Vec<u8> {
+    let Ok(Value::Object(mut fields)) = serde_json::from_str(line.trim()) else {
+        return line.into_bytes();
+    };
+    fields.insert("client".into(), REMOTE_CLIENT.into());
+    let mut frame = Value::Object(fields).to_string();
+    frame.push('\n');
+    frame.into_bytes()
 }

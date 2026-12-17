@@ -16,15 +16,16 @@ impl Server {
     }
 
     pub(super) async fn spawn_harness_listener(&self, runtime: &ServerRuntime) {
-        if let Some(listen) = self.harness_listener {
-            let socket = self.socket_path.clone();
-            runtime
-                .spawn_background_task(async move {
-                    if let Err(error) = listen(socket).await {
-                        crate::logging::error(&format!("Harness listener failed: {error:#}"));
-                    }
-                })
-                .await;
-        }
+        let Some(listen) = self.harness_listener else {
+            return;
+        };
+        let socket = self.socket_path.clone();
+        runtime
+            .spawn_background_task(async move {
+                if let Err(error) = listen(socket).await {
+                    crate::logging::error(&format!("Harness listener failed: {error:#}"));
+                }
+            })
+            .await;
     }
 }
