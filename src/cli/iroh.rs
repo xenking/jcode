@@ -5,7 +5,7 @@ use futures::FutureExt;
 use futures::future::BoxFuture;
 use iroh::{
     Endpoint, EndpointAddr, EndpointId,
-    endpoint::{Connection, QuicTransportConfig, RecvStream, SendStream, presets},
+    endpoint::{Connection, IncomingAddr, QuicTransportConfig, RecvStream, SendStream, presets},
 };
 use iroh_tickets::endpoint::EndpointTicket;
 use jcode_harness_api_server::{RemoteAccess, run_remote_bridge_stream};
@@ -224,10 +224,11 @@ pub(super) fn serve(
                 EndpointTicket::new(endpoint.addr()),
             ));
         };
+        let pool = Arc::new(federation::Pool::default());
         let serve = async {
             tokio::select! {
-                () = listen(&endpoint, Arc::clone(&policy), socket, Arc::clone(&federation)) => {}
-                () = federation::carry_outgoing(endpoint.clone(), policy, federation) => {}
+                () = listen(&endpoint, Arc::clone(&policy), socket, Arc::clone(&federation), Arc::clone(&pool)) => {}
+                () = federation::carry_outgoing(endpoint.clone(), policy, federation, pool) => {}
             }
         };
         tokio::join!(serve, published);
@@ -241,9 +242,10 @@ async fn listen<F: Inbound>(
     policy: Arc<Policy>,
     socket: PathBuf,
     federation: Arc<F>,
+    pool: Arc<federation::Pool>,
 ) {
     tokio::select! {
-        () = accept(endpoint, Arc::clone(&policy), socket, federation) => {}
+        () = accept(endpoint, Arc::clone(&policy), socket, federation, pool) => {}
         () = policy.follow() => {}
     }
 }
@@ -253,6 +255,7 @@ async fn accept<F: Inbound>(
     policy: Arc<Policy>,
     socket: PathBuf,
     federation: Arc<F>,
+    pool: Arc<federation::Pool>,
 ) {
     let mut clients = JoinSet::new();
     let relay_pacer = Arc::new(blobs::RelayPacer::new(
@@ -268,7 +271,12 @@ async fn accept<F: Inbound>(
                 let federation = Arc::clone(&federation);
                 let endpoint = endpoint.clone();
                 let relay_pacer = Arc::clone(&relay_pacer);
+                let pool = Arc::clone(&pool);
                 clients.spawn(async move {
+                    let direct = match incoming.remote_addr() {
+                        IncomingAddr::Ip(addr) => Some(addr),
+                        _ => None,
+                    };
                     let Ok(connection) = incoming.await else { return };
                     // Read the files now so a key revoked a moment ago is
                     // refused even before the next timed reload.
@@ -278,6 +286,16 @@ async fn accept<F: Inbound>(
                         connection.close(1u32.into(), b"peer not allowed");
                         return;
                     };
+                    if role == PeerRole::Daemon
+                        && let Some(addr) = direct
+                    {
+                        let peer = federation::daemon_id(connection.remote_id());
+                        pool.remember_direct_addr(connection.remote_id(), addr);
+                        crate::logging::event_info(
+                            "FEDERATION_PEER_ADDR",
+                            vec![("peer", peer.to_string()), ("addr", addr.to_string())],
+                        );
+                    }
                     if matches!(connection.alpn(), FEDERATION_ALPN | blob::ALPN) {
                         if role != PeerRole::Daemon {
                             connection.close(3u32.into(), b"federation needs the daemon role");

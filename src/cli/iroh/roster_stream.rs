@@ -121,6 +121,7 @@ async fn follow(
 ) {
     let mut pause = INITIAL_RETRY;
     while let Some(after) = federation.roster_resume_cursor(peer, binding) {
+        let mut failed_on = None;
         let result = async {
             let connected = timeout(
                 IO_DEADLINE,
@@ -132,6 +133,7 @@ async fn follow(
                 connected.minor >= super::wire::roster::MINOR,
                 "peer does not support the federation roster"
             );
+            failed_on = Some(connected.conn.stable_id());
             consume(
                 &connected.conn,
                 federation,
@@ -144,12 +146,18 @@ async fn follow(
         }
         .await;
         if let Err(error) = result {
-            crate::logging::debug(&format!("federation roster stream from {peer}: {error:#}"));
+            crate::logging::warn(&format!("federation roster stream from {peer}: {error:#}"));
             // A dropped connection can stay in the pool without a close reason;
             // drop it so the next attempt dials the peer fresh.
-            if let Ok(id) = EndpointId::from_bytes(peer.as_bytes()) {
+            if let (Some(stable), Ok(id)) = (failed_on, EndpointId::from_bytes(peer.as_bytes())) {
                 let slot = pool.slot(id);
-                *slot.lock().await = None;
+                let mut slot = slot.lock().await;
+                if slot
+                    .as_ref()
+                    .is_some_and(|open| open.conn.stable_id() == stable)
+                {
+                    *slot = None;
+                }
             }
         }
         tokio::time::sleep(pause).await;

@@ -96,7 +96,16 @@ async fn allowed_peer_uses_two_api_streams_without_claiming_the_owner_role() {
     let (endpoint, addr) = listener().await;
     let accepts = tokio::spawn({
         let endpoint = endpoint.clone();
-        async move { listen(&endpoint, policy, socket, Arc::new(Stub::default())).await }
+        async move {
+            listen(
+                &endpoint,
+                policy,
+                socket,
+                Arc::new(Stub::default()),
+                Arc::new(federation::Pool::default()),
+            )
+            .await
+        }
     });
     let client = tokio::task::spawn_blocking(move || {
         let connection = IrohConnection::dial(loopback().secret_key(key), addr).unwrap();
@@ -147,7 +156,16 @@ async fn unlisted_peer_is_closed_without_sending_an_api_frame() {
     let policy = policy(temp.path(), "");
     let accepts = tokio::spawn({
         let endpoint = endpoint.clone();
-        async move { listen(&endpoint, policy, socket, Arc::new(Stub::default())).await }
+        async move {
+            listen(
+                &endpoint,
+                policy,
+                socket,
+                Arc::new(Stub::default()),
+                Arc::new(federation::Pool::default()),
+            )
+            .await
+        }
     });
     let client = loopback().bind().await.unwrap();
     let reason = tokio::time::timeout(Duration::from_secs(5), async {
@@ -231,7 +249,16 @@ async fn daemon_peer_lists_nothing_and_is_refused_on_mutation() {
     let (endpoint, addr) = listener().await;
     let accepts = tokio::spawn({
         let endpoint = endpoint.clone();
-        async move { listen(&endpoint, policy, socket, Arc::new(Stub::default())).await }
+        async move {
+            listen(
+                &endpoint,
+                policy,
+                socket,
+                Arc::new(Stub::default()),
+                Arc::new(federation::Pool::default()),
+            )
+            .await
+        }
     });
     tokio::task::spawn_blocking(move || {
         let client = connect(key, addr).unwrap();
@@ -272,7 +299,16 @@ async fn revoking_or_changing_a_role_closes_live_connections() {
     let (endpoint, addr) = listener().await;
     let accepts = tokio::spawn({
         let endpoint = endpoint.clone();
-        async move { listen(&endpoint, policy, socket, Arc::new(Stub::default())).await }
+        async move {
+            listen(
+                &endpoint,
+                policy,
+                socket,
+                Arc::new(Stub::default()),
+                Arc::new(federation::Pool::default()),
+            )
+            .await
+        }
     });
     let dir = temp.path().to_owned();
     tokio::task::spawn_blocking(move || {
@@ -445,7 +481,16 @@ async fn assert_spawn_refused_without_daemon_role(kind: &str) {
     let accepts = tokio::spawn({
         let (endpoint, stub) = (endpoint.clone(), Arc::clone(&stub));
         let socket = temp.path().join("daemon.sock");
-        async move { listen(&endpoint, policy, socket, stub).await }
+        async move {
+            listen(
+                &endpoint,
+                policy,
+                socket,
+                stub,
+                Arc::new(federation::Pool::default()),
+            )
+            .await
+        }
     });
     let client = loopback().secret_key(owner).bind().await.unwrap();
     let refused = federation_request(&client, addr, spawn_request(kind))
@@ -488,7 +533,16 @@ async fn only_a_daemon_peer_reaches_the_federation_protocol() {
     let accepts = tokio::spawn({
         let (endpoint, stub) = (endpoint.clone(), Arc::clone(&stub));
         let socket = temp.path().join("daemon.sock");
-        async move { listen(&endpoint, policy, socket, stub).await }
+        async move {
+            listen(
+                &endpoint,
+                policy,
+                socket,
+                stub,
+                Arc::new(federation::Pool::default()),
+            )
+            .await
+        }
     });
     for (key, expected) in [
         (owner, "federation needs the daemon role"),
@@ -514,4 +568,61 @@ async fn only_a_daemon_peer_reaches_the_federation_protocol() {
     client.close().await;
     endpoint.close().await;
     accepts.await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restarted_peer_is_dialed_at_the_address_it_dialed_from() {
+    let key = SecretKey::generate();
+    let peer = key.public();
+    let endpoint = |key: SecretKey| {
+        loopback()
+            .secret_key(key)
+            .alpns(vec![FEDERATION_ALPN.to_vec()])
+    };
+    let client = endpoint(SecretKey::generate()).bind().await.unwrap();
+    let first = endpoint(key.clone()).bind().await.unwrap();
+    let first_addr = *first.addr().ip_addrs().next().unwrap();
+    let served = tokio::spawn({
+        let first = first.clone();
+        async move { first.accept().await.unwrap().await.unwrap() }
+    });
+    let old = federation::dial(&client, peer, Some(first_addr))
+        .await
+        .unwrap();
+    let old_server = served.await.unwrap();
+    old.close(0u32.into(), b"done");
+    old_server.close(0u32.into(), b"done");
+    drop(old);
+    drop(old_server);
+    first.close().await;
+    let second = endpoint(key).bind().await.unwrap();
+    let second_addr = *second.addr().ip_addrs().next().unwrap();
+    assert_ne!(first_addr, second_addr);
+    let served = tokio::spawn({
+        let second = second.clone();
+        async move { second.accept().await.unwrap().await.unwrap() }
+    });
+    // The peer restarted on a new port; the old path is still in iroh's cache.
+    // Dialing with only the endpoint ID keeps trying that dead path, so a
+    // reconnect must pass the address the restarted peer dialed in from.
+    let stale = tokio::time::timeout(
+        Duration::from_secs(1),
+        federation::dial(&client, peer, None),
+    )
+    .await;
+    assert!(
+        !matches!(stale, Ok(Ok(_))),
+        "dialing only by endpoint ID must not reach the restarted peer"
+    );
+    let fresh = tokio::time::timeout(
+        Duration::from_secs(3),
+        federation::dial(&client, peer, Some(second_addr)),
+    )
+    .await
+    .expect("redial with the peer's new address should not wait for the dead path")
+    .unwrap();
+    let _server_conn = served.await.unwrap();
+    fresh.close(0u32.into(), b"done");
+    second.close().await;
+    client.close().await;
 }

@@ -4,13 +4,14 @@
 
 use std::{
     collections::HashMap,
+    net::SocketAddr,
     sync::{Arc, Mutex as SyncMutex},
     time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, anyhow};
 use iroh::{
-    Endpoint, EndpointAddr, EndpointId,
+    Endpoint, EndpointAddr, EndpointId, TransportAddr,
     endpoint::{Connection, RecvStream, SendStream},
 };
 use tokio::sync::{
@@ -206,7 +207,12 @@ async fn stream_events<F: Inbound>(
 
 /// Connections this daemon opened to its peers, one per peer.
 #[derive(Default)]
-struct Pool(SyncMutex<HashMap<EndpointId, Arc<Mutex<Option<Connected>>>>>);
+pub(super) struct Pool {
+    slots: SyncMutex<HashMap<EndpointId, Arc<Mutex<Option<Connected>>>>>,
+    /// Direct addresses peers dialed in from, so a redial after a peer restart
+    /// does not wait for iroh to expire the dead path.
+    hints: SyncMutex<HashMap<EndpointId, SocketAddr>>,
+}
 
 #[derive(Clone)]
 struct Connected {
@@ -216,8 +222,18 @@ struct Connected {
 
 impl Pool {
     fn slot(&self, id: EndpointId) -> Arc<Mutex<Option<Connected>>> {
-        let mut slots = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        let mut slots = self.slots.lock().unwrap_or_else(|error| error.into_inner());
         Arc::clone(slots.entry(id).or_default())
+    }
+
+    pub(super) fn remember_direct_addr(&self, id: EndpointId, addr: SocketAddr) {
+        let mut hints = self.hints.lock().unwrap_or_else(|error| error.into_inner());
+        hints.insert(id, addr);
+    }
+
+    fn direct_addr(&self, id: EndpointId) -> Option<SocketAddr> {
+        let hints = self.hints.lock().unwrap_or_else(|error| error.into_inner());
+        hints.get(&id).copied()
     }
 }
 
@@ -226,11 +242,11 @@ pub(super) async fn carry_outgoing(
     endpoint: Endpoint,
     policy: Arc<Policy>,
     federation: Arc<Federation>,
+    pool: Arc<Pool>,
 ) {
     let Some(mut outbox) = federation.take_outbox() else {
         return;
     };
-    let pool = Arc::new(Pool::default());
     tokio::select! {
         () = roster_stream::follow_bindings(&endpoint, &policy, &federation, &pool) => {}
         () = carry_requests(&endpoint, &policy, &federation, &pool, &mut outbox) => {}
@@ -335,7 +351,12 @@ async fn peer_connection(
         {
             Some(open) => open.clone(),
             None => {
-                let opened = connect(endpoint, federation, id).await?;
+                let opened = connect(endpoint, federation, id, pool.direct_addr(id)).await?;
+                if let Some(path) = opened.conn.paths().iter().find(|path| path.is_selected())
+                    && let TransportAddr::Ip(addr) = path.remote_addr()
+                {
+                    pool.remember_direct_addr(id, *addr);
+                }
                 *slot = Some(opened.clone());
                 opened
             }
@@ -344,16 +365,35 @@ async fn peer_connection(
     Ok(Ok(connection))
 }
 
+/// Build the dial address: the last direct address the peer dialed in from
+/// (when we have one) keeps a redial off iroh's dead-path cache.
+pub(super) fn dial_addr(id: EndpointId, hint: Option<SocketAddr>) -> EndpointAddr {
+    match hint {
+        Some(addr) => EndpointAddr::new(id).with_ip_addr(addr),
+        None => EndpointAddr::new(id),
+    }
+}
+
+/// Dial a federation peer without the hello exchange. Used by reconnect tests.
+pub(super) async fn dial(
+    endpoint: &Endpoint,
+    id: EndpointId,
+    hint: Option<SocketAddr>,
+) -> Result<Connection> {
+    endpoint
+        .connect(dial_addr(id, hint), FEDERATION_ALPN)
+        .await
+        .with_context(|| format!("connect to daemon {id}"))
+}
+
 async fn connect(
     endpoint: &Endpoint,
     federation: &Arc<Federation>,
     id: EndpointId,
+    hint: Option<SocketAddr>,
 ) -> Result<Connected> {
     let started = Instant::now();
-    let connection = endpoint
-        .connect(EndpointAddr::new(id), FEDERATION_ALPN)
-        .await
-        .with_context(|| format!("connect to daemon {id}"))?;
+    let connection = dial(endpoint, id, hint).await?;
     let ours = federation.hello();
     let theirs = match exchange(&connection, &Request::Hello(ours.clone())).await? {
         Reply::Hello(hello) => hello,
