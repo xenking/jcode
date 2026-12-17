@@ -2,6 +2,7 @@
 //! across every attached session, and answerable only there.
 
 use super::*;
+#[cfg(target_os = "macos")]
 use crate::server::harness_listener::federation as fed;
 
 static RESTORED_BRIDGES: std::sync::Mutex<Vec<(String, u64)>> = std::sync::Mutex::new(Vec::new());
