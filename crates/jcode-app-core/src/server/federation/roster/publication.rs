@@ -38,9 +38,11 @@ pub(in crate::server) async fn publish_local_stop(stopped: Vec<String>) {
 }
 
 pub(in crate::server) fn rows_for(session: &str) -> Vec<RosterRow> {
-    active()
-        .and_then(|roster| roster.rows(Instant::now()).remove(session))
-        .unwrap_or_default()
+    let Some(roster) = active() else {
+        return Vec::new();
+    };
+    let mut rows = roster.rows(Instant::now());
+    std::mem::take(rows.entry(session.to_owned()).or_default())
 }
 
 pub(in crate::server) fn stop_response(
@@ -201,7 +203,7 @@ async fn publish(roster: &Roster, handles: &ServerHandles, previous: &mut Public
     previous.retain(|session, _| receivers.contains_key(session));
     for (session, clients) in receivers {
         // Clear the roster on a removed binding.
-        let next = rows.remove(&session).unwrap_or_default();
+        let next = std::mem::take(rows.entry(session.clone()).or_default());
         if previous
             .get(&session)
             .is_some_and(|(seen, prior)| *seen == clients && *prior == next)
