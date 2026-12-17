@@ -837,6 +837,9 @@ impl Agent {
         }
         crate::cache_keepalive::invalidate(self.session.id());
         self.refresh_compaction_budget();
+        self.turn_serving_model = Some(crate::provider_identity::model_label(
+            self.provider.as_ref(),
+        ));
         Ok(())
     }
 
@@ -846,6 +849,7 @@ impl Agent {
         };
         crate::cache_keepalive::invalidate(self.session.id());
         let fallback = std::mem::replace(&mut self.provider, state.selected_provider);
+        self.turn_serving_model = Some(crate::provider_identity::model_label(fallback.as_ref()));
         self.publish_serving_provider(&fallback);
         self.retry_limits_in_place();
         match state.provider_session {

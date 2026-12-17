@@ -10,7 +10,8 @@ mod session_restore;
 impl Agent {
     /// Emit the turn-level transcript records from the exit that knows the
     /// outcome. Non-observed sessions pay one atomic observation check.
-    pub(crate) fn finish_transcript_turn(&self, error: Option<&anyhow::Error>) {
+    pub(crate) fn finish_transcript_turn(&mut self, error: Option<&anyhow::Error>) {
+        self.turn_serving_model = None;
         if !crate::server::harness_listener::federation::governance::observes(self.session.id()) {
             return;
         }
@@ -20,10 +21,11 @@ impl Agent {
     /// Finalize a turn whose exit already checked observation and captured
     /// the serving model before failover restored the selected route.
     pub(crate) fn finish_transcript_turn_observed(
-        &self,
+        &mut self,
         error: Option<&anyhow::Error>,
         model: Option<String>,
     ) {
+        self.turn_serving_model = None;
         let Some(model) = model else {
             return;
         };
@@ -47,15 +49,17 @@ impl Agent {
 
     /// A supervisor force stop aborts the turn future before its exit runs.
     /// Close an open observed turn as interrupted from the abort path.
-    pub(crate) fn finish_force_stopped_transcript_turn(&self) {
+    pub(crate) fn finish_force_stopped_transcript_turn(&mut self) {
+        let served = self.turn_serving_model.take();
         if !crate::server::harness_listener::federation::governance::observes(self.session.id()) {
             return;
         }
         let _dropped_reason = crate::turn_cancel_registry::take_interruption(self.session.id());
+        let model = served.unwrap_or_else(|| self.transcript_model());
         crate::server::harness_listener::federation::governance::turn_finished(
             &self.session,
             crate::server::harness_listener::federation::governance::TurnOutcome::Interrupted,
-            Some(self.transcript_model()),
+            Some(model),
         );
     }
 

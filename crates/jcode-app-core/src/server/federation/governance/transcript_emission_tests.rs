@@ -111,7 +111,11 @@ impl Provider for Scripted {
     }
 
     fn fork(&self) -> Arc<dyn Provider> {
-        Arc::new(self.clone())
+        Arc::new(Self {
+            calls: Arc::clone(&self.calls),
+            steps: Arc::clone(&self.steps),
+            model: Arc::new(StdMutex::new(self.model.lock().unwrap().clone())),
+        })
     }
 
     async fn complete(
@@ -258,7 +262,7 @@ async fn await_observed(session: &str) {
     .expect("seat was not observed");
 }
 
-async fn await_flag(flag: &AtomicBool) {
+pub(super) async fn await_flag(flag: &AtomicBool) {
     tokio::time::timeout(Duration::from_secs(10), async {
         while !flag.load(Ordering::SeqCst) {
             tokio::time::sleep(Duration::from_millis(5)).await;

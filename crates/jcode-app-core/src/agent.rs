@@ -447,6 +447,9 @@ pub struct Agent {
     turn_ownership: turn_ownership::TurnOwnership,
     provider: Arc<dyn Provider>,
     turn_failover: Option<TurnFailover>,
+    /// Model of the provider that served the turn, kept across failover
+    /// teardown so an aborted turn still attributes its usage.
+    turn_serving_model: Option<String>,
     pinned_provider: Option<PinnedProvider>,
     registry: Registry,
     skills: Arc<SkillRegistry>,
@@ -633,6 +636,7 @@ impl Agent {
             turn_ownership: Default::default(),
             provider,
             turn_failover: None,
+            turn_serving_model: None,
             pinned_provider: None,
             registry,
             skills,

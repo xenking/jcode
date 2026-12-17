@@ -1,11 +1,18 @@
-use std::time::Duration;
+use std::{
+    sync::{Arc, atomic::AtomicBool},
+    time::Duration,
+};
 
-use jcode_federation_types::governance::ReplayItem;
+use jcode_federation_types::{
+    OpId,
+    governance::{ReplayItem, SeatSelector},
+};
 
 use super::transcript_emission_tests::{
-    Scripted, harness, next_transcript, optional_transcript, subscribe, text_turn,
+    Scripted, Step, await_flag, collect_turn, harness, next_transcript, optional_transcript,
+    submit_send, subscribe, text_turn,
 };
-use crate::message::{ContentBlock, Role};
+use crate::message::{ContentBlock, Role, StreamEvent};
 
 #[tokio::test]
 #[allow(clippy::await_holding_lock)]
@@ -188,5 +195,73 @@ async fn idle_client_ask_record_does_not_open_turn_for_departed_seat() {
     let quiet = optional_transcript(&mut reader, Duration::from_millis(400)).await;
     task.abort();
     assert!(quiet.is_none(), "left seat emitted {quiet:?}");
+    drop(h.agent);
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn force_stop_during_fallback_keeps_fallback_model_on_usage() {
+    let _lock = crate::storage::lock_test_env();
+    let started = Arc::new(AtomicBool::new(false));
+    let provider = Scripted::new(vec![
+        Step::Error("HTTP 429: usage_limit_reached".into()),
+        Step::Events(vec![
+            StreamEvent::TextDelta("from fallback".into()),
+            StreamEvent::TokenUsage {
+                input_tokens: Some(5),
+                output_tokens: Some(2),
+                cache_read_input_tokens: None,
+                cache_creation_input_tokens: None,
+            },
+            StreamEvent::ToolUseStart {
+                id: "call-1".into(),
+                name: "missing_probe".into(),
+            },
+            StreamEvent::ToolInputDelta("{}".into()),
+            StreamEvent::ToolUseEnd,
+            StreamEvent::MessageEnd {
+                stop_reason: Some("tool_use".into()),
+            },
+        ]),
+        Step::Block {
+            started: started.clone(),
+            release: None,
+            events: Vec::new(),
+        },
+    ]);
+    let h = harness(provider).await;
+    std::fs::write(
+        h.home.path().join("config.toml"),
+        "[agents]\nswarm_model_fallbacks = [\"claude:claude-sonnet-5-5\"]\n",
+    )
+    .unwrap();
+    crate::config::Config::invalidate_cache();
+    h.agent.lock().await.mark_swarm_worker().unwrap();
+    let selector = SeatSelector {
+        swarm: h.swarm,
+        seat: h.seat,
+    };
+    let (mut reader, task) = subscribe(&h.gov, &h.session, h.swarm).await;
+    submit_send(
+        &h.gov,
+        selector,
+        OpId::from_bytes([48; 16]),
+        "fallback then block",
+    )
+    .await;
+    await_flag(&started).await;
+    assert!(crate::turn_cancel_registry::force_stop(&h.session));
+    let items = collect_turn(&mut reader).await;
+    task.abort();
+    let usage_model = items.iter().find_map(|item| match item {
+        ReplayItem::TranscriptUsage { model, .. } => model.clone(),
+        _ => None,
+    });
+    assert!(
+        usage_model
+            .as_deref()
+            .is_some_and(|model| model.contains("claude-sonnet-5-5")),
+        "{usage_model:?}"
+    );
     drop(h.agent);
 }
