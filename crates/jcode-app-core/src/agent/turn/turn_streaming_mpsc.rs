@@ -24,8 +24,17 @@ impl Agent {
         let result = self
             .run_turn_streaming_from_boundary_inner(lease, raw_event_tx, unstarted)
             .await;
-        if result.is_ok() && !self.turn_suspended_from(start_message_index) {
-            self.record_turn_completed();
+        if result.is_ok() {
+            if self.turn_suspended_from(start_message_index) {
+                let reload =
+                    crate::turn_cancel_registry::current_interruption_reason(self.session_id())
+                        == Some(crate::turn_cancel_registry::TurnInterruptionReason::Reload);
+                if !reload {
+                    self.record_turn_outcome("interrupted");
+                }
+            } else {
+                self.record_turn_completed();
+            }
         }
         result
     }

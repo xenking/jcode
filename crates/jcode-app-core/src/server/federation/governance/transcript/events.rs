@@ -44,12 +44,14 @@ pub(super) fn derive(
     start: &ScanState,
     filter_after: Option<i64>,
     model: Option<&str>,
+    legacy_closes: bool,
 ) -> (Vec<Candidate>, ScanState) {
     let messages: Vec<&StoredMessage> = session.iter_messages().collect();
     let replays = session.replay_events();
     let model = model.map(str::to_owned);
     let mut out = Vec::new();
     let mut fold = Fold::from_scan(start);
+    fold.legacy_closes = legacy_closes;
     let mut message_index = start.messages.min(messages.len());
     let mut replay_index = start.replays.min(replays.len());
     let mut last_message_time = start.last_message_time;
@@ -88,4 +90,19 @@ pub(super) fn derive(
     let anchor = messages.last().map(|message| message.id.clone());
     let scan = fold.into_scan(messages.len(), replays.len(), last_message_time, anchor);
     (out, scan)
+}
+
+/// Context for a seat activated on an existing session: only the genuinely
+/// unfinished turn contributes pending tools and usage. Sessions saved before
+/// durable `turn_end` rows existed close legacy turns at tool-free assistant
+/// messages during this fold.
+pub(super) fn activation_scan(session: &Session) -> ScanState {
+    let has_markers = session.replay_events().iter().any(|event| {
+        matches!(
+            &event.kind,
+            StoredReplayEventKind::DisplayMessage { role, .. } if role == "turn_end"
+        )
+    });
+    let (_, scan) = derive(session, &ScanState::default(), None, None, !has_markers);
+    scan
 }

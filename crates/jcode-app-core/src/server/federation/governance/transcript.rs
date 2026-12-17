@@ -33,7 +33,7 @@ use crate::{
 };
 
 mod events;
-use events::{cap_text, derive, interrupted_text, join_text, record_keys};
+use events::{activation_scan, cap_text, derive, interrupted_text, join_text, record_keys};
 
 /// One text-bearing field of an item is capped at this many UTF-8 bytes.
 pub(super) const MAX_TEXT_BYTES: usize = 16 * 1024;
@@ -293,6 +293,7 @@ struct Fold {
     usage: UsageFold,
     in_turn: bool,
     interrupted: bool,
+    legacy_closes: bool,
 }
 
 impl Fold {
@@ -302,6 +303,7 @@ impl Fold {
             usage: scan.usage.clone(),
             in_turn: scan.in_turn,
             interrupted: scan.interrupted,
+            legacy_closes: false,
         }
     }
 
@@ -335,7 +337,7 @@ impl Fold {
         let (time, source_prefix) = record_keys(message);
         match message.role {
             Role::User => self.add_user(message, time, out),
-            Role::Assistant => self.add_assistant(message, &source_prefix, time, out),
+            Role::Assistant => self.add_assistant(message, &source_prefix, time, model, out),
         }
     }
 
@@ -401,10 +403,13 @@ impl Fold {
         message: &StoredMessage,
         source_prefix: &str,
         time: i64,
+        model: &Option<String>,
         out: &mut Vec<Candidate>,
     ) {
+        let mut has_tool_use = false;
         for (block_index, block) in message.content.iter().enumerate() {
             if let ContentBlock::ToolUse { id, name, .. } = block {
+                has_tool_use = true;
                 let key = if id.is_empty() {
                     format!("anonymous-{block_index}")
                 } else {
@@ -429,6 +434,14 @@ impl Fold {
         }
         if let Some(usage) = &message.token_usage {
             self.usage.add(usage);
+        }
+        if self.legacy_closes && !has_tool_use {
+            let stop_reason = if interrupted {
+                TurnStop::Interrupted
+            } else {
+                TurnStop::Completed
+            };
+            self.emit_end(source_prefix, time, stop_reason, model, out);
         }
     }
 
@@ -804,7 +817,7 @@ impl Transcript {
                     // Fold the existing prefix only to recover pending tool
                     // names and in-progress turn usage; nothing before
                     // activation is emitted.
-                    let (_, scan) = derive(&session, &ScanState::default(), None, None);
+                    let scan = activation_scan(&session);
                     floor_changed = true;
                     SeatFloor {
                         session: session_id.clone(),
@@ -902,6 +915,7 @@ impl Transcript {
                 &rebuild_start,
                 filter_after,
                 attributed_model.as_deref(),
+                false,
             );
             let committed_sources = if rebuild_map.is_none() && floor.pending_commit > 0 {
                 Some(

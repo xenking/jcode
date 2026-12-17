@@ -11,8 +11,12 @@ impl Agent {
     /// Persist the durable turn boundary consumed by the governance
     /// transcript as `transcript_turn_end`.
     pub(super) fn record_turn_completed(&mut self) {
+        self.record_turn_outcome("completed");
+    }
+
+    pub(super) fn record_turn_outcome(&mut self, reason: &str) {
         self.session
-            .record_replay_display_message("turn_end", None, "completed");
+            .record_replay_display_message("turn_end", None, reason);
         if let Err(error) = self.persist_session_now() {
             logging::warn(&format!(
                 "Could not persist turn completion boundary: {error:#}"
