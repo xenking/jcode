@@ -149,7 +149,14 @@ impl Coordinator {
         let _lifecycle = self.lifecycle.lock().await;
         if let Some(parent) = spec.parent {
             match self.store.current_seat_logged(parent) {
-                Some(SeatBody::Coordinator(seat)) if seat.state == RemoteState::Committed => {}
+                Some(SeatBody::Coordinator(seat)) if seat.state == RemoteState::Committed => {
+                    if seat.peer == spec.placement.peer {
+                        return Err(SpawnFailure::new(
+                            SpawnRefusalKind::Unsupported,
+                            "a nested child must run on a daemon other than the parent's host",
+                        ));
+                    }
+                }
                 _ => {
                     return Err(SpawnFailure::new(
                         SpawnRefusalKind::NotVisible,
