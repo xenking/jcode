@@ -44,7 +44,9 @@ use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
 use super::{Links, budget, request::Outbox};
-pub(crate) use interactive::{raise_remote_approval, withdraw_remote_approval};
+pub(crate) use interactive::{
+    raise_remote_approval, restored_remote_approval, withdraw_remote_approval,
+};
 use store::Store;
 
 /// The attempt generation of a fixture-bound seat until F4d supplies real
@@ -459,6 +461,7 @@ impl Approvals {
         }
     }
 
+    #[cfg(test)]
     fn withdraw_local(&self, approval: ApprovalId, reason: &str) -> bool {
         let changed = self.finish_card(
             approval,
@@ -722,6 +725,65 @@ impl Approvals {
                 Err(ApprovalRefusal::Invalid(format!("{error:#}")))
             }
         }
+    }
+
+    /// Reattach a waiter to a parked request after W restarts. If a decision
+    /// was already redeemed, its stored outcome is returned immediately.
+    pub(super) fn attach_waiter(
+        &self,
+        approval: ApprovalId,
+    ) -> Result<oneshot::Receiver<Result<OwnerDecision, ApprovalRefusal>>, ApprovalRefusal> {
+        let refused = |detail: &str| ApprovalRefusal::Refused(detail.to_owned());
+        if !self.store.exists().unwrap_or(false) {
+            return Err(refused("no approval is parked on this daemon"));
+        }
+        let db = self
+            .store
+            .connect()
+            .map_err(|error| ApprovalRefusal::Refused(format!("approval store: {error:#}")))?;
+        let (tx, rx) = oneshot::channel();
+        let mut waiters = self
+            .waiters
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let row: Option<(String, Option<String>, i64)> = db
+            .query_row(
+                "SELECT state,decision,redeemed FROM requests WHERE approval=?1",
+                [approval.0.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()
+            .map_err(|error| ApprovalRefusal::Refused(format!("approval store: {error:#}")))?;
+        let Some((state, decision, redeemed)) = row else {
+            return Err(ApprovalRefusal::Refused(
+                "no parked approval with that ID".to_owned(),
+            ));
+        };
+        if state == "decided" && redeemed != 0 {
+            let Some(json) = decision else {
+                return Err(ApprovalRefusal::Refused(
+                    "decided approval has no stored decision".to_owned(),
+                ));
+            };
+            let decision: OwnerDecision = serde_json::from_str(&json)
+                .map_err(|error| ApprovalRefusal::Invalid(error.to_string()))?;
+            let mapped = match decision.decision {
+                ApprovalDecision::Answered { .. } => Ok(decision),
+                ApprovalDecision::Withdrawn { reason } => Err(ApprovalRefusal::Withdrawn(reason)),
+                ApprovalDecision::TimedOut => Err(ApprovalRefusal::TimedOut),
+            };
+            if tx.send(mapped).is_err() {
+                crate::logging::debug("federation approval restored waiter left");
+            }
+            return Ok(rx);
+        }
+        if state != "parked" {
+            return Err(ApprovalRefusal::Refused(
+                "approval is no longer pending".to_owned(),
+            ));
+        }
+        waiters.insert(approval, tx);
+        Ok(rx)
     }
 
     fn handle_apply(

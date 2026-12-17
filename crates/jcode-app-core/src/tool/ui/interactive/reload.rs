@@ -24,6 +24,8 @@ struct OpenCard {
     mcp_scope: Option<Scope>,
     #[serde(default)]
     ever_presented: bool,
+    #[serde(default)]
+    remote: bool,
 }
 
 impl From<&Pending> for OpenCard {
@@ -40,6 +42,7 @@ impl From<&Pending> for OpenCard {
             kind: pending.kind,
             mcp_scope: pending.mcp_scope.clone(),
             ever_presented: pending.ever_presented,
+            remote: pending.remote.is_some(),
         }
     }
 }
@@ -149,17 +152,19 @@ pub(crate) fn restore_open_cards(reload_id: &str) -> Result<()> {
         }
         let (answer, receiver) = oneshot::channel();
         let request_id = card.request_id;
-        if !blocking {
+        let deferred = !blocking && card.kind == AskKind::Question;
+        if deferred {
             state.deferred.insert(
                 request_id.clone(),
                 Deferred::open(card.requester.clone(), generation, receiver),
             );
         }
+        let remote_card = card.remote;
         state.pending.insert(
             request_id.clone(),
             Pending {
                 generation,
-                request_id,
+                request_id: request_id.clone(),
                 call: card.call,
                 requester: card.requester,
                 chain: card.chain,
@@ -172,15 +177,26 @@ pub(crate) fn restore_open_cards(reload_id: &str) -> Result<()> {
                 presented_to: None,
                 ever_presented: card.ever_presented,
                 shown_on: Vec::new(),
-                deferred: card.kind == AskKind::Question,
+                deferred,
                 answer,
                 context_reply: None,
                 mcp_scope: card.mcp_scope,
                 closed: CancellationToken::new(),
                 opener: None,
-                remote: None,
+                remote: remote_card.then(super::remote::RemoteCard::hidden),
             },
         );
+        if remote_card {
+            match crate::server::harness_listener::federation::restored_remote_approval(&request_id)
+            {
+                Some(mapped) => {
+                    super::remote::spawn_remote_bridge(&request_id, generation, mapped);
+                }
+                None => crate::logging::warn(&format!(
+                    "restored remote approval {request_id} has no federation bridge"
+                )),
+            }
+        }
     }
     crate::wake_store::remove(&path)
 }

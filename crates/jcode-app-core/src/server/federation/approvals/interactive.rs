@@ -41,6 +41,51 @@ pub(crate) fn raise_remote_approval(
     Ok((approval, rx))
 }
 
+fn parse_remote_approval(request_id: &str) -> Option<ApprovalId> {
+    let rest = request_id
+        .strip_prefix("remote-blocking-")
+        .or_else(|| request_id.strip_prefix("remote-deferred-"))?;
+    match rest.parse::<OpId>() {
+        Ok(op) => Some(ApprovalId(op)),
+        Err(_) => None,
+    }
+}
+
+/// Reconnect a restored remote pending entry to its approval waiter, so an
+/// answer on R still resolves the restored card after a safe reload.
+pub(crate) fn restored_remote_approval(
+    request_id: &str,
+) -> Option<
+    oneshot::Receiver<
+        std::result::Result<crate::protocol::AskResponse, crate::tool::interactive::AskFailure>,
+    >,
+> {
+    use crate::tool::interactive::AskFailure;
+    let approval = parse_remote_approval(request_id)?;
+    let approvals = instance_current()?;
+    let raw = match approvals.attach_waiter(approval) {
+        Ok(raw) => raw,
+        Err(refusal) => {
+            let (tx, rx) = oneshot::channel();
+            if tx
+                .send(Err(AskFailure::WithdrawnWithReason(refusal.to_string())))
+                .is_err()
+            {
+                crate::logging::debug("federation approval restored refusal dropped");
+            }
+            return Some(rx);
+        }
+    };
+    let (tx, rx) = oneshot::channel();
+    tokio::spawn(async move {
+        let result = map_decision_answer(approval, raw).await;
+        if tx.send(result).is_err() {
+            crate::logging::debug("federation approval restored waiter left before the answer");
+        }
+    });
+    Some(rx)
+}
+
 async fn map_decision_answer(
     approval: ApprovalId,
     answer: oneshot::Receiver<Result<OwnerDecision, ApprovalRefusal>>,

@@ -946,6 +946,7 @@ pub(super) fn apply_saved_grant(
         let Some(other) = state.pending.remove(&id) else {
             continue;
         };
+        let remote_id = other.remote.is_some().then(|| other.request_id.clone());
         let resolved = covered_reply(other.revision, answer.approval_note());
         close_answer(
             state,
@@ -956,6 +957,9 @@ pub(super) fn apply_saved_grant(
             (by, Some(grant)),
             None,
         );
+        if let Some(request_id) = remote_id {
+            remote::withdraw_covered(&request_id);
+        }
     }
     (response, Some(grant))
 }

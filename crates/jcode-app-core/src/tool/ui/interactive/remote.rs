@@ -239,6 +239,24 @@ pub(super) fn withdraw_deferred_on_drop(request_id: &str) {
     }
 }
 
+/// Withdraw a remote card that a newly saved grant resolved locally.
+pub(super) fn withdraw_covered(request_id: &str) {
+    let rest = request_id
+        .strip_prefix("remote-deferred-")
+        .or_else(|| request_id.strip_prefix("remote-blocking-"));
+    if let Some(rest) = rest
+        && let Ok(op) = rest.parse::<jcode_federation_types::OpId>()
+        && let Err(error) = crate::server::harness_listener::federation::withdraw_remote_approval(
+            jcode_federation_types::approval::ApprovalId(op),
+            "covered by a saved grant",
+        )
+    {
+        crate::logging::debug(&format!(
+            "remote approval covered withdrawal failed: {error:#}"
+        ));
+    }
+}
+
 /// Take remote deferred asks owned by `session_id` so the caller can withdraw
 /// their cards after releasing the interactive state lock.
 pub(super) fn take_remote_deferred(state: &mut State, session_id: &str) -> Vec<String> {
