@@ -755,3 +755,74 @@ fn a_stop_op_is_claimed_for_its_peer_and_refused_for_another_seat() {
         RosterReply::StopAccepted
     );
 }
+
+#[test]
+fn stop_op_claims_outlive_removed_bindings() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("roster-seats"),
+        format!(
+            "execute {} session_root session_worker {ROOT} root@coordinator\n",
+            SEAT.0
+        ),
+    )
+    .unwrap();
+    let worker = Roster::new(dir.path().to_owned());
+    worker.refresh_bindings().unwrap();
+    worker
+        .note_hosted_phase(SEAT, SeatLifecycle::Running)
+        .unwrap();
+    let op = OpId::from_bytes([9; 16]);
+    assert_eq!(
+        worker
+            .receive_stop(
+                ROOT,
+                StopSeat {
+                    op,
+                    binding: binding()
+                }
+            )
+            .unwrap(),
+        RosterReply::StopAccepted
+    );
+    std::fs::write(dir.path().join("roster-seats"), "").unwrap();
+    worker.refresh_bindings().unwrap();
+    assert!(worker.uses_stop_op(ROOT, op));
+
+    let restarted = Roster::new(dir.path().to_owned());
+    restarted.refresh_bindings().unwrap();
+    assert!(restarted.uses_stop_op(ROOT, op));
+    assert!(!restarted.uses_stop_op(WORKER, op));
+
+    let other = SeatId(OpId::from_bytes([10; 16]));
+    std::fs::write(
+        dir.path().join("roster-seats"),
+        format!(
+            "execute {} session_root_two session_other {ROOT} root@coordinator\n",
+            other.0
+        ),
+    )
+    .unwrap();
+    restarted.refresh_bindings().unwrap();
+    restarted
+        .note_hosted_phase(other, SeatLifecycle::Running)
+        .unwrap();
+    let other_binding = SeatBinding {
+        seat: other,
+        coordinator: "session_root_two".parse().unwrap(),
+        executor: "session_other".parse().unwrap(),
+    };
+    assert!(matches!(
+        restarted.receive_stop(
+            ROOT,
+            StopSeat {
+                op,
+                binding: other_binding
+            }
+        ),
+        Err(Refusal {
+            kind: RefusalKind::OpConflict,
+            ..
+        })
+    ));
+}
