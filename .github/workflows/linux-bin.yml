@@ -48,7 +48,8 @@ jobs:
 
   build:
     needs: plan
-    runs-on: ubuntu-latest
+    # Pinned, not ubuntu-latest: the binary must load on hosts with glibc 2.39.
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -97,6 +98,9 @@ jobs:
           ./jcode --no-update --no-selfdev --version | tee version.txt
           grep -F -- "${SHA:0:9}" version.txt
           ldd --version | head -1 > glibc.txt
+          needed=$(objdump -T jcode | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)
+          echo "highest required symbol version: $needed" | tee -a glibc.txt
+          [[ $(printf '%s\n' "$needed" GLIBC_2.39 | sort -V | tail -1) == GLIBC_2.39 ]]
           sha256sum jcode > SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
