@@ -790,6 +790,88 @@ async fn user_cancel_mid_turn_emits_interrupted_end() {
 
 #[tokio::test]
 #[allow(clippy::await_holding_lock)]
+async fn activation_mid_turn_without_new_messages_emits_turn_end_without_usage() {
+    let _lock = crate::storage::lock_test_env();
+    let started = Arc::new(AtomicBool::new(false));
+    let provider = Scripted::new(vec![Step::Block {
+        started: started.clone(),
+        release: None,
+        events: Vec::new(),
+    }]);
+    let h = harness(provider).await;
+    let selector = SeatSelector {
+        swarm: h.swarm,
+        seat: h.seat,
+    };
+    submit_send(&h.gov, selector, OpId::from_bytes([41; 16]), "no new facts").await;
+    await_flag(&started).await;
+    let (mut reader, task) = subscribe(&h.gov, &h.session, h.swarm).await;
+    crate::turn_cancel_registry::mark_interruption(
+        &h.session,
+        crate::turn_cancel_registry::TurnInterruptionReason::Cancel,
+    );
+    for signal in crate::turn_cancel_registry::active_turn_signals(&h.session) {
+        signal.fire();
+    }
+    let end = next_transcript(&mut reader).await;
+    assert!(matches!(
+        end,
+        ReplayItem::TranscriptTurnEnd {
+            stop_reason: TurnStop::Interrupted,
+            ..
+        }
+    ));
+    assert!(
+        optional_transcript(&mut reader, Duration::from_millis(300))
+            .await
+            .is_none()
+    );
+    task.abort();
+    drop(h.agent);
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn supervisor_force_stop_closes_observed_turn_exactly_once() {
+    let _lock = crate::storage::lock_test_env();
+    let started = Arc::new(AtomicBool::new(false));
+    let provider = Scripted::new(vec![Step::Block {
+        started: started.clone(),
+        release: None,
+        events: Vec::new(),
+    }]);
+    let h = harness(provider).await;
+    let selector = SeatSelector {
+        swarm: h.swarm,
+        seat: h.seat,
+    };
+    let (mut reader, task) = subscribe(&h.gov, &h.session, h.swarm).await;
+    submit_send(&h.gov, selector, OpId::from_bytes([42; 16]), "force me").await;
+    await_flag(&started).await;
+    assert!(matches!(
+        next_transcript(&mut reader).await,
+        ReplayItem::TranscriptPrompt { .. }
+    ));
+    assert!(crate::turn_cancel_registry::force_stop(&h.session));
+    let end = next_transcript(&mut reader).await;
+    assert!(matches!(
+        end,
+        ReplayItem::TranscriptTurnEnd {
+            stop_reason: TurnStop::Interrupted,
+            ..
+        }
+    ));
+    assert!(
+        optional_transcript(&mut reader, Duration::from_millis(400))
+            .await
+            .is_none()
+    );
+    task.abort();
+    drop(h.agent);
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
 async fn reload_suspension_emits_no_end_and_resume_closes_once() {
     let _lock = crate::storage::lock_test_env();
     let started = Arc::new(AtomicBool::new(false));
@@ -969,4 +1051,117 @@ async fn non_seat_and_seat_sessions_have_no_turn_end_display_rows() {
         crate::replay::TimelineEventKind::DisplayMessage { role, .. } if role == "turn_end"
     )));
     drop(h.agent);
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn two_governance_instances_keep_separate_observed_seats() {
+    let _lock = crate::storage::lock_test_env();
+    let root = tempfile::tempdir().unwrap();
+    let _home = HomeGuard::set(root.path());
+    let provider_a = Scripted::new(vec![text_turn("first instance reply", 1, 1)]);
+    let provider_b = Scripted::new(vec![text_turn("second instance reply", 2, 2)]);
+    let mut agent_a = Agent::new(provider_a, Registry::empty());
+    let mut agent_b = Agent::new(provider_b, Registry::empty());
+    agent_a.set_memory_enabled(false);
+    agent_b.set_memory_enabled(false);
+    let session_a = agent_a.session_id().to_owned();
+    let session_b = agent_b.session_id().to_owned();
+    let agent_a = Arc::new(Mutex::new(agent_a));
+    let agent_b = Arc::new(Mutex::new(agent_b));
+    let home_a = root.path().join("a");
+    let home_b = root.path().join("b");
+    let gov_a = tests::setup(
+        &home_a,
+        Arc::new(SessionManager::from_agents(
+            [(session_a.clone(), agent_a.clone())].into(),
+        )),
+    );
+    let gov_b = tests::setup(
+        &home_b,
+        Arc::new(SessionManager::from_agents(
+            [(session_b.clone(), agent_b.clone())].into(),
+        )),
+    );
+    for (gov, home) in [(&gov_a, &home_a), (&gov_b, &home_b)] {
+        enroll(
+            home,
+            CLIENT,
+            "controller".parse().unwrap(),
+            ["mission".parse().unwrap()].into(),
+            ["mission".parse().unwrap()].into(),
+            [("mission".parse().unwrap(), "native".to_owned())].into(),
+        )
+        .unwrap();
+        let _ = gov;
+    }
+    let mut events_a = insert_member(&gov_a, &session_a).await;
+    let mut events_b = insert_member(&gov_b, &session_b).await;
+    let swarm_a = tests::ensured(&gov_a).await;
+    let swarm_b = tests::ensured(&gov_b).await;
+    let seat = |snapshot: Snapshot| snapshot.seats[0].id;
+    let Reply::Snapshot(snapshot_a) =
+        tests::request(&gov_a, CLIENT, Request::Inspect { swarm: swarm_a }).await
+    else {
+        panic!("expected a snapshot");
+    };
+    let Reply::Snapshot(snapshot_b) =
+        tests::request(&gov_b, CLIENT, Request::Inspect { swarm: swarm_b }).await
+    else {
+        panic!("expected a snapshot");
+    };
+    let seat_a = seat(snapshot_a);
+    let seat_b = seat(snapshot_b);
+    let (mut reader_a, task_a) = subscribe(&gov_a, &session_a, swarm_a).await;
+    let (mut reader_b, task_b) = subscribe(&gov_b, &session_b, swarm_b).await;
+    assert!(super::transcript::session_observed(&session_a));
+    assert!(super::transcript::session_observed(&session_b));
+    submit_send(
+        &gov_a,
+        SeatSelector {
+            swarm: swarm_a,
+            seat: seat_a,
+        },
+        OpId::from_bytes([39; 16]),
+        "instance a",
+    )
+    .await;
+    submit_send(
+        &gov_b,
+        SeatSelector {
+            swarm: swarm_b,
+            seat: seat_b,
+        },
+        OpId::from_bytes([40; 16]),
+        "instance b",
+    )
+    .await;
+    await_done(&mut events_a).await;
+    await_done(&mut events_b).await;
+    let items_a = collect_turn(&mut reader_a).await;
+    let items_b = collect_turn(&mut reader_b).await;
+    task_a.abort();
+    task_b.abort();
+    assert!(
+        prompt_texts(&items_a)
+            .iter()
+            .any(|text| text.contains("instance a"))
+    );
+    assert!(
+        prompt_texts(&items_a)
+            .iter()
+            .all(|text| !text.contains("instance b"))
+    );
+    assert!(
+        prompt_texts(&items_b)
+            .iter()
+            .any(|text| text.contains("instance b"))
+    );
+    assert!(
+        prompt_texts(&items_b)
+            .iter()
+            .all(|text| !text.contains("instance a"))
+    );
+    drop(agent_a);
+    drop(agent_b);
 }

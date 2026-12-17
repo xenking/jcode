@@ -306,10 +306,10 @@ pub(super) fn observe_seats(
                 set_active(entry, true);
             }
             _ => {
-                if let Some(previous) = obs.seats.get(session) {
-                    if previous.active {
-                        OBSERVED_ACTIVE.fetch_sub(1, Ordering::AcqRel);
-                    }
+                if let Some(previous) = obs.seats.get(session)
+                    && previous.active
+                {
+                    OBSERVED_ACTIVE.fetch_sub(1, Ordering::AcqRel);
                 }
                 obs.seats.insert(
                     session.clone(),
@@ -355,12 +355,37 @@ pub(crate) fn member_joined(native: &str, session: &str) {
     }
 }
 
+/// Cheap observation check for the turn exits: one atomic load, then a map
+/// lookup only when at least one seat is observed.
+pub(crate) fn observes(session_id: &str) -> bool {
+    if OBSERVED_ACTIVE.load(Ordering::Acquire) == 0 {
+        return false;
+    }
+    observed_lock()
+        .seats
+        .get(session_id)
+        .is_some_and(|entry| entry.active || entry.turn.is_some())
+}
+
 /// Emit the record(s) of a message the agent has just stored for a turn.
 /// Non-observed sessions return after one registry lookup.
 pub(crate) fn message_stored(session: &Session) {
     if OBSERVED_ACTIVE.load(Ordering::Acquire) == 0 {
         return;
     }
+    let (transcript, swarm, seat) = {
+        let guard = observed_lock();
+        let Some(entry) = guard.seats.get(session.id()) else {
+            return;
+        };
+        if !entry.active && entry.turn.is_none() {
+            return;
+        }
+        let Some(transcript) = entry.transcript.upgrade() else {
+            return;
+        };
+        (transcript, entry.swarm, entry.seat)
+    };
     let Some(message) = session.last_message() else {
         return;
     };
@@ -373,23 +398,13 @@ pub(crate) fn message_stored(session: &Session) {
     if candidates.is_empty() && assistant_usage.is_none() {
         return;
     }
-    let mut guard = observed_lock();
-    let Some(entry) = guard.seats.get_mut(session.id()) else {
-        return;
-    };
-    if !entry.active && entry.turn.is_none() {
-        return;
-    }
-    let Some(transcript) = entry.transcript.upgrade() else {
-        return;
-    };
     let starts_turn = message.role == Role::User
         && !message
             .content
             .iter()
             .any(|block| matches!(block, ContentBlock::ToolResult { .. }));
     if !candidates.is_empty() {
-        match transcript.emit_batch(entry.swarm, entry.seat, candidates) {
+        match transcript.emit_batch(swarm, seat, candidates) {
             Ok(_) => {}
             Err(error) => {
                 crate::logging::warn(&format!(
@@ -399,6 +414,20 @@ pub(crate) fn message_stored(session: &Session) {
                 return;
             }
         }
+    }
+    let mut guard = observed_lock();
+    let Some(entry) = guard.seats.get_mut(session.id()) else {
+        return;
+    };
+    if entry.seat != seat || entry.swarm != swarm {
+        return;
+    }
+    if !entry.active && entry.turn.is_none() {
+        return;
+    }
+    let next = std::sync::Arc::downgrade(&transcript);
+    if !Weak::ptr_eq(&entry.transcript, &next) {
+        return;
     }
     let turn = entry.turn.get_or_insert_with(|| TurnWriter {
         message_id: message.id.clone(),
@@ -431,23 +460,26 @@ pub(crate) fn turn_finished(session: &Session, outcome: TurnOutcome, model: Opti
     if OBSERVED_ACTIVE.load(Ordering::Acquire) == 0 {
         return;
     }
-    let mut guard = observed_lock();
-    let Some(entry) = guard.seats.get_mut(session.id()) else {
-        return;
+    let (transcript, swarm, seat, turn) = {
+        let mut guard = observed_lock();
+        let Some(entry) = guard.seats.get_mut(session.id()) else {
+            return;
+        };
+        if !entry.active && entry.turn.is_none() {
+            return;
+        }
+        let Some(transcript) = entry.transcript.upgrade() else {
+            return;
+        };
+        (transcript, entry.swarm, entry.seat, entry.turn.take())
     };
-    if !entry.active {
-        return;
-    }
-    let Some(transcript) = entry.transcript.upgrade() else {
-        return;
-    };
-    let turn = entry.turn.take().unwrap_or_else(|| TurnWriter {
+    let turn = turn.unwrap_or_else(|| TurnWriter {
         message_id: session
             .last_message()
             .map(|message| message.id.clone())
             .unwrap_or_else(|| "empty".to_owned()),
         usage: UsageAccum::default(),
-        suppress_usage: false,
+        suppress_usage: true,
         seen: HashSet::new(),
     });
     let id = turn.message_id;
@@ -492,7 +524,7 @@ pub(crate) fn turn_finished(session: &Session, outcome: TurnOutcome, model: Opti
             },
         ));
     }
-    if let Err(error) = transcript.emit_batch(entry.swarm, entry.seat, batch) {
+    if let Err(error) = transcript.emit_batch(swarm, seat, batch) {
         crate::logging::warn(&format!(
             "governance transcript turn exit emit failed for {}: {error:#}",
             session.id()
@@ -719,7 +751,10 @@ impl Transcript {
             self.load(swarm, journal)?;
         }
         let key = seat_key(seat);
-        let mut floor = journal.floors.get(&key).cloned().unwrap_or_default();
+        let mut floor = match journal.floors.get(&key) {
+            Some(floor) => floor.clone(),
+            None => SeatFloor::default(),
+        };
         let mut position_cursor = floor.emitted;
         let mut new_lines = Vec::new();
         if floor.gap_pending {
@@ -774,8 +809,13 @@ impl Transcript {
             ));
             floor.gap_pending = true;
             journal.floors.insert(key.clone(), floor);
-            let _ =
-                crate::storage::write_json_secret_cache(&self.state_path(swarm), &journal.floors);
+            if let Err(state_error) =
+                crate::storage::write_json_secret_cache(&self.state_path(swarm), &journal.floors)
+            {
+                crate::logging::warn(&format!(
+                    "governance transcript state write failed: {state_error:#}"
+                ));
+            }
             return Ok(appended);
         }
         floor.emitted = position_cursor;
@@ -786,7 +826,9 @@ impl Transcript {
             rewrite(&path, &journal.entries)?;
         }
         crate::storage::write_json_secret_cache(&self.state_path(swarm), &journal.floors)?;
-        let _ = self.notify.send(());
+        if self.notify.send(()).is_err() {
+            crate::logging::debug("governance transcript notify had no receiver");
+        }
         Ok(appended)
     }
 
@@ -804,13 +846,13 @@ impl Transcript {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let journal = journals.entry(swarm).or_default();
-        if !journal.loaded {
-            if let Err(error) = self.load(swarm, journal) {
-                crate::logging::warn(&format!(
-                    "governance transcript journal load failed: {error:#}"
-                ));
-                return Vec::new();
-            }
+        if !journal.loaded
+            && let Err(error) = self.load(swarm, journal)
+        {
+            crate::logging::warn(&format!(
+                "governance transcript journal load failed: {error:#}"
+            ));
+            return Vec::new();
         }
         let mut out = Vec::new();
         let mut known: Vec<(SeatId, Position)> = Vec::new();

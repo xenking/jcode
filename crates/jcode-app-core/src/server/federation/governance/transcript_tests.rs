@@ -408,8 +408,7 @@ async fn governance_transcript_stream_resumes_restarts_and_caps_items() {
             && index("tool_call") < index("turn_end")
     );
     assert_eq!(kinds.last(), Some(&"usage"));
-    let mut expected_position = 1;
-    for item in &items {
+    for (expected_position, item) in (1..).zip(items.iter()) {
         let (found_seat, position) = match item {
             ReplayItem::TranscriptPrompt { seat, position, .. }
             | ReplayItem::TranscriptMessage { seat, position, .. }
@@ -421,7 +420,6 @@ async fn governance_transcript_stream_resumes_restarts_and_caps_items() {
         };
         assert_eq!(*found_seat, seat);
         assert_eq!(position.0, expected_position);
-        expected_position += 1;
     }
     let mut prompts = Vec::new();
     for item in &items {

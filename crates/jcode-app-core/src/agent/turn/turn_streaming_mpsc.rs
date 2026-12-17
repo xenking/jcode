@@ -20,19 +20,10 @@ impl Agent {
         raw_event_tx: mpsc::UnboundedSender<ServerEvent>,
         unstarted: &[String],
     ) -> Result<()> {
-        let mut interruption = None;
         let result = self
-            .run_turn_streaming_from_boundary_inner(
-                lease,
-                raw_event_tx,
-                unstarted,
-                &mut interruption,
-            )
+            .run_turn_streaming_from_boundary_inner(lease, raw_event_tx, unstarted)
             .await;
-        self.finish_transcript_turn(
-            result.as_ref().err().map(|error| format!("{error:#}")),
-            interruption,
-        );
+        self.finish_transcript_turn(result.as_ref().err());
         result
     }
 
@@ -41,7 +32,6 @@ impl Agent {
         lease: &TurnLease,
         raw_event_tx: mpsc::UnboundedSender<ServerEvent>,
         unstarted: &[String],
-        interruption_reason: &mut Option<crate::turn_cancel_registry::TurnInterruptionReason>,
     ) -> Result<()> {
         self.validate_server_turn(lease)?;
         let event_tx =
@@ -58,13 +48,13 @@ impl Agent {
         // Mark this session as actively streaming for presence UIs (e.g. the
         // macOS menu bar indicator). Cleared automatically on every exit path.
         let _streaming_guard = crate::session::StreamingGuard::for_session(&self.session);
+        // Register this turn's cancel signal in the process-global registry so
+        // a cancel routed through *any* control handle for this session (even a
+        // stale one built for a different agent object, e.g. after a
+        // reattach/reload) aborts this in-flight stream immediately (issue #428).
         let turn_cancel_guard = crate::turn_cancel_registry::register_active_turn(
             self.session.id(),
             self.graceful_shutdown.clone(),
-        );
-        let _reason_capture = crate::turn_cancel_registry::ReasonCapture::new(
-            &turn_cancel_guard,
-            interruption_reason,
         );
         if unstarted.is_empty()
             && !self

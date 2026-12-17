@@ -39,7 +39,7 @@ use projection::{BindingFloors, Epoch};
 use store::Store;
 use transcript::{DELIVERY_BATCH, Transcript};
 pub(crate) use transcript::{
-    TurnOutcome, member_joined, member_left, message_stored, turn_finished,
+    TurnOutcome, member_joined, member_left, message_stored, observes, turn_finished,
 };
 
 pub struct Governance {

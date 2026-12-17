@@ -378,11 +378,12 @@ pub fn derived_id(domain: &str, parts: &[&str]) -> OpId {
         bytes.extend_from_slice(&(part.len() as u64).to_be_bytes());
         bytes.extend_from_slice(part.as_bytes());
     }
-    OpId::from_bytes(
-        Digest::of(&bytes).as_bytes()[..16]
-            .try_into()
-            .expect("16 bytes"),
-    )
+    let digest = Digest::of(&bytes);
+    let mut id = [0u8; 16];
+    if let Some(head) = digest.as_bytes().get(..16) {
+        id.copy_from_slice(head);
+    }
+    OpId::from_bytes(id)
 }
 
 pub fn payload_digest(value: &impl Serialize) -> Result<Digest, serde_json::Error> {

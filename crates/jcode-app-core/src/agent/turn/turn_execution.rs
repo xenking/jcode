@@ -9,19 +9,19 @@ mod session_restore;
 
 impl Agent {
     /// Emit the turn-level transcript records from the exit that knows the
-    /// outcome. The interruption reason is read while the turn guard is alive.
-    pub(super) fn finish_transcript_turn(
-        &self,
-        error: Option<String>,
-        interruption: Option<crate::turn_cancel_registry::TurnInterruptionReason>,
-    ) {
+    /// outcome. Non-observed sessions pay one atomic observation check.
+    pub(super) fn finish_transcript_turn(&self, error: Option<&anyhow::Error>) {
         use crate::server::harness_listener::federation::governance::TurnOutcome;
         use crate::turn_cancel_registry::TurnInterruptionReason;
+        if !crate::server::harness_listener::federation::governance::observes(self.session.id()) {
+            return;
+        }
+        let interruption = crate::turn_cancel_registry::take_interruption(self.session.id());
         let outcome = match interruption {
             Some(TurnInterruptionReason::Cancel) => TurnOutcome::Interrupted,
             Some(TurnInterruptionReason::Reload) => TurnOutcome::Suspended,
             None => match error {
-                Some(message) => TurnOutcome::Failed(message),
+                Some(error) => TurnOutcome::Failed(format!("{error:#}")),
                 None => TurnOutcome::Completed,
             },
         };
@@ -35,6 +35,10 @@ impl Agent {
     /// A supervisor force stop aborts the turn future before its exit runs.
     /// Close an open observed turn as interrupted from the abort path.
     pub(crate) fn finish_force_stopped_transcript_turn(&self) {
+        if !crate::server::harness_listener::federation::governance::observes(self.session.id()) {
+            return;
+        }
+        let _dropped_reason = crate::turn_cancel_registry::take_interruption(self.session.id());
         crate::server::harness_listener::federation::governance::turn_finished(
             &self.session,
             crate::server::harness_listener::federation::governance::TurnOutcome::Interrupted,
@@ -79,15 +83,8 @@ impl Agent {
         let start_message_index = self.message_count();
         let start_unknown_spend = self.session.unknown_spend_totals();
         self.fire_turn_start_hook("run");
-        let mut interruption = None;
-        let result = self
-            .run_turn_observed(&lease, true, None, &mut interruption)
-            .await
-            .map(|_| ());
-        self.finish_transcript_turn(
-            result.as_ref().err().map(|error| format!("{error:#}")),
-            interruption,
-        );
+        let result = self.run_turn_observed(&lease, true, None).await.map(|_| ());
+        self.finish_transcript_turn(result.as_ref().err());
         // `jcode run` uses this path, so headless turns fire the same
         // lifecycle hooks as streaming turns (docs/HOOKS.md).
         self.fire_turn_end_hook(
@@ -164,14 +161,8 @@ impl Agent {
             eprintln!("[trace] session_id {}", self.session.id());
         }
         let start_message_index = self.message_count();
-        let mut interruption = None;
-        let result = self
-            .run_turn_observed(&lease, false, status, &mut interruption)
-            .await;
-        self.finish_transcript_turn(
-            result.as_ref().err().map(|error| format!("{error:#}")),
-            interruption,
-        );
+        let result = self.run_turn_observed(&lease, false, status).await;
+        self.finish_transcript_turn(result.as_ref().err());
         // Headless and debug turns end here without the lifecycle hook.
         self.spawn_advisor_auto_review(result.is_ok(), start_message_index);
         if result.is_ok() {
