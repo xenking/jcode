@@ -532,6 +532,12 @@ impl Transcript {
     pub(super) fn open(dir: &Path) -> Result<Self> {
         let root = dir.join("transcript");
         std::fs::create_dir_all(&root).with_context(|| format!("create {}", root.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))
+                .with_context(|| format!("secure {}", root.display()))?;
+        }
         Ok(Self {
             root,
             journals: Mutex::new(HashMap::new()),
@@ -800,11 +806,22 @@ impl Transcript {
 }
 
 fn append(path: &Path, lines: &[JournalLine]) -> Result<()> {
-    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
+    let mut options = OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
         .open(path)
         .with_context(|| format!("open transcript journal {}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+            .with_context(|| format!("secure transcript journal {}", path.display()))?;
+    }
     let mut body = String::new();
     for line in lines {
         body.push_str(&serde_json::to_string(line).context("encode transcript journal entry")?);
