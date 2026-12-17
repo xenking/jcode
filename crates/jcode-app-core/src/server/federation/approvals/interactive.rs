@@ -168,7 +168,7 @@ pub(super) fn attach_waiter(
     if !approvals.store.exists().unwrap_or(false) {
         return Err(refused("no approval is parked on this daemon"));
     }
-    let db = self
+    let db = approvals
         .store
         .connect()
         .map_err(|error| ApprovalRefusal::Refused(format!("approval store: {error:#}")))?;
