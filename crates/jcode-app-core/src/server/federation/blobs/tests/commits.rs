@@ -580,3 +580,67 @@ async fn late_inbox_refusal_leaves_no_ref_or_charge() {
         .unwrap();
     assert!(pair.store.reserve_registration(&[offer]).unwrap().is_some());
 }
+
+#[tokio::test]
+async fn imported_git_storage_counts_against_quota_after_reopen() {
+    let mut pair = Pair::new();
+    let root = pair.root.path().join("blobs");
+    File::create(root.join("registered/existing.bin"))
+        .unwrap()
+        .set_len(registered::BYTE_CEILING - 4096)
+        .unwrap();
+    let offer = pair.offer(pair.range);
+    assert!(matches!(
+        pair.receive(command(1, offer), true).await,
+        Reply::Receipt(_)
+    ));
+    pair.store = Arc::new(BlobStore::open(&root).unwrap());
+    git(
+        &pair.sender,
+        &["commit", "--allow-empty", "-m", "more Git data"],
+    );
+    let next = transfer::resolve(&pair.sender, "HEAD", Some("HEAD~1")).unwrap();
+    let offer = pair.offer(next);
+    refused(
+        pair.receive(command(2, offer), false).await,
+        RefusalKind::AttachmentQuotaExceeded,
+    );
+    assert_eq!(
+        git(
+            &pair.receiver,
+            &["for-each-ref", "--format=%(refname)", "refs/jcode/review/"]
+        ),
+        format!("{}\n", review_name(1)).into_bytes()
+    );
+    assert!(
+        !String::from_utf8(objects(&pair.receiver))
+            .unwrap()
+            .contains(&next.head.to_string())
+    );
+}
+
+#[tokio::test]
+async fn pack_index_bytes_cannot_exceed_the_registered_ceiling() {
+    let pair = Pair::new();
+    let bytes: Vec<u8> = (0..512_u64)
+        .flat_map(|seed| *blake3::hash(&seed.to_le_bytes()).as_bytes())
+        .collect();
+    fs::write(pair.sender.join("payload"), bytes).unwrap();
+    git(&pair.sender, &["add", "payload"]);
+    git(&pair.sender, &["commit", "-m", "large pack"]);
+    let range = transfer::resolve(&pair.sender, "HEAD", Some("HEAD~2")).unwrap();
+    let offer = pair.offer(range);
+    assert!(offer.manifest.bytes > 4096);
+    let existing = pair.root.path().join("blobs/registered/existing.bin");
+    File::create(existing)
+        .unwrap()
+        .set_len(registered::BYTE_CEILING - offer.manifest.bytes)
+        .unwrap();
+    let before = objects(&pair.receiver);
+    let detail = refused(
+        pair.receive(command(1, offer), true).await,
+        RefusalKind::AttachmentQuotaExceeded,
+    );
+    assert!(detail.contains("Git pack and index"));
+    pair.no_import(1, &before);
+}

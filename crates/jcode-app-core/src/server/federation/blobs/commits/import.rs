@@ -63,12 +63,17 @@ impl ImportTarget {
         }
         let commits = output_text(count.output()?)?.parse()?;
         let already_present = walk(self.repo.closure_command(), &head)?.status.success();
+        let stored_bytes = if already_present {
+            None
+        } else {
+            Some(bytes + fs::metadata(quarantine.pack_path(hash).with_extension("idx"))?.len())
+        };
         Ok(VerifiedImport {
             target: self,
             quarantine,
             hash,
             commits,
-            already_present,
+            stored_bytes,
         })
     }
 }
@@ -78,7 +83,7 @@ pub(in crate::server) struct VerifiedImport {
     quarantine: Quarantine,
     hash: GitOid,
     commits: u64,
-    already_present: bool,
+    stored_bytes: Option<u64>,
 }
 
 pub(in crate::server) enum PublishError {
@@ -87,6 +92,10 @@ pub(in crate::server) enum PublishError {
 }
 
 impl VerifiedImport {
+    pub(in crate::server) fn stored_bytes(&self) -> Option<u64> {
+        self.stored_bytes
+    }
+
     pub(in crate::server) fn publish(
         self,
         message: &MessageId,
@@ -97,7 +106,7 @@ impl VerifiedImport {
         let transaction =
             RefTransaction::prepare(repo, self.quarantine.command(repo), &review, range.head)
                 .map_err(PublishError::Refused)?;
-        let pack = if self.already_present {
+        let pack = if self.stored_bytes.is_none() {
             None
         } else {
             let pack = self

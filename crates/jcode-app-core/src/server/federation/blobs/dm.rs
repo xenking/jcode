@@ -276,9 +276,32 @@ pub(super) fn commit_verified<W: Wakes>(
         Err(error) => return unavailable(peer, error),
     };
     let started = Instant::now();
-    let (imported, pack_blob) = match prepare_import(import, &dm.attachments, &mut verified) {
-        Ok(pack) => pack.unzip(),
+    let pack = match prepare_import(import, &dm.attachments, &mut verified) {
+        Ok(pack) => pack,
         Err(error) => return commit_error(peer, error),
+    };
+    let (imported, pack_blob, pack_charge) = match pack {
+        Some(PreparedPack {
+            import,
+            blob,
+            wire_bytes,
+        }) => {
+            let charge = import.stored_bytes();
+            if let Some(bytes) = charge {
+                match registration.extend_for_pack(wire_bytes, bytes) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        return refuse(
+                            RefusalKind::AttachmentQuotaExceeded,
+                            "the receiver's registered attachment byte quota would be exceeded by the Git pack and index",
+                        );
+                    }
+                    Err(error) => return commit_error(peer, error),
+                }
+            }
+            (Some(import), Some(blob), charge)
+        }
+        None => (None, None, None),
     };
     let reply = inbox.commit(
         peer,
@@ -302,6 +325,9 @@ pub(super) fn commit_verified<W: Wakes>(
                         path, offer.manifest.bytes
                     )?;
                 }
+            }
+            if let Some(bytes) = pack_charge {
+                registration.register_pack_charge(message_id, bytes)?;
             }
             Ok(input)
         },
@@ -339,14 +365,21 @@ pub(super) fn commit_verified<W: Wakes>(
     reply
 }
 
+struct PreparedPack {
+    import: VerifiedImport,
+    blob: VerifiedBlob,
+    wire_bytes: u64,
+}
+
 fn prepare_import(
     target: Option<ImportTarget>,
     offers: &[AttachmentOffer],
     verified: &mut Vec<VerifiedBlob>,
-) -> Result<Option<(VerifiedImport, VerifiedBlob)>> {
-    let Some(index) = offers
+) -> Result<Option<PreparedPack>> {
+    let Some((index, offer)) = offers
         .iter()
-        .position(|offer| matches!(offer.manifest.kind, ObjectKind::GitPack(_)))
+        .enumerate()
+        .find(|(_, offer)| matches!(offer.manifest.kind, ObjectKind::GitPack(_)))
     else {
         return Ok(None);
     };
@@ -354,7 +387,11 @@ fn prepare_import(
     let import = target
         .context("no repository for this commit pack")?
         .verify(&blob)?;
-    Ok(Some((import, blob)))
+    Ok(Some(PreparedPack {
+        import,
+        blob,
+        wire_bytes: offer.manifest.bytes,
+    }))
 }
 
 fn verified_images(
