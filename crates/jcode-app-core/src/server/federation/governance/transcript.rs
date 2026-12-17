@@ -243,7 +243,6 @@ struct ObservedSeat {
     active: bool,
     transcript: Weak<Transcript>,
     turn: Option<TurnWriter>,
-    attempts: u64,
 }
 
 struct Observed {
@@ -339,7 +338,6 @@ pub(super) fn observe_seats(
                         active: true,
                         transcript: std::sync::Arc::downgrade(transcript),
                         turn: None,
-                        attempts: 0,
                     },
                 );
                 OBSERVED_ACTIVE.fetch_add(1, Ordering::AcqRel);
@@ -495,16 +493,13 @@ pub(crate) fn turn_finished(session: &Session, outcome: TurnOutcome, model: Opti
         if !entry.active && turn.is_some() {
             OBSERVED_ACTIVE.fetch_sub(1, Ordering::AcqRel);
         }
-        let attempt_id = if turn.is_none() {
-            entry.attempts = entry.attempts.wrapping_add(1);
-            Some(entry.attempts)
-        } else {
-            None
-        };
+        let attempt_id = turn
+            .is_none()
+            .then(|| chrono::Utc::now().timestamp_micros().to_string());
         (transcript, entry.swarm, entry.seat, turn, attempt_id)
     };
     let turn = turn.unwrap_or_else(|| TurnWriter {
-        message_id: format!("attempt-{}", attempt_id.unwrap_or(0)),
+        message_id: format!("attempt-{}", attempt_id.unwrap_or_default()),
         usage: UsageAccum::default(),
         suppress_usage: true,
         seen: HashSet::new(),

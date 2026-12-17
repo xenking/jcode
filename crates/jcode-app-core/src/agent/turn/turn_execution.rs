@@ -55,7 +55,7 @@ impl Agent {
         crate::server::harness_listener::federation::governance::turn_finished(
             &self.session,
             crate::server::harness_listener::federation::governance::TurnOutcome::Interrupted,
-            Some(self.provider_model()),
+            Some(self.transcript_model()),
         );
     }
 
