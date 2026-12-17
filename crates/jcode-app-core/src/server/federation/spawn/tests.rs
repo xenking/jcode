@@ -770,6 +770,114 @@ fn insert_seat(home_r: &std::path::Path, seat: CoordinatorSeat) {
         .unwrap();
 }
 
+fn record_with(seat: SeatId, state: RemoteState, executor: Option<SessionKey>) -> CoordinatorSeat {
+    let attempt = AttemptId::new(seat, 1);
+    CoordinatorSeat {
+        attempt,
+        coordinator: key("session_root"),
+        peer: W,
+        host_label: "w".into(),
+        address: "fox@w".into(),
+        workspace: "/w".into(),
+        model: "fake-model".into(),
+        executor,
+        state,
+        prepare_op: OpId::from_bytes([0x61; 16]),
+        commit_op: OpId::from_bytes([0x62; 16]),
+        stop_op: None,
+        reported_status: None,
+        report: None,
+        credit: None,
+        credit_sent: true,
+        proof: Vec::new(),
+        isolation: None,
+        lease_length_ms: jcode_federation_types::spawn::LEASE_LENGTH_MS,
+        last_lease_ms: None,
+        stop_requested_ms: None,
+        prepare: PrepareRequest {
+            attempt,
+            coordinator: key("session_root"),
+            model: None,
+            effort: None,
+            workspace: None,
+            budget: Envelope {
+                requests: 1,
+                ..Envelope::ZERO
+            },
+            label: Some("fox".into()),
+        },
+        prompt: "task".into(),
+        label: Some("fox".into()),
+        wake_sent: false,
+    }
+}
+
+#[tokio::test]
+async fn reused_address_stops_the_live_seat_not_the_stopped_history() {
+    let (_temp, home_r, _home_w) = peer_env();
+    Store::new(&home_r).initialize().unwrap();
+    let (coord, _transport) = coordinator(&home_r, HashMap::new());
+    let old_seat = SeatId(OpId::from_bytes([0x10; 16]));
+    let new_seat = SeatId(OpId::from_bytes([0x20; 16]));
+    insert_seat(
+        &home_r,
+        record_with(old_seat, RemoteState::Stopped, Some(key("session_old"))),
+    );
+    insert_seat(
+        &home_r,
+        record_with(new_seat, RemoteState::Committed, Some(key("session_new"))),
+    );
+    coord
+        .stop_subtree("session_root", "fox@w", 1_000)
+        .await
+        .expect("the live seat owns the address");
+    let seats = coord.coordinator_seats().unwrap();
+    assert_eq!(seats[&old_seat].state, RemoteState::Stopped);
+    assert_eq!(
+        seats[&new_seat].state,
+        RemoteState::StopPending,
+        "the address must resolve to the live seat, not the stopped one"
+    );
+}
+
+#[tokio::test]
+async fn recover_restores_commit_bindings_idempotently() {
+    let (_temp, home_r, _home_w) = peer_env();
+    Store::new(&home_r).initialize().unwrap();
+    let (coord, _transport) = coordinator(&home_r, HashMap::new());
+    let seat = SeatId(OpId::from_bytes([0x84; 16]));
+    insert_seat(
+        &home_r,
+        record_with(
+            seat,
+            RemoteState::Committed,
+            Some(key("session_worker_bind")),
+        ),
+    );
+    coord.recover(1_000).await;
+    let address = "fox@w".parse().unwrap();
+    let link = super::load_links(&home_r)
+        .outbound("session_root", &address)
+        .cloned()
+        .expect("recovery restores the messaging link");
+    assert_eq!(link.daemon, W);
+    assert_eq!(link.remote, key("session_worker_bind"));
+    let roster_path = home_r.join("federation").join("roster-seats");
+    let roster = std::fs::read_to_string(&roster_path).unwrap();
+    assert!(roster.contains(&format!("observe {} session_root", seat.0)));
+    assert!(roster.contains("session_worker_bind"));
+    coord.recover(2_000).await;
+    let roster = std::fs::read_to_string(&roster_path).unwrap();
+    assert_eq!(
+        roster
+            .lines()
+            .filter(|line| line.contains(&seat.0.to_string()))
+            .count(),
+        1,
+        "recovery must not duplicate the observe binding"
+    );
+}
+
 #[tokio::test]
 async fn restart_redrives_preparing_prepared_and_stop_pending_with_the_same_op() {
     let (_temp, home_r, home_w) = peer_env();

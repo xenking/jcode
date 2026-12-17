@@ -24,15 +24,19 @@ pub(super) fn find_target(
     }
     seats
         .values()
-        .find(|seat| seat.address == target)
-        .or_else(|| {
-            seats.values().find(|seat| {
-                seat.executor
+        .filter(|seat| {
+            seat.address == target
+                || seat
+                    .executor
                     .as_ref()
                     .is_some_and(|session| session.as_str() == target)
-            })
         })
+        .max_by_key(|seat| (live(seat), seat.attempt.generation))
         .map(|seat| seat.attempt.seat)
+}
+
+pub(super) fn live(seat: &CoordinatorSeat) -> bool {
+    !matches!(seat.state, RemoteState::Stopped | RemoteState::Failed)
 }
 
 pub(super) fn lifecycle_status(

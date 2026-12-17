@@ -302,38 +302,7 @@ impl Coordinator {
                 format!("could not store the commit: {error:#}"),
             )
         })?;
-        // R's link for both directions: outbound coordinator -> worker and
-        // inbound worker -> coordinator use the same line.
-        if let Ok(local) = record.coordinator.as_str().parse::<SessionKey>()
-            && let Ok(remote) = address.parse::<super::super::RemoteAddress>()
-        {
-            let link = super::super::Link {
-                local,
-                address: remote,
-                daemon: record.peer,
-                remote: committed.session.clone(),
-            };
-            let path = self.home.join("federation").join("links");
-            let existing = super::load_links(&self.home);
-            if existing.outbound(link.local.as_str(), &link.address) != Some(&link) {
-                if let Err(error) = super::super::Links::unlink(&path, &link.local, &link.address) {
-                    crate::logging::debug(&format!("federation spawn link replace: {error:#}"));
-                }
-                if let Err(error) = super::super::Links::link(&path, link) {
-                    crate::logging::warn(&format!("federation spawn link write: {error:#}"));
-                }
-            }
-        }
-        write_observe_binding(
-            &self.home,
-            &SeatBinding {
-                seat: record.attempt.seat,
-                coordinator: record.coordinator.clone(),
-                executor: committed.session.clone(),
-            },
-            record.peer,
-            address,
-        );
+        self.install_commit_bindings(&next);
         if !next.credit_sent
             && let Some(credit_id) = next.credit
         {
@@ -356,6 +325,46 @@ impl Coordinator {
             session: committed.session,
             model: committed.model,
         })
+    }
+
+    /// Install the coordinator-side messaging link and roster binding for a
+    /// committed seat. Idempotent, and also run by restart recovery.
+    fn install_commit_bindings(&self, record: &CoordinatorSeat) {
+        let Some(executor) = record.executor.as_ref() else {
+            return;
+        };
+        // R's link for both directions: outbound coordinator -> worker and
+        // inbound worker -> coordinator use the same line.
+        if let Ok(local) = record.coordinator.as_str().parse::<SessionKey>()
+            && let Ok(remote) = record.address.parse::<super::super::RemoteAddress>()
+        {
+            let link = super::super::Link {
+                local,
+                address: remote,
+                daemon: record.peer,
+                remote: executor.clone(),
+            };
+            let path = self.home.join("federation").join("links");
+            let existing = super::load_links(&self.home);
+            if existing.outbound(link.local.as_str(), &link.address) != Some(&link) {
+                if let Err(error) = super::super::Links::unlink(&path, &link.local, &link.address) {
+                    crate::logging::debug(&format!("federation spawn link replace: {error:#}"));
+                }
+                if let Err(error) = super::super::Links::link(&path, link) {
+                    crate::logging::warn(&format!("federation spawn link write: {error:#}"));
+                }
+            }
+        }
+        write_observe_binding(
+            &self.home,
+            &SeatBinding {
+                seat: record.attempt.seat,
+                coordinator: record.coordinator.clone(),
+                executor: executor.clone(),
+            },
+            record.peer,
+            &record.address,
+        );
     }
 
     async fn fail_and_release(&self, record: &CoordinatorSeat) {
@@ -852,9 +861,12 @@ impl Coordinator {
     }
 
     pub(crate) fn seat_info(&self, address: &str) -> Option<CoordinatorSeat> {
-        self.seats_logged()?
-            .into_values()
-            .find(|seat| seat.address == address)
+        let seats = self.seats_logged()?;
+        seats
+            .values()
+            .filter(|seat| seat.address == address)
+            .max_by_key(|seat| (super::stop_helpers::live(seat), seat.attempt.generation))
+            .cloned()
     }
 
     /// R restart: re-drive Preparing, Prepared and StopPending with the same
@@ -897,8 +909,11 @@ impl Coordinator {
                         ));
                     }
                 }
-                RemoteState::Committed if !seat.credit_sent => {
-                    if let Some(credit_id) = seat.credit {
+                RemoteState::Committed => {
+                    self.install_commit_bindings(seat);
+                    if !seat.credit_sent
+                        && let Some(credit_id) = seat.credit
+                    {
                         let credit = Credit {
                             id: credit_id,
                             seat: seat.attempt.seat,
