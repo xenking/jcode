@@ -20,6 +20,7 @@ pub mod spawn;
 pub use ids::{DaemonId, Digest, GitOid, InvalidId, MessageId, OpId, SeatId, SessionKey};
 pub use replay::EventOrder;
 use serde::{Deserialize, Serialize};
+use std::net::SocketAddr;
 
 /// The QUIC ALPN. An incompatible major version gets a new ALPN.
 pub const FEDERATION_ALPN: &[u8] = b"jcode/federation/1";
@@ -73,6 +74,10 @@ pub struct Hello {
     pub minor: (u16, u16),
     /// Increments each time the speaker's daemon starts.
     pub boot: u64,
+    /// Direct addresses the speaker listens on. A peer that restarted binds a
+    /// new port, so an observer redials these instead of its cached path.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub addrs: Vec<SocketAddr>,
 }
 
 impl Hello {
@@ -80,7 +85,13 @@ impl Hello {
         Self {
             minor: (0, MINOR),
             boot,
+            addrs: Vec::new(),
         }
+    }
+
+    pub fn with_addrs(mut self, addrs: impl IntoIterator<Item = SocketAddr>) -> Self {
+        self.addrs = addrs.into_iter().collect();
+        self
     }
 
     /// The highest minor version both sides speak.

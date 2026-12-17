@@ -5,7 +5,7 @@ use futures::FutureExt;
 use futures::future::BoxFuture;
 use iroh::{
     Endpoint, EndpointAddr, EndpointId,
-    endpoint::{Connection, IncomingAddr, QuicTransportConfig, RecvStream, SendStream, presets},
+    endpoint::{Connection, QuicTransportConfig, RecvStream, SendStream, presets},
 };
 use iroh_tickets::endpoint::EndpointTicket;
 use jcode_harness_api_server::{RemoteAccess, run_remote_bridge_stream};
@@ -273,10 +273,6 @@ async fn accept<F: Inbound>(
                 let relay_pacer = Arc::clone(&relay_pacer);
                 let pool = Arc::clone(&pool);
                 clients.spawn(async move {
-                    let direct = match incoming.remote_addr() {
-                        IncomingAddr::Ip(addr) => Some(addr),
-                        _ => None,
-                    };
                     let Ok(connection) = incoming.await else { return };
                     // Read the files now so a key revoked a moment ago is
                     // refused even before the next timed reload.
@@ -286,16 +282,6 @@ async fn accept<F: Inbound>(
                         connection.close(1u32.into(), b"peer not allowed");
                         return;
                     };
-                    if role == PeerRole::Daemon
-                        && let Some(addr) = direct
-                    {
-                        let peer = federation::daemon_id(connection.remote_id());
-                        pool.remember_direct_addr(connection.remote_id(), addr);
-                        crate::logging::event_info(
-                            "FEDERATION_PEER_ADDR",
-                            vec![("peer", peer.to_string()), ("addr", addr.to_string())],
-                        );
-                    }
                     if matches!(connection.alpn(), FEDERATION_ALPN | blob::ALPN) {
                         if role != PeerRole::Daemon {
                             connection.close(3u32.into(), b"federation needs the daemon role");
@@ -314,8 +300,10 @@ async fn accept<F: Inbound>(
                             }).await;
                             return;
                         }
-                        serve_peer(connection, role, peers, |send, recv| {
-                            federation::serve_stream(peer, Arc::clone(&federation), endpoint.clone(), send, recv)
+                        let pool = Arc::clone(&pool);
+                        let connection_for_streams = connection.clone();
+                        serve_peer(connection, role, peers, move |send, recv| {
+                            federation::serve_stream(peer, Arc::clone(&federation), endpoint.clone(), Arc::clone(&pool), connection_for_streams.clone(), send, recv)
                                 .map(|result| {
                                     if let Err(error) = result {
                                         crate::logging::debug(&format!(

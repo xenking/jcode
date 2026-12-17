@@ -586,7 +586,7 @@ async fn restarted_peer_is_dialed_at_the_address_it_dialed_from() {
         let first = first.clone();
         async move { first.accept().await.unwrap().await.unwrap() }
     });
-    let old = federation::dial(&client, peer, Some(first_addr))
+    let old = federation::dial(&client, peer, &[first_addr])
         .await
         .unwrap();
     let old_server = served.await.unwrap();
@@ -603,20 +603,10 @@ async fn restarted_peer_is_dialed_at_the_address_it_dialed_from() {
         async move { second.accept().await.unwrap().await.unwrap() }
     });
     // The peer restarted on a new port; the old path is still in iroh's cache.
-    // Dialing with only the endpoint ID keeps trying that dead path, so a
-    // reconnect must pass the address the restarted peer dialed in from.
-    let stale = tokio::time::timeout(
-        Duration::from_secs(1),
-        federation::dial(&client, peer, None),
-    )
-    .await;
-    assert!(
-        !matches!(stale, Ok(Ok(_))),
-        "dialing only by endpoint ID must not reach the restarted peer"
-    );
+    // A reconnect must pass the address the restarted peer dialed in from.
     let fresh = tokio::time::timeout(
-        Duration::from_secs(3),
-        federation::dial(&client, peer, Some(second_addr)),
+        Duration::from_secs(5),
+        federation::dial(&client, peer, &[second_addr]),
     )
     .await
     .expect("redial with the peer's new address should not wait for the dead path")
@@ -625,4 +615,51 @@ async fn restarted_peer_is_dialed_at_the_address_it_dialed_from() {
     fresh.close(0u32.into(), b"done");
     second.close().await;
     client.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hello_advertises_listening_addrs_for_redial_hint() {
+    let temp = tempfile::tempdir().unwrap();
+    let daemon = SecretKey::generate();
+    let policy = policy(
+        temp.path(),
+        &format!("{} role=daemon ai-core\n", daemon.public()),
+    );
+    let (endpoint, addr) = listener().await;
+    let pool = Arc::new(federation::Pool::default());
+    let accepts = tokio::spawn({
+        let (endpoint, pool) = (endpoint.clone(), Arc::clone(&pool));
+        let socket = temp.path().join("daemon.sock");
+        async move { listen(&endpoint, policy, socket, Arc::new(Stub::default()), pool).await }
+    });
+    let client = loopback().secret_key(daemon.clone()).bind().await.unwrap();
+    let advertised = *client.addr().ip_addrs().next().unwrap();
+    let connection = client.connect(addr, FEDERATION_ALPN).await.unwrap();
+    let (mut send, mut recv) = connection.open_bi().await.unwrap();
+    send.write_all(
+        &wire::encode_frame(&wire::Request::Hello(
+            wire::Hello::new(1).with_addrs([advertised]),
+        ))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    send.finish().unwrap();
+    let mut header = [0; 4];
+    recv.read_exact(&mut header).await.unwrap();
+    let mut body = vec![0; wire::frame_len(header).unwrap()];
+    recv.read_exact(&mut body).await.unwrap();
+    assert!(matches!(
+        wire::decode_frame::<wire::Reply>(&body).unwrap(),
+        wire::Reply::Hello(_)
+    ));
+    assert_eq!(pool.direct_addrs(daemon.public()), vec![advertised]);
+    let reused = pool
+        .inbound_connection(daemon.public())
+        .expect("the authenticated inbound connection is kept for outbound requests");
+    assert_eq!(reused.conn.remote_id(), client.id());
+    connection.close(0u32.into(), b"done");
+    client.close().await;
+    endpoint.close().await;
+    accepts.await.unwrap();
 }

@@ -26,8 +26,8 @@ use crate::server::harness_listener::federation::{
     Federation, Outgoing,
     blobs::AttachmentAttempt,
     wire::{
-        self, Command, Cursor, DaemonId, Event, FEDERATION_ALPN, Operation, Refusal, RefusalKind,
-        Reply, Request,
+        self, Command, Cursor, DaemonId, Event, FEDERATION_ALPN, Hello, Operation, Refusal,
+        RefusalKind, Reply, Request,
         blob::{MAX_PULL_TIME, REPLY_MARGIN},
         roster::{RosterRequest, SeatBinding, SeatEvent},
     },
@@ -56,6 +56,9 @@ pub(super) trait Inbound: Send + Sync + 'static {
     }
 
     fn handle(&self, peer: DaemonId, request: Request) -> Reply;
+    fn hello(&self) -> Hello {
+        Hello::new(1)
+    }
     fn stream_roster(
         &self,
         _peer: DaemonId,
@@ -81,6 +84,10 @@ impl Inbound for Federation {
 
     fn handle(&self, peer: DaemonId, request: Request) -> Reply {
         Federation::handle(self, peer, request)
+    }
+
+    fn hello(&self) -> Hello {
+        Federation::hello(self)
     }
 
     async fn attached(
@@ -132,10 +139,38 @@ pub(super) async fn serve_stream<F: Inbound>(
     peer: DaemonId,
     federation: Arc<F>,
     endpoint: Endpoint,
+    pool: Arc<Pool>,
+    connection: Connection,
     mut send: SendStream,
     mut recv: RecvStream,
 ) -> Result<()> {
-    match read_frame::<Request>(&mut recv).await? {
+    let request = read_frame::<Request>(&mut recv).await?;
+    if let Request::Hello(hello) = &request {
+        if let Ok(id) = EndpointId::from_bytes(peer.as_bytes()) {
+            if let Some(minor) = federation.hello().common_minor(hello) {
+                pool.remember_inbound(id, connection, minor);
+            }
+            if !hello.addrs.is_empty() && pool.direct_addrs(id) != hello.addrs {
+                pool.remember_direct_addrs(id, hello.addrs.iter().copied());
+                crate::logging::event_info(
+                    "FEDERATION_PEER_ADDR",
+                    vec![
+                        ("peer", peer.to_string()),
+                        (
+                            "addr",
+                            hello
+                                .addrs
+                                .iter()
+                                .map(SocketAddr::to_string)
+                                .collect::<Vec<_>>()
+                                .join(","),
+                        ),
+                    ],
+                );
+            }
+        }
+    }
+    match request {
         Request::Subscribe { after } => {
             stream_events(peer, federation.as_ref(), after, &mut send).await
         }
@@ -209,15 +244,16 @@ async fn stream_events<F: Inbound>(
 #[derive(Default)]
 pub(super) struct Pool {
     slots: SyncMutex<HashMap<EndpointId, Arc<Mutex<Option<Connected>>>>>,
+    inbound: SyncMutex<HashMap<EndpointId, Connected>>,
     /// Direct addresses peers dialed in from, so a redial after a peer restart
     /// does not wait for iroh to expire the dead path.
-    hints: SyncMutex<HashMap<EndpointId, SocketAddr>>,
+    hints: SyncMutex<HashMap<EndpointId, Vec<SocketAddr>>>,
 }
 
 #[derive(Clone)]
-struct Connected {
-    conn: Connection,
-    minor: u16,
+pub(super) struct Connected {
+    pub(super) conn: Connection,
+    pub(super) minor: u16,
 }
 
 impl Pool {
@@ -226,14 +262,49 @@ impl Pool {
         Arc::clone(slots.entry(id).or_default())
     }
 
-    pub(super) fn remember_direct_addr(&self, id: EndpointId, addr: SocketAddr) {
+    pub(super) fn remember_direct_addrs(
+        &self,
+        id: EndpointId,
+        addrs: impl IntoIterator<Item = SocketAddr>,
+    ) {
         let mut hints = self.hints.lock().unwrap_or_else(|error| error.into_inner());
-        hints.insert(id, addr);
+        let mut addrs: Vec<SocketAddr> = addrs.into_iter().collect();
+        addrs.sort();
+        addrs.dedup();
+        if !addrs.is_empty() {
+            hints.insert(id, addrs);
+        }
     }
 
-    fn direct_addr(&self, id: EndpointId) -> Option<SocketAddr> {
+    pub(super) fn direct_addrs(&self, id: EndpointId) -> Vec<SocketAddr> {
         let hints = self.hints.lock().unwrap_or_else(|error| error.into_inner());
-        hints.get(&id).copied()
+        hints.get(&id).cloned().unwrap_or_default()
+    }
+
+    /// Reuse the authenticated connection a peer dialed in, so a restart is
+    /// reachable without waiting for iroh to drop the dead path.
+    fn remember_inbound(&self, id: EndpointId, conn: Connection, minor: u16) {
+        self.inbound
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(id, Connected { conn, minor });
+    }
+
+    pub(super) fn inbound_connection(&self, id: EndpointId) -> Option<Connected> {
+        let mut inbound = self
+            .inbound
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        match inbound
+            .get(&id)
+            .filter(|open| open.conn.close_reason().is_none())
+        {
+            Some(open) => Some(open.clone()),
+            None => {
+                inbound.remove(&id);
+                None
+            }
+        }
     }
 }
 
@@ -292,7 +363,7 @@ async fn carry(
     endpoint: &Endpoint,
     policy: &Policy,
     federation: &Arc<Federation>,
-    pool: &Pool,
+    pool: &Arc<Pool>,
     peer: DaemonId,
     mut request: Request,
     reply_deadline: AsyncInstant,
@@ -330,7 +401,7 @@ async fn peer_connection(
     endpoint: &Endpoint,
     policy: &Policy,
     federation: &Arc<Federation>,
-    pool: &Pool,
+    pool: &Arc<Pool>,
     peer: DaemonId,
 ) -> Result<Result<Connected, Refusal>> {
     let id = EndpointId::from_bytes(peer.as_bytes()).context("invalid daemon ID")?;
@@ -350,12 +421,20 @@ async fn peer_connection(
             .filter(|open| open.conn.close_reason().is_none())
         {
             Some(open) => open.clone(),
+            None if pool.inbound_connection(id).is_some() => {
+                let open = pool
+                    .inbound_connection(id)
+                    .expect("checked inbound connection");
+                *slot = Some(open.clone());
+                open
+            }
             None => {
-                let opened = connect(endpoint, federation, id, pool.direct_addr(id)).await?;
+                let opened =
+                    connect(endpoint, federation, id, &pool.direct_addrs(id), pool).await?;
                 if let Some(path) = opened.conn.paths().iter().find(|path| path.is_selected())
                     && let TransportAddr::Ip(addr) = path.remote_addr()
                 {
-                    pool.remember_direct_addr(id, *addr);
+                    pool.remember_direct_addrs(id, [*addr]);
                 }
                 *slot = Some(opened.clone());
                 opened
@@ -367,21 +446,18 @@ async fn peer_connection(
 
 /// Build the dial address: the last direct address the peer dialed in from
 /// (when we have one) keeps a redial off iroh's dead-path cache.
-pub(super) fn dial_addr(id: EndpointId, hint: Option<SocketAddr>) -> EndpointAddr {
-    match hint {
-        Some(addr) => EndpointAddr::new(id).with_ip_addr(addr),
-        None => EndpointAddr::new(id),
-    }
+pub(super) fn dial_addr(id: EndpointId, hints: &[SocketAddr]) -> EndpointAddr {
+    EndpointAddr::new(id).with_addrs(hints.iter().copied().map(TransportAddr::Ip))
 }
 
 /// Dial a federation peer without the hello exchange. Used by reconnect tests.
 pub(super) async fn dial(
     endpoint: &Endpoint,
     id: EndpointId,
-    hint: Option<SocketAddr>,
+    hints: &[SocketAddr],
 ) -> Result<Connection> {
     endpoint
-        .connect(dial_addr(id, hint), FEDERATION_ALPN)
+        .connect(dial_addr(id, hints), FEDERATION_ALPN)
         .await
         .with_context(|| format!("connect to daemon {id}"))
 }
@@ -390,15 +466,25 @@ async fn connect(
     endpoint: &Endpoint,
     federation: &Arc<Federation>,
     id: EndpointId,
-    hint: Option<SocketAddr>,
+    hints: &[SocketAddr],
+    pool: &Arc<Pool>,
 ) -> Result<Connected> {
     let started = Instant::now();
-    let connection = dial(endpoint, id, hint).await?;
-    let ours = federation.hello();
+    let connection = dial(endpoint, id, hints).await?;
+    let ours = federation
+        .hello()
+        .with_addrs(endpoint.addr().ip_addrs().copied());
     let theirs = match exchange(&connection, &Request::Hello(ours.clone())).await? {
         Reply::Hello(hello) => hello,
         other => return Err(anyhow!("daemon {id} answered hello with {other:?}")),
     };
+    tokio::spawn(serve_outgoing(
+        connection.clone(),
+        Arc::clone(federation),
+        endpoint.clone(),
+        Arc::clone(pool),
+        daemon_id(id),
+    ));
     let minor = ours.common_minor(&theirs).with_context(|| {
         format!(
             "daemon {id} speaks federation minor {:?}, this build {:?}",
@@ -429,6 +515,34 @@ async fn connect(
         conn: connection,
         minor,
     })
+}
+
+/// Serve requests the peer sends back over a connection this daemon dialed.
+async fn serve_outgoing(
+    connection: Connection,
+    federation: Arc<Federation>,
+    endpoint: Endpoint,
+    pool: Arc<Pool>,
+    peer: DaemonId,
+) {
+    loop {
+        let Ok((send, recv)) = connection.accept_bi().await else {
+            return;
+        };
+        let (federation, endpoint, pool, connection) = (
+            Arc::clone(&federation),
+            endpoint.clone(),
+            Arc::clone(&pool),
+            connection.clone(),
+        );
+        tokio::spawn(async move {
+            if let Err(error) =
+                serve_stream(peer, federation, endpoint, pool, connection, send, recv).await
+            {
+                crate::logging::debug(&format!("iroh federation reverse stream ended: {error:#}"));
+            }
+        });
+    }
 }
 
 async fn exchange(connection: &Connection, request: &Request) -> Result<Reply> {

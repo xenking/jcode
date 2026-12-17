@@ -115,7 +115,7 @@ async fn follow(
     endpoint: &Endpoint,
     policy: &Policy,
     federation: &Arc<Federation>,
-    pool: &Pool,
+    pool: &Arc<Pool>,
     peer: DaemonId,
     binding: &SeatBinding,
 ) {
