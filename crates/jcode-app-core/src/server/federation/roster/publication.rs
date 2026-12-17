@@ -38,10 +38,11 @@ pub(in crate::server) async fn publish_local_stop(stopped: Vec<String>) {
 }
 
 pub(in crate::server) fn rows_for(session: &str) -> Vec<RosterRow> {
-    if let Some(rows) = active().and_then(|roster| roster.rows(Instant::now()).remove(session)) {
-        return rows;
-    }
-    Vec::new()
+    let Some(roster) = active() else {
+        return Vec::new();
+    };
+    let mut rows = roster.rows(Instant::now());
+    std::mem::take(rows.entry(session.to_owned()).or_default())
 }
 
 pub(in crate::server) fn stop_response(
@@ -171,7 +172,7 @@ async fn sample_hosts(roster: &Roster, handles: &ServerHandles, refresh: bool) {
             None if crate::turn_cancel_registry::has_active_turn(session) => {
                 Some(SeatLifecycle::Running)
             }
-            None if crate::session::session_exists(session) => Some(SeatLifecycle::Idle),
+            None if handles.sessions.contains(session).await => Some(SeatLifecycle::Idle),
             _ => None,
         };
         if let Some(phase) = phase {
@@ -218,10 +219,7 @@ async fn publish(roster: &Roster, handles: &ServerHandles, previous: &mut Public
     previous.retain(|session, _| receivers.contains_key(session));
     for (session, clients) in receivers {
         // Clear the roster on a removed binding.
-        let mut next = Vec::new();
-        if let Some(rows) = rows.remove(&session) {
-            next = rows;
-        }
+        let next = std::mem::take(rows.entry(session.clone()).or_default());
         if previous
             .get(&session)
             .is_some_and(|(seen, prior)| *seen == clients && *prior == next)

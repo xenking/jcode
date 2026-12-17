@@ -54,7 +54,11 @@ impl RefTransaction {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()?;
-        let ack = BufReader::new(child.stdout.take().expect("piped stdout"));
+        let Some(stdout) = child.stdout.take() else {
+            stop_child(&mut child);
+            anyhow::bail!("git update-ref did not expose piped stdout");
+        };
+        let ack = BufReader::new(stdout);
         let mut transaction = Self { child, ack };
         transaction.send("start\n", "start: ok\n")?;
         transaction.send(
@@ -75,11 +79,10 @@ impl RefTransaction {
     }
 
     fn send(&mut self, command: &str, expected: &str) -> Result<()> {
-        self.child
-            .stdin
-            .as_mut()
-            .expect("piped stdin")
-            .write_all(command.as_bytes())?;
+        let Some(stdin) = self.child.stdin.as_mut() else {
+            anyhow::bail!("git update-ref stdin is closed");
+        };
+        stdin.write_all(command.as_bytes())?;
         let mut line = String::new();
         self.ack.read_line(&mut line)?;
         ensure!(line == expected, "Git rejected the review ref transaction");

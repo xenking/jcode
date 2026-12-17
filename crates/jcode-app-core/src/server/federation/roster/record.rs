@@ -1,10 +1,14 @@
-use std::{collections::BTreeSet, fs, io, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs, io,
+    path::Path,
+};
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
 use super::super::wire::{
-    DaemonId, OpId,
+    DaemonId, OpId, SeatId,
     roster::{SeatBinding, SeatEvent, SeatLifecycle},
 };
 use super::{
@@ -107,4 +111,65 @@ impl Hosted {
 fn path(dir: &Path, binding: &Binding) -> std::path::PathBuf {
     dir.join("roster-state")
         .join(format!("{}.json", binding.wire.seat.0))
+}
+
+/// Stop operation IDs claimed by hosted seats, keyed by (peer, op).
+///
+/// Loaded from every persisted seat record so a removed or malformed binding
+/// cannot release an operation ID that was already accepted.
+pub(super) fn load_stop_claims(dir: &Path) -> BTreeMap<(DaemonId, OpId), SeatId> {
+    let state_dir = dir.join("roster-state");
+    let mut claims = BTreeMap::new();
+    let entries = match fs::read_dir(&state_dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return claims,
+        Err(error) => {
+            crate::logging::warn(&format!(
+                "federation roster claims: read {}: {error}",
+                state_dir.display()
+            ));
+            return claims;
+        }
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+            continue;
+        }
+        let file = match fs::read(&path) {
+            Ok(file) => file,
+            Err(error) => {
+                crate::logging::warn(&format!(
+                    "federation roster claims: read {}: {error}",
+                    path.display()
+                ));
+                continue;
+            }
+        };
+        let saved: BoundRecord = match serde_json::from_slice(&file) {
+            Ok(saved) => saved,
+            Err(error) => {
+                crate::logging::warn(&format!(
+                    "federation roster claims: parse {}: {error}",
+                    path.display()
+                ));
+                continue;
+            }
+        };
+        let SeatRecord::Execute(record) = &saved.record else {
+            continue;
+        };
+        for op in &record.claims {
+            claims.insert((saved.peer, *op), saved.binding.seat);
+        }
+        if let Some(op) = record.pending {
+            claims.insert((saved.peer, op), saved.binding.seat);
+        }
+        if let Some(event) = record.latest
+            && let SeatLifecycle::Stopped { proof } = event.lifecycle
+        {
+            claims.insert((saved.peer, proof.op), saved.binding.seat);
+        }
+    }
+    claims
 }

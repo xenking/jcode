@@ -34,12 +34,17 @@ impl ImportTarget {
         Ok(Self { repo, range })
     }
 
-    pub(in crate::server) fn verify(self, blob: &VerifiedBlob) -> Result<VerifiedImport> {
+    pub(in crate::server) fn verify(
+        self,
+        blob: &VerifiedBlob,
+        expired: &dyn Fn() -> bool,
+    ) -> Result<VerifiedImport> {
         let quarantine = Quarantine::new(&self.repo, self.range)?;
         let git = || quarantine.command(&self.repo);
         let input = blob.open()?;
         let bytes = input.metadata()?.len();
-        let indexed = git()
+        let mut index = git();
+        index
             .args([
                 "index-pack",
                 "--stdin",
@@ -47,8 +52,8 @@ impl ImportTarget {
                 "--no-rev-index",
                 "--threads=2",
             ])
-            .stdin(input)
-            .output()?;
+            .stdin(input);
+        let indexed = git::output_until(index, expired)?;
         let hash: GitOid = output_text(indexed)
             .context("commit pack failed strict Git verification")?
             .strip_prefix("pack\t")
@@ -58,16 +63,18 @@ impl ImportTarget {
             fs::metadata(quarantine.pack_path(hash).with_extension("pack"))?.len() == bytes,
             "commit pack contains trailing data"
         );
-        git::check_range(git, self.range)?;
+        git::check_range_until(git, self.range, expired)?;
         let head = self.range.head.to_string();
-        check_closure(git(), &head)?;
+        check_closure_until(git(), &head, expired)?;
         let mut count = git();
         count.args(["rev-list", "--count", &head]);
         if let Some(base) = self.range.base {
             count.arg(format!("^{base}"));
         }
-        let commits = output_text(count.output()?)?.parse()?;
-        let already_present = walk(self.repo.closure_command(), &head)?.status.success();
+        let commits = output_text(git::output_until(count, expired)?)?.parse()?;
+        let already_present = git::status_until(walk(self.repo.closure_command(), &head), expired)?
+            .status
+            .success();
         let stored_bytes = if already_present {
             None
         } else {
@@ -249,20 +256,26 @@ impl Quarantine {
     }
 }
 
-fn walk(mut git: Command, head: &str) -> std::io::Result<std::process::Output> {
+fn walk(mut git: Command, head: &str) -> Command {
     git.args([
         "rev-list",
         "--objects",
         "--no-object-names",
         "--missing=error",
         head,
-    ])
-    .stdout(Stdio::null())
-    .output()
+    ]);
+    git
 }
 
 fn check_closure(git: Command, head: &str) -> Result<()> {
-    output_text(walk(git, head)?).context("commit pack has an incomplete object closure")?;
+    output_text(walk(git, head).stdout(Stdio::null()).output()?)
+        .context("commit pack has an incomplete object closure")?;
+    Ok(())
+}
+
+fn check_closure_until(git: Command, head: &str, expired: &dyn Fn() -> bool) -> Result<()> {
+    output_text(git::status_until(walk(git, head), expired)?)
+        .context("commit pack has an incomplete object closure")?;
     Ok(())
 }
 
