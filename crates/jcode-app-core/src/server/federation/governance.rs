@@ -327,14 +327,37 @@ fn refused_submit(op: Option<OpId>, reason: Refusal) -> SubmitOutcome {
 }
 
 fn unsupported_request(body: &[u8]) -> Option<Reply> {
-    let envelope: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let envelope: serde_json::Value = match serde_json::from_slice(body) {
+        Ok(value) => value,
+        Err(error) => {
+            crate::logging::debug(&format!(
+                "Invalid governance JSON at {}:{}",
+                error.line(),
+                error.column()
+            ));
+            return None;
+        }
+    };
     match envelope.get("type")?.as_str()? {
         "submit" => Some(Reply::Submitted {
             outcome: refused_submit(
-                envelope.get("op").and_then(|op| op.as_str()?.parse().ok()),
+                envelope
+                    .get("op")
+                    .and_then(|op| op.as_str())
+                    .and_then(read_refused_op),
                 Refusal::Unsupported,
             ),
         }),
         _ => Some(refused(Refusal::Unsupported)),
+    }
+}
+
+fn read_refused_op(value: &str) -> Option<OpId> {
+    match value.parse() {
+        Ok(op) => Some(op),
+        Err(error) => {
+            crate::logging::debug(&format!("Cannot echo governance operation ID: {error}"));
+            None
+        }
     }
 }
