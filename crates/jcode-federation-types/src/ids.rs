@@ -124,6 +124,60 @@ impl fmt::Display for InvalidId {
 
 impl std::error::Error for InvalidId {}
 
+/// An exact Git object ID, never a revision expression or an abbreviation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub enum GitOid {
+    Sha1([u8; 20]),
+    Sha256([u8; 32]),
+}
+
+impl GitOid {
+    pub fn format(self) -> &'static str {
+        match self {
+            Self::Sha1(_) => "sha1",
+            Self::Sha256(_) => "sha256",
+        }
+    }
+}
+
+impl FromStr for GitOid {
+    type Err = InvalidId;
+
+    fn from_str(text: &str) -> Result<Self, InvalidId> {
+        let error = "Git object ID must be 40 or 64 lowercase hex digits";
+        match text.len() {
+            40 => unhex(text, error).map(Self::Sha1),
+            64 => unhex(text, error).map(Self::Sha256),
+            _ => Err(InvalidId(error)),
+        }
+    }
+}
+
+impl fmt::Display for GitOid {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let bytes: &[u8] = match self {
+            Self::Sha1(bytes) => bytes,
+            Self::Sha256(bytes) => bytes,
+        };
+        f.write_str(&hex(bytes))
+    }
+}
+
+impl TryFrom<String> for GitOid {
+    type Error = InvalidId;
+
+    fn try_from(text: String) -> Result<Self, InvalidId> {
+        text.parse()
+    }
+}
+
+impl From<GitOid> for String {
+    fn from(oid: GitOid) -> Self {
+        oid.to_string()
+    }
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }

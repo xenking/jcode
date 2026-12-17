@@ -14,7 +14,7 @@ pub mod blob;
 mod ids;
 mod replay;
 
-pub use ids::{DaemonId, Digest, InvalidId, MessageId, OpId, SeatId, SessionKey};
+pub use ids::{DaemonId, Digest, GitOid, InvalidId, MessageId, OpId, SeatId, SessionKey};
 pub use replay::EventOrder;
 use serde::{Deserialize, Serialize};
 
