@@ -42,7 +42,7 @@ const MAX_RETAINED_ITEMS: usize = 4096;
 /// Stored assistant text markers that end a turn as interrupted.
 const USER_CANCELLED_MARKER: &str = "[generation cancelled by the user]";
 /// How often a permitted subscription looks for new stored transcript records.
-pub(super) const POLL_INTERVAL: Duration = Duration::from_millis(500);
+pub(super) const POLL_INTERVAL: Duration = Duration::from_millis(1000);
 /// Most transcript items written to one connection before yielding.
 pub(super) const DELIVERY_BATCH: usize = 64;
 
@@ -655,7 +655,7 @@ impl Transcript {
         }
         if trim(&mut journal.entries, &mut journal.floors) {
             rewrite(&self.journal_path(swarm), &journal.entries)?;
-            crate::storage::write_json_secret(&self.state_path(swarm), &journal.floors)?;
+            crate::storage::write_json_secret_cache(&self.state_path(swarm), &journal.floors)?;
         }
         journal.loaded = true;
         Ok(())
@@ -733,7 +733,7 @@ impl Transcript {
                     },
                 );
                 journal.stamps.insert(seat, stamp);
-                crate::storage::write_json_secret(&self.state_path(swarm), &journal.floors)?;
+                crate::storage::write_json_secret_cache(&self.state_path(swarm), &journal.floors)?;
                 continue;
             }
             if known_floor && journal.stamps.get(&seat) == Some(&stamp) {
@@ -1008,7 +1008,7 @@ impl Transcript {
                 }
             }
             journal.stamps.insert(seat, stamp);
-            crate::storage::write_json_secret(&self.state_path(swarm), &journal.floors)?;
+            crate::storage::write_json_secret_cache(&self.state_path(swarm), &journal.floors)?;
         }
         Ok(())
     }
