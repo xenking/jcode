@@ -571,10 +571,7 @@ fn request_history_forecasts_owner_demand_and_calibrates_multiplier() {
         resets_at: Some(NOW + 3 * 86_400),
         model_class: None,
     }];
-    assert_eq!(
-        history.calibrated_multiplier(&team, &readings, NOW),
-        Some(20.0)
-    );
+    assert_eq!(history.measured_scale(&team, &readings, NOW), Some(20.0));
 
     // An unpriced turn in the window makes the measurement incomplete.
     add_request(
@@ -585,14 +582,14 @@ fn request_history_forecasts_owner_demand_and_calibrates_multiplier() {
         "claude-oauth@team",
         None,
     );
-    assert_eq!(history.calibrated_multiplier(&team, &readings, NOW), None);
+    assert_eq!(history.measured_scale(&team, &readings, NOW), None);
 
     // Too small a movement is not enough to refine the prior.
     let tiny = vec![Reading {
         used: 4.0,
         ..readings[0].clone()
     }];
-    assert_eq!(history.calibrated_multiplier(&team, &tiny, NOW), None);
+    assert_eq!(history.measured_scale(&team, &tiny, NOW), None);
 }
 
 #[test]
@@ -638,5 +635,222 @@ fn build_joins_request_history_into_the_snapshot() {
         "{:?}",
         snapshot.forecast_units_per_sec
     );
-    assert_eq!(snapshot.accounts[&team].calibrated_multiplier, Some(20.0));
+    assert_eq!(snapshot.accounts[&team].measured_scale, Some(20.0));
+    assert_eq!(snapshot.accounts[&team].effective_scale, Some(20.0));
+    assert_eq!(
+        snapshot.accounts[&team].scale_source,
+        jcode_routing_policy::ScaleSource::Measured
+    );
+}
+
+#[test]
+fn calibrated_20x_sibling_derives_the_5x_effective_scale() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("request-usage-v1.sqlite3");
+    let db = request_history(&path);
+    // The provider's measured base is $3.00 / 20x = $0.15 per 1x percent.
+    // The team seat's 5x plan therefore has an effective $0.75 per percent,
+    // not the old $5 plan-default number.
+    add_request(
+        &db,
+        "baseline",
+        NOW - 8 * 86_400,
+        "claude",
+        "claude-oauth@own20x",
+        Some(0),
+    );
+    add_request(
+        &db,
+        "own-spend",
+        NOW - 3_600,
+        "claude",
+        "claude-oauth@own20x",
+        Some(120_000_000),
+    );
+    // Unattributed owner demand brings the trailing-week total to $1680,
+    // i.e. 10 units/hour against an 8h deadline (80 units absorbed).
+    add_request(
+        &db,
+        "owner-demand",
+        NOW - 7_200,
+        "claude",
+        "claude-oauth",
+        Some(1_560_000_000),
+    );
+    let history = UsageHistory::at(&path);
+    let policy = policy(
+        r#"
+        [[routing.accounts]]
+        id = "claude:team5x"
+        priority = 1
+        multiplier = 5
+
+        [[routing.accounts]]
+        id = "claude:own20x"
+        priority = 2
+        multiplier = 20
+        "#,
+    );
+    let reader = |used: f64| {
+        vec![
+            Reading {
+                window: Window::hours(5),
+                unit: Unit::Percent,
+                used: 0.0,
+                limit: None,
+                resets_at: Some(NOW + 5 * 3_600),
+                model_class: None,
+            },
+            Reading {
+                window: Window::days(7),
+                unit: Unit::Percent,
+                used,
+                limit: None,
+                resets_at: Some(NOW + 8 * 3_600),
+                model_class: None,
+            },
+        ]
+    };
+    let team = id("claude:team5x");
+    let own = id("claude:own20x");
+    let meters = Fixed(BTreeMap::from([
+        (team.clone(), reader(70.0)),
+        (own.clone(), reader(40.0)),
+    ]));
+    let snapshot = build(&policy, NOW, &meters, None, Some(&history), &Utc);
+    assert_eq!(snapshot.accounts[&own].measured_scale, Some(3.0));
+    assert_eq!(snapshot.accounts[&own].effective_scale, Some(3.0));
+    assert_eq!(
+        snapshot.accounts[&own].scale_source,
+        jcode_routing_policy::ScaleSource::Measured
+    );
+    assert_eq!(snapshot.accounts[&team].measured_scale, None);
+    assert_eq!(snapshot.accounts[&team].effective_scale, Some(0.75));
+    assert_eq!(
+        snapshot.accounts[&team].scale_source,
+        jcode_routing_policy::ScaleSource::DerivedFrom(vec![own.clone()])
+    );
+    let decision = decide(
+        &policy,
+        &snapshot,
+        &Intents::default(),
+        Request {
+            model: "claude-sonnet-5-5",
+            role: Role::Interactive,
+            ..Request::default()
+        },
+        NOW,
+    );
+    // With the consistent scale team5x has 30 x 0.75 = 22.5 units, under
+    // the 80 unit absorb; own20x has 60 x 3.0 = 180 units and wins.
+    assert!(
+        matches!(&decision, Decision::Use { account, .. } if account == &own),
+        "{decision:?}"
+    );
+}
+
+#[test]
+fn an_uncalibrated_provider_uses_the_plan_default_scale() {
+    let policy = policy(
+        r#"
+        [[routing.accounts]]
+        id = "claude:team5x"
+        priority = 1
+        multiplier = 5
+        "#,
+    );
+    let team = id("claude:team5x");
+    let meters = Fixed(BTreeMap::from([(
+        team.clone(),
+        vec![Reading {
+            window: Window::days(7),
+            unit: Unit::Percent,
+            used: 10.0,
+            limit: None,
+            resets_at: Some(NOW + 8 * 3_600),
+            model_class: None,
+        }],
+    )]));
+    let snapshot = build(&policy, NOW, &meters, None, None, &Utc);
+    assert_eq!(snapshot.accounts[&team].measured_scale, None);
+    assert_eq!(snapshot.accounts[&team].effective_scale, Some(5.0));
+    assert_eq!(
+        snapshot.accounts[&team].scale_source,
+        jcode_routing_policy::ScaleSource::PlanDefault
+    );
+}
+
+#[test]
+fn several_calibrated_accounts_use_their_median_base_for_siblings() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("request-usage-v1.sqlite3");
+    let db = request_history(&path);
+    add_request(
+        &db,
+        "baseline",
+        NOW - 8 * 86_400,
+        "claude",
+        "claude-oauth@ten10x",
+        Some(0),
+    );
+    // ten: $1 / percent over 50 points; twenty: $6 / percent over 50 points.
+    add_request(
+        &db,
+        "ten",
+        NOW - 3_600,
+        "claude",
+        "claude-oauth@ten10x",
+        Some(50_000_000),
+    );
+    add_request(
+        &db,
+        "twenty",
+        NOW - 3_600,
+        "claude",
+        "claude-oauth@twenty20x",
+        Some(300_000_000),
+    );
+    let history = UsageHistory::at(&path);
+    let policy = policy(
+        r#"
+        [[routing.accounts]]
+        id = "claude:ten10x"
+        multiplier = 10
+
+        [[routing.accounts]]
+        id = "claude:twenty20x"
+        multiplier = 20
+
+        [[routing.accounts]]
+        id = "claude:seat5x"
+        multiplier = 5
+        "#,
+    );
+    let ten = id("claude:ten10x");
+    let twenty = id("claude:twenty20x");
+    let seat = id("claude:seat5x");
+    let weekly = |used: f64| {
+        vec![Reading {
+            window: Window::days(7),
+            unit: Unit::Percent,
+            used,
+            limit: None,
+            resets_at: Some(NOW + 8 * 3_600),
+            model_class: None,
+        }]
+    };
+    let meters = Fixed(BTreeMap::from([
+        (ten.clone(), weekly(50.0)),
+        (twenty.clone(), weekly(50.0)),
+        (seat.clone(), weekly(50.0)),
+    ]));
+    let snapshot = build(&policy, NOW, &meters, None, Some(&history), &Utc);
+    assert_eq!(snapshot.accounts[&ten].measured_scale, Some(1.0));
+    assert_eq!(snapshot.accounts[&twenty].measured_scale, Some(6.0));
+    // Ratios are 1/10 = 0.10 and 6/20 = 0.30; median base 0.20 -> 5x = 1.0.
+    assert_eq!(snapshot.accounts[&seat].effective_scale, Some(1.0));
+    assert_eq!(
+        snapshot.accounts[&seat].scale_source,
+        jcode_routing_policy::ScaleSource::DerivedFrom(vec![ten.clone(), twenty.clone()])
+    );
 }

@@ -64,14 +64,24 @@ routing is allowed (section 4).
 ### Capacity multiplier
 
 Subscription percent windows are compared in absolute capacity units. One unit
-is 1% of a 1x plan's weekly window (one API-equivalent dollar), so a 20x plan
-holds 2000 units a week and a 5x seat 500. The plan gives the default
-multiplier from locally stored metadata: Claude Max 20x is 20, Max 5x and team
-seats are 5, other unknown plans are the 1x prior. `[[routing.accounts]]
-multiplier` overrides one account. When `request-usage-v1.sqlite3` has history,
-the API-equivalent cost of turns served by an account divided by the percent
-its window moved refines the plan prior (the measured value is used once the
-window has moved at least 5 points with complete priced history).
+is one API-equivalent USD. Every percent window has an effective scale in USD
+per percent; its room is `percent left x effective scale`. The plan multiplier
+is a ratio, not a dollar scale: Claude Max 20x is 20, Max 5x and team seats are
+5, other unknown plans are 1; `[[routing.accounts]] multiplier` overrides one
+account. The three scale sources rank:
+
+1. **measured**: when `request-usage-v1.sqlite3` has complete priced history
+   covering a percent window that moved at least 5 points, the account's own
+   API-equivalent cost divided by percent moved is its USD-per-percent scale.
+2. **derived from calibrated siblings**: per provider, calibrated accounts
+   establish the base USD-per-percent for one plan multiplier unit as the
+   median of `measured / plan multiplier` over those accounts. An uncalibrated
+   account of that provider gets `plan multiplier x base`, so a calibrated 20x
+   at $3.00 per percent gives an uncalibrated 5x sibling $0.75 per percent.
+   Status names the calibrated account(s) it was derived from.
+3. **plan default**: only when no account of that provider is calibrated, the
+   documented $1-per-percent per 1x plan fallback applies (`plan multiplier x
+   $1`).
 
 ### Priority
 
@@ -166,8 +176,9 @@ from caches (`routing_meters.rs`):
 - Request history (`request-usage-v1.sqlite3`) already records each completed
   turn's time, provider, route (`api_method`, `@label` for a routed login) and
   API-equivalent cost. The snapshot reads it for the owner's trailing 7-day
-  demand rate across all accounts of the routed provider (units per wall-clock
-  second) and for per-account calibration. No new store is written.
+  demand rate across all accounts of the routed provider (API-equivalent USD
+  per wall-clock second) and for per-account measured USD-per-percent scale.
+  No new store is written.
 - Per-account state learned over time (`routing-health.json`): each account's
   consecutive-failure count and eviction deadline. It survives daemon reloads.
 - Egress availability (`EgressDown` when a `required` proxy is unreachable) is
@@ -317,9 +328,11 @@ available until `routing_gate_closed`.
 ## 6. Capacity, use-or-lose and prices
 
 Subscription capacity is absolute. A percent window's room in units is
-`percent left x multiplier` (section 2), where the multiplier is the plan or
-config prior unless `request-usage-v1.sqlite3` measured API-equivalent cost
-divided by percent moved for that account.
+`percent left x effective scale`, where the effective USD-per-percent scale is
+the account's own measurement, otherwise its plan multiplier times the median
+calibrated provider base, otherwise the `$1 x plan multiplier` plan default
+(section 2). Status labels the source `measured`, `derived from <account>` or
+`plan default`.
 
 All of an account's percent windows take part. The longer window(s) hold the
 room; the shorter (for example 5h) windows cap throughput:
@@ -590,7 +603,7 @@ is not a saved login is kept as written.
 | `egress` | unset | name of an `[egress.*]` entry that must exist |
 | `on_limit` | `"switch"` | `switch`, `ask`, `block` |
 | `weight` | `1.0` | multiplies the price of credits/metered accounts. > 0 |
-| `multiplier` | the saved plan's (Max 20x 20, Max 5x / team 5, else 1) | capacity multiplier for percent windows, > 0 |
+| `multiplier` | the saved plan's (Max 20x 20, Max 5x / team 5, else 1) | plan multiplier ratio for percent windows (effective USD/percent is derived per Capacity multiplier, section 2), > 0 |
 | `drain_before_reset_h`, `drain_limit_pct`, `pacing`, `pacing_slack_pct` | retired | ignored: absolute capacity and use-or-lose choose the account |
 
 ### `[[routing.budgets]]`

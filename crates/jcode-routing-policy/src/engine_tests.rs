@@ -55,7 +55,7 @@ fn snapshot(entries: Vec<(&str, Vec<Reading>)>) -> Snapshot {
                         readings,
                         availability: Availability::Ready,
                         grants: Vec::new(),
-                        calibrated_multiplier: None,
+                        ..AccountState::default()
                     },
                 )
             })
@@ -666,7 +666,7 @@ fn pin_wins_over_priority_and_blocks_when_unavailable() {
             readings: vec![],
             availability: Availability::EgressDown,
             grants: Vec::new(),
-            calibrated_multiplier: None,
+            ..AccountState::default()
         },
     );
     assert!(matches!(
@@ -777,7 +777,7 @@ fn eviction_expires_and_egress_down_skips() {
             readings: vec![],
             availability: Availability::Evicted { until: NOW + 30 },
             grants: Vec::new(),
-            calibrated_multiplier: None,
+            ..AccountState::default()
         },
     );
     assert_eq!(
@@ -880,7 +880,7 @@ fn ready(account: AccountId, readings: Vec<Reading>) -> (AccountId, AccountState
             readings,
             availability: Availability::Ready,
             grants: Vec::new(),
-            calibrated_multiplier: None,
+            ..AccountState::default()
         },
     )
 }
@@ -1009,7 +1009,7 @@ fn state_at(used: f64, availability: Availability) -> AccountState {
         readings: vec![pct(Window::hours(5), used)],
         availability,
         grants: Vec::new(),
-        calibrated_multiplier: None,
+        ..AccountState::default()
     }
 }
 
@@ -1217,7 +1217,7 @@ fn capacity_state(readings: Vec<Reading>, grants: Vec<crate::Grant>) -> AccountS
         readings,
         availability: Availability::Ready,
         grants,
-        calibrated_multiplier: None,
+        ..AccountState::default()
     }
 }
 
@@ -1405,10 +1405,10 @@ fn current_use_or_lose_account_stays_through_hysteresis_without_flapping() {
     assert_eq!(choose(25.0, None), "claude:high");
 }
 
-// Calibration refines the plan prior: the same 6% window room is 120 units
-// at a measured 20x scale and only 6 units at the 1x prior.
+// Measurement refines the plan default: the same 6% window room is 120 units
+// at a measured $20/percent and only 6 units at the $1-per-percent default.
 #[test]
-fn calibrated_multiplier_refines_the_plan_prior() {
+fn measured_scale_refines_the_plan_prior() {
     let policy = policy(
         vec![
             with_multiplier(account("claude:other", AccountKind::Subscription, 1), 1.0),
@@ -1438,7 +1438,9 @@ fn calibrated_multiplier_refines_the_plan_prior() {
         )),
         "claude:other"
     );
-    own.calibrated_multiplier = Some(20.0);
+    own.measured_scale = Some(20.0);
+    own.effective_scale = Some(20.0);
+    own.scale_source = crate::ScaleSource::Measured;
     snap.accounts.insert(id("claude:own"), own);
     // 6% x 20x = 120 units >= 40 absorbed in 8h: use-or-lose wins.
     assert_eq!(
@@ -1475,9 +1477,52 @@ fn account_capacity_reports_room_deadline_and_use_or_lose() {
     let account = policy.account(&id("claude:own20x")).unwrap();
     let capacity = crate::account_capacity(&snap, account, None, None, NOW);
     assert_eq!(capacity.multiplier, 20.0);
-    assert_eq!(capacity.calibrated_multiplier, None);
+    assert_eq!(capacity.measured_scale, None);
+    assert_eq!(capacity.effective_scale, 20.0);
+    assert_eq!(capacity.scale_source, crate::ScaleSource::PlanDefault);
+    assert_eq!(capacity.scale_source.describe(), "plan default");
     assert_eq!(capacity.room_units, Some(1200.0));
     assert_eq!(capacity.deadline, Some(NOW + 2 * 3_600));
     assert_eq!(capacity.deadline_kind, Some(crate::DeadlineKind::Grant));
     assert!(capacity.use_or_lose);
+}
+
+#[test]
+fn measured_and_derived_scales_compare_in_the_same_currency() {
+    let policy = policy(
+        vec![
+            with_multiplier(account("claude:team5x", AccountKind::Subscription, 1), 5.0),
+            with_multiplier(account("claude:own20x", AccountKind::Subscription, 2), 20.0),
+        ],
+        vec![],
+    );
+    let mut own = capacity_state(two_readings(40.0, NOW + 8 * 3_600), vec![]);
+    own.measured_scale = Some(3.0);
+    own.effective_scale = Some(3.0);
+    own.scale_source = crate::ScaleSource::Measured;
+    let mut team = capacity_state(two_readings(70.0, NOW + 8 * 3_600), vec![]);
+    team.effective_scale = Some(0.75);
+    team.scale_source = crate::ScaleSource::DerivedFrom(vec![id("claude:own20x")]);
+    let snap = states_snapshot(vec![("claude:team5x", team), ("claude:own20x", own)], 10.0);
+    let decision = decide(&policy, &snap, &Intents::default(), interactive("m"), NOW);
+    assert_eq!(used(&decision), "claude:own20x", "{decision:?}");
+    let own_capacity = crate::account_capacity(
+        &snap,
+        policy.account(&id("claude:own20x")).unwrap(),
+        None,
+        None,
+        NOW,
+    );
+    assert_eq!(own_capacity.scale_source.describe(), "measured");
+    let team_capacity = crate::account_capacity(
+        &snap,
+        policy.account(&id("claude:team5x")).unwrap(),
+        None,
+        None,
+        NOW,
+    );
+    assert_eq!(
+        team_capacity.scale_source.describe(),
+        "derived from claude:own20x"
+    );
 }

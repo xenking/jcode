@@ -79,10 +79,10 @@ impl UsageHistory {
         (priced > 0).then(|| micros.max(0) as f64 / 1_000_000.0 / WEEK_SECS as f64)
     }
 
-    /// API-equivalent cost of the turns served by `account` in its percent
-    /// windows' current periods, divided by the percent each window moved.
-    /// The longest window with complete history wins.
-    pub fn calibrated_multiplier(
+    /// Measured scale in API-equivalent USD per percent: cost of the turns
+    /// served by `account` in its percent windows' current periods divided by
+    /// the percent each window moved. The longest complete window wins.
+    pub fn measured_scale(
         &self,
         account: &AccountId,
         readings: &[Reading],
@@ -178,7 +178,7 @@ fn provider_filters(providers: &[String]) -> Vec<String> {
     out.into_iter().collect()
 }
 
-fn provider_family(raw: &str) -> String {
+pub(crate) fn provider_family(raw: &str) -> String {
     let lower = raw.trim().to_ascii_lowercase();
     match lower.as_str() {
         "anthropic" | "claude" | "claude-oauth" => "claude".into(),

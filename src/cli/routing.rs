@@ -199,9 +199,11 @@ fn status(json: bool, now: i64) -> Result<()> {
             "  multiplier {}",
             number_text(capacity.multiplier)
         ));
-        if let Some(calibrated) = capacity.calibrated_multiplier {
-            line.push_str(&format!("  calibrated {}", number_text(calibrated)));
-        }
+        line.push_str(&format!(
+            "  scale {} usd/% {}",
+            number_text(capacity.effective_scale),
+            capacity.scale_source.describe()
+        ));
         match capacity.room_units {
             Some(room) => line.push_str(&format!("  room {} units", number_text(room))),
             None => line.push_str("  room unknown"),
@@ -273,7 +275,9 @@ fn status_json(
                         "egress": account.egress,
                         "on_limit": format!("{:?}", account.on_limit).to_lowercase(),
                         "multiplier": capacity.multiplier,
-                        "calibrated_multiplier": capacity.calibrated_multiplier,
+                        "scale": capacity.effective_scale,
+                        "measured_scale": capacity.measured_scale,
+                        "scale_source": capacity.scale_source.describe(),
                         "room_units": capacity.room_units,
                         "deadline_at": capacity.deadline,
                         "deadline_kind": capacity.deadline_kind.map(|kind| match kind {
@@ -316,8 +320,10 @@ fn number_text(value: f64) -> String {
     if !value.is_finite() {
         return "?".into();
     }
-    if (value - value.round()).abs() < 0.05 {
+    if (value - value.round()).abs() < 0.005 {
         format!("{value:.0}")
+    } else if value.abs() < 10.0 {
+        format!("{value:.2}")
     } else {
         format!("{value:.1}")
     }

@@ -262,9 +262,12 @@ impl RoutingService {
                 let _ = write!(line, "  evicted for {}", span(minutes_left(*until, now)));
             }
             let _ = write!(line, "  multiplier {}", number_text(capacity.multiplier));
-            if let Some(calibrated) = capacity.calibrated_multiplier {
-                let _ = write!(line, "  calibrated {}", number_text(calibrated));
-            }
+            let _ = write!(
+                line,
+                "  scale {} usd/% {}",
+                number_text(capacity.effective_scale),
+                capacity.scale_source.describe()
+            );
             match capacity.room_units {
                 Some(room) => {
                     let _ = write!(line, "  room {} units", number_text(room));
@@ -309,8 +312,10 @@ fn number_text(value: f64) -> String {
     if !value.is_finite() {
         return "?".into();
     }
-    if (value - value.round()).abs() < 0.05 {
+    if (value - value.round()).abs() < 0.005 {
         format!("{value:.0}")
+    } else if value.abs() < 10.0 {
+        format!("{value:.2}")
     } else {
         format!("{value:.1}")
     }

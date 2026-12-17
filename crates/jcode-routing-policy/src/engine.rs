@@ -45,10 +45,15 @@ pub struct AccountState {
     pub availability: Availability,
     /// Reset grants not yet redeemed.
     pub grants: Vec<Grant>,
-    /// Measured capacity multiplier: API-equivalent cost of served turns
-    /// divided by the percent the window moved. The configured or plan value
-    /// is the prior when this is absent.
-    pub calibrated_multiplier: Option<f64>,
+    /// Measured scale in API-equivalent USD per percent: cost of served turns
+    /// divided by the percent the window moved.
+    pub measured_scale: Option<f64>,
+    /// Effective USD-per-percent scale the snapshot derived for this account.
+    /// `None` falls back to the plan default of $1 per 1x percent.
+    pub effective_scale: Option<f64>,
+    /// Where `effective_scale` came from: its own measurement, a calibrated
+    /// sibling's provider base, or the $1 plan default.
+    pub scale_source: ScaleSource,
 }
 
 /// Everything measured, gathered by the daemon before each decision. Accounts
@@ -76,16 +81,45 @@ pub enum DeadlineKind {
     Grant,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum ScaleSource {
+    /// The base is the median measured USD-per-percent divided by plan
+    /// multiplier over the provider's calibrated accounts.
+    #[default]
+    PlanDefault,
+    Measured,
+    DerivedFrom(Vec<AccountId>),
+}
+
+impl ScaleSource {
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Measured => "measured".into(),
+            Self::PlanDefault => "plan default".into(),
+            Self::DerivedFrom(accounts) => format!(
+                "derived from {}",
+                accounts
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        }
+    }
+}
+
 /// How one account's percent windows stand against the use-or-lose rule.
-/// Units are absolute: one unit is 1% of a 1x weekly window (one
-/// API-equivalent dollar), so percent room scales by the account's multiplier.
+/// Units are absolute API-equivalent USD: a percent window's room is percent
+/// left times its effective USD-per-percent scale.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Capacity {
-    /// Effective capacity multiplier: the calibrated value when measured,
-    /// else the plan or config prior.
+    /// Configured or plan capacity multiplier (20x, 5x, ...).
     pub multiplier: f64,
-    /// Measured multiplier from API-equivalent spend over percent moved.
-    pub calibrated_multiplier: Option<f64>,
+    /// Own measured USD per percent, when history exists.
+    pub measured_scale: Option<f64>,
+    /// Effective USD per percent used for room and throughput.
+    pub effective_scale: f64,
+    pub scale_source: ScaleSource,
     /// Room in the holding (longest) window, in units.
     pub room_units: Option<f64>,
     /// When the room stops being worth anything (unix seconds).
@@ -289,10 +323,21 @@ fn capacity_of(
     is_current: bool,
     now: i64,
 ) -> Capacity {
-    let calibrated_multiplier = state
-        .and_then(|state| state.calibrated_multiplier)
-        .filter(|multiplier| multiplier.is_finite() && *multiplier > 0.0);
-    let multiplier = calibrated_multiplier.unwrap_or(account.multiplier);
+    let measured_scale = state
+        .and_then(|state| state.measured_scale)
+        .filter(|scale| scale.is_finite() && *scale > 0.0);
+    let effective = state
+        .and_then(|state| {
+            state
+                .effective_scale
+                .filter(|scale| scale.is_finite() && *scale > 0.0)
+                .map(|scale| (scale, state.scale_source.clone()))
+        })
+        .or_else(|| measured_scale.map(|scale| (scale, ScaleSource::Measured)));
+    let (scale, scale_source) = match effective {
+        Some((scale, source)) => (scale, source),
+        None => (account.multiplier, ScaleSource::PlanDefault),
+    };
     let percent: Vec<&Reading> = readings
         .iter()
         .copied()
@@ -300,8 +345,10 @@ fn capacity_of(
         .collect();
     if percent.is_empty() {
         return Capacity {
-            multiplier,
-            calibrated_multiplier,
+            multiplier: account.multiplier,
+            measured_scale,
+            effective_scale: scale,
+            scale_source,
             room_units: None,
             deadline: None,
             deadline_kind: None,
@@ -321,7 +368,7 @@ fn capacity_of(
         .collect();
     let room_units = holding
         .iter()
-        .map(|reading| (100.0 - reading.used).clamp(0.0, 100.0) * multiplier)
+        .map(|reading| (100.0 - reading.used).clamp(0.0, 100.0) * scale)
         .reduce(f64::min);
     let deadline = holding
         .iter()
@@ -357,8 +404,8 @@ fn capacity_of(
             .iter()
             .filter(|reading| reading.window.approx_secs() < longest)
             .map(|reading| {
-                let capacity = 100.0 * multiplier;
-                let room = (100.0 - reading.used).clamp(0.0, 100.0) * multiplier;
+                let capacity = 100.0 * scale;
+                let room = (100.0 - reading.used).clamp(0.0, 100.0) * scale;
                 let Some(secs) = deadline_secs else {
                     return room;
                 };
@@ -399,8 +446,10 @@ fn capacity_of(
         _ => false,
     };
     Capacity {
-        multiplier,
-        calibrated_multiplier,
+        multiplier: account.multiplier,
+        measured_scale,
+        effective_scale: scale,
+        scale_source,
         room_units,
         deadline: deadline_at,
         deadline_kind,

@@ -17,8 +17,8 @@ pub use economics::{
 };
 pub use engine::{
     AccountState, Availability, Capacity, DeadlineKind, Decision, GateLimitReading, GateOption,
-    GateSwitch, Intents, PaidIntent, Reading, Request, Role, Snapshot, Timed, account_capacity,
-    admit_exact_pin, decide, gate_switch, sweep,
+    GateSwitch, Intents, PaidIntent, Reading, Request, Role, ScaleSource, Snapshot, Timed,
+    account_capacity, admit_exact_pin, decide, gate_switch, sweep,
 };
 pub use policy::{
     Account, AccountId, Budget, Egress, ModelGlob, Policy, PolicyError, Priority, Scope, UNRANKED,

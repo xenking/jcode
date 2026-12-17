@@ -65,7 +65,7 @@ fn state(used: f64, grants: Vec<Grant>) -> AccountState {
         readings: vec![weekly(used)],
         availability: Availability::Ready,
         grants,
-        calibrated_multiplier: None,
+        ..AccountState::default()
     }
 }
 
