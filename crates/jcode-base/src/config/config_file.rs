@@ -60,6 +60,52 @@ fn desktop_hidden_models_from(text: &str) -> Vec<String> {
 }
 
 impl Config {
+    /// Set or clear `[[routing.accounts]] multiplier` for `account`. The id is
+    /// kept as written; `None` removes the override so the plan's value applies.
+    pub fn set_routing_account_multiplier(
+        account: &str,
+        multiplier: Option<f64>,
+    ) -> anyhow::Result<()> {
+        if let Some(value) = multiplier {
+            anyhow::ensure!(
+                value.is_finite() && value > 0.0,
+                "multiplier must be a positive number"
+            );
+        }
+        let mut config = Self::load_for_update()?;
+        let mut matched = false;
+        let mut changed = false;
+        for entry in config
+            .routing
+            .accounts
+            .iter_mut()
+            .filter(|entry| entry.id.trim() == account)
+        {
+            // Duplicate entries keep the first override authoritative.
+            let next = if matched { None } else { multiplier };
+            matched = true;
+            if entry.multiplier != next {
+                entry.multiplier = next;
+                changed = true;
+            }
+        }
+        if !matched && let Some(value) = multiplier {
+            config
+                .routing
+                .accounts
+                .push(jcode_routing_policy::config::AccountConfig {
+                    id: account.to_owned(),
+                    multiplier: Some(value),
+                    ..Default::default()
+                });
+            changed = true;
+        }
+        if changed {
+            config.save()?;
+        }
+        Ok(())
+    }
+
     pub fn worker_budget(&self) -> jcode_session_types::budget::WorkerBudgetConfig {
         self.swarm
     }

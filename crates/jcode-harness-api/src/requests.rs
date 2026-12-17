@@ -711,6 +711,14 @@ pub enum ApiRequest {
     /// Read the routing configuration with live usage, for a settings page.
     /// Needs no attached session. Replies with `RoutingView`.
     GetRoutingView,
+    /// Set or clear one account's capacity multiplier override. `multiplier:
+    /// None` returns the account to its plan's multiplier. Needs no attached
+    /// session. Replies with `RoutingView` carrying the updated view.
+    SetRoutingMultiplier {
+        account: String,
+        #[serde(default)]
+        multiplier: Option<f64>,
+    },
     /// Read the runtime host's credential-free OAuth account usage snapshot.
     GetAccountUsage,
 

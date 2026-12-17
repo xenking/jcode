@@ -182,6 +182,7 @@ fn view_event_roundtrips_with_unknown_meters_absent() {
             egress: None,
             on_limit: "ask".into(),
             windows: Vec::new(),
+            capacity: None,
         }],
         budgets: vec![RoutingBudgetView {
             name: "hf-month".into(),
@@ -204,6 +205,88 @@ fn view_event_roundtrips_with_unknown_meters_absent() {
     );
     assert!(json["view"]["accounts"][0].get("windows").is_none());
     assert!(json["view"].get("problems").is_none());
+    let back: ServerFrame = serde_json::from_value(json).unwrap();
+    assert_eq!(back.event, ApiEvent::RoutingView { view });
+}
+
+#[test]
+fn set_multiplier_requests_and_capacity_views_use_documented_wire_names() {
+    let set = ClientFrame::new(
+        7,
+        ApiRequest::SetRoutingMultiplier {
+            account: "claude:team".into(),
+            multiplier: Some(20.0),
+        },
+    );
+    let json = serde_json::to_value(&set).unwrap();
+    assert_eq!(
+        json,
+        json!({"v":1,"id":7,"req":"set_routing_multiplier","account":"claude:team","multiplier":20.0})
+    );
+    assert_eq!(serde_json::from_value::<ClientFrame>(json).unwrap(), set);
+
+    let clear = ClientFrame::new(
+        8,
+        ApiRequest::SetRoutingMultiplier {
+            account: "claude:team".into(),
+            multiplier: None,
+        },
+    );
+    assert_eq!(
+        serde_json::to_value(&clear).unwrap(),
+        json!({"v":1,"id":8,"req":"set_routing_multiplier","account":"claude:team","multiplier":null})
+    );
+    assert_eq!(
+        serde_json::from_value::<ClientFrame>(serde_json::to_value(&clear).unwrap())
+            .unwrap()
+            .request,
+        ApiRequest::SetRoutingMultiplier {
+            account: "claude:team".into(),
+            multiplier: None,
+        }
+    );
+
+    let view = RoutingView {
+        mode: "auto".into(),
+        paid: "off".into(),
+        accounts: vec![RoutingAccountView {
+            id: "claude:team".into(),
+            icon: None,
+            kind: "subscription".into(),
+            priority: Some(1),
+            class_priority: Default::default(),
+            models: Vec::new(),
+            egress: None,
+            on_limit: "switch".into(),
+            windows: Vec::new(),
+            capacity: Some(RoutingCapacityView {
+                multiplier: 20.0,
+                measured_scale: None,
+                effective_scale: 20.0,
+                scale_source: "plan default".into(),
+                room_units: Some(120.0),
+                deadline: Some(1_900_000_000),
+                deadline_kind: Some("reset".into()),
+                absorb_units: Some(10.0),
+                use_or_lose: true,
+            }),
+        }],
+        ..RoutingView::default()
+    };
+    let json = event_json(&ApiEvent::RoutingView { view: view.clone() });
+    let capacity = &json["view"]["accounts"][0]["capacity"];
+    assert_eq!(capacity["multiplier"], 20.0);
+    assert_eq!(capacity["effective_scale"], 20.0);
+    assert_eq!(capacity["scale_source"], "plan default");
+    assert_eq!(capacity["room_units"], 120.0);
+    assert_eq!(capacity["deadline"], 1_900_000_000);
+    assert_eq!(capacity["deadline_kind"], "reset");
+    assert_eq!(capacity["absorb_units"], 10.0);
+    assert_eq!(capacity["use_or_lose"], true);
+    assert!(
+        capacity.get("measured_scale").is_none(),
+        "unknown measured scale is absent, never zero"
+    );
     let back: ServerFrame = serde_json::from_value(json).unwrap();
     assert_eq!(back.event, ApiEvent::RoutingView { view });
 }

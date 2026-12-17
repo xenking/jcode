@@ -1133,6 +1133,20 @@ impl<'a> ActionCx<'a> {
                     "client_lifecycle: routing view",
                 );
             }
+            Request::SetRoutingMultiplier {
+                id,
+                account,
+                multiplier,
+            } => {
+                let event =
+                    super::super::routing_view_request::apply_multiplier(id, account, multiplier)
+                        .await;
+                send_client_event_best_effort(
+                    self.client_event_tx,
+                    event,
+                    "client_lifecycle: routing multiplier",
+                );
+            }
             request @ (Request::ListSideQuestions { .. }
             | Request::GetSideQuestionHistory { .. }
             | Request::PromoteSideQuestion { .. }) => {

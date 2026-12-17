@@ -126,6 +126,7 @@ fn view_joins_config_with_live_windows_and_budget_usage() {
         snapshot,
         &Fixture(BTreeMap::new()),
         &[],
+        NOW,
     );
 
     assert_eq!(view.mode, "auto");
@@ -163,6 +164,7 @@ fn budgets_report_used_from_the_right_meter_and_unknown_as_none() {
         snapshot,
         &Fixture(BTreeMap::new()),
         &[],
+        NOW,
     );
     let budget = |name: &str| view.budgets.iter().find(|b| b.name == name).unwrap();
 
@@ -200,6 +202,7 @@ fn an_invalid_policy_keeps_the_config_visible_and_names_the_problem() {
         snapshot,
         &Fixture(BTreeMap::new()),
         &[],
+        NOW,
     );
 
     assert!(!view.problems.is_empty());
@@ -238,7 +241,7 @@ fn api_keys_list_labels_routing_and_windows_without_a_routing_entry() {
         )]
         .into(),
     );
-    let view = build(&config(), &egress(), snapshot, &measured, &keys);
+    let view = build(&config(), &egress(), snapshot, &measured, &keys, NOW);
 
     assert_eq!(view.api_keys.len(), 2, "a provider with no key is omitted");
     let go = &view.api_keys[0];
@@ -268,6 +271,7 @@ fn the_view_never_serializes_a_key_value() {
         snapshot,
         &Fixture(BTreeMap::new()),
         &keys,
+        NOW,
     );
     let json = serde_json::to_string(&view).unwrap();
     assert!(
@@ -290,6 +294,86 @@ fn retired_keys_never_reach_the_settings_view() {
         |_| Snapshot::default(),
         &Fixture(BTreeMap::new()),
         &[],
+        NOW,
     );
     assert!(view.problems.is_empty(), "{:?}", view.problems);
+}
+
+const NOW: i64 = 1_899_999_000;
+
+#[test]
+fn view_carries_each_accounts_capacity_in_units() {
+    let view = build(
+        &config(),
+        &egress(),
+        snapshot,
+        &Fixture(BTreeMap::new()),
+        &[],
+        NOW,
+    );
+    let capacity = view.accounts[0]
+        .capacity
+        .as_ref()
+        .expect("the account's capacity is carried in the view");
+    assert_eq!(capacity.multiplier, 1.0);
+    assert_eq!(capacity.measured_scale, None);
+    assert_eq!(capacity.effective_scale, 1.0);
+    assert_eq!(capacity.scale_source, "plan default");
+    assert_eq!(capacity.room_units, Some(57.5));
+    assert_eq!(capacity.deadline, Some(1_900_000_000));
+    assert_eq!(capacity.deadline_kind.as_deref(), Some("reset"));
+    assert_eq!(capacity.absorb_units, None);
+    assert!(!capacity.use_or_lose);
+}
+
+#[test]
+fn capacity_carries_use_or_lose_and_absorb_from_the_snapshot_forecast() {
+    let view = build(
+        &config(),
+        &egress(),
+        |policy| {
+            let mut snapshot = snapshot(policy);
+            snapshot.forecast_units_per_sec = Some(0.01);
+            snapshot
+        },
+        &Fixture(BTreeMap::new()),
+        &[],
+        NOW,
+    );
+    let capacity = view.accounts[0].capacity.as_ref().unwrap();
+    assert_eq!(capacity.absorb_units, Some(10.0));
+    assert!(capacity.use_or_lose);
+}
+
+#[test]
+fn a_configured_multiplier_overrides_the_plan_default() {
+    let mut routing = config();
+    routing.accounts[0].multiplier = Some(20.0);
+    let view = build(
+        &routing,
+        &egress(),
+        snapshot,
+        &Fixture(BTreeMap::new()),
+        &[],
+        NOW,
+    );
+    let capacity = view.accounts[0].capacity.as_ref().unwrap();
+    assert_eq!(capacity.multiplier, 20.0);
+    assert_eq!(capacity.effective_scale, 20.0);
+    assert_eq!(capacity.room_units, Some(57.5 * 20.0));
+}
+
+#[test]
+fn an_invalid_policy_leaves_capacity_unknown() {
+    let mut routing = config();
+    routing.accounts[0].egress = Some("missing".into());
+    let view = build(
+        &routing,
+        &egress(),
+        snapshot,
+        &Fixture(BTreeMap::new()),
+        &[],
+        NOW,
+    );
+    assert!(view.accounts[0].capacity.is_none());
 }

@@ -1414,7 +1414,7 @@ pub enum ServerEvent {
         pin: Option<crate::routing::RoutingRoutePin>,
     },
 
-    /// Answer to `Request::RoutingView`.
+    /// Answer to `Request::RoutingView` or `Request::SetRoutingMultiplier`.
     #[serde(rename = "routing_view")]
     RoutingView { id: u64, view: RoutingView },
 

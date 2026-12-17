@@ -915,6 +915,18 @@ pub enum Request {
     #[serde(rename = "routing_view")]
     RoutingView { id: u64 },
 
+    /// Set or clear one account's capacity multiplier override, persisted in
+    /// the routing config. `multiplier: null` (or absent) returns the account
+    /// to its plan's multiplier. Answered with `routing_view` carrying the
+    /// updated view. Needs no attached session.
+    #[serde(rename = "set_routing_multiplier")]
+    SetRoutingMultiplier {
+        id: u64,
+        account: String,
+        #[serde(default)]
+        multiplier: Option<f64>,
+    },
+
     /// Read one Desktop state space. First frame of a dedicated connection that
     /// then serves only `desktop_state_*` requests; advertised by
     /// [`crate::DESKTOP_STATE_CAPABILITY`].

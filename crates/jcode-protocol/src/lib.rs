@@ -964,6 +964,7 @@ impl Request {
             Request::RoutingGateAnswer { id, .. } => *id,
             Request::RoutingIntent { id, .. } => *id,
             Request::RoutingView { id } => *id,
+            Request::SetRoutingMultiplier { id, .. } => *id,
             Request::DesktopStateGet { id, .. }
             | Request::DesktopStateSubscribe { id, .. }
             | Request::DesktopStatePut { id, .. } => *id,
@@ -1021,6 +1022,7 @@ impl Request {
                 | Request::SessionContextBreakdown { .. }
                 | Request::ListSideQuestions { .. }
                 | Request::RoutingView { .. }
+                | Request::SetRoutingMultiplier { .. }
                 | Request::GetSideQuestionHistory { .. }
                 | Request::PromoteSideQuestion { .. }
                 | Request::SessionShakeTools { .. }

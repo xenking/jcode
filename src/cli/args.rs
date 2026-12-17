@@ -862,6 +862,13 @@ pub(crate) enum RoutingCommand {
     },
     /// Drop the hold
     Unstick,
+    /// Set or clear an account's capacity multiplier override (`20x`, `5`, or `auto`)
+    Multiplier {
+        /// Routed account id, e.g. `claude:team`
+        account: String,
+        /// Positive multiplier (e.g. `20x` or `20`) or `auto` to follow the plan
+        multiplier: String,
+    },
 }
 
 #[derive(Subcommand, Debug)]
