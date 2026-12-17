@@ -19,7 +19,10 @@ use std::{
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
-use jcode_federation_types::governance::{Position, ReplayItem, SeatId, SwarmId, TurnStop};
+use jcode_federation_types::{
+    OpId,
+    governance::{Position, ReplayItem, SeatId, SwarmId, TurnStop},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -31,6 +34,10 @@ use crate::{
 
 /// One text-bearing field of an item is capped at this many UTF-8 bytes.
 pub(super) const MAX_TEXT_BYTES: usize = 16 * 1024;
+/// Retained journal items per swarm. Older positions become a gap.
+const MAX_RETAINED_ITEMS: usize = 4096;
+/// Stored assistant text markers that end a turn as interrupted.
+const USER_CANCELLED_MARKER: &str = "[generation cancelled by the user]";
 /// How often a permitted subscription looks for new stored transcript records.
 pub(super) const POLL_INTERVAL: Duration = Duration::from_millis(200);
 /// Most transcript items written to one connection before yielding.
@@ -157,7 +164,7 @@ impl TranscriptItem {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct JournalLine {
     source: String,
     item: TranscriptItem,
@@ -176,6 +183,34 @@ struct SeatFloor {
     /// ignore records older than activation.
     #[serde(default)]
     filtered: bool,
+    /// Highest position ever emitted for this seat.
+    #[serde(default)]
+    emitted: u64,
+    /// Last position evicted by the retention cap. Zero when none.
+    #[serde(default)]
+    evicted: u64,
+    /// Next durable position to assign.
+    #[serde(default)]
+    next_position: u64,
+    /// Incremental fold cursor after the last successful sync.
+    #[serde(default)]
+    scan: ScanState,
+}
+
+/// Everything needed to continue folding the stored transcript from where
+/// the last successful sync stopped.
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct ScanState {
+    #[serde(default)]
+    messages: usize,
+    #[serde(default)]
+    replays: usize,
+    #[serde(default)]
+    last_message_time: Option<i64>,
+    #[serde(default)]
+    pending: HashMap<String, String>,
+    #[serde(default)]
+    usage: UsageFold,
 }
 
 pub(super) struct Transcript {
@@ -185,34 +220,13 @@ pub(super) struct Transcript {
 
 #[derive(Default)]
 struct SwarmJournal {
-    seats: HashMap<SeatId, SeatState>,
     floors: BTreeMap<String, SeatFloor>,
-    entries: Vec<TranscriptItem>,
+    entries: Vec<JournalLine>,
     loaded: bool,
-}
-
-struct SeatState {
-    positions: HashMap<String, u64>,
-    next_position: u64,
-    stamp: Option<FileStamp>,
-}
-
-impl Default for SeatState {
-    fn default() -> Self {
-        Self {
-            positions: HashMap::new(),
-            next_position: 1,
-            stamp: None,
-        }
-    }
-}
-
-impl SeatState {
-    fn take_next(&mut self) -> Position {
-        let position = self.next_position.max(1);
-        self.next_position = position.saturating_add(1);
-        Position(position)
-    }
+    stamps: HashMap<SeatId, FileStamp>,
+    /// Crash recovery only: retained journal sources that a stale state file
+    /// does not yet count as emitted.
+    reconcile: HashMap<SeatId, HashMap<String, u64>>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -227,7 +241,7 @@ struct Candidate {
     content: TranscriptContent,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct UsageFold {
     input: u64,
     output: u64,
@@ -256,6 +270,30 @@ fn add_optional(total: &mut Option<u64>, value: Option<u64>) {
 struct Fold {
     pending: HashMap<String, String>,
     usage: UsageFold,
+}
+
+impl Fold {
+    fn from_scan(scan: &ScanState) -> Self {
+        Self {
+            pending: scan.pending.clone(),
+            usage: scan.usage.clone(),
+        }
+    }
+
+    fn into_scan(
+        self,
+        messages: usize,
+        replays: usize,
+        last_message_time: Option<i64>,
+    ) -> ScanState {
+        ScanState {
+            messages,
+            replays,
+            last_message_time,
+            pending: self.pending,
+            usage: self.usage,
+        }
+    }
 }
 
 impl Fold {
@@ -349,6 +387,7 @@ impl Fold {
             }
         }
         let text = join_text(&message.content);
+        let interrupted = interrupted_text(&text);
         if !text.trim().is_empty() {
             let (text, truncated) = cap_text(&text);
             out.push(Candidate {
@@ -361,7 +400,12 @@ impl Fold {
             self.usage.add(usage);
         }
         if !has_tool_use {
-            self.emit_end(source_prefix, time, TurnStop::Completed, model, out);
+            let stop_reason = if interrupted {
+                TurnStop::Interrupted
+            } else {
+                TurnStop::Completed
+            };
+            self.emit_end(source_prefix, time, stop_reason, model, out);
         }
     }
 
@@ -440,6 +484,13 @@ fn join_text(blocks: &[ContentBlock]) -> String {
     parts.join("\n")
 }
 
+/// A partial assistant response checkpointed by a user cancel or a server
+/// reload carries this durable marker in its stored text.
+fn interrupted_text(text: &str) -> bool {
+    text.contains(USER_CANCELLED_MARKER)
+        || text.contains(crate::session::RELOAD_INTERRUPTED_MARKER.trim())
+}
+
 /// Cut on a char boundary and mark the item truncated.
 fn cap_text(text: &str) -> (String, bool) {
     if text.len() <= MAX_TEXT_BYTES {
@@ -454,25 +505,17 @@ fn cap_text(text: &str) -> (String, bool) {
 
 fn derive(
     session: &Session,
-    messages_start: usize,
-    replays_start: usize,
+    start: &ScanState,
     filter_after: Option<i64>,
-) -> Vec<Candidate> {
+) -> (Vec<Candidate>, ScanState) {
     let messages: Vec<&StoredMessage> = session.iter_messages().collect();
     let replays = session.replay_events();
     let model = session.model().map(str::to_owned);
     let mut out = Vec::new();
-    let mut fold = Fold::default();
-    let mut message_index = messages_start.min(messages.len());
-    let mut replay_index = replays_start.min(replays.len());
-    let mut last_message_time = if messages_start > 0 {
-        messages
-            .get(messages_start - 1)
-            .and_then(|message| message.timestamp)
-            .map(|timestamp| timestamp.timestamp_micros())
-    } else {
-        None
-    };
+    let mut fold = Fold::from_scan(start);
+    let mut message_index = start.messages.min(messages.len());
+    let mut replay_index = start.replays.min(replays.len());
+    let mut last_message_time = start.last_message_time;
     loop {
         let next_message = messages.get(message_index).map(|message| {
             message
@@ -505,7 +548,8 @@ fn derive(
     if let Some(cutoff) = filter_after {
         out.retain(|candidate| candidate.time >= cutoff);
     }
-    out
+    let scan = fold.into_scan(messages.len(), replays.len(), last_message_time);
+    (out, scan)
 }
 
 fn file_stamp(path: &Path) -> Result<Option<(u64, i64)>> {
@@ -564,6 +608,9 @@ impl Transcript {
                 return Err(error).with_context(|| format!("read {}", state_path.display()));
             }
         }
+        journal.stamps.clear();
+        journal.reconcile.clear();
+        journal.entries.clear();
         let path = self.journal_path(swarm);
         let data = match std::fs::read(&path) {
             Ok(data) => data,
@@ -584,6 +631,9 @@ impl Transcript {
             file.set_len(valid as u64)
                 .with_context(|| format!("truncate {}", path.display()))?;
         }
+        let mut loaded: HashMap<SeatId, HashMap<String, u64>> = HashMap::new();
+        let mut first_position: HashMap<SeatId, u64> = HashMap::new();
+        let mut last_position: HashMap<SeatId, u64> = HashMap::new();
         for line in data[..valid].split(|byte| *byte == b'\n') {
             if line.is_empty() {
                 continue;
@@ -592,10 +642,58 @@ impl Transcript {
                 .with_context(|| format!("parse transcript journal {}", path.display()))?;
             let seat = parsed.item.seat;
             let position = parsed.item.position.0;
-            let state = journal.seats.entry(seat).or_default();
-            state.positions.insert(parsed.source, position);
-            state.next_position = state.next_position.max(position.saturating_add(1));
-            journal.entries.push(parsed.item);
+            loaded
+                .entry(seat)
+                .or_default()
+                .insert(parsed.source.clone(), position);
+            first_position
+                .entry(seat)
+                .and_modify(|first| *first = (*first).min(position))
+                .or_insert(position);
+            last_position
+                .entry(seat)
+                .and_modify(|last| *last = (*last).max(position))
+                .or_insert(position);
+            journal.entries.push(parsed);
+        }
+        let mut seats = Vec::new();
+        for (key, floor) in &journal.floors {
+            match key.parse::<OpId>() {
+                Ok(op) => seats.push((SeatId(op), floor.session.clone())),
+                Err(error) => crate::logging::debug(&format!(
+                    "governance transcript state key {key} is not a seat id: {error}"
+                )),
+            }
+        }
+        let mut reconcile = HashMap::new();
+        for (seat, _) in seats {
+            let key = seat_key(seat);
+            let first = first_position.get(&seat).copied();
+            let last = last_position.get(&seat).copied();
+            let mut ahead = false;
+            if let Some(floor) = journal.floors.get_mut(&key) {
+                if let Some(first) = first {
+                    floor.evicted = floor.evicted.max(first.saturating_sub(1));
+                }
+                if let Some(last) = last
+                    && last > floor.emitted
+                {
+                    // A crash after the journal append and before the state
+                    // write: count the durable lines and fold the missing
+                    // candidates from the saved scan cursor.
+                    floor.emitted = last;
+                    floor.next_position = floor.next_position.max(last.saturating_add(1));
+                    ahead = true;
+                }
+            }
+            if ahead && let Some(sources) = loaded.get(&seat) {
+                reconcile.insert(seat, sources.clone());
+            }
+        }
+        journal.reconcile = reconcile;
+        if trim(&mut journal.entries, &mut journal.floors) {
+            rewrite(&self.journal_path(swarm), &journal.entries)?;
+            crate::storage::write_json_secret(&self.state_path(swarm), &journal.floors)?;
         }
         journal.loaded = true;
         Ok(())
@@ -613,16 +711,33 @@ impl Transcript {
         if !journal.loaded {
             self.load(swarm, journal)?;
         }
-        for (seat, session_id) in seats {
-            journal.seats.entry(*seat).or_default();
+        // Previously observed seats stay in scope after they leave the live
+        // registry, so their final stored records are still ingested.
+        let mut targets: Vec<(SeatId, String)> = seats.to_vec();
+        let mut known = Vec::new();
+        for (key, floor) in &journal.floors {
+            match key.parse::<OpId>() {
+                Ok(op) => known.push((SeatId(op), floor.session.clone())),
+                Err(error) => crate::logging::debug(&format!(
+                    "governance transcript state key {key} is not a seat id: {error}"
+                )),
+            }
+        }
+        for pair in known {
+            if !targets.iter().any(|(seat, _)| *seat == pair.0) {
+                targets.push(pair);
+            }
+        }
+        for (seat, session_id) in &targets {
+            let seat = *seat;
             let snapshot_path = crate::session::session_path(session_id)?;
             let journal_path = crate::session::session_journal_path(session_id)?;
             let stamp = FileStamp {
                 snapshot: file_stamp(&snapshot_path)?,
                 journal: file_stamp(&journal_path)?,
             };
-            let key = seat_key(*seat);
-            let mut known_floor = journal
+            let key = seat_key(seat);
+            let known_floor = journal
                 .floors
                 .get(&key)
                 .is_some_and(|floor| &floor.session == session_id);
@@ -638,18 +753,23 @@ impl Transcript {
                         anchor: None,
                         activated_at: Utc::now(),
                         filtered: false,
+                        emitted: 0,
+                        evicted: 0,
+                        next_position: 1,
+                        scan: ScanState::default(),
                     },
                 );
+                journal.stamps.insert(seat, stamp);
                 crate::storage::write_json_secret(&self.state_path(swarm), &journal.floors)?;
-                known_floor = true;
-                journal.seats.entry(*seat).or_default().stamp = Some(stamp.clone());
+                continue;
             }
-            if known_floor
-                && journal
-                    .seats
-                    .get(seat)
-                    .is_some_and(|state| state.stamp.as_ref() == Some(&stamp))
-            {
+            if known_floor && journal.stamps.get(&seat) == Some(&stamp) {
+                continue;
+            }
+            if known_floor && stamp.snapshot.is_none() {
+                // The stored session disappeared after activation. Remember
+                // the stamp until it reappears instead of reading every poll.
+                journal.stamps.insert(seat, stamp);
                 continue;
             }
             let session = match Session::load(session_id) {
@@ -670,13 +790,26 @@ impl Transcript {
                 .filter(|floor| &floor.session == session_id)
                 .cloned()
             {
-                Some(floor) => floor,
+                Some(mut floor) => {
+                    if floor.next_position == 0 {
+                        floor.next_position = floor.emitted.saturating_add(1).max(1);
+                    }
+                    floor
+                }
                 None => {
                     let messages = message_count;
                     let anchor = if messages > 0 {
                         session
                             .message_at(messages - 1)
                             .map(|message| message.id.clone())
+                    } else {
+                        None
+                    };
+                    let last_message_time = if messages > 0 {
+                        session
+                            .message_at(messages - 1)
+                            .and_then(|message| message.timestamp)
+                            .map(|timestamp| timestamp.timestamp_micros())
                     } else {
                         None
                     };
@@ -688,6 +821,16 @@ impl Transcript {
                         anchor,
                         activated_at: Utc::now(),
                         filtered: false,
+                        emitted: 0,
+                        evicted: 0,
+                        next_position: 1,
+                        scan: ScanState {
+                            messages,
+                            replays: replays.len(),
+                            last_message_time,
+                            pending: HashMap::new(),
+                            usage: UsageFold::default(),
+                        },
                     }
                 }
             };
@@ -696,6 +839,7 @@ impl Transcript {
                     .message_at(floor.messages - 1)
                     .map(|message| &message.id)
                     != floor.anchor.as_ref();
+            let mut reset_scan = false;
             if message_count < floor.messages || replays.len() < floor.replays || moved {
                 // Compaction rewrote the stored history. Fold from zero but
                 // keep only records from activation onward.
@@ -703,51 +847,82 @@ impl Transcript {
                 floor.replays = 0;
                 floor.anchor = None;
                 floor.filtered = true;
+                floor.scan = ScanState::default();
+                reset_scan = true;
                 floor_changed = true;
             }
             let filter_after = floor
                 .filtered
                 .then_some(floor.activated_at.timestamp_micros());
-            let candidates = derive(&session, floor.messages, floor.replays, filter_after);
+            let start_scan = if reset_scan {
+                ScanState::default()
+            } else {
+                floor.scan.clone()
+            };
+            let (candidates, new_scan) = derive(&session, &start_scan, filter_after);
+            let mut skip = if reset_scan {
+                usize::try_from(floor.emitted).unwrap_or(usize::MAX)
+            } else {
+                0
+            };
+            let reconcile = journal.reconcile.get(&seat).cloned();
+            let mut next_position = floor.next_position.max(1);
+            let mut emitted = floor.emitted;
             let mut new_lines = Vec::new();
-            let mut new_entries = Vec::new();
-            {
-                let state = journal.seats.entry(*seat).or_default();
-                for candidate in candidates {
-                    if state.positions.contains_key(&candidate.source) {
-                        continue;
-                    }
-                    let position = state.take_next();
-                    state.positions.insert(candidate.source.clone(), position.0);
-                    let item = TranscriptItem {
-                        seat: *seat,
-                        position,
-                        content: candidate.content,
-                    };
-                    new_lines.push(JournalLine {
-                        source: candidate.source,
-                        item: item.clone(),
-                    });
-                    new_entries.push(item);
+            for candidate in candidates {
+                if skip > 0 {
+                    skip -= 1;
+                    continue;
                 }
-                state.stamp = Some(stamp);
+                if let Some(sources) = &reconcile
+                    && let Some(position) = sources.get(&candidate.source)
+                {
+                    emitted = emitted.max(*position);
+                    next_position = next_position.max(position.saturating_add(1));
+                    continue;
+                }
+                let position_value = next_position.max(emitted.saturating_add(1));
+                let position = Position(position_value);
+                next_position = position_value.saturating_add(1);
+                emitted = emitted.max(position_value);
+                let item = TranscriptItem {
+                    seat,
+                    position,
+                    content: candidate.content,
+                };
+                new_lines.push(JournalLine {
+                    source: candidate.source,
+                    item,
+                });
             }
-            if !new_lines.is_empty() {
+            let appended = !new_lines.is_empty();
+            if appended {
+                // Apply nothing to the in-memory journal or state until the
+                // durable append succeeds. A failed append truncates any
+                // partial line so the next poll retries cleanly.
                 append(&self.journal_path(swarm), &new_lines)?;
-                journal.entries.extend(new_entries);
+                journal.entries.extend(new_lines);
             }
-            if floor_changed {
-                journal.floors.insert(key, floor);
-                crate::storage::write_json_secret(&self.state_path(swarm), &journal.floors)?;
+            floor.next_position = next_position;
+            floor.emitted = emitted;
+            floor.scan = new_scan;
+            journal.floors.insert(key, floor);
+            journal.reconcile.remove(&seat);
+            if floor_changed || appended || reset_scan {
+                // Keep the journal bounded independently of delivery.
+                if trim(&mut journal.entries, &mut journal.floors) {
+                    rewrite(&self.journal_path(swarm), &journal.entries)?;
+                }
             }
+            journal.stamps.insert(seat, stamp);
+            crate::storage::write_json_secret(&self.state_path(swarm), &journal.floors)?;
         }
         Ok(())
     }
 
     /// Emit at most `limit` items after the client's per-seat positions.
-    /// A position ahead of the journal receives a gap and the retained range
-    /// from its start. Positions naming seats this swarm does not know yield
-    /// nothing.
+    /// A position before the retained range or ahead of what was emitted
+    /// receives a gap naming where the retained range resumes.
     pub(super) fn deliver(
         &self,
         swarm: SwarmId,
@@ -762,29 +937,33 @@ impl Transcript {
             return Vec::new();
         };
         let mut out = Vec::new();
-        let mut known: Vec<SeatId> = journal.seats.keys().copied().collect();
-        known.sort_unstable();
-        for seat in known {
-            let Some(after) = positions.get(&seat).copied() else {
+        let mut known: Vec<(SeatId, Position)> = Vec::new();
+        for (key, floor) in &journal.floors {
+            match key.parse::<OpId>() {
+                Ok(op) => known.push((SeatId(op), Position(floor.evicted))),
+                Err(error) => crate::logging::debug(&format!(
+                    "governance transcript state key {key} is not a seat id: {error}"
+                )),
+            }
+        }
+        known.sort_unstable_by_key(|(seat, _)| *seat);
+        for (seat, evicted) in known {
+            let Some(floor) = journal.floors.get(&seat_key(seat)) else {
                 continue;
             };
-            let last = journal
-                .seats
-                .get(&seat)
-                .map(|state| Position(state.next_position.saturating_sub(1)))
-                .unwrap_or(Position(0));
-            if after.0 > last.0 {
+            let after = positions.get(&seat).copied().unwrap_or(Position(0));
+            if after.0 < evicted.0 || after.0 > floor.emitted {
                 out.push(
                     TranscriptItem {
                         seat,
                         position: Position(0),
                         content: TranscriptContent::Gap {
-                            resume_after: Position(0),
+                            resume_after: evicted,
                         },
                     }
                     .replay(),
                 );
-                positions.insert(seat, Position(0));
+                positions.insert(seat, evicted);
                 if out.len() >= limit {
                     return out;
                 }
@@ -794,26 +973,57 @@ impl Transcript {
             if out.len() >= limit {
                 break;
             }
-            let after = positions.get(&entry.seat).copied().unwrap_or(Position(0));
-            if entry.position <= after {
+            let item = &entry.item;
+            let after = positions.get(&item.seat).copied().unwrap_or(Position(0));
+            if item.position <= after {
                 continue;
             }
-            out.push(entry.replay());
-            positions.insert(entry.seat, entry.position);
+            out.push(item.replay());
+            positions.insert(item.seat, item.position);
         }
         out
     }
 }
 
-fn append(path: &Path, lines: &[JournalLine]) -> Result<()> {
+fn encode_lines(lines: &[JournalLine]) -> Result<String> {
+    let mut body = String::new();
+    for line in lines {
+        body.push_str(&serde_json::to_string(line).context("encode transcript journal entry")?);
+        body.push('\n');
+    }
+    Ok(body)
+}
+
+/// Keep only the newest retained items. Removed positions are remembered per
+/// seat so a client resuming from one receives a gap.
+fn trim(entries: &mut Vec<JournalLine>, floors: &mut BTreeMap<String, SeatFloor>) -> bool {
+    if entries.len() <= MAX_RETAINED_ITEMS {
+        return false;
+    }
+    let excess = entries.len() - MAX_RETAINED_ITEMS;
+    for line in entries.drain(..excess) {
+        let key = seat_key(line.item.seat);
+        if let Some(floor) = floors.get_mut(&key) {
+            floor.evicted = floor.evicted.max(line.item.position.0);
+        }
+    }
+    true
+}
+
+fn open_owner_file(path: &Path, truncate: bool) -> Result<std::fs::File> {
     let mut options = OpenOptions::new();
-    options.create(true).append(true);
+    options.create(true).write(true);
+    if truncate {
+        options.truncate(true);
+    } else {
+        options.append(true);
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let mut file = options
+    let file = options
         .open(path)
         .with_context(|| format!("open transcript journal {}", path.display()))?;
     #[cfg(unix)]
@@ -822,14 +1032,51 @@ fn append(path: &Path, lines: &[JournalLine]) -> Result<()> {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
             .with_context(|| format!("secure transcript journal {}", path.display()))?;
     }
-    let mut body = String::new();
-    for line in lines {
-        body.push_str(&serde_json::to_string(line).context("encode transcript journal entry")?);
-        body.push('\n');
-    }
+    Ok(file)
+}
+
+fn rewrite(path: &Path, lines: &[JournalLine]) -> Result<()> {
+    let temporary = path.with_extension("jsonl.tmp");
+    let body = encode_lines(lines)?;
+    let mut file = open_owner_file(&temporary, true)?;
     file.write_all(body.as_bytes())
-        .with_context(|| format!("append transcript journal {}", path.display()))?;
+        .with_context(|| format!("write transcript journal {}", temporary.display()))?;
     file.flush()
-        .with_context(|| format!("flush transcript journal {}", path.display()))?;
+        .with_context(|| format!("flush transcript journal {}", temporary.display()))?;
+    drop(file);
+    std::fs::rename(&temporary, path)
+        .with_context(|| format!("replace transcript journal {}", path.display()))?;
+    Ok(())
+}
+
+fn truncate_to(path: &Path, len: u64) -> Result<()> {
+    let file = OpenOptions::new()
+        .write(true)
+        .open(path)
+        .with_context(|| format!("open {} for truncation", path.display()))?;
+    file.set_len(len)
+        .with_context(|| format!("truncate {}", path.display()))
+}
+
+fn append(path: &Path, lines: &[JournalLine]) -> Result<()> {
+    let body = encode_lines(lines)?;
+    let original = match std::fs::metadata(path) {
+        Ok(metadata) => metadata.len(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(error) => {
+            return Err(error)
+                .with_context(|| format!("stat transcript journal {}", path.display()));
+        }
+    };
+    let mut file = open_owner_file(path, false)?;
+    let write = file.write_all(body.as_bytes()).and_then(|()| file.flush());
+    if let Err(error) = write {
+        if let Err(truncate_error) = truncate_to(path, original) {
+            crate::logging::warn(&format!(
+                "governance transcript could not roll back partial append: {truncate_error:#}"
+            ));
+        }
+        return Err(error).with_context(|| format!("append transcript journal {}", path.display()));
+    }
     Ok(())
 }
