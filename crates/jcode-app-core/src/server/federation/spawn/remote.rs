@@ -26,7 +26,7 @@ use super::super::budget;
 use super::super::request::Outbox;
 use super::super::roster::Roster;
 use super::super::wire::roster::StopProof;
-use super::stop_helpers::{descendants, find_target, format_time, lifecycle_status};
+use super::stop_helpers::{descendants, find_target, format_time, lifecycle_status, sanitize};
 use super::store::{CoordinatorSeat, HostProof, RemoteState, SeatBody, Store, fresh_op};
 use crate::protocol::swarm_roster::{RosterLink, RosterRow};
 
@@ -1161,26 +1161,6 @@ fn coordinator_seat(session: &SessionKey) -> SeatId {
     let mut bytes = [0u8; 16];
     bytes.copy_from_slice(&digest[..16]);
     SeatId(OpId::from_bytes(bytes))
-}
-
-fn sanitize(text: &str) -> String {
-    let cleaned: String = text
-        .chars()
-        .map(|ch| {
-            if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.') {
-                ch
-            } else {
-                '-'
-            }
-        })
-        .take(40)
-        .collect();
-    let trimmed = cleaned.trim_matches('-');
-    if trimmed.is_empty() {
-        "worker".to_string()
-    } else {
-        trimmed.to_string()
-    }
 }
 
 /// Write or replace one observe binding line in R's roster-seats file.

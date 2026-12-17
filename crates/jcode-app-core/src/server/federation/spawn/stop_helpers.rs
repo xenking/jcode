@@ -50,6 +50,26 @@ pub(super) fn lifecycle_status(
     .to_string()
 }
 
+pub(super) fn sanitize(text: &str) -> String {
+    let cleaned: String = text
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.') {
+                ch
+            } else {
+                '-'
+            }
+        })
+        .take(40)
+        .collect();
+    let trimmed = cleaned.trim_matches('-');
+    if trimmed.is_empty() {
+        "worker".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
 pub(super) fn descendants(seats: &BTreeMap<SeatId, CoordinatorSeat>, root: SeatId) -> Vec<SeatId> {
     let mut out = vec![root];
     let mut index = 0;
