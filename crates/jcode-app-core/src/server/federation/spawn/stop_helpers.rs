@@ -86,8 +86,70 @@ pub(super) fn remote_members(
         .values()
         .filter(|seat| seat.coordinator.as_str() == coordinator)
         .collect();
+    let selected: Vec<&CoordinatorSeat> = if requested.is_empty() {
+        let mut by_address: BTreeMap<&str, &CoordinatorSeat> = BTreeMap::new();
+        for seat in owned {
+            let replace = by_address.get(seat.address.as_str()).is_none_or(|current| {
+                (live(seat), seat.attempt.generation) > (live(current), current.attempt.generation)
+            });
+            if replace {
+                by_address.insert(seat.address.as_str(), seat);
+            }
+        }
+        by_address.into_values().collect()
+    } else {
+        let mut out = Vec::new();
+        for target in requested {
+            let explicit = target
+                .parse::<OpId>()
+                .ok()
+                .and_then(|op| seats.get(&SeatId(op)))
+                .filter(|seat| seat.coordinator.as_str() == coordinator);
+            if let Some(seat) = explicit {
+                if !out
+                    .iter()
+                    .any(|known: &&CoordinatorSeat| known.attempt.seat == seat.attempt.seat)
+                {
+                    out.push(seat);
+                }
+                continue;
+            }
+            if let Some(seat) = owned
+                .iter()
+                .copied()
+                .filter(|seat| {
+                    seat.executor
+                        .as_ref()
+                        .is_some_and(|session| session.as_str() == target.as_str())
+                })
+                .max_by_key(|seat| (live(seat), seat.attempt.generation))
+            {
+                if !out
+                    .iter()
+                    .any(|known: &&CoordinatorSeat| known.attempt.seat == seat.attempt.seat)
+                {
+                    out.push(seat);
+                }
+                continue;
+            }
+            if let Some(seat) = owned
+                .iter()
+                .copied()
+                .filter(|seat| seat.address == target.as_str())
+                .max_by_key(|seat| (live(seat), seat.attempt.generation))
+            {
+                if !out
+                    .iter()
+                    .any(|known: &&CoordinatorSeat| known.attempt.seat == seat.attempt.seat)
+                {
+                    out.push(seat);
+                }
+            }
+        }
+        out
+    };
     let mut out = Vec::new();
-    for seat in owned {
+    for seat in selected {
         if !matches!(
             seat.state,
             RemoteState::Committed

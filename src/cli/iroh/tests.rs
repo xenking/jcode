@@ -844,7 +844,6 @@ async fn restarted_peer_is_dialed_at_the_address_it_dialed_from() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reverse_federation_streams_close_when_the_peer_loses_the_daemon_role() {
     let temp = tempfile::tempdir().unwrap();
-    let local_key = SecretKey::generate();
     let peer_key = SecretKey::generate();
     let policy = policy(
         temp.path(),

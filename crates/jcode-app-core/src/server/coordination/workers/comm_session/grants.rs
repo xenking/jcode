@@ -84,6 +84,7 @@ pub(super) async fn admit(
     request: Option<SpawnGrant>,
     profile: Option<String>,
     target: &GrantTarget,
+    remote_seats: &HashMap<String, usize>,
 ) -> Result<Option<SpawnGrant>> {
     let (parent, ancestry_depth, committed, agents_at_level, is_headless) = {
         let members = members.read().await;
@@ -91,21 +92,35 @@ pub(super) async fn admit(
         let level_population = config.nesting.as_ref().map_or(0, |_| {
             let ancestry = swarm_ancestors(&members, session_id);
             let root = ancestry.last().map_or(session_id, String::as_str);
-            members
+            let local = members
                 .values()
                 .filter(|member| member_consumes_swarm_capacity(member))
                 .filter(|member| {
                     let chain = swarm_ancestors(&members, &member.session_id);
                     chain.len() == depth + 1 && chain.last().is_some_and(|owner| owner == root)
                 })
-                .count()
+                .count();
+            let remote = remote_seats
+                .iter()
+                .filter(|(owner, _)| {
+                    let chain = swarm_ancestors(&members, owner);
+                    chain.len() == depth
+                        && if owner.as_str() == session_id {
+                            true
+                        } else {
+                            chain.last().is_some_and(|owner| owner == root)
+                        }
+                })
+                .map(|(_, count)| *count)
+                .sum::<usize>();
+            local + remote
         });
         (
             members
                 .get(session_id)
                 .and_then(|m| m.runtime.spawn_grant.clone()),
             depth,
-            committed_slots(&members, session_id, MAX_SWARM_DEPTH)?,
+            committed_slots(&members, session_id, MAX_SWARM_DEPTH, remote_seats)?,
             level_population,
             members
                 .get(session_id)
@@ -296,15 +311,16 @@ fn committed_slots(
     members: &HashMap<String, SwarmMember>,
     parent: &str,
     depth: u8,
+    remote_seats: &HashMap<String, usize>,
 ) -> Result<usize> {
     if depth == 0 {
         return Ok(0);
     }
-    members
+    let local: usize = members
         .values()
         .filter(|child| child.report_back_to_session_id.as_deref() == Some(parent))
         .map(|child| {
-            let descendants = committed_slots(members, &child.session_id, depth - 1)?;
+            let descendants = committed_slots(members, &child.session_id, depth - 1, remote_seats)?;
             if member_consumes_swarm_capacity(child) {
                 let original = child
                     .runtime
@@ -323,7 +339,10 @@ fn committed_slots(
                 Ok(descendants)
             }
         })
-        .sum()
+        .collect::<Result<Vec<usize>>>()?
+        .into_iter()
+        .sum();
+    Ok(local + remote_seats.get(parent).copied().unwrap_or(0))
 }
 
 /// The level's limits under the parent's: an omitted field adds no limit, and

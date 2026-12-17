@@ -47,7 +47,7 @@ type ClientConnections = Arc<RwLock<HashMap<String, ClientConnectionInfo>>>;
 
 /// Serialize admission through registration so nested spawns cannot claim the same slot.
 /// Weak entries avoid retaining locks for swarms that are no longer active.
-pub(super) fn spawn_admission_lock(swarm_id: &str) -> Arc<Mutex<()>> {
+pub(in crate::server) fn spawn_admission_lock(swarm_id: &str) -> Arc<Mutex<()>> {
     static LOCKS: OnceLock<StdMutex<HashMap<String, Weak<Mutex<()>>>>> = OnceLock::new();
     let locks = LOCKS.get_or_init(|| StdMutex::new(HashMap::new()));
     let mut locks = locks
@@ -334,6 +334,8 @@ pub(super) async fn spawn_swarm_agent(
     }
     // Both owner decisions must let a concurrent stop acquire the tree lock.
     drop(parent_guard);
+    let remote_seats =
+        crate::server::harness_listener::federation::spawn::live_remote_seat_counts();
     prepared.grant = grants::admit(
         req_session_id,
         swarm_members,
@@ -341,6 +343,7 @@ pub(super) async fn spawn_swarm_agent(
         grant,
         profile_name.clone(),
         &grants::GrantTarget::from_prepared(&prepared),
+        &remote_seats,
     )
     .await?;
     prepared.profile = profile_name;
@@ -914,6 +917,8 @@ async fn admit_remote_placement(
         effective_model.as_deref(),
         effort.as_deref(),
     );
+    let remote_seats =
+        crate::server::harness_listener::federation::spawn::live_remote_seat_counts();
     let grant = grants::admit(
         req_session_id,
         swarm_members,
@@ -921,6 +926,7 @@ async fn admit_remote_placement(
         grant,
         profile,
         &target,
+        &remote_seats,
     )
     .await?;
     Ok((grant, effective_model))

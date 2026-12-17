@@ -99,7 +99,7 @@ pub(super) fn parameters() -> Value {
             },
             "to_session": {
                 "type": "string",
-                "description": "Use ID or unique name from list, or name@machine for a linked remote session; summary needs one ID."
+                "description": "ID or name from list, or name@machine; summary needs one."
             },
             "effort": {
                 "type": "string",
@@ -129,12 +129,12 @@ pub(super) fn parameters() -> Value {
             },
             "placement": {
                 "type": "object",
-                "description": "Run the worker on another daemon: {\"peer\":\"ai-core\",\"workspace\":\"/path/on/ai-core\"}. Requires limits for its budget; the other daemon must enroll this one.",
+                "description": "Run on another daemon; needs limits.",
                 "required": ["peer"],
                 "additionalProperties": false,
                 "properties": {
-                    "peer": {"type": "string", "description": "64-hex daemon ID or a link label."},
-                    "workspace": {"type": "string", "description": "Existing directory on that daemon; omitted creates a fresh one there."}
+                    "peer": {"type": "string", "description": "Daemon ID or label."},
+                    "workspace": {"type": "string", "description": "Dir there; optional."}
                 }
             },
             "working_dir": {

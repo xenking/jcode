@@ -25,7 +25,6 @@ use crate::server::harness_listener::federation::roster::Roster;
 
 const R: DaemonId = DaemonId::from_bytes([1; 32]);
 const W: DaemonId = DaemonId::from_bytes([2; 32]);
-const W2: DaemonId = DaemonId::from_bytes([3; 32]);
 
 #[derive(Default)]
 struct FakeRuntime {
@@ -95,37 +94,6 @@ impl WorkerRuntime for FakeRuntime {
 struct Loopback {
     hosts: Mutex<HashMap<DaemonId, Arc<Hosted>>>,
     fail: std::sync::atomic::AtomicBool,
-}
-
-struct BlockingPrepare {
-    inner: Arc<Loopback>,
-    entered: Arc<tokio::sync::Notify>,
-    release: Arc<tokio::sync::Notify>,
-}
-
-impl Transport for BlockingPrepare {
-    fn request(
-        &self,
-        peer: DaemonId,
-        request: Request,
-    ) -> futures::future::BoxFuture<'_, anyhow::Result<Reply>> {
-        let inner = Arc::clone(&self.inner);
-        let entered = Arc::clone(&self.entered);
-        let release = Arc::clone(&self.release);
-        Box::pin(async move {
-            if matches!(
-                &request,
-                Request::Spawn(SpawnCommand {
-                    body: SpawnOperation::Prepare(_),
-                    ..
-                })
-            ) {
-                entered.notify_one();
-                release.notified().await;
-            }
-            inner.request(peer, request).await
-        })
-    }
 }
 
 impl Loopback {
@@ -575,6 +543,7 @@ async fn await_returns_when_the_remote_worker_reports_done_and_when_unreachable(
             attempt: spawned.attempt,
             status: "ready".into(),
             report: Some("the final report".into()),
+            report_id: None,
         }),
     }
     .digest()
@@ -588,6 +557,7 @@ async fn await_returns_when_the_remote_worker_reports_done_and_when_unreachable(
                 attempt: spawned.attempt,
                 status: "ready".into(),
                 report: Some("the final report".into()),
+                report_id: None,
             },
         )
         .await;
@@ -809,6 +779,7 @@ fn record_with(seat: SeatId, state: RemoteState, executor: Option<SessionKey>) -
         prompt: "task".into(),
         label: Some("fox".into()),
         wake_sent: false,
+        woke_report_id: None,
     }
 }
 
@@ -947,87 +918,6 @@ async fn restart_redrives_preparing_prepared_and_stop_pending_with_the_same_op()
 }
 
 #[tokio::test]
-async fn recover_serializes_with_a_concurrent_stop_so_it_cannot_overwrite_it() {
-    let (_temp, home_r, home_w) = peer_env();
-    let runtime = Arc::new(FakeRuntime::default());
-    let host = hosted(&home_w, Arc::clone(&runtime));
-    let inner = Arc::new(Loopback::new(HashMap::from([(W, host)])));
-    let entered = Arc::new(tokio::sync::Notify::new());
-    let release = Arc::new(tokio::sync::Notify::new());
-    let transport = Arc::new(BlockingPrepare {
-        inner,
-        entered: Arc::clone(&entered),
-        release: Arc::clone(&release),
-    });
-    Store::new(&home_r).initialize().unwrap();
-    let roster = Roster::new(home_r.clone());
-    let coord = Arc::new(Coordinator::new(home_r.clone(), roster, transport));
-    let seat = SeatId(OpId::from_bytes([0x71; 16]));
-    let attempt = AttemptId::new(seat, 1);
-    insert_seat(
-        &home_r,
-        CoordinatorSeat {
-            attempt,
-            coordinator: key("session_root"),
-            peer: W,
-            host_label: "w".into(),
-            address: "fox@w".into(),
-            workspace: String::new(),
-            model: String::new(),
-            executor: None,
-            state: RemoteState::Preparing,
-            prepare_op: OpId::from_bytes([0x21; 16]),
-            commit_op: OpId::from_bytes([0x22; 16]),
-            stop_op: None,
-            reported_status: None,
-            report: None,
-            credit: None,
-            credit_sent: true,
-            proof: Vec::new(),
-            isolation: None,
-            lease_length_ms: jcode_federation_types::spawn::LEASE_LENGTH_MS,
-            last_lease_ms: None,
-            stop_requested_ms: None,
-            prepare: PrepareRequest {
-                attempt,
-                coordinator: key("session_root"),
-                model: None,
-                effort: None,
-                workspace: None,
-                budget: Envelope {
-                    requests: 5,
-                    ..Envelope::ZERO
-                },
-                label: Some("fox".into()),
-            },
-            prompt: "task".into(),
-            label: Some("fox".into()),
-            wake_sent: false,
-        },
-    );
-    let recovering = tokio::spawn({
-        let coord = Arc::clone(&coord);
-        async move { coord.recover(1_000).await }
-    });
-    entered.notified().await;
-    let stopping = tokio::spawn({
-        let coord = Arc::clone(&coord);
-        async move { coord.stop_subtree("session_root", "fox@w", 2_000).await }
-    });
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    release.notify_one();
-    recovering.await.unwrap();
-    let outcome = stopping.await.unwrap();
-    let seats = coord.coordinator_seats().unwrap();
-    assert_eq!(
-        seats[&seat].state,
-        RemoteState::Stopped,
-        "recovery must not write a stale Prepared/Committed state over a concurrent stop"
-    );
-    assert!(outcome.is_some_and(|outcome| outcome.stopped));
-}
-
-#[tokio::test]
 async fn restart_of_a_stuck_preparing_seat_fails_it_and_releases_its_credit() {
     let (_temp, home_r, _home_w) = peer_env();
     // No host answers: recover must fail the Preparing seat and seal its credit.
@@ -1081,6 +971,7 @@ async fn restart_of_a_stuck_preparing_seat_fails_it_and_releases_its_credit() {
         prompt: "task".into(),
         label: Some("fox".into()),
         wake_sent: false,
+        woke_report_id: None,
     };
     insert_seat(&home_r, record);
     coord.recover(1_000).await;
@@ -1145,14 +1036,16 @@ async fn terminal_report_wakes_once_without_resetting_stop_pending_state() {
             prompt: "task".into(),
             label: Some("fox".into()),
             wake_sent: false,
+            woke_report_id: None,
         },
     );
     let mut bus = crate::bus::Bus::global().subscribe();
-    for (op, byte) in [(0x51u8, 0x41u8), (0x52u8, 0x42u8)] {
+    for (op, byte, report_id) in [(0x51u8, 0x41u8, 1u64), (0x52u8, 0x42u8, 2u64)] {
         let report = WorkerReport {
             attempt,
             status: "ready".into(),
             report: Some(format!("done {byte}")),
+            report_id: Some(report_id),
         };
         let payload = SpawnCommand {
             op: OpId::from_bytes([byte; 16]),
@@ -1177,7 +1070,7 @@ async fn terminal_report_wakes_once_without_resetting_stop_pending_state() {
             wakes += 1;
         }
     }
-    assert_eq!(wakes, 1, "one terminal report wakes the owner once");
+    assert_eq!(wakes, 2, "each terminal turn report wakes the owner once");
 }
 
 #[tokio::test]
@@ -1234,3 +1127,6 @@ async fn remote_spawn_refuses_worktree_isolation() {
 fn _keep_imports_used(_: &StopOutcome, _: &Placement, _: &RosterRow, _: &str) {
     write_roster_line(std::path::Path::new("/nonexistent"), "seat", String::new());
 }
+
+#[path = "tests/lifecycle_tests.rs"]
+mod lifecycle_tests;

@@ -139,6 +139,17 @@ impl Coordinator {
 
     async fn spawn_at(&self, spec: SpawnSpec) -> Result<SpawnedRemote, SpawnFailure> {
         let _lifecycle = self.lifecycle.lock().await;
+        let owner_lock = crate::server::comm_session::spawn_admission_lock(&format!(
+            "stop-tree:{}",
+            spec.coordinator
+        ));
+        let owner_guard = owner_lock.lock().await;
+        if crate::turn_activity::session_is_stopped(spec.coordinator.as_str()) {
+            return Err(SpawnFailure::new(
+                SpawnRefusalKind::Stopped,
+                "the coordinator session is stopped",
+            ));
+        }
         if spec.budget == Envelope::ZERO {
             return Err(SpawnFailure::new(
                 SpawnRefusalKind::BudgetRequired,
@@ -205,6 +216,7 @@ impl Coordinator {
             prompt: spec.prompt.clone(),
             label: Some(spec.label.clone()),
             wake_sent: false,
+            woke_report_id: None,
         };
         self.save(&record).map_err(|error| {
             SpawnFailure::new(
@@ -212,6 +224,7 @@ impl Coordinator {
                 format!("could not store the spawn: {error:#}"),
             )
         })?;
+        drop(owner_guard);
         match self.drive_prepare(&record).await {
             Ok(prepared) => {
                 let mut next = record;
@@ -523,7 +536,10 @@ impl Coordinator {
             Ok(receipt) => receipt,
             Err(reply) => return *reply,
         };
-        match self.store.claim_wake(report.attempt, peer, &report.status) {
+        match self
+            .store
+            .claim_wake(report.attempt, peer, &report.status, report.report_id)
+        {
             Ok(Some(claimed)) => {
                 super::report::publish_wake(&claimed, &report.status, report.report.as_deref());
             }

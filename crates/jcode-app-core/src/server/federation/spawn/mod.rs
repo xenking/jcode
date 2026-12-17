@@ -41,6 +41,7 @@ use crate::server::ServerHandles;
 use hosted::{Hosted, WorkerRuntime};
 use hosted_runtime::RealRuntime;
 use remote::{Coordinator, OutboxTransport, SpawnSpec, Transport};
+use store::RemoteState;
 
 pub use enroll::{enroll, unenroll};
 
@@ -105,6 +106,7 @@ impl Spawn {
             let mut tick = tokio::time::interval(Duration::from_millis(500));
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let mut stop_retry = 0u32;
+            let mut report_seq = 0u64;
             let (done_tx, mut done_rx) = tokio::sync::mpsc::unbounded_channel::<Done>();
             let mut leases = HashSet::new();
             let mut reports = HashSet::new();
@@ -154,12 +156,14 @@ impl Spawn {
                                     && !reports.contains(&attempt.seat)
                                 {
                                     reports.insert(attempt.seat);
+                                    report_seq += 1;
                                     let command = SpawnCommand {
                                         op: store::fresh_op(),
                                         body: SpawnOperation::Report(WorkerReport {
                                             attempt,
                                             status: current.0.clone(),
                                             report: current.1.clone(),
+                                            report_id: Some(report_seq),
                                         }),
                                     };
                                     let (task, tx) = (Arc::clone(&spawn), done_tx.clone());
@@ -488,6 +492,25 @@ pub(in crate::server) fn await_remote(
     spawn
         .coordinator
         .remote_members(coordinator, requested, target_status, &rows)
+}
+
+/// Live remote seats counted by their local owner session for slot admission.
+pub(in crate::server) fn live_remote_seat_counts() -> HashMap<String, usize> {
+    let Some(spawn) = active() else {
+        return HashMap::new();
+    };
+    let Ok(seats) = spawn.coordinator.coordinator_seats() else {
+        return HashMap::new();
+    };
+    let mut counts = HashMap::new();
+    for seat in seats.values() {
+        if !matches!(seat.state, RemoteState::Stopped | RemoteState::Failed) {
+            *counts
+                .entry(seat.coordinator.as_str().to_owned())
+                .or_insert(0) += 1;
+        }
+    }
+    counts
 }
 
 pub(in crate::server) fn attempt_for_dm(local: &str, address: &str) -> Option<AttemptId> {

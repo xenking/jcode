@@ -65,6 +65,8 @@ pub(super) struct CoordinatorSeat {
     pub label: Option<String>,
     #[serde(default)]
     pub wake_sent: bool,
+    #[serde(default)]
+    pub woke_report_id: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -328,6 +330,7 @@ impl Store {
         attempt: AttemptId,
         peer: DaemonId,
         status: &str,
+        report_id: Option<u64>,
     ) -> Result<Option<CoordinatorSeat>> {
         if !matches!(
             status,
@@ -339,7 +342,15 @@ impl Store {
             let Some(mut seat) = load_coordinator(tx, attempt)? else {
                 return Ok(None);
             };
-            if seat.peer != peer || seat.wake_sent {
+            if seat.peer != peer {
+                return Ok(None);
+            }
+            if let Some(report_id) = report_id {
+                if seat.woke_report_id == Some(report_id) {
+                    return Ok(None);
+                }
+                seat.woke_report_id = Some(report_id);
+            } else if seat.wake_sent {
                 return Ok(None);
             }
             seat.wake_sent = true;
