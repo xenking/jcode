@@ -289,8 +289,10 @@ impl Hosted {
                 "the executor could not name the worker session",
             )
         })?;
+        let mut session_seat = seat.clone();
+        session_seat.spawn_depth = request.spawn_depth;
         self.runtime
-            .bind_budget(&seat, &session, peer)
+            .bind_budget(&session_seat, &session, peer)
             .map_err(|error| {
                 crate::logging::warn(&format!("federation spawn budget bind: {error:#}"));
                 Refusal::new(
@@ -299,7 +301,7 @@ impl Hosted {
                 )
             })?;
         self.runtime
-            .ensure_session(&seat, &session, &request.prompt)
+            .ensure_session(&session_seat, &session, &request.prompt)
             .map_err(|error| {
                 crate::logging::warn(&format!("federation spawn session: {error:#}"));
                 Refusal::new(

@@ -333,6 +333,12 @@ impl Store {
                 return Ok(false);
             }
             seat.reported_status = Some(status.to_owned());
+            if !matches!(
+                status,
+                "ready" | "completed" | "failed" | "crashed" | "stopped"
+            ) {
+                seat.wake_sent = false;
+            }
             if let Some(text) = report {
                 seat.report = Some(text.to_owned());
             }

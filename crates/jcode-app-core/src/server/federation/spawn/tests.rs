@@ -31,6 +31,7 @@ const W2: DaemonId = DaemonId::from_bytes([3; 32]);
 
 #[derive(Default)]
 struct FakeRuntime {
+    spawn_depths: Mutex<Vec<Option<u8>>>,
     created: Mutex<Vec<String>>,
     stopped: Mutex<Vec<String>>,
     starts: Mutex<Vec<String>>,
@@ -48,10 +49,11 @@ impl WorkerRuntime for FakeRuntime {
 
     fn ensure_session(
         &self,
-        _seat: &super::store::HostSeat,
+        seat: &super::store::HostSeat,
         session: &SessionKey,
         _prompt: &str,
     ) -> anyhow::Result<()> {
+        self.spawn_depths.lock().unwrap().push(seat.spawn_depth);
         let mut created = self.created.lock().unwrap();
         if !created.iter().any(|known| known == session.as_str()) {
             created.push(session.to_string());
@@ -368,6 +370,27 @@ fn new_attempt_does_not_inherit_the_fence_of_the_old_one() {
         host.check_message_attempt(AttemptId::new(seat, 2), &two.session)
             .is_ok()
     );
+}
+
+#[test]
+fn commit_applies_its_spawn_depth_before_creating_the_worker_session() {
+    let (_temp, _home_r, home_w) = peer_env();
+    let runtime = Arc::new(FakeRuntime::default());
+    let host = hosted(&home_w, Arc::clone(&runtime));
+    let seat = SeatId(OpId::from_bytes([0x5a; 16]));
+    assert!(matches!(
+        host.handle(R, prepare_cmd(1, seat, 1)),
+        jcode_federation_types::spawn::SpawnReply::Receipt(_)
+    ));
+    let mut commit = commit_cmd(2, seat, 1);
+    if let SpawnOperation::Commit(request) = &mut commit.body {
+        request.spawn_depth = Some(0);
+    }
+    assert!(matches!(
+        host.handle(R, commit),
+        jcode_federation_types::spawn::SpawnReply::Receipt(_)
+    ));
+    assert_eq!(*runtime.spawn_depths.lock().unwrap(), vec![Some(0)]);
 }
 
 #[tokio::test]

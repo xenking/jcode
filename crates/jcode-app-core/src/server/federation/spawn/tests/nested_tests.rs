@@ -231,11 +231,59 @@ async fn nested_proxy_on_parent_host_serves_await_wake_and_stop() {
         }
     }
     assert!(woke, "the parent model is woken on its own daemon");
+    let running_op = OpId::from_bytes([0x47; 16]);
+    let running = WorkerReport {
+        attempt,
+        status: "running".into(),
+        report: None,
+    };
+    let running_payload = SpawnCommand {
+        op: running_op,
+        body: SpawnOperation::Report(running.clone()),
+    }
+    .digest()
+    .unwrap();
+    let reply = coord
+        .handle_report(R, running_op, running_payload, &running)
+        .await;
+    assert!(matches!(reply, SpawnReply::Receipt(_)));
+    let follow_op = OpId::from_bytes([0x48; 16]);
+    let follow = WorkerReport {
+        attempt,
+        status: "ready".into(),
+        report: Some("follow-up finished".into()),
+    };
+    let follow_payload = SpawnCommand {
+        op: follow_op,
+        body: SpawnOperation::Report(follow.clone()),
+    }
+    .digest()
+    .unwrap();
+    let reply = coord
+        .handle_report(R, follow_op, follow_payload, &follow)
+        .await;
+    assert!(matches!(reply, SpawnReply::Receipt(_)));
+    let mut second_wake = false;
+    while let Ok(event) = bus.try_recv() {
+        if let crate::bus::BusEvent::SwarmWorkerReported(event) = event
+            && event.session_id == "session_parent"
+            && event.worker_session_id == child_session.to_string()
+        {
+            second_wake = true;
+        }
+    }
+    assert!(
+        second_wake,
+        "a new turn resets the one-wake marker for the next completion"
+    );
     let done = coord.remote_members("session_parent", &[], &target, &[]);
     assert_eq!(done.len(), 1);
     assert!(done[0].done);
     assert_eq!(done[0].status, "ready");
-    assert_eq!(done[0].completion_report.as_deref(), Some("child finished"));
+    assert_eq!(
+        done[0].completion_report.as_deref(),
+        Some("follow-up finished")
+    );
     let outcome = coord
         .stop_subtree("session_parent", &child.address, 1_000)
         .await
