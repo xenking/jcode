@@ -4,14 +4,15 @@ use anyhow::{Context, Result};
 use futures::FutureExt;
 use futures::future::BoxFuture;
 use iroh::{
-    Endpoint, EndpointAddr, EndpointId,
-    endpoint::{Connection, QuicTransportConfig, RecvStream, SendStream, presets},
+    Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl,
+    endpoint::{Builder, Connection, QuicTransportConfig, RecvStream, SendStream, presets},
 };
 use iroh_tickets::endpoint::EndpointTicket;
 use jcode_harness_api_server::{RemoteAccess, run_remote_bridge_stream};
 use jcode_sdk::{ConnectOptions, IROH_HARNESS_ALPN, IrohIdentity, JcodeClient};
 use tokio::{sync::watch, task::JoinSet};
 
+use crate::config::IrohRelays;
 use crate::server::harness_listener::federation::{
     Federation, Link, Links, RemoteAddress,
     wire::{FEDERATION_ALPN, blob},
@@ -77,8 +78,23 @@ pub(super) async fn run(command: Command) -> Result<()> {
         Command::Identity => {
             let identity = IrohIdentity::load_or_create(&crate::storage::jcode_dir()?)?;
             let id = identity.endpoint_id();
+            let relays = parsed_relays(&crate::config::config().iroh.relay_urls)?;
+            let mut address = EndpointAddr::new(id);
+            for relay in &relays {
+                address = address.with_relay_url(relay.clone());
+            }
             println!("Endpoint ID: {id}");
-            println!("Ticket: {}", EndpointTicket::new(EndpointAddr::new(id)));
+            if relays.is_empty() {
+                println!("Relays: iroh public relays");
+            } else {
+                let names = relays
+                    .iter()
+                    .map(|relay| relay.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                println!("Relays: {names}");
+            }
+            println!("Ticket: {}", EndpointTicket::new(address));
         }
         Command::Allow {
             endpoint_id,
@@ -127,14 +143,16 @@ pub(super) async fn run(command: Command) -> Result<()> {
             }
         }
         Command::Ping { target } => {
+            let relays = parsed_relays(&crate::config::config().iroh.relay_urls)?;
             tokio::task::spawn_blocking(move || {
-                let client = JcodeClient::connect_iroh(
+                let client = JcodeClient::connect_iroh_with_relays(
                     &target,
                     ConnectOptions {
                         client_name: "jcode-iroh-cli".into(),
                         request_timeout: Some(Duration::from_secs(10)),
                         ..Default::default()
                     },
+                    relays,
                 )?;
                 client.ping()
             })
@@ -147,6 +165,53 @@ pub(super) async fn run(command: Command) -> Result<()> {
 
 fn peers_dir() -> Result<PathBuf> {
     Ok(crate::storage::jcode_dir()?.join("iroh"))
+}
+
+/// Parse the validated config strings into iroh's relay URLs at this boundary.
+fn parsed_relays(relays: &IrohRelays) -> Result<Vec<RelayUrl>> {
+    relays
+        .iter()
+        .map(|relay| {
+            relay
+                .as_str()
+                .parse::<RelayUrl>()
+                .with_context(|| format!("iroh.relay_urls: {relay}"))
+        })
+        .collect()
+}
+
+/// Endpoint options derived from `[iroh] relay_urls` and `relay_only`.
+#[derive(Debug, PartialEq)]
+struct EndpointOptions {
+    /// Relays that replace iroh's public ones. `None` keeps the preset's.
+    custom_relays: Option<Vec<RelayUrl>>,
+    relay_only: bool,
+}
+
+impl EndpointOptions {
+    fn from_config(relays: &IrohRelays, relay_only: bool) -> Result<Self> {
+        let parsed = parsed_relays(relays)?;
+        Ok(Self {
+            custom_relays: (!parsed.is_empty()).then_some(parsed),
+            relay_only,
+        })
+    }
+
+    fn relay_mode(&self) -> Option<RelayMode> {
+        self.custom_relays
+            .as_ref()
+            .map(|relays| RelayMode::custom(relays.clone()))
+    }
+
+    fn apply(self, mut builder: Builder) -> Builder {
+        if self.relay_only {
+            builder = builder.clear_ip_transports();
+        }
+        if let Some(mode) = self.relay_mode() {
+            builder = builder.relay_mode(mode);
+        }
+        builder
+    }
 }
 
 pub(super) fn serve(
@@ -166,10 +231,9 @@ pub(super) fn serve(
             .try_lock()
             .context("another daemon owns this iroh listener")?;
         let policy = Arc::new(Policy::load(&dir)?);
-        let mut builder = Endpoint::builder(presets::N0);
-        if crate::config::config().iroh.relay_only {
-            builder = builder.clear_ip_transports();
-        }
+        let iroh = &crate::config::config().iroh;
+        let options = EndpointOptions::from_config(&iroh.relay_urls, iroh.relay_only)?;
+        let builder = options.apply(Endpoint::builder(presets::N0));
         let endpoint = builder
             .secret_key(identity.into_secret_key())
             .alpns(vec![

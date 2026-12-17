@@ -48,6 +48,61 @@ fn loopback() -> Builder {
         .unwrap()
 }
 
+fn relay_config(toml: &str) -> crate::config::IrohConfig {
+    let config: crate::config::Config = toml::from_str(toml).unwrap();
+    config.iroh
+}
+
+fn custom_relay_urls(mode: RelayMode) -> Vec<RelayUrl> {
+    match mode {
+        RelayMode::Custom(map) => map.urls::<Vec<_>>(),
+        other => panic!("expected custom relay mode, got {other:?}"),
+    }
+}
+
+#[test]
+fn empty_relay_list_keeps_the_default_endpoint_options() {
+    let config = relay_config("");
+    assert!(config.relay_urls.is_empty());
+    let options = EndpointOptions::from_config(&config.relay_urls, config.relay_only).unwrap();
+    assert_eq!(
+        options,
+        EndpointOptions {
+            custom_relays: None,
+            relay_only: false,
+        }
+    );
+    assert_eq!(options.relay_mode(), None);
+}
+
+#[test]
+fn relay_url_with_a_path_prefix_reaches_endpoint_options_intact() {
+    let config = relay_config("[iroh]\nrelay_urls = [\"https://relay.example/iroh-relay\"]\n");
+    let options = EndpointOptions::from_config(&config.relay_urls, config.relay_only).unwrap();
+    let urls = custom_relay_urls(options.relay_mode().expect("custom relay mode"));
+    assert_eq!(urls.len(), 1);
+    assert_eq!(urls[0].as_str(), "https://relay.example/iroh-relay/");
+    assert_eq!(urls[0].path(), "/iroh-relay/");
+}
+
+#[test]
+fn relay_only_with_a_custom_relay_names_that_relay() {
+    let config = relay_config(
+        "[iroh]\nrelay_only = true\nrelay_urls = [\"https://relay.example/iroh-relay\"]\n",
+    );
+    let options = EndpointOptions::from_config(&config.relay_urls, config.relay_only).unwrap();
+    assert!(options.relay_only);
+    let urls = custom_relay_urls(options.relay_mode().expect("custom relay mode"));
+    assert_eq!(
+        urls,
+        vec![
+            "https://relay.example/iroh-relay/"
+                .parse::<RelayUrl>()
+                .unwrap()
+        ]
+    );
+}
+
 async fn listener() -> (Endpoint, EndpointAddr) {
     let endpoint = loopback()
         .alpns(vec![IROH_HARNESS_ALPN.to_vec(), FEDERATION_ALPN.to_vec()])
