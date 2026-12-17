@@ -179,6 +179,11 @@ pub(crate) async fn open(
     if let Some(route) = fed::approval_route_for_ask(&request.requester, request.kind) {
         validate_card(request.kind, &request.questions, body.as_deref())
             .map_err(|error| AskFailure::Invalid(error.to_string()))?;
+        if !deferred_capacity(&state(), &request.requester) {
+            return Err(AskFailure::Invalid(
+                "wait on or withdraw an open ask before opening another (limit: 8)".into(),
+            ));
+        }
         let questions = request.questions.clone();
         let kind = request.kind;
         let (approval, mapped) =
