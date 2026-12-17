@@ -178,11 +178,11 @@ fn peer_env() -> (tempfile::TempDir, PathBuf, PathBuf) {
     (temp, home_r, home_w)
 }
 
-fn hosted(home_w: &PathBuf, runtime: Arc<FakeRuntime>) -> Arc<Hosted> {
+fn hosted(home_w: &std::path::Path, runtime: Arc<FakeRuntime>) -> Arc<Hosted> {
     let store = Store::new(home_w);
     store.initialize().unwrap();
     enroll::enroll(home_w, R, &[]).unwrap();
-    Arc::new(Hosted::new(home_w.clone(), runtime))
+    Arc::new(Hosted::new(home_w.to_path_buf(), runtime))
 }
 
 fn prepare_cmd(op: u8, seat: SeatId, generation: u64) -> SpawnCommand {
@@ -230,14 +230,14 @@ fn stop_cmd(op: u8, seat: SeatId, generation: u64) -> SpawnCommand {
 }
 
 fn coordinator(
-    home_r: &PathBuf,
+    home_r: &std::path::Path,
     hosts: HashMap<DaemonId, Arc<Hosted>>,
 ) -> (Coordinator, Arc<Loopback>) {
     Store::new(home_r).initialize().unwrap();
-    let roster = Roster::new(home_r.clone());
+    let roster = Roster::new(home_r.to_path_buf());
     let transport = Arc::new(Loopback::new(hosts));
     (
-        Coordinator::new(home_r.clone(), roster, transport.clone()),
+        Coordinator::new(home_r.to_path_buf(), roster, transport.clone()),
         transport,
     )
 }
@@ -486,7 +486,7 @@ fn unenrolled_peer_and_workspaces_outside_roots_are_refused() {
     let outside = home_w.join("outside");
     std::fs::create_dir_all(&root).unwrap();
     std::fs::create_dir_all(&outside).unwrap();
-    enroll::enroll(&home_w, R, &[root.clone()]).unwrap();
+    enroll::enroll(&home_w, R, &[root]).unwrap();
     let mut cmd = prepare_cmd(2, seat, 1);
     if let SpawnOperation::Prepare(request) = &mut cmd.body {
         request.workspace = Some(outside.display().to_string());
@@ -764,7 +764,7 @@ async fn stop_without_proof_becomes_unconfirmed_after_the_lease_bound_and_late_p
     assert_eq!(seats.values().next().unwrap().state, RemoteState::Stopped);
 }
 
-fn insert_seat(home_r: &PathBuf, seat: CoordinatorSeat) {
+fn insert_seat(home_r: &std::path::Path, seat: CoordinatorSeat) {
     let store = Store::new(home_r);
     store
         .commit(|tx| {
@@ -777,12 +777,6 @@ fn insert_seat(home_r: &PathBuf, seat: CoordinatorSeat) {
             Ok(())
         })
         .unwrap();
-}
-
-fn record_from(seat: &CoordinatorSeat, state: RemoteState) -> CoordinatorSeat {
-    let mut next = seat.clone();
-    next.state = state;
-    next
 }
 
 #[tokio::test]
@@ -836,14 +830,13 @@ async fn restart_redrives_preparing_prepared_and_stop_pending_with_the_same_op()
         .spawn(spec("session_root", "p3", W, budget))
         .await
         .unwrap();
-    let mut seat = coord.coordinator_seats().unwrap()[&stopping.seat].clone();
     transport.cut();
     let pending = coord
         .stop_subtree("session_root", &stopping.address, 3_000)
         .await
         .unwrap();
     assert!(!pending.stopped);
-    seat = coord.coordinator_seats().unwrap()[&stopping.seat].clone();
+    let seat = coord.coordinator_seats().unwrap()[&stopping.seat].clone();
     assert_eq!(seat.state, RemoteState::StopPending);
     let stop_op = seat.stop_op;
     transport.restore();

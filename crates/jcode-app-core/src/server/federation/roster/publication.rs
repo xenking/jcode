@@ -46,6 +46,7 @@ pub(in crate::server) fn rows_for(session: &str) -> Vec<RosterRow> {
 }
 
 /// A non-consuming view of the rows for `session`, for await and list.
+#[allow(clippy::manual_unwrap_or_default)]
 pub(in crate::server) fn rows_snapshot(session: &str) -> Vec<RosterRow> {
     let Some(roster) = active() else {
         return Vec::new();

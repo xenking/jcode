@@ -4,7 +4,7 @@ use std::path::Path;
 
 use anyhow::{Result, anyhow, bail};
 use jcode_federation_types::{
-    Command, DaemonId, OpId, Operation, Reply, Request, SeatId,
+    Command, DaemonId, Operation, Reply, Request, SeatId,
     budget::{BudgetOperation, Credit, Envelope},
 };
 

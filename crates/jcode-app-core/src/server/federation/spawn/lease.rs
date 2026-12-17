@@ -13,6 +13,7 @@ pub(super) struct Lease {
     challenge: Option<(u64, Duration)>,
 }
 
+#[allow(dead_code)]
 impl Lease {
     pub(super) fn new(length: Duration) -> Self {
         Self {
@@ -64,12 +65,14 @@ impl Lease {
 
 /// The turn and effect admission gate for one remote seat.
 #[derive(Debug)]
+#[allow(dead_code)]
 pub(super) struct TurnGate {
     pub(super) lease: Lease,
     pub(super) turns_started: u32,
     deferred: u32,
 }
 
+#[allow(dead_code)]
 impl TurnGate {
     pub(super) fn new(length: Duration) -> Self {
         Self {

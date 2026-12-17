@@ -13,6 +13,7 @@
 //! which is a no-op if the wake is queued or the transcript already holds the
 //! input. A settled record is retired with a delivered or dropped event.
 
+#![allow(clippy::result_large_err)]
 use std::{
     collections::{BTreeMap, HashMap},
     fs, io,

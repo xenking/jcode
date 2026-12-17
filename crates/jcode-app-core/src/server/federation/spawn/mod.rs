@@ -54,11 +54,12 @@ pub(crate) struct Spawn {
     coordinator: Arc<Coordinator>,
     transport: Arc<dyn Transport>,
     handles: ServerHandles,
+    #[allow(dead_code)]
     roster: Arc<Roster>,
 }
 
 impl Spawn {
-    pub(crate) fn start(
+    pub(super) fn start(
         home: &Path,
         handles: &ServerHandles,
         roster: Arc<Roster>,
@@ -75,7 +76,7 @@ impl Spawn {
         let hosted = Arc::new(Hosted::new(home.to_owned(), runtime));
         let coordinator = Arc::new(Coordinator::new(
             home.to_owned(),
-            roster.clone(),
+            Arc::clone(&roster),
             Arc::clone(&transport),
         ));
         let spawn = Arc::new(Self {
@@ -137,7 +138,9 @@ impl Spawn {
                                     {
                                         task.hosted.accept_lease(&answer, task.started.elapsed());
                                     }
-                                    let _ = tx.send(Done::Lease(attempt.seat));
+                                    if tx.send(Done::Lease(attempt.seat)).is_err() {
+                                        crate::logging::debug("federation spawn lease receiver closed");
+                                    }
                                 });
                             }
                             if let Some(session) = &seat.session {
@@ -166,7 +169,9 @@ impl Spawn {
                                             task.transport.request(seat.coordinator_daemon, Request::Spawn(command)).await,
                                             Ok(Reply::Spawn(SpawnReply::Receipt(_)))
                                         );
-                                        let _ = tx.send(Done::Report(attempt.seat, accepted.then_some(current)));
+                                        if tx.send(Done::Report(attempt.seat, accepted.then_some(current))).is_err() {
+                                            crate::logging::debug("federation spawn report receiver closed");
+                                        }
                                     });
                                 }
                             }
@@ -179,7 +184,9 @@ impl Spawn {
                             tokio::spawn(async move {
                                 task.coordinator.retry_stops(now_ms()).await;
                                 task.coordinator.settle_stops(now_ms()).await;
-                                let _ = tx.send(Done::Stops);
+                                if tx.send(Done::Stops).is_err() {
+                                    crate::logging::debug("federation spawn stop receiver closed");
+                                }
                             });
                         }
                     }
@@ -203,6 +210,7 @@ fn active() -> Option<Arc<Spawn>> {
         .upgrade()
 }
 
+#[allow(dead_code)]
 pub(in crate::server) fn available() -> bool {
     active().is_some()
 }
@@ -316,6 +324,7 @@ pub(super) fn load_links(home: &Path) -> Links {
 }
 
 /// Called by the swarm spawn tool when `placement` is present.
+#[allow(clippy::too_many_arguments)]
 pub(in crate::server) async fn spawn_remote(
     requester: &str,
     peer_label: &str,
@@ -524,11 +533,11 @@ pub(in crate::server) fn attempt_for_dm(local: &str, address: &str) -> Option<At
         return Some(attempt);
     }
     let host = spawn.hosted.host_for_session(local)?;
-    let same_coordinator = address
-        .parse::<RemoteAddress>()
-        .ok()
-        .and_then(|address| load_links(&spawn.home).outbound(local, &address).cloned())
-        .is_some_and(|link| link.daemon == host.coordinator_daemon);
+    let link = match address.parse::<RemoteAddress>() {
+        Ok(address) => load_links(&spawn.home).outbound(local, &address).cloned(),
+        Err(_) => None,
+    };
+    let same_coordinator = link.is_some_and(|link| link.daemon == host.coordinator_daemon);
     same_coordinator.then_some(host.attempt)
 }
 

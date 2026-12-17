@@ -344,11 +344,13 @@ mod tests {
         let newer = Hello {
             minor: (0, 3),
             boot: 9,
+            addrs: Vec::new(),
         };
         assert_eq!(ours.common_minor(&newer), Some(MINOR));
         let disjoint = Hello {
             minor: (MINOR + 1, MINOR + 2),
             boot: 9,
+            addrs: Vec::new(),
         };
         assert_eq!(ours.common_minor(&disjoint), None);
     }

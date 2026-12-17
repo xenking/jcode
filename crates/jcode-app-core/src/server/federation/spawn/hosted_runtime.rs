@@ -231,7 +231,7 @@ impl WorkerRuntime for RealRuntime {
                 store.load_seat(attempt.seat, attempt.generation)
                 && seat.initial_prompt.take().is_some()
             {
-                let _ = store.commit(|tx| {
+                if let Err(error) = store.commit(|tx| {
                     store.save_seat(
                         tx,
                         attempt.seat,
@@ -239,7 +239,9 @@ impl WorkerRuntime for RealRuntime {
                         &super::store::SeatBody::Host(seat.clone()),
                     )?;
                     Ok(())
-                });
+                }) {
+                    crate::logging::warn(&format!("federation spawn prompt clear: {error:#}"));
+                }
             }
         });
     }

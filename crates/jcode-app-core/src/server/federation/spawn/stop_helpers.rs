@@ -100,7 +100,7 @@ pub(super) fn remote_members(
         .collect();
     let mut included = BTreeSet::new();
     for root in roots {
-        for id in descendants(&seats, root) {
+        for id in descendants(seats, root) {
             included.insert(id);
         }
     }

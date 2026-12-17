@@ -25,9 +25,9 @@ use jcode_federation_types::{
 use super::super::budget;
 use super::super::request::Outbox;
 use super::super::roster::Roster;
-use super::stop_helpers::{descendants, find_target, format_time, lifecycle_status, sanitize};
+use super::stop_helpers::{descendants, find_target, format_time, sanitize};
 use super::store::{CoordinatorSeat, HostProof, RemoteState, SeatBody, Store, fresh_op};
-use crate::protocol::swarm_roster::{RosterLink, RosterRow};
+use crate::protocol::swarm_roster::RosterRow;
 
 pub(crate) trait Transport: Send + Sync {
     fn request(&self, peer: DaemonId, request: Request) -> BoxFuture<'_, Result<Reply>>;
@@ -70,6 +70,7 @@ pub(crate) struct SpawnedRemote {
     pub address: String,
     pub session: SessionKey,
     pub workspace: String,
+    #[allow(dead_code)]
     pub model: String,
 }
 
@@ -1180,6 +1181,7 @@ pub(crate) fn write_observe_binding(
 }
 
 /// Used by the stop reply to name a seat's host in the roster row.
+#[allow(dead_code)]
 pub(crate) fn stop_wording(seat: &CoordinatorSeat) -> String {
     format!("Stop pending on {}: {}", seat.host_label, seat.address)
 }

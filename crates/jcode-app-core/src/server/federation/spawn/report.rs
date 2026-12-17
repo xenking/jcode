@@ -1,10 +1,8 @@
 //! Worker reports from a hosted seat, deduplicated by operation ID.
 
-use super::stop_helpers::descendants;
-use super::store::{CoordinatorSeat, RemoteState, SeatBody, Store, fresh_op};
+use super::store::{SeatBody, Store};
 use jcode_federation_types::{
-    DaemonId, OpId, Reply, Request, SeatId,
-    budget::Envelope,
+    DaemonId, OpId,
     spawn::{SpawnOutcome, SpawnReceipt},
 };
 

@@ -103,6 +103,7 @@ pub(super) struct HostSeat {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[allow(clippy::large_enum_variant)]
 pub(super) enum SeatBody {
     Coordinator(CoordinatorSeat),
     Host(HostSeat),
@@ -392,6 +393,7 @@ pub(super) fn load_coordinator(
     })
 }
 
+#[allow(dead_code)]
 pub(super) fn load_host(db: &Connection, attempt: AttemptId) -> Result<Option<HostSeat>> {
     Ok(match load_seat(db, attempt.seat, attempt.generation)? {
         Some(SeatBody::Host(seat)) => Some(seat),
@@ -399,6 +401,7 @@ pub(super) fn load_host(db: &Connection, attempt: AttemptId) -> Result<Option<Ho
     })
 }
 
+#[allow(dead_code)]
 pub(super) fn ensure_coordinator(seat: &SeatBody) -> Result<&CoordinatorSeat> {
     match seat {
         SeatBody::Coordinator(seat) => Ok(seat),
@@ -406,6 +409,7 @@ pub(super) fn ensure_coordinator(seat: &SeatBody) -> Result<&CoordinatorSeat> {
     }
 }
 
+#[allow(dead_code)]
 pub(super) fn ensure_host(seat: &SeatBody) -> Result<&HostSeat> {
     match seat {
         SeatBody::Host(seat) => Ok(seat),
@@ -413,6 +417,7 @@ pub(super) fn ensure_host(seat: &SeatBody) -> Result<&HostSeat> {
     }
 }
 
+#[allow(dead_code)]
 pub(super) fn check_repeat(
     db: &Connection,
     peer: DaemonId,
@@ -440,6 +445,7 @@ pub(super) fn fresh_op() -> OpId {
     OpId::from_bytes(uuid::Uuid::new_v4().into_bytes())
 }
 
+#[allow(dead_code)]
 pub(super) fn ensure_session_key(text: &str) -> Result<SessionKey> {
     let key: SessionKey = text.parse().context("invalid session key")?;
     ensure!(!key.as_str().is_empty(), "empty session key");

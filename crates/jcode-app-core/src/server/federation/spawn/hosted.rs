@@ -67,10 +67,6 @@ impl Hosted {
         }
     }
 
-    pub(crate) fn home(&self) -> &std::path::Path {
-        &self.home
-    }
-
     pub(crate) fn handle(&self, peer: DaemonId, command: SpawnCommand) -> SpawnReply {
         let _lifecycle = self
             .lifecycle
@@ -273,10 +269,10 @@ impl Hosted {
                 ));
             }
             HostState::Committed => {
-                if seat.commit_op == Some(op) {
-                    if let Some(committed) = committed_outcome(&seat) {
-                        return Ok(committed);
-                    }
+                if seat.commit_op == Some(op)
+                    && let Some(committed) = committed_outcome(&seat)
+                {
+                    return Ok(committed);
                 }
                 return Err(Refusal::new(
                     SpawnRefusalKind::OpConflict,

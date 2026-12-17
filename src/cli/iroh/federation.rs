@@ -278,7 +278,10 @@ impl Pool {
 
     pub(super) fn direct_addrs(&self, id: EndpointId) -> Vec<SocketAddr> {
         let hints = self.hints.lock().unwrap_or_else(|error| error.into_inner());
-        hints.get(&id).cloned().unwrap_or_default()
+        match hints.get(&id) {
+            Some(addrs) => addrs.clone(),
+            None => Vec::new(),
+        }
     }
 
     /// Reuse the authenticated connection a peer dialed in, so a restart is
@@ -421,24 +424,23 @@ async fn peer_connection(
             .filter(|open| open.conn.close_reason().is_none())
         {
             Some(open) => open.clone(),
-            None if pool.inbound_connection(id).is_some() => {
-                let open = pool
-                    .inbound_connection(id)
-                    .expect("checked inbound connection");
-                *slot = Some(open.clone());
-                open
-            }
-            None => {
-                let opened =
-                    connect(endpoint, federation, id, &pool.direct_addrs(id), pool).await?;
-                if let Some(path) = opened.conn.paths().iter().find(|path| path.is_selected())
-                    && let TransportAddr::Ip(addr) = path.remote_addr()
-                {
-                    pool.remember_direct_addrs(id, [*addr]);
+            None => match pool.inbound_connection(id) {
+                Some(open) => {
+                    *slot = Some(open.clone());
+                    open
                 }
-                *slot = Some(opened.clone());
-                opened
-            }
+                None => {
+                    let opened =
+                        connect(endpoint, federation, id, &pool.direct_addrs(id), pool).await?;
+                    if let Some(path) = opened.conn.paths().iter().find(|path| path.is_selected())
+                        && let TransportAddr::Ip(addr) = path.remote_addr()
+                    {
+                        pool.remember_direct_addrs(id, [*addr]);
+                    }
+                    *slot = Some(opened.clone());
+                    opened
+                }
+            },
         }
     };
     Ok(Ok(connection))
