@@ -156,7 +156,7 @@ async fn sample_hosts(roster: &Roster, handles: &ServerHandles, refresh: bool) {
             None if crate::turn_cancel_registry::has_active_turn(session) => {
                 Some(SeatLifecycle::Running)
             }
-            None if crate::session::session_exists(session) => Some(SeatLifecycle::Idle),
+            None if handles.sessions.contains(session).await => Some(SeatLifecycle::Idle),
             _ => None,
         };
         if let Some(phase) = phase {
