@@ -43,8 +43,8 @@ use projection::{BindingFloors, Epoch};
 use store::Store;
 use transcript::{DELIVERY_BATCH, Transcript};
 pub(crate) use transcript::{
-    TurnOutcome, context_stored, member_joined, member_left, message_stored, observes,
-    turn_finished,
+    TurnOutcome, context_stored, inserted_message_stored, member_joined, member_left,
+    message_stored, observes, turn_finished,
 };
 
 #[cfg(test)]

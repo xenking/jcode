@@ -329,3 +329,44 @@ async fn idle_client_context_message_does_not_open_turn_for_departed_seat() {
     assert!(quiet.is_none(), "left seat emitted {quiet:?}");
     drop(h.agent);
 }
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn repaired_force_stopped_tool_result_is_emitted() {
+    let _lock = crate::storage::lock_test_env();
+    let provider = Scripted::new(vec![text_turn("unused", 1, 1)]);
+    let h = harness(provider).await;
+    let (mut reader, task) = subscribe(&h.gov, &h.session, h.swarm).await;
+    {
+        let mut agent = h.agent.lock().await;
+        agent.add_message(
+            Role::Assistant,
+            vec![ContentBlock::ToolUse {
+                id: "call-1".into(),
+                name: "missing_probe".into(),
+                input: serde_json::json!({}),
+                thought_signature: None,
+            }],
+        );
+        let pending = agent.repair_force_stopped_tools(0);
+        assert_eq!(pending.len(), 1);
+    }
+    let item = next_transcript(&mut reader).await;
+    task.abort();
+    assert!(
+        matches!(
+            &item,
+            ReplayItem::TranscriptToolCall {
+                call_id,
+                name,
+                output,
+                is_error: true,
+                ..
+            } if call_id == "call-1"
+                && name == "missing_probe"
+                && output == "[Tool stopped by user]"
+        ),
+        "{item:?}"
+    );
+    drop(h.agent);
+}

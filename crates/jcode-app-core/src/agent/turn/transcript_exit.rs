@@ -49,4 +49,12 @@ impl Agent {
         let model = served.unwrap_or_else(|| self.transcript_model());
         governance::turn_finished(&self.session, TurnOutcome::Interrupted, Some(model));
     }
+
+    /// Emit records for a message inserted outside the normal add funnel.
+    pub(crate) fn record_inserted_transcript_message(
+        &self,
+        message: &crate::session::StoredMessage,
+    ) {
+        governance::inserted_message_stored(&self.session, message);
+    }
 }

@@ -421,6 +421,37 @@ pub(crate) fn message_stored(session: &Session) {
     stored(session, true);
 }
 
+/// Emit the record(s) of a message inserted outside the add funnel
+/// (repaired interrupted tool results). It never opens or advances a turn.
+pub(crate) fn inserted_message_stored(session: &Session, message: &StoredMessage) {
+    if OBSERVED_ACTIVE.load(Ordering::Acquire) == 0 {
+        return;
+    }
+    let (transcript, swarm, seat) = {
+        let guard = observed_lock();
+        let Some(entry) = guard.seats.get(session.id()) else {
+            return;
+        };
+        if !entry.active && entry.turn.is_none() {
+            return;
+        }
+        let Some(transcript) = entry.transcript.upgrade() else {
+            return;
+        };
+        (transcript, entry.swarm, entry.seat)
+    };
+    let candidates = message_candidates(session, message);
+    if candidates.is_empty() {
+        return;
+    }
+    if let Err(error) = transcript.emit_batch(swarm, seat, candidates) {
+        crate::logging::warn(&format!(
+            "governance transcript emit failed for {}: {error:#}",
+            session.id()
+        ));
+    }
+}
+
 /// A context-only record (a client-opened ask answered while idle) is stored
 /// without a turn: emit its record but never open or feed a turn writer.
 pub(crate) fn context_stored(session: &Session) {

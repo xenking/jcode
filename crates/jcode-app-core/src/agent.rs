@@ -1677,6 +1677,7 @@ impl Agent {
                     tool_duration_ms: None,
                     token_usage: None,
                 };
+                self.record_inserted_transcript_message(&stored_message);
                 self.session
                     .insert_message(index + 1 + inserted + offset, stored_message);
                 self.tool_result_ids.insert(id.clone());
@@ -1686,7 +1687,6 @@ impl Agent {
         }
 
         self.tool_output_scan_index = self.session.message_count();
-
         if repaired > 0 {
             self.persist_session_best_effort("missing tool-output repair");
             self.cache_tracker.reset();
