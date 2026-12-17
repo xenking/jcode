@@ -187,6 +187,9 @@ async fn ensure_lightweight_swarm_member(
     sessions: &SessionAgents,
     swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
     swarms_by_id: &Arc<RwLock<HashMap<String, HashSet<String>>>>,
+    event_history: &Arc<RwLock<std::collections::VecDeque<SwarmEvent>>>,
+    event_counter: &Arc<std::sync::atomic::AtomicU64>,
+    swarm_event_tx: &broadcast::Sender<SwarmEvent>,
 ) {
     if !crate::config::config().features.swarm {
         return;
@@ -270,13 +273,25 @@ async fn ensure_lightweight_swarm_member(
     );
     drop(members);
 
-    if let Some(swarm_id) = swarm_id {
+    if let Some(swarm_id) = swarm_id.as_ref() {
         let mut swarms = swarms_by_id.write().await;
         swarms
-            .entry(swarm_id)
+            .entry(swarm_id.clone())
             .or_insert_with(HashSet::new)
             .insert(session_id.to_string());
     }
+    crate::server::record_swarm_event(
+        event_history,
+        event_counter,
+        swarm_event_tx,
+        session_id.to_string(),
+        None,
+        swarm_id,
+        crate::server::SwarmEventType::MemberChange {
+            action: "joined".into(),
+        },
+    )
+    .await;
 
     crate::logging::event_info(
         "SWARM_LIFECYCLE",
@@ -444,7 +459,16 @@ pub(super) async fn handle_lightweight_control_request(
     // swarm action fails with "Not in a swarm" (#1748). Registering here makes
     // the swarm tool work for lightweight clients without a Subscribe frame.
     if let Some(session_id) = comm_request_session_id(&request) {
-        ensure_lightweight_swarm_member(session_id, sessions, swarm_members, swarms_by_id).await;
+        ensure_lightweight_swarm_member(
+            session_id,
+            sessions,
+            swarm_members,
+            swarms_by_id,
+            event_history,
+            event_counter,
+            swarm_event_tx,
+        )
+        .await;
     }
 
     match request {
