@@ -1,0 +1,446 @@
+use std::{collections::HashMap, sync::atomic::AtomicU64, time::Duration};
+
+use jcode_federation_types::{
+    OpId, decode_frame, encode_frame, frame_len,
+    governance::{ObjectRef, Receipt, ReplayItem, SeatId, SeatSelector, SwarmSpec},
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt, DuplexStream},
+    sync::{RwLock, broadcast},
+    task::JoinHandle,
+};
+
+use super::*;
+use crate::server::{SwarmEventType, record_swarm_event, session_manager::SessionManager};
+
+const CLIENT: Credential = Credential::Local(OpId::from_bytes([4; 16]));
+const OTHER: Credential = Credential::Local(OpId::from_bytes([5; 16]));
+const OP: OpId = OpId::from_bytes([7; 16]);
+
+fn setup(home: &Path, sessions: SessionAgents) -> Arc<Governance> {
+    enroll(
+        home,
+        CLIENT,
+        "controller".parse().unwrap(),
+        ["mission".parse().unwrap()].into(),
+        [("mission".parse().unwrap(), "native".to_owned())].into(),
+    )
+    .unwrap();
+    enroll(
+        home,
+        OTHER,
+        "other".parse().unwrap(),
+        ["other-mission".parse().unwrap()].into(),
+        Default::default(),
+    )
+    .unwrap();
+    let swarm = LiveTurnSwarmContext::new(
+        &Arc::new(RwLock::default()),
+        &Arc::new(RwLock::default()),
+        &Arc::new(RwLock::default()),
+        &Arc::new(AtomicU64::new(0)),
+        &broadcast::channel(16).0,
+    );
+    Governance::open(home, sessions, swarm).unwrap()
+}
+
+async fn stream(
+    gov: &Arc<Governance>,
+    credential: Credential,
+    request: &Request,
+) -> (DuplexStream, JoinHandle<Result<()>>) {
+    let (mut client, server) = tokio::io::duplex(4096);
+    let (recv, send) = tokio::io::split(server);
+    let gov = gov.clone();
+    let server = tokio::spawn(async move { gov.serve(credential, recv, send).await });
+    client
+        .write_all(&encode_frame(request).unwrap())
+        .await
+        .unwrap();
+    (client, server)
+}
+
+async fn reply(client: &mut DuplexStream) -> Reply {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let mut header = [0; 4];
+        client.read_exact(&mut header).await.unwrap();
+        let mut body = vec![0; frame_len(header).unwrap()];
+        client.read_exact(&mut body).await.unwrap();
+        decode_frame(&body).unwrap()
+    })
+    .await
+    .unwrap()
+}
+
+async fn request(gov: &Arc<Governance>, credential: Credential, request: Request) -> Reply {
+    let (mut client, server) = stream(gov, credential, &request).await;
+    let got = reply(&mut client).await;
+    drop(client);
+    server.await.unwrap().unwrap();
+    got
+}
+
+fn ensure() -> Request {
+    Request::EnsureSwarm {
+        op: OP,
+        mission: "mission".parse().unwrap(),
+        spec: SwarmSpec::default(),
+    }
+}
+
+async fn ensured(gov: &Arc<Governance>) -> SwarmId {
+    let Reply::Ensured { swarm } = request(gov, CLIENT, ensure()).await else {
+        panic!("expected a swarm ID")
+    };
+    swarm
+}
+
+#[tokio::test]
+async fn another_mission_can_neither_discover_nor_control_a_swarm() {
+    let home = tempfile::tempdir().unwrap();
+    let gov = setup(home.path(), Arc::new(SessionManager::new()));
+    let swarm = ensured(&gov).await;
+    let submit = Request::Submit {
+        op: OP,
+        seat: SeatSelector {
+            swarm,
+            seat: SeatId(OP),
+        },
+        command: Command::Start,
+    };
+    let get_object = Request::GetObject {
+        swarm,
+        object: ObjectRef("ab".repeat(32).parse().unwrap()),
+    };
+    for forbidden in [
+        ensure(),
+        submit.clone(),
+        Request::Inspect { swarm },
+        Request::Subscribe {
+            swarm,
+            after: Cursor(0),
+        },
+        get_object.clone(),
+    ] {
+        let expected = refused_for(&forbidden, Refusal::NotVisible);
+        assert_eq!(request(&gov, OTHER, forbidden).await, expected);
+    }
+    assert_eq!(
+        request(&gov, CLIENT, submit.clone()).await,
+        refused_for(&submit, Refusal::SeatLifecycleRequiresF4d)
+    );
+    assert_eq!(
+        request(&gov, CLIENT, get_object).await,
+        refused(Refusal::ObjectTransferRequiresF3a)
+    );
+}
+
+#[tokio::test]
+async fn ensure_does_not_create_a_second_swarm_after_retry_or_restart() {
+    let home = tempfile::tempdir().unwrap();
+    let open = || setup(home.path(), Arc::new(SessionManager::new()));
+    let gov = open();
+    let swarm = ensured(&gov).await;
+    assert_eq!(ensured(&gov).await, swarm);
+    let Request::EnsureSwarm { mission, spec, .. } = ensure() else {
+        unreachable!()
+    };
+    assert_eq!(
+        request(
+            &gov,
+            CLIENT,
+            Request::EnsureSwarm {
+                op: OpId::from_bytes([8; 16]),
+                mission,
+                spec
+            }
+        )
+        .await,
+        Reply::Ensured { swarm }
+    );
+    drop(gov);
+    let gov = open();
+    assert_eq!(ensured(&gov).await, swarm);
+    let Reply::Snapshot(snapshot) = request(&gov, CLIENT, Request::Inspect { swarm }).await else {
+        panic!("expected a snapshot")
+    };
+    assert!(snapshot.seats.is_empty());
+    assert_eq!(
+        std::fs::read_dir(home.path().join("governance/swarms"))
+            .unwrap()
+            .count(),
+        1
+    );
+}
+
+async fn event(gov: &Governance, target: &str, status: &str) {
+    record_swarm_event(
+        &gov.swarm.event_history,
+        &gov.swarm.event_counter,
+        &gov.swarm.event_tx,
+        "session_private".into(),
+        None,
+        Some(target.into()),
+        SwarmEventType::StatusChange {
+            old_status: "ready".into(),
+            new_status: status.into(),
+        },
+    )
+    .await;
+}
+
+async fn status(client: &mut DuplexStream) -> (Cursor, String) {
+    loop {
+        match reply(client).await {
+            Reply::Replay {
+                item: ReplayItem::Heartbeat,
+            } => continue,
+            Reply::Replay {
+                item: ReplayItem::SeatStatus { cursor, status, .. },
+            } => return (cursor, status),
+            unexpected => panic!("unexpected replay item: {unexpected:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn replay_resumes_without_a_duplicate_and_marks_a_pre_restart_cursor() {
+    let home = tempfile::tempdir().unwrap();
+    let open = || setup(home.path(), Arc::new(SessionManager::new()));
+    let gov = open();
+    let swarm = ensured(&gov).await;
+    event(&gov, "native", "running").await;
+    let (mut connection, task) = stream(
+        &gov,
+        CLIENT,
+        &Request::Subscribe {
+            swarm,
+            after: Cursor(0),
+        },
+    )
+    .await;
+    let (applied, current) = status(&mut connection).await;
+    assert_eq!(current, "running");
+    drop(connection);
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+
+    event(&gov, "other-native", "private status").await;
+    event(&gov, "native", "ready").await;
+    let (mut connection, task) = stream(
+        &gov,
+        CLIENT,
+        &Request::Subscribe {
+            swarm,
+            after: applied,
+        },
+    )
+    .await;
+    let (next, current) = status(&mut connection).await;
+    assert_eq!(current, "ready");
+    assert!(next > applied);
+    event(&gov, "native", "running again").await;
+    assert_eq!(status(&mut connection).await.1, "running again");
+    drop(connection);
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+
+    drop(gov);
+    let gov = open();
+    let (mut connection, task) =
+        stream(&gov, CLIENT, &Request::Subscribe { swarm, after: next }).await;
+    assert!(matches!(
+        reply(&mut connection).await,
+        Reply::Replay {
+            item: ReplayItem::Gap { .. }
+        }
+    ));
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+}
+
+#[tokio::test]
+async fn owner_requests_are_not_part_of_the_governance_protocol() {
+    let home = tempfile::tempdir().unwrap();
+    let gov = setup(
+        home.path(),
+        Arc::new(SessionManager::from_agents(HashMap::new())),
+    );
+    for payload in [
+        r#"{"type":"list_sessions"}"#,
+        r#"{"type":"set_client_name","client_name":"jcode-desktop-panel"}"#,
+    ] {
+        let (mut client, server) = tokio::io::duplex(4096);
+        let (recv, send) = tokio::io::split(server);
+        let server = tokio::spawn({
+            let gov = gov.clone();
+            async move { gov.serve(CLIENT, recv, send).await }
+        });
+        client
+            .write_u32(payload.len().try_into().unwrap())
+            .await
+            .unwrap();
+        client.write_all(payload.as_bytes()).await.unwrap();
+        assert!(server.await.unwrap().is_err());
+        assert_eq!(client.read(&mut [0]).await.unwrap(), 0);
+    }
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn retry_returns_the_same_receipt_and_delivers_one_provider_turn() {
+    use crate::{
+        agent::Agent,
+        message::{Message, StreamEvent, ToolDefinition},
+        protocol::ServerEvent,
+        provider::{EventStream, Provider},
+        tool::Registry,
+    };
+    use jcode_swarm_core::{SwarmLifecycleStatus, SwarmMemberRecord, SwarmRole};
+    use std::sync::atomic::Ordering;
+
+    #[derive(Default)]
+    struct Counter(AtomicU64);
+
+    #[async_trait::async_trait]
+    impl Provider for Counter {
+        fn name(&self) -> &str {
+            "governance-test"
+        }
+
+        fn fork(&self) -> Arc<dyn Provider> {
+            Arc::new(Self::default())
+        }
+
+        async fn complete(
+            &self,
+            _: &[Message],
+            _: &[ToolDefinition],
+            _: &str,
+            _: Option<&str>,
+        ) -> Result<EventStream> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(Box::pin(futures::stream::iter([
+                Ok(StreamEvent::TextDelta("governance reply".into())),
+                Ok(StreamEvent::MessageEnd {
+                    stop_reason: Some("end_turn".into()),
+                }),
+            ])))
+        }
+    }
+
+    struct RestoreHome(Option<std::ffi::OsString>);
+    impl Drop for RestoreHome {
+        fn drop(&mut self) {
+            match self.0.take() {
+                Some(value) => crate::env::set_var("JCODE_HOME", value),
+                None => crate::env::remove_var("JCODE_HOME"),
+            }
+        }
+    }
+
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
+    crate::env::set_var("JCODE_HOME", home.path());
+    let provider = Arc::new(Counter::default());
+    let mut agent = Agent::new(provider.clone(), Registry::empty());
+    agent.set_memory_enabled(false);
+    let session = agent.session_id().to_owned();
+    let agent = Arc::new(Mutex::new(agent));
+    let gov = setup(
+        home.path(),
+        Arc::new(SessionManager::from_agents(
+            [(session.clone(), agent.clone())].into(),
+        )),
+    );
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
+    let member = crate::server::SwarmMember::from_record(
+        SwarmMemberRecord {
+            session_id: session.clone(),
+            working_dir: None,
+            swarm_id: Some("native".into()),
+            swarm_enabled: true,
+            status: SwarmLifecycleStatus::Ready,
+            detail: None,
+            task_label: None,
+            friendly_name: Some("worker".into()),
+            report_back_to_session_id: None,
+            latest_completion_report: None,
+            role: SwarmRole::from("agent".to_owned()),
+            is_headless: true,
+        },
+        event_tx,
+    );
+    gov.swarm
+        .members
+        .write()
+        .await
+        .insert(session.clone(), member);
+    gov.swarm
+        .swarms_by_id
+        .write()
+        .await
+        .insert("native".into(), [session].into());
+    let swarm = ensured(&gov).await;
+    let Reply::Snapshot(snapshot) = request(&gov, CLIENT, Request::Inspect { swarm }).await else {
+        panic!("expected snapshot")
+    };
+    assert_eq!(snapshot.seats.len(), 1);
+    let seat = SeatSelector {
+        swarm,
+        seat: snapshot.seats[0].id,
+    };
+
+    let submission = Request::Submit {
+        op: OP,
+        seat,
+        command: Command::Send {
+            text: "one delivery".into(),
+        },
+    };
+    let first = request(&gov, CLIENT, submission.clone()).await;
+    assert!(matches!(
+        first,
+        Reply::Submitted {
+            outcome: SubmitOutcome::Receipt(_)
+        }
+    ));
+    assert_eq!(request(&gov, CLIENT, submission.clone()).await, first);
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while let Some(event) = event_rx.recv().await {
+            let event = match event {
+                ServerEvent::TurnEvent { event, .. } => *event,
+                event => event,
+            };
+            match event {
+                ServerEvent::Done { .. } => return,
+                ServerEvent::Error { message, .. } => panic!("wake failed: {message}"),
+                _ => {}
+            }
+        }
+        panic!("seat event channel closed");
+    })
+    .await
+    .expect("provider turn did not complete");
+
+    let stop = Request::Submit {
+        op: OpId::from_bytes([6; 16]),
+        seat,
+        command: Command::Stop,
+    };
+    let stopped = request(&gov, CLIENT, stop.clone()).await;
+    assert!(matches!(
+        stopped,
+        Reply::Submitted {
+            outcome: SubmitOutcome::Receipt(Receipt {
+                effect: jcode_federation_types::governance::Effect::StopAccepted,
+                ..
+            })
+        }
+    ));
+    assert_eq!(request(&gov, CLIENT, stop).await, stopped);
+    assert_eq!(request(&gov, CLIENT, submission).await, first);
+    drop(agent.lock().await);
+    assert_eq!(provider.0.load(Ordering::SeqCst), 1);
+}

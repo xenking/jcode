@@ -12,6 +12,7 @@
 //! State lives under `$JCODE_HOME/federation/`: `links`, `inbox/`,
 //! `observed/` and `boot`.
 
+pub mod governance;
 mod inbox;
 mod links;
 mod observed;
@@ -46,6 +47,7 @@ const SETTLE_EVERY: Duration = Duration::from_secs(1);
 
 pub struct Federation {
     hello: Hello,
+    governance: Option<Arc<governance::Governance>>,
     inbox: Arc<Inbox<SessionWakes>>,
     observed: Observed,
     outbox: Mutex<Option<mpsc::UnboundedReceiver<Outgoing>>>,
@@ -58,17 +60,19 @@ impl Federation {
         home: &Path,
         sessions: crate::server::SessionAgents,
         swarm: crate::server::live_turn::LiveTurnSwarmContext,
+        governance: Option<Arc<governance::Governance>>,
     ) -> Result<Arc<Self>> {
         let dir = home.join("federation");
         let boot = next_boot(&dir.join("boot"))?;
         let inbox = Arc::new(Inbox::open(
             dir.join("inbox"),
             dir.join("links"),
-            SessionWakes { sessions, swarm },
+            SessionWakes::new(sessions, swarm),
         )?);
         tokio::spawn(settle_forever(Arc::clone(&inbox)));
         Ok(Arc::new(Self {
             hello: Hello::new(boot),
+            governance,
             inbox,
             observed: Observed::new(dir.join("observed")),
             outbox: Mutex::new(Some(send::open_outbox())),
@@ -77,6 +81,10 @@ impl Federation {
 
     pub fn hello(&self) -> Hello {
         self.hello.clone()
+    }
+
+    pub fn governance(&self) -> Option<Arc<governance::Governance>> {
+        self.governance.clone()
     }
 
     /// Answer one request from an authenticated `daemon` peer. `Subscribe` is

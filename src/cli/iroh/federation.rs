@@ -22,11 +22,16 @@ use tokio::sync::{
 use super::{PeerRole, policy::Policy};
 use crate::server::harness_listener::federation::{
     Federation, Outgoing,
+    governance::Governance,
     wire::{self, Cursor, DaemonId, Event, FEDERATION_ALPN, Reply, Request},
 };
 
 /// What the listener serves to an admitted `daemon` peer.
 pub(super) trait Inbound: Send + Sync + 'static {
+    fn governance(&self) -> Option<Arc<Governance>> {
+        None
+    }
+
     fn handle(&self, peer: DaemonId, request: Request) -> Reply;
     fn events_after(
         &self,
@@ -36,6 +41,10 @@ pub(super) trait Inbound: Send + Sync + 'static {
 }
 
 impl Inbound for Federation {
+    fn governance(&self) -> Option<Arc<Governance>> {
+        Federation::governance(self)
+    }
+
     fn handle(&self, peer: DaemonId, request: Request) -> Reply {
         Federation::handle(self, peer, request)
     }

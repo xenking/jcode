@@ -7,7 +7,7 @@ pub mod federation;
 
 use super::{Server, ServerRuntime, live_turn::LiveTurnSwarmContext};
 use anyhow::Result;
-use federation::Federation;
+use federation::{Federation, governance::Governance};
 use futures::future::BoxFuture;
 use std::{path::PathBuf, sync::Arc};
 
@@ -21,8 +21,12 @@ impl Server {
     }
 
     pub(super) async fn spawn_harness_listener(&self, runtime: &ServerRuntime) {
-        let Some(listen) = self.harness_listener else {
-            return;
+        let home = match crate::storage::jcode_dir() {
+            Ok(home) => home,
+            Err(error) => {
+                crate::logging::error(&format!("Cannot resolve listener home: {error:#}"));
+                return;
+            }
         };
         let handles = &self.handles;
         let swarm = LiveTurnSwarmContext::new(
@@ -32,15 +36,49 @@ impl Server {
             &handles.event_counter,
             &handles.swarm_event_tx,
         );
-        let federation = match crate::storage::jcode_dir()
-            .and_then(|home| Federation::open(&home, Arc::clone(&handles.sessions), swarm))
-        {
-            Ok(federation) => federation,
+        let governance = match open_governance(
+            &home,
+            handles.sessions.clone(),
+            swarm.clone(),
+            self.harness_listener.is_some(),
+        ) {
+            Ok(governance) => governance,
             Err(error) => {
-                crate::logging::error(&format!("Federation state failed to open: {error:#}"));
-                return;
+                crate::logging::error(&format!(
+                    "Governance listener configuration failed: {error:#}"
+                ));
+                None
             }
         };
+        if let Some(governance) = governance.clone() {
+            runtime
+                .spawn_background_task(governance.clone().settle())
+                .await;
+            #[cfg(unix)]
+            {
+                let socket = self.socket_path.clone();
+                runtime
+                    .spawn_background_task(async move {
+                        if let Err(error) = governance.listen_local(socket).await {
+                            crate::logging::error(&format!(
+                                "Local governance listener failed: {error:#}"
+                            ));
+                        }
+                    })
+                    .await;
+            }
+        }
+        let Some(listen) = self.harness_listener else {
+            return;
+        };
+        let federation =
+            match Federation::open(&home, Arc::clone(&handles.sessions), swarm, governance) {
+                Ok(federation) => federation,
+                Err(error) => {
+                    crate::logging::error(&format!("Federation state failed to open: {error:#}"));
+                    return;
+                }
+            };
         let socket = self.socket_path.clone();
         runtime
             .spawn_background_task(async move {
@@ -49,5 +87,18 @@ impl Server {
                 }
             })
             .await;
+    }
+}
+
+fn open_governance(
+    home: &std::path::Path,
+    sessions: super::SessionAgents,
+    swarm: LiveTurnSwarmContext,
+    iroh: bool,
+) -> Result<Option<Arc<Governance>>> {
+    if iroh || (cfg!(unix) && Governance::configured(home)?) {
+        Governance::open(home, sessions, swarm).map(Some)
+    } else {
+        Ok(None)
     }
 }

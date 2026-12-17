@@ -1,0 +1,308 @@
+//! The only dispatcher for the local and iroh governance listeners.
+
+mod enrollment;
+mod projection;
+mod store;
+mod submit;
+#[cfg(test)]
+mod tests;
+mod transport;
+
+pub use enrollment::{Credential, enroll};
+pub use transport::local_socket_path;
+
+use std::{path::Path, sync::Arc};
+
+use anyhow::{Context, Result};
+use jcode_federation_types::{
+    Cursor,
+    governance::{
+        Command, HEARTBEAT, Refusal, ReplayItem, Reply, Request, Snapshot, SubmitOutcome, SwarmId,
+    },
+};
+use tokio::{
+    io::{AsyncRead, AsyncWrite},
+    sync::{Mutex, broadcast::error::RecvError},
+    time::Instant,
+};
+
+use super::{inbox::Inbox, next_boot, settle_forever, wake::SessionWakes};
+use crate::server::{SessionAgents, live_turn::LiveTurnSwarmContext};
+use enrollment::{Enrollment, Principal};
+use projection::Epoch;
+use store::Store;
+
+pub struct Governance {
+    store: Store,
+    writes: Mutex<()>,
+    swarm: LiveTurnSwarmContext,
+    inbox: Arc<Inbox<SessionWakes>>,
+    epoch: Epoch,
+}
+
+impl Governance {
+    pub(in crate::server) fn configured(home: &Path) -> Result<bool> {
+        Ok(enrollment::path(&home.join("governance")).try_exists()?)
+    }
+
+    pub(in crate::server) fn open(
+        home: &Path,
+        sessions: SessionAgents,
+        swarm: LiveTurnSwarmContext,
+    ) -> Result<Arc<Self>> {
+        let dir = home.join("governance");
+        std::fs::create_dir_all(&dir)?;
+        let lease = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(dir.join("listener.lock"))?;
+        lease
+            .try_lock()
+            .context("another daemon owns this governance store")?;
+        let epoch = Epoch::new(next_boot(&dir.join("boot"))?)?;
+        let inbox = Arc::new(Inbox::open(
+            dir.join("inbox"),
+            dir.join("no-daemon-links"),
+            SessionWakes::new(sessions, swarm.clone()).with_governance_lease(lease),
+        )?);
+        let store = Store::open(dir)?;
+        Ok(Arc::new(Self {
+            store,
+            writes: Mutex::new(()),
+            swarm,
+            inbox,
+            epoch,
+        }))
+    }
+
+    pub(in crate::server) async fn settle(self: Arc<Self>) {
+        settle_forever(self.inbox.clone()).await;
+    }
+
+    /// iroh calls this before accepting a governance frame, after checking
+    /// the endpoint's role in the transport allowlist.
+    pub fn admits(&self, credential: Credential) -> bool {
+        match self.authority(credential) {
+            Ok(authority) => authority.is_some(),
+            Err(error) => {
+                crate::logging::warn(&format!("governance enrollment refused: {error:#}"));
+                false
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    pub(in crate::server) async fn listen_local(
+        self: Arc<Self>,
+        daemon_socket: std::path::PathBuf,
+    ) -> Result<()> {
+        transport::listen_local(daemon_socket, move |stream| {
+            let governance = self.clone();
+            async move {
+                let (mut recv, send) = stream.into_split();
+                let credential = Credential::Local(transport::read(&mut recv).await?);
+                anyhow::ensure!(
+                    governance.admits(credential),
+                    "local governance credential not enrolled"
+                );
+                governance.serve(credential, recv, send).await
+            }
+        })
+        .await
+    }
+
+    pub async fn serve(
+        &self,
+        credential: Credential,
+        mut recv: impl AsyncRead + Unpin,
+        mut send: impl AsyncWrite + Unpin,
+    ) -> Result<()> {
+        let request: Request = transport::read(&mut recv).await?;
+        let Request::Subscribe { swarm, mut after } = request else {
+            let op = match &request {
+                Request::Submit { op, .. } => Some(*op),
+                _ => None,
+            };
+            let reply = self
+                .dispatch(credential, request)
+                .await
+                .unwrap_or_else(|error| {
+                    crate::logging::warn(&format!("governance request failed: {error:#}"));
+                    match op {
+                        Some(op) => Reply::Submitted {
+                            outcome: SubmitOutcome::Unknown { op },
+                        },
+                        None => refused(Refusal::Unavailable),
+                    }
+                });
+            return transport::write(&mut send, &reply).await;
+        };
+
+        let mut events = self.swarm.event_tx.subscribe();
+        let mut heartbeat = Instant::now();
+        loop {
+            let Some((cursor, items)) = self.replay(credential, swarm, after).await? else {
+                return transport::write(&mut send, &refused(Refusal::NotVisible)).await;
+            };
+            after = cursor;
+            for item in items {
+                transport::write(&mut send, &Reply::Replay { item }).await?;
+            }
+            if Instant::now() >= heartbeat {
+                transport::write(
+                    &mut send,
+                    &Reply::Replay {
+                        item: ReplayItem::Heartbeat,
+                    },
+                )
+                .await?;
+                heartbeat = Instant::now() + HEARTBEAT;
+            }
+            tokio::select! {
+                result = events.recv() => {
+                    if matches!(result, Err(RecvError::Closed)) {
+                        return Ok(());
+                    }
+                }
+                () = tokio::time::sleep_until(heartbeat) => {}
+            }
+        }
+    }
+
+    fn authority(&self, credential: Credential) -> Result<Option<(Enrollment, Principal)>> {
+        let policy = Enrollment::load(self.store.dir())?;
+        Ok(policy
+            .authenticate(credential)?
+            .map(|principal| (policy, principal)))
+    }
+
+    fn scope<'a>(
+        &self,
+        policy: &'a Enrollment,
+        principal: &Principal,
+        swarm: SwarmId,
+    ) -> Result<Option<Option<&'a str>>> {
+        Ok(self
+            .store
+            .mission(swarm)?
+            .filter(|mission| principal.allows(mission))
+            .map(|mission| policy.target(&mission)))
+    }
+
+    async fn dispatch(&self, credential: Credential, request: Request) -> Result<Reply> {
+        // Read enrollment under the mutation gate, not before a request that
+        // could otherwise wait behind an obsolete authorization decision.
+        let _write = match request {
+            Request::EnsureSwarm { .. } | Request::Submit { .. } => Some(self.writes.lock().await),
+            _ => None,
+        };
+        let Some((policy, principal)) = self.authority(credential)? else {
+            return Ok(refused_for(&request, Refusal::NotVisible));
+        };
+        let reply = match request {
+            Request::EnsureSwarm { op, mission, .. } => {
+                if !principal.allows(&mission) {
+                    return Ok(refused(Refusal::NotVisible));
+                }
+                match self.store.ensure(&principal.service, op, &mission)? {
+                    Ok(swarm) => Reply::Ensured { swarm },
+                    Err(reason) => refused(reason),
+                }
+            }
+            Request::Inspect { swarm } => {
+                let Some(native) = self.scope(&policy, &principal, swarm)? else {
+                    return Ok(refused(Refusal::NotVisible));
+                };
+                Reply::Snapshot(self.inspect(swarm, native).await)
+            }
+            Request::Submit { op, seat, command } => {
+                let outcome = match self.scope(&policy, &principal, seat.swarm)? {
+                    None => SubmitOutcome::Refused {
+                        reason: Refusal::NotVisible,
+                    },
+                    Some(_) if matches!(command, Command::Start | Command::Restore) => {
+                        SubmitOutcome::Refused {
+                            reason: Refusal::SeatLifecycleRequiresF4d,
+                        }
+                    }
+                    Some(native) => {
+                        match self.submit(&principal, native, op, seat, command).await {
+                            Ok(outcome) => outcome,
+                            Err(error) => {
+                                crate::logging::warn(&format!(
+                                    "governance submit is unresolved: {error:#}"
+                                ));
+                                SubmitOutcome::Unknown { op }
+                            }
+                        }
+                    }
+                };
+                Reply::Submitted { outcome }
+            }
+            Request::GetObject { swarm, .. } => {
+                if self.scope(&policy, &principal, swarm)?.is_some() {
+                    refused(Refusal::ObjectTransferRequiresF3a)
+                } else {
+                    refused(Refusal::NotVisible)
+                }
+            }
+            Request::Subscribe { .. } => refused(Refusal::InvalidCommand),
+        };
+        Ok(reply)
+    }
+
+    async fn inspect(&self, swarm: SwarmId, native: Option<&str>) -> Snapshot {
+        let cursor = self.epoch.latest(&*self.swarm.event_history.read().await);
+        let mut seats = Vec::new();
+        if let Some(native) = native {
+            let members = self.swarm.members.read().await;
+            let roster = self.swarm.swarms_by_id.read().await;
+            seats.extend(
+                roster
+                    .get(native)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|id| members.get(id))
+                    .filter(|member| member.swarm_id.as_deref() == Some(native))
+                    .map(|member| projection::seat(swarm, member)),
+            );
+        }
+        seats.sort_unstable_by_key(|seat| seat.id);
+        Snapshot {
+            swarm,
+            seats,
+            cursor,
+        }
+    }
+
+    async fn replay(
+        &self,
+        credential: Credential,
+        swarm: SwarmId,
+        after: Cursor,
+    ) -> Result<Option<(Cursor, Vec<jcode_federation_types::governance::ReplayItem>)>> {
+        let Some((policy, principal)) = self.authority(credential)? else {
+            return Ok(None);
+        };
+        let Some(native) = self.scope(&policy, &principal, swarm)? else {
+            return Ok(None);
+        };
+        let history = self.swarm.event_history.read().await;
+        Ok(Some(self.epoch.replay(&history, swarm, native, after)))
+    }
+}
+
+fn refused(reason: Refusal) -> Reply {
+    Reply::Refused { reason }
+}
+
+fn refused_for(request: &Request, reason: Refusal) -> Reply {
+    if matches!(request, Request::Submit { .. }) {
+        Reply::Submitted {
+            outcome: SubmitOutcome::Refused { reason },
+        }
+    } else {
+        refused(reason)
+    }
+}

@@ -50,7 +50,11 @@ fn loopback() -> Builder {
 
 async fn listener() -> (Endpoint, EndpointAddr) {
     let endpoint = loopback()
-        .alpns(vec![IROH_HARNESS_ALPN.to_vec(), FEDERATION_ALPN.to_vec()])
+        .alpns(vec![
+            IROH_HARNESS_ALPN.to_vec(),
+            FEDERATION_ALPN.to_vec(),
+            GOVERNANCE_ALPN.to_vec(),
+        ])
         .bind()
         .await
         .unwrap();
@@ -59,6 +63,65 @@ async fn listener() -> (Endpoint, EndpointAddr) {
     assert!(address.ip_addrs().all(|addr| addr.ip().is_loopback()));
     assert!(address.ip_addrs().next().is_some());
     (endpoint, address)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn governance_and_other_roles_close_each_others_alpn_before_a_frame() {
+    let temp = tempfile::tempdir().unwrap();
+    let [daemon, owner, governance] = std::array::from_fn(|_| SecretKey::generate());
+    let policy = policy(
+        temp.path(),
+        &format!(
+            "{} role=daemon daemon\n{} role=owner-device owner\n{} role=governance service\n",
+            daemon.public(),
+            owner.public(),
+            governance.public(),
+        ),
+    );
+    let stub = Arc::new(Stub::default());
+    let (endpoint, addr) = listener().await;
+    let accepts = tokio::spawn({
+        let (endpoint, stub) = (endpoint.clone(), stub.clone());
+        let socket = temp.path().join("must-not-open.sock");
+        async move { listen(&endpoint, policy, socket, stub).await }
+    });
+    for (key, alpn, expected) in [
+        (
+            daemon,
+            GOVERNANCE_ALPN,
+            "governance needs an enrolled governance key",
+        ),
+        (
+            owner,
+            GOVERNANCE_ALPN,
+            "governance needs an enrolled governance key",
+        ),
+        (
+            governance.clone(),
+            FEDERATION_ALPN,
+            "governance key needs governance ALPN",
+        ),
+        (
+            governance,
+            IROH_HARNESS_ALPN,
+            "governance key needs governance ALPN",
+        ),
+    ] {
+        let client = loopback().secret_key(key).bind().await.unwrap();
+        let closure = tokio::time::timeout(Duration::from_secs(5), async {
+            match client.connect(addr.clone(), alpn).await {
+                Ok(connection) => connection.closed().await.to_string(),
+                Err(error) => format!("{error:#}"),
+            }
+        })
+        .await
+        .expect("listener did not refuse the key before the first stream");
+        assert!(closure.contains(expected), "{closure}");
+        client.close().await;
+    }
+    assert_eq!(stub.0.load(std::sync::atomic::Ordering::SeqCst), 0);
+    endpoint.close().await;
+    accepts.await.unwrap();
 }
 
 async fn read_frame(socket: &mut BufReader<UnixStream>) -> Value {

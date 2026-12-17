@@ -157,6 +157,39 @@ impl<W: Wakes> Inbox<W> {
             }
         };
         let Operation::DirectMessage(message) = body;
+        self.accept_delivery(sender, op, payload, || {
+            let link = match Links::load(&self.links) {
+                Ok(links) => links
+                    .inbound(sender, &message.from, &message.to)
+                    .map(|link| link.address.clone()),
+                Err(error) => {
+                    crate::logging::warn(&format!("federation links are unreadable: {error:#}"));
+                    None
+                }
+            };
+            let address = link.ok_or_else(|| {
+                Refusal::new(
+                    RefusalKind::NotVisible,
+                    "no link here pairs that sender with that session",
+                )
+            })?;
+            Ok(Delivery {
+                message: MessageId::derive(sender, op),
+                session: message.to.clone(),
+                input: presentation::recipient_input(&address, &message),
+            })
+        })
+    }
+
+    /// The caller proves that the sender may address this session. The inbox
+    /// owns deduplication, persistence, and delivering the accepted wake.
+    pub(super) fn accept_delivery(
+        &self,
+        sender: DaemonId,
+        op: OpId,
+        payload: jcode_federation_types::Digest,
+        delivery: impl FnOnce() -> Result<Delivery, Refusal>,
+    ) -> Reply {
         let mut senders = self.lock();
         let log = senders.entry(sender).or_default();
         if let Some(record) = log.records.get(&op) {
@@ -169,26 +202,16 @@ impl<W: Wakes> Inbox<W> {
                 ))
             };
         }
-        let link = match Links::load(&self.links) {
-            Ok(links) => links
-                .inbound(sender, &message.from, &message.to)
-                .map(|link| link.address.clone()),
-            Err(error) => {
-                crate::logging::warn(&format!("federation links are unreadable: {error:#}"));
-                None
-            }
+        let delivery = match delivery() {
+            Ok(delivery) => delivery,
+            Err(refusal) => return Reply::Refused(refusal),
         };
-        let Some(address) = link.filter(|_| self.wakes.session_exists(&message.to)) else {
+        if !self.wakes.session_exists(&delivery.session) {
             return Reply::Refused(Refusal::new(
                 RefusalKind::NotVisible,
-                "no link here pairs that sender with that session",
+                "the recipient session is unavailable",
             ));
-        };
-        let delivery = Delivery {
-            message: MessageId::derive(sender, op),
-            session: message.to.clone(),
-            input: presentation::recipient_input(&address, &message),
-        };
+        }
         let receipt = Receipt {
             op,
             payload,
