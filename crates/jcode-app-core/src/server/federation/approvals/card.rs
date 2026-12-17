@@ -195,7 +195,10 @@ pub(super) fn origin(
 
 /// This host's own name for a peer from `$JCODE_HOME/iroh/peers`.
 pub(super) fn peers_name(home: &Path, peer: DaemonId) -> Option<String> {
-    let text = fs::read_to_string(home.join("iroh").join("peers")).ok()?;
+    let text = match fs::read_to_string(home.join("iroh").join("peers")) {
+        Ok(text) => text,
+        Err(_) => return None,
+    };
     let wanted = peer.to_string();
     for line in text.lines() {
         let line = line.trim();
