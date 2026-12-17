@@ -79,6 +79,9 @@ async fn prepare(
         let parks_turn = request.parks_turn;
         let questions = request.questions.clone();
         let kind = request.kind;
+        let info = spawn_info(&requester).await;
+        let worker = worker_name(&requester, info.label.as_deref());
+        let chain = request.chain.unwrap_or(info.ancestors);
         let (approval, mapped) =
             fed::raise_remote_approval(route, kind, questions.clone(), body.clone())?;
         let (entry, answer_rx) = register_remote(
@@ -87,13 +90,13 @@ async fn prepare(
             questions,
             body,
             kind,
-            request.chain,
+            worker,
+            chain,
             mcp_scope,
             waiter,
             false,
             approval,
-        )
-        .await?;
+        )?;
         let answer_rx = answer_rx.ok_or_else(|| {
             AskFailure::Invalid("a blocking ask must register an answer receiver".into())
         })?;
@@ -186,6 +189,9 @@ pub(crate) async fn open(
         }
         let questions = request.questions.clone();
         let kind = request.kind;
+        let info = spawn_info(&request.requester).await;
+        let worker = worker_name(&request.requester, info.label.as_deref());
+        let chain = request.chain.unwrap_or(info.ancestors);
         let (approval, mapped) =
             fed::raise_remote_approval(route, kind, questions.clone(), body.clone())?;
         let (entry, _) = register_remote(
@@ -194,13 +200,13 @@ pub(crate) async fn open(
             questions,
             body,
             kind,
-            request.chain,
+            worker,
+            chain,
             None,
             None,
             true,
             approval,
-        )
-        .await?;
+        )?;
         let request_id = entry.request_id.clone();
         remote::spawn_remote_bridge(&request_id, entry.generation, mapped);
         return Ok(request_id);
@@ -422,21 +428,19 @@ pub(super) async fn register(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn register_remote(
+fn register_remote(
     requester: String,
     call: String,
     questions: Vec<AskQuestion>,
     body: Option<Box<View>>,
     kind: AskKind,
-    chain: Option<Vec<String>>,
+    worker: String,
+    chain: Vec<String>,
     mcp_scope: Option<Scope>,
     waiter: Option<Waiter>,
     deferred: bool,
     approval: jcode_federation_types::approval::ApprovalId,
 ) -> Result<(Entry, Option<AnswerRx>), AskFailure> {
-    let info = spawn_info(&requester).await;
-    let worker = worker_name(&requester, info.label.as_deref());
-    let chain = chain.unwrap_or(info.ancestors);
     let generation = NEXT.fetch_add(1, Ordering::Relaxed);
     let request_id = if deferred {
         format!("remote-deferred-{}", approval.0)
