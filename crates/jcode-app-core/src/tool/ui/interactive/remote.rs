@@ -74,7 +74,7 @@ pub(super) async fn present_approval(
     request: &AskRequest,
 ) -> Result<Option<Pin<Box<dyn Future<Output = Result<AskResponse, AskFailure>> + Send>>>, AskFailure>
 {
-    let Some(route) = fed::approval_route_for_ask(&request.requester, request.kind) else {
+    let Some(route) = fed::approval_route_for_ask(&request.requester, request.kind)? else {
         return Ok(None);
     };
     validate_card(request.kind, &request.questions, None)

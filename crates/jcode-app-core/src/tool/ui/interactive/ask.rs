@@ -61,7 +61,7 @@ async fn prepare(
     call: String,
     waiter: Option<Waiter>,
 ) -> Result<Pin<Box<dyn Future<Output = Result<AnsweredAsk, AskFailure>> + Send>>, AskFailure> {
-    if let Some(route) = fed::approval_route_for_ask(&request.requester, request.kind) {
+    if let Some(route) = fed::approval_route_for_ask(&request.requester, request.kind)? {
         validate_card(request.kind, &request.questions, body.as_deref())
             .map_err(|error| AskFailure::Invalid(error.to_string()))?;
         let requester = request.requester.clone();
@@ -187,7 +187,7 @@ pub(crate) async fn open(
     request: AskRequest,
     body: Option<Box<View>>,
 ) -> Result<String, AskFailure> {
-    if let Some(route) = fed::approval_route_for_ask(&request.requester, request.kind) {
+    if let Some(route) = fed::approval_route_for_ask(&request.requester, request.kind)? {
         validate_card(request.kind, &request.questions, body.as_deref())
             .map_err(|error| AskFailure::Invalid(error.to_string()))?;
         if !deferred_capacity(&state(), &request.requester) {

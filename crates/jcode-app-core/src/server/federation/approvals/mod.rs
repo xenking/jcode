@@ -1108,32 +1108,39 @@ fn raise_persisted(home: &Path, draft: CardDraft<'_>) -> Result<(ApprovalId, Dig
 
 /// The coordinator and seat a local session's approvals route to, if the
 /// session is bound to a remote coordinator.
-pub(crate) fn route_for_ask(session: &str, kind: crate::protocol::AskKind) -> Option<RemoteRoute> {
-    card::class_of(kind)?;
+pub(crate) fn route_for_ask(
+    session: &str,
+    kind: crate::protocol::AskKind,
+) -> std::result::Result<Option<RemoteRoute>, crate::tool::interactive::AskFailure> {
+    if card::class_of(kind).is_none() {
+        return Ok(None);
+    }
     route_for_session(session)
 }
 
-pub(crate) fn route_for_session(session: &str) -> Option<RemoteRoute> {
-    let home = match crate::storage::jcode_dir() {
-        Ok(home) => home,
-        Err(error) => {
-            crate::logging::debug(&format!("approval route home unavailable: {error:#}"));
-            return None;
-        }
+pub(crate) fn route_for_session(
+    session: &str,
+) -> std::result::Result<Option<RemoteRoute>, crate::tool::interactive::AskFailure> {
+    let home = crate::storage::jcode_dir().map_err(|error| {
+        crate::logging::debug(&format!("approval route home unavailable: {error:#}"));
+        crate::tool::interactive::AskFailure::WithdrawnWithReason(format!(
+            "approval routing unavailable: {error:#}"
+        ))
+    })?;
+    let binding = budget::session_binding(&home, session).map_err(|error| {
+        crate::logging::warn(&format!("approval route binding unreadable: {error:#}"));
+        crate::tool::interactive::AskFailure::WithdrawnWithReason(format!(
+            "approval routing unavailable: {error:#}"
+        ))
+    })?;
+    let Some((seat, peer)) = binding else {
+        return Ok(None);
     };
-    let binding = match budget::session_binding(&home, session) {
-        Ok(binding) => binding,
-        Err(error) => {
-            crate::logging::warn(&format!("approval route binding unreadable: {error:#}"));
-            return None;
-        }
-    };
-    let (seat, peer) = binding?;
-    Some(RemoteRoute {
+    Ok(Some(RemoteRoute {
         peer,
         seat,
         attempt: DEFAULT_ATTEMPT,
-    })
+    }))
 }
 
 fn instance_current() -> Option<Arc<Approvals>> {
