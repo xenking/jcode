@@ -170,6 +170,31 @@ fn observer_replays_and_follows_a_burst_without_requesting_a_snapshot() {
 }
 
 #[test]
+fn executor_restart_does_not_publish_a_cached_running_status_as_current() {
+    let dir = tempfile::tempdir().unwrap();
+    let worker = open(dir.path(), Role::Execute);
+    worker.note_hosted_phase(SEAT, SeatLifecycle::Running).unwrap();
+    drop(worker);
+    let worker = open(dir.path(), Role::Execute);
+    assert!(matches!(
+        worker.hosted_event(ROOT, &binding()),
+        Err(Refusal {
+            kind: RefusalKind::Unavailable,
+            ..
+        })
+    ));
+    worker.note_hosted_phase(SEAT, SeatLifecycle::Idle).unwrap();
+    let (events, _) = worker.hosted_events(ROOT, &binding(), Cursor(0)).unwrap();
+    assert_eq!(
+        events,
+        [SeatEvent {
+            cursor: Cursor(2),
+            lifecycle: SeatLifecycle::Idle
+        }]
+    );
+}
+
+#[test]
 fn out_of_order_replay_converges_to_the_same_roster() {
     let ordered_dir = tempfile::tempdir().unwrap();
     let shuffled_dir = tempfile::tempdir().unwrap();

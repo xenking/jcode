@@ -115,11 +115,12 @@ fn member_phase(status: &str) -> Option<SeatLifecycle> {
     match status {
         "stopped" => None,
         "running" | "streaming" | "thinking" | "working" => Some(SeatLifecycle::Running),
-        "waiting" | "awaiting" | "paused" => Some(SeatLifecycle::Waiting),
+        "waiting" | "awaiting" | "paused" | "queued" | "pending" => Some(SeatLifecycle::Waiting),
         "blocked" => Some(SeatLifecycle::Blocked),
         "done" | "completed" => Some(SeatLifecycle::Completed),
         "failed" | "error" => Some(SeatLifecycle::Failed),
-        _ => Some(SeatLifecycle::Idle),
+        "ready" | "idle" => Some(SeatLifecycle::Idle),
+        _ => None,
     }
 }
 

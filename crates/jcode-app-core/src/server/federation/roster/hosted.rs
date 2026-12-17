@@ -13,19 +13,24 @@ pub(super) struct HostedSeat {
     record: Hosted,
     recent: VecDeque<SeatEvent>,
     live: broadcast::Sender<SeatEvent>,
+    needs_sample: bool,
 }
 
 impl HostedSeat {
     pub(super) fn new(record: Hosted) -> Self {
+        let needs_sample = record
+            .latest
+            .is_some_and(|event| !matches!(event.lifecycle, SeatLifecycle::Stopped { .. }));
         Self {
             recent: record.latest.iter().copied().collect(),
             live: broadcast::channel(RECENT_EVENTS).0,
             record,
+            needs_sample,
         }
     }
 
     pub(super) fn latest(&self) -> Option<SeatEvent> {
-        self.record.latest
+        self.record.latest.filter(|_| !self.needs_sample)
     }
 
     pub(super) fn pending(&self) -> Option<OpId> {
@@ -57,6 +62,7 @@ impl Roster {
     ) -> Result<Option<SeatEvent>, Refusal> {
         let seats = self.seats();
         match matching(&seats, peer, binding).map(|seat| &seat.phase) {
+            Some(Phase::Execute(host)) if host.needs_sample => Err(not_sampled()),
             Some(Phase::Execute(state)) => Ok(state.latest()),
             _ => Err(not_hosted()),
         }
@@ -73,6 +79,9 @@ impl Roster {
         else {
             return Err(not_hosted());
         };
+        if host.needs_sample {
+            return Err(not_sampled());
+        }
         let replay = host
             .recent
             .iter()
@@ -153,8 +162,12 @@ impl Roster {
         let mut next = state.record.clone();
         if next.phase(phase) {
             SeatRecord::Execute(next.clone()).save(&self.dir, &seat.binding)?;
+            if state.needs_sample {
+                state.recent.clear();
+            }
             state.commit(next);
         }
+        state.needs_sample = false;
         Ok(())
     }
 
@@ -177,9 +190,17 @@ impl Roster {
             proof: StopProof { op },
         });
         SeatRecord::Execute(next.clone()).save(&self.dir, &seat.binding)?;
+        if state.needs_sample {
+            state.recent.clear();
+        }
         state.commit(next);
+        state.needs_sample = false;
         Ok(())
     }
+}
+
+fn not_sampled() -> Refusal {
+    Refusal::new(RefusalKind::Unavailable, "executor has not recovered this seat's status yet")
 }
 
 fn not_hosted() -> Refusal {
