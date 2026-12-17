@@ -150,6 +150,34 @@ impl Links {
             .find(|link| link.daemon == daemon && link.remote == *from && link.local == *to)
     }
 
+    /// The first label this daemon uses for `daemon` in its own links.
+    pub fn peer_label(&self, daemon: DaemonId) -> Option<String> {
+        self.0
+            .iter()
+            .find(|link| link.daemon == daemon)
+            .map(|link| link.address.host().to_owned())
+    }
+
+    /// Every distinct label this daemon uses for a peer.
+    pub fn peer_labels(&self) -> Vec<String> {
+        let mut labels: Vec<String> = Vec::new();
+        for link in &self.0 {
+            let label = link.address.host().to_owned();
+            if !labels.contains(&label) {
+                labels.push(label);
+            }
+        }
+        labels
+    }
+
+    /// The peer a label names in this daemon's links.
+    pub fn peer_for_label(&self, label: &str) -> Option<DaemonId> {
+        self.0
+            .iter()
+            .find(|link| link.address.host() == label)
+            .map(|link| link.daemon)
+    }
+
     pub fn link(path: &Path, link: Link) -> Result<()> {
         Self::edit(path, |links| links.insert(link))
     }

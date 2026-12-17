@@ -13,7 +13,11 @@ pub(super) async fn run_or_defer_wake(
     delivery_id: Option<String>,
 ) -> Result<bool> {
     let activity = crate::turn_activity::global();
-    let fenced = || activity.new_turns_held(session_id) || activity.admissions_closed();
+    let fenced = || {
+        activity.new_turns_held(session_id)
+            || activity.admissions_closed()
+            || !crate::server::harness_listener::federation::spawn::lease_live(session_id)
+    };
     if let Some(id) = delivery_id.as_deref()
         && wake_path(id)?.try_exists()?
     {
@@ -233,6 +237,7 @@ async fn deliver(
         }
         if !activity.admissions_closed()
             && !super::super::reload_recovery::has_pending_for_session(session_id)
+            && crate::server::harness_listener::federation::spawn::lease_live(session_id)
         {
             if let Some(mut agent) = idle_live_agent(session_id, sessions, &swarm.members).await {
                 if has_receipt(agent.iter_messages(), delivery_id)? {

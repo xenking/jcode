@@ -94,6 +94,8 @@ pub(super) struct CommunicateInput {
     pub(super) spawn_mode: Option<String>,
     #[serde(default)]
     pub(super) speed: Option<SpeedMode>,
+    #[serde(default)]
+    placement: Option<PlacementInput>,
     /// Spawn: agent profile for the worker (see `agents.profiles`).
     #[serde(default)]
     pub(super) profile: Option<String>,
@@ -123,6 +125,13 @@ pub(super) struct CommunicateInput {
     /// active phase.
     #[serde(default, alias = "stage")]
     pub(super) phase: Option<u32>,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PlacementInput {
+    pub(super) peer: String,
+    pub(super) workspace: Option<String>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -172,6 +181,7 @@ pub(super) struct SpawnLane {
     pub(super) model: Option<String>,
     pub(super) speed: Option<SpeedMode>,
     pub(super) profile: Option<String>,
+    pub(super) placement: Option<PlacementInput>,
     pub(super) grant: Option<Box<jcode_session_types::SpawnGrant>>,
 }
 
@@ -593,6 +603,7 @@ impl CommunicateInput {
                     model: self.model.take(),
                     speed: self.speed,
                     profile: self.profile.take(),
+                    placement: self.placement.take(),
                     grant: (grant != Default::default()).then(|| Box::new(grant)),
                 })
             }

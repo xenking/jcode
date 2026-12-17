@@ -1,18 +1,15 @@
 use super::*;
-
 mod account_usage;
 mod mcp;
 mod request_debug;
 mod session_tools;
 pub use account_usage::{AccountUsageSnapshot, AccountUsageWindow};
 pub use mcp::{SessionMcpServer, SessionMcpSetting, SessionMcpTransport};
-
 #[cfg(test)]
 mod account_usage_tests;
 
 /// Self-reported process image and exec generation, never a channel selection.
 pub type DaemonIdentity = jcode_selfdev_types::ServingIdentity;
-
 /// Preserve unconditional behavior for older clients that omit a boolean.
 fn default_true() -> bool {
     true
@@ -21,15 +18,14 @@ fn default_true() -> bool {
 fn is_false(value: &bool) -> bool {
     !*value
 }
-
 pub use session_tools::{SessionToolConfig, SessionToolDefinition};
-
 mod queued_prompt;
 pub use queued_prompt::{
     QueuedPrompt, QueuedPromptEditOutcome, QueuedPromptMode, QueuedPromptRejection,
     QueuedPromptRemovalOutcome,
 };
-
+mod spawn_placement;
+pub use spawn_placement::SpawnPlacement;
 /// Client request to server
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
@@ -1147,6 +1143,8 @@ pub enum Request {
         profile: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         grant: Option<Box<jcode_session_types::SpawnGrant>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        placement: Option<SpawnPlacement>,
     },
 
     /// List models/routes available for spawning swarm agents

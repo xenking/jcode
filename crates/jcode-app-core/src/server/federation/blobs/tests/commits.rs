@@ -250,6 +250,7 @@ fn command(op: u8, offer: AttachmentOffer) -> Command {
                 to: "session_receiver".parse().unwrap(),
                 text: "please review".into(),
                 tldr: None,
+                attempt: None,
             },
             attachments: vec![offer],
         }),

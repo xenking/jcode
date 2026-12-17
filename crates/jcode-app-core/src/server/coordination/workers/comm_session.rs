@@ -22,6 +22,11 @@ mod depth_approval;
 mod granted_tools;
 #[path = "comm_session/grants.rs"]
 mod grants;
+#[path = "comm_session/list_models.rs"]
+mod list_models;
+#[path = "comm_session/remote_spawn.rs"]
+mod remote_spawn;
+pub(in crate::server) use list_models::handle_comm_list_models;
 #[path = "comm_session/owner_grant.rs"]
 pub(in crate::server) mod owner_grant;
 #[path = "comm_session/spawn_response.rs"]
@@ -753,6 +758,7 @@ pub(super) async fn spawn_swarm_agent(
                 Some(req_session_id.to_string()),
                 startup_message.is_some(),
                 super::headless::HeadlessMemoryScope::RealProject,
+                None,
             )
             .await
             .and_then(|result_json| {
@@ -983,6 +989,7 @@ pub(super) async fn handle_comm_spawn(
     label: Option<String>,
     profile: Option<String>,
     grant: Option<SpawnGrant>,
+    placement: Option<crate::protocol::SpawnPlacement>,
     client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
     sessions: &SessionAgents,
     global_session_id: &Arc<RwLock<String>>,
@@ -1055,6 +1062,13 @@ pub(super) async fn handle_comm_spawn(
     if let Some(isolation) = isolation {
         key_fields.push(format!("isolation:{isolation}"));
     }
+    if let Some(placement) = &placement {
+        key_fields.push(format!(
+            "placement:{}:{}",
+            placement.peer,
+            placement.workspace.as_deref().unwrap_or_default()
+        ));
+    }
     let mutation_key = request_key(&req_session_id, "spawn", &key_fields);
     if let Some(PersistedSwarmMutationResponse::Spawn { new_session_id, .. }) =
         load_state(&mutation_key).and_then(|state| state.final_response)
@@ -1080,7 +1094,24 @@ pub(super) async fn handle_comm_spawn(
         return;
     };
 
-    let (result, approval_notes) =
+    let (result, approval_notes) = if let Some(placement) = placement {
+        (
+            remote_spawn::spawn_remote_worker(
+                &req_session_id,
+                remote_spawn::RemoteSpawn {
+                    placement,
+                    label: label.clone().unwrap_or_else(|| "worker".to_string()),
+                    prompt: initial_message.clone(),
+                    model: model.clone(),
+                    effort: effort.clone(),
+                    grant: grant.clone(),
+                    isolation,
+                },
+            )
+            .await,
+            Vec::new(),
+        )
+    } else {
         crate::tool::interactive::with_spawn_reasoning(spawn_swarm_agent(
             &req_session_id,
             &swarm_id,
@@ -1110,7 +1141,8 @@ pub(super) async fn handle_comm_spawn(
             soft_interrupt_queues,
             client_connections,
         ))
-        .await;
+        .await
+    };
     let response = spawn_response::spawn_response(result, approval_notes);
 
     // The new member is registered (or spawning failed), so the next admission
@@ -1118,57 +1150,6 @@ pub(super) async fn handle_comm_spawn(
     drop(admission_guard);
 
     finish_request(swarm_mutation_runtime, &mutation_state, response).await;
-}
-
-/// Handle `comm_list_models`: report the model routes available for spawning
-/// swarm agents, plus the requester's current model (the spawn default) and
-/// any `agents.swarm_model` config pin. Read-only, so it needs no coordinator
-/// check or mutation dedup. Uses the requester's live agent catalog when its
-/// lock is free, otherwise falls back to the provider template's catalog.
-pub(super) async fn handle_comm_list_models(
-    id: u64,
-    req_session_id: &str,
-    sessions: &SessionAgents,
-    provider_template: &Arc<dyn Provider>,
-    send_event: impl FnOnce(ServerEvent),
-) {
-    let template_offers =
-        || crate::provider::model_subset::offered_routes(provider_template.model_routes());
-    if req_session_id.is_empty() {
-        let mut model_routes = template_offers();
-        crate::model_usage::enrich_routes(&mut model_routes);
-        send_event(ServerEvent::CommListModelsResponse {
-            id,
-            current_model: Some(provider_template.model()),
-            configured_swarm_model: None,
-            model_routes,
-        });
-        return;
-    }
-    let coordinator = resolve_coordinator_spawn_identity(req_session_id, sessions).await;
-
-    let agent = {
-        let agent_sessions = sessions.snapshot().await;
-        agent_sessions.get(req_session_id).cloned()
-    };
-    let model_routes = match agent.as_ref().and_then(|agent| agent.try_lock().ok()) {
-        Some(agent_guard) => agent_guard.model_routes(),
-        // Agent busy (mid-turn, the common case for tool calls) or not
-        // resident: the provider template exposes the same route catalog.
-        None => template_offers(),
-    };
-
-    send_event(ServerEvent::CommListModelsResponse {
-        id,
-        current_model: coordinator.model,
-        configured_swarm_model: session_swarm_model(
-            req_session_id,
-            sessions,
-            crate::config::Config::load().agents.swarm_model,
-        )
-        .await,
-        model_routes,
-    });
 }
 
 #[allow(clippy::too_many_arguments)]

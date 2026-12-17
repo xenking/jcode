@@ -77,6 +77,7 @@ fn a_refusal_at_the_inbox_boundary_restores_staging_and_releases_registered_quot
                 to,
                 text: "never publish".into(),
                 tldr: None,
+                attempt: None,
             },
             attachments: vec![offer.clone()],
         }),

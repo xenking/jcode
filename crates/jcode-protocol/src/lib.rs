@@ -503,7 +503,9 @@ impl AuthChanged {
 pub type ReloadRecoverySnapshot = jcode_selfdev_types::ReloadRecoveryDirective;
 
 mod wire;
-pub use wire::{AccountUsageSnapshot, AccountUsageWindow, DaemonIdentity, Request, ServerEvent};
+pub use wire::{
+    AccountUsageSnapshot, AccountUsageWindow, DaemonIdentity, Request, ServerEvent, SpawnPlacement,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]

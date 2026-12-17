@@ -22,6 +22,7 @@ mod presentation;
 mod request;
 pub mod roster;
 mod send;
+pub mod spawn;
 #[cfg(test)]
 mod tests;
 mod wake;
@@ -63,6 +64,7 @@ pub struct Federation {
     roster: Arc<roster::Roster>,
     inbox: Arc<Inbox<SessionWakes>>,
     budget: Arc<budget::Budget>,
+    spawn: Arc<spawn::Spawn>,
     observed: Observed,
     outbox: Mutex<Option<mpsc::UnboundedReceiver<Outgoing>>>,
     #[cfg(feature = "federation-blobs")]
@@ -94,6 +96,7 @@ impl Federation {
         let blobs = Arc::new(blobs::BlobStore::open(&dir.join("blobs"))?);
         let (outbox, outgoing) = Outbox::channel();
         let budget = Arc::new(budget::Budget::start(home, outbox.clone())?);
+        let spawn = spawn::Spawn::start(home, handles, Arc::clone(&roster), outbox.clone())?;
         let inbox = Arc::new(inbox.with_budget(Arc::clone(&budget)));
         roster::start(&roster, handles, stop_hosted, outbox.clone());
         tokio::spawn(settle_forever(Arc::clone(&inbox)));
@@ -109,6 +112,7 @@ impl Federation {
             roster,
             inbox,
             budget,
+            spawn,
             observed: Observed::new(dir.join("observed")),
             outbox: Mutex::new(Some(outgoing)),
             #[cfg(feature = "federation-blobs")]
@@ -147,6 +151,11 @@ impl Federation {
 
     pub fn hello(&self) -> Hello {
         self.hello.clone()
+    }
+
+    /// Called by the iroh listener once its endpoint identity is known.
+    pub fn set_self_daemon(&self, daemon: DaemonId) {
+        spawn::set_self_daemon(daemon);
     }
 
     pub fn roster_bindings(&self) -> Vec<(DaemonId, SeatBinding)> {
@@ -196,6 +205,8 @@ impl Federation {
                 })
             }
             Request::Roster(request) => self.roster.handle(peer, request),
+            Request::Spawn(command) => Reply::Spawn(self.spawn_handle(peer, command)),
+            Request::SpawnLease(challenge) => spawn::handle_lease(peer, challenge),
             Request::Subscribe { .. } => Reply::Refused(Refusal::new(
                 RefusalKind::Unsupported,
                 "subscribe opens an event stream",
@@ -218,10 +229,20 @@ impl Federation {
             return message;
         }
         match self.budget.receipt(peer, op) {
-            Ok(Some(receipt)) => Reply::BudgetReceipt(receipt),
-            Ok(None) => message,
-            Err(error) => budget::unavailable(error),
+            Ok(Some(receipt)) => return Reply::BudgetReceipt(receipt),
+            Ok(None) => {}
+            Err(error) => return budget::unavailable(error),
         }
+        spawn::receipt(peer, op).unwrap_or(message)
+    }
+
+    fn spawn_handle(
+        &self,
+        peer: DaemonId,
+        command: jcode_federation_types::spawn::SpawnCommand,
+    ) -> jcode_federation_types::spawn::SpawnReply {
+        let _ = &self.spawn;
+        spawn::handle(peer, command)
     }
 
     /// Events for `peer` after `after`, then a feed of every peer's new events.

@@ -15,7 +15,7 @@ use std::path::Path;
 use anyhow::{Result, ensure};
 use jcode_federation_types::{
     Command, DaemonId, MessageId, OpId, Operation, Receipt, Refusal, RefusalKind, Reply,
-    budget::{BudgetOperation, BudgetReceipt, BudgetResult},
+    budget::{BudgetOperation, BudgetReceipt, BudgetResult, Credit, CreditId, Envelope, SeatId},
 };
 use rusqlite::Connection;
 
@@ -147,6 +147,95 @@ pub(super) fn split(command: &Command) -> Option<BudgetOperation> {
         Operation::Budget(action) => Some(action),
         _ => None,
     }
+}
+
+/// Production entrance for a remote spawn on R: reserve the child allocation
+/// against its parent chain in one transaction. No credit is sent until the
+/// commit succeeds and W has bound the seat to its session.
+pub(super) fn spawn_reserve(
+    home: &Path,
+    parent: SeatId,
+    parent_is_root: bool,
+    child: SeatId,
+    executor: DaemonId,
+    amount: Envelope,
+) -> Result<Credit> {
+    let store = Store::new(home);
+    if !store.exists()? {
+        store.initialize()?;
+    }
+    store.commit(|db| {
+        let mut tree = store::tree(db)?;
+        if parent_is_root {
+            tree.ensure_root_seat(parent, DaemonId::from_bytes([0; 32]), amount)?;
+        } else {
+            tree.extend_chain(parent, amount)?;
+        }
+        tree.add_seat(child, Some(parent), executor, amount)?;
+        let op = outbox::fresh_id();
+        let credit = tree.reserve(CreditId(op), child, parent, amount, None)?;
+        store::save_tree(db, &tree)?;
+        Ok(credit)
+    })
+}
+
+pub(super) fn spawn_send_credit(home: &Path, credit: Credit, executor: DaemonId) -> Result<()> {
+    let store = Store::new(home);
+    store.commit(|db| {
+        outbox::enqueue(
+            db,
+            &format!("spawn-credit:{}", credit.id.0),
+            executor,
+            credit.id.0,
+            BudgetOperation::Credit {
+                credit,
+                request: None,
+            },
+        )
+    })
+}
+
+pub(super) fn spawn_release_credit(home: &Path, credit: CreditId) -> Result<()> {
+    let store = Store::new(home);
+    if !store.exists()? {
+        return Ok(());
+    }
+    store.commit(|db| {
+        let mut tree = store::tree(db)?;
+        tree.seal_unused(credit)?;
+        store::save_tree(db, &tree)?;
+        Ok(())
+    })
+}
+
+/// Production entrance on W: bind the seat to its session before any credit
+/// can be accepted for it. Idempotent for a repeated commit.
+pub(super) fn spawn_bind(home: &Path, seat: SeatId, session: &str, root: DaemonId) -> Result<()> {
+    let store = Store::new(home);
+    if !store.exists()? {
+        store.initialize()?;
+    }
+    store.commit(|db| {
+        let existing: Option<(String, String)> = db
+            .query_row(
+                "SELECT session,root FROM bindings WHERE seat=?1",
+                [seat.0.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .ok();
+        if let Some((bound_session, bound_root)) = existing {
+            ensure!(
+                bound_session == session && bound_root == root.to_string(),
+                "seat is already bound to another session"
+            );
+            return Ok(());
+        }
+        db.execute(
+            "INSERT INTO bindings(seat,session,root) VALUES(?1,?2,?3)",
+            rusqlite::params![seat.0.to_string(), session, root.to_string()],
+        )?;
+        Ok(())
+    })
 }
 
 #[cfg(test)]

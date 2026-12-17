@@ -60,6 +60,15 @@ pub(crate) enum Command {
         local_session: String,
         address: String,
     },
+    /// Allow a peer daemon to start workers on this daemon, optionally only
+    /// inside these workspace roots. Applies without a restart
+    Enroll {
+        endpoint_id: EndpointId,
+        #[arg(long = "root")]
+        roots: Vec<PathBuf>,
+    },
+    /// Remove a peer daemon's permission to start workers here
+    Unenroll { endpoint_id: EndpointId },
     /// Connect to a daemon by ticket or endpoint ID and check its Harness API
     Ping { target: String },
     #[cfg(debug_assertions)]
@@ -126,6 +135,21 @@ pub(super) async fn run(command: Command) -> Result<()> {
                 println!("{local_session} was not linked with {address}.");
             }
         }
+        Command::Enroll { endpoint_id, roots } => {
+            let home = crate::storage::jcode_dir()?;
+            let peer = federation::daemon_id(endpoint_id);
+            crate::server::harness_listener::federation::spawn::enroll(&home, peer, &roots)?;
+            println!("Enrolled {endpoint_id} for remote spawn on this daemon.");
+        }
+        Command::Unenroll { endpoint_id } => {
+            let home = crate::storage::jcode_dir()?;
+            let peer = federation::daemon_id(endpoint_id);
+            if crate::server::harness_listener::federation::spawn::unenroll(&home, peer)? {
+                println!("Unenrolled {endpoint_id} from remote spawn.");
+            } else {
+                println!("{endpoint_id} was not enrolled.");
+            }
+        }
         Command::Ping { target } => {
             tokio::task::spawn_blocking(move || {
                 let client = JcodeClient::connect_iroh(
@@ -185,6 +209,7 @@ pub(super) fn serve(
             .bind()
             .await
             .context("bind iroh endpoint")?;
+        federation.set_self_daemon(federation::daemon_id(endpoint.id()));
         let published = async {
             if let Err(error) =
                 tokio::time::timeout(Duration::from_secs(10), endpoint.online()).await

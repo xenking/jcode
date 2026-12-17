@@ -34,7 +34,7 @@ pub(super) enum HeadlessMemoryScope {
     clippy::too_many_arguments,
     reason = "headless session creation wires provider, global session, swarm state, interrupts, and MCP pool together"
 )]
-pub(super) async fn create_headless_session(
+pub(in crate::server) async fn create_headless_session(
     sessions: &SessionAgents,
     global_session_id: &Arc<RwLock<String>>,
     provider_template: &Arc<dyn Provider>,
@@ -50,6 +50,7 @@ pub(super) async fn create_headless_session(
     report_back_to_session_id: Option<String>,
     has_initial_turn: bool,
     memory_scope: HeadlessMemoryScope,
+    session_id: Option<String>,
 ) -> Result<String> {
     let _runtime_activity = crate::runtime_activity::global().try_enter()?;
     let memory_enabled = crate::config::config().features.memory;
@@ -92,11 +93,12 @@ pub(super) async fn create_headless_session(
     let working_dir_string = working_dir
         .as_ref()
         .map(|dir| dir.to_string_lossy().into_owned());
-    let mut new_agent = Agent::new_with_parent_and_initial_working_dir(
+    let mut new_agent = Agent::new_with_parent_session_and_working_dir(
         Arc::clone(&provider),
         registry,
         working_dir_string.as_deref(),
         report_back_to_session_id.clone(),
+        session_id,
     );
     let mut spawn_grant = None;
     let isolation = prepared

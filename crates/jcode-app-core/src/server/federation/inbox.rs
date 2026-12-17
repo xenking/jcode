@@ -369,6 +369,11 @@ impl<W: Wakes> Inbox<W> {
                 Err(error) => return Err(budget::unavailable(error)),
             }
         }
+        if let Some(attempt) = message.attempt
+            && let Err(refusal) = super::spawn::check_dm_attempt(attempt, &message.to)
+        {
+            return Err(Reply::Refused(refusal));
+        }
         let address = match Links::load(&self.links) {
             Ok(links) => links
                 .inbound(sender, &message.from, &message.to)

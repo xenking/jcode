@@ -19,7 +19,13 @@ pub(super) fn lines(rows: &[RosterRow], width: u16, height: u16) -> Vec<Line<'st
                 Some(RosterLifecycle::Blocked) => "Blocked",
                 Some(RosterLifecycle::Completed) => "Completed",
                 Some(RosterLifecycle::Failed) => "Failed",
-                Some(RosterLifecycle::Stopped { .. }) => "Stopped",
+                Some(RosterLifecycle::Stopped { .. }) => {
+                    if row.best_effort_stop {
+                        "Stopped (best effort)"
+                    } else {
+                        "Stopped"
+                    }
+                }
             };
             let mut text = format!("{}  {lifecycle}", row.address);
             if let Some(stop) = &row.stop {
@@ -30,6 +36,7 @@ pub(super) fn lines(rows: &[RosterRow], width: u16, height: u16) -> Vec<Line<'st
                     RosterStop::Refused { detail } => {
                         text.push_str(&format!("  Stop refused: {detail}"))
                     }
+                    RosterStop::Unconfirmed { detail } => text.push_str(&format!("  {detail}")),
                 }
             }
             match row.link {
@@ -100,6 +107,7 @@ mod tests {
             stop: Some(RosterStop::Pending),
             hosted_here: false,
             coordinator: None,
+            best_effort_stop: false,
         };
         let wide = lines(std::slice::from_ref(&row), 100, 8);
         assert_eq!(wide.len(), 1);

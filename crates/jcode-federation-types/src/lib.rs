@@ -15,6 +15,7 @@ pub mod budget;
 mod ids;
 mod replay;
 pub mod roster;
+pub mod spawn;
 
 pub use ids::{DaemonId, Digest, GitOid, InvalidId, MessageId, OpId, SeatId, SessionKey};
 pub use replay::EventOrder;
@@ -23,7 +24,7 @@ use serde::{Deserialize, Serialize};
 /// The QUIC ALPN. An incompatible major version gets a new ALPN.
 pub const FEDERATION_ALPN: &[u8] = b"jcode/federation/1";
 /// The highest minor version this build speaks.
-pub const MINOR: u16 = roster::MINOR;
+pub const MINOR: u16 = spawn::MINOR;
 /// The largest frame either side sends or accepts.
 pub const MAX_FRAME_BYTES: usize = 1 << 20;
 
@@ -42,6 +43,10 @@ pub enum Request {
         after: Cursor,
     },
     Roster(roster::RosterRequest),
+    /// Remote spawn operations: prepare, commit, stop, report, child spawn.
+    Spawn(spawn::SpawnCommand),
+    /// A worker's one-shot lease challenge to its coordinator.
+    SpawnLease(spawn::LeaseChallenge),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,6 +63,8 @@ pub enum Reply {
     },
     Event(Event),
     Roster(roster::RosterReply),
+    Spawn(spawn::SpawnReply),
+    Lease(spawn::LeaseAnswer),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,6 +131,10 @@ pub struct DirectMessage {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tldr: Option<String>,
+    /// The spawn attempt this message is fenced to, when the recipient is a
+    /// spawned remote seat. Absent for ordinary DMs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<spawn::AttemptId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -276,6 +287,7 @@ mod tests {
             to: "session_fox".parse().unwrap(),
             text: text.into(),
             tldr: None,
+            attempt: None,
         })
     }
 

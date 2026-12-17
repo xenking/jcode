@@ -127,6 +127,16 @@ pub(super) fn parameters() -> Value {
                 "enum": ["shared", "worktree", "read-only"],
                 "description": "spawn requires this."
             },
+            "placement": {
+                "type": "object",
+                "description": "Run the worker on another daemon: {\"peer\":\"ai-core\",\"workspace\":\"/path/on/ai-core\"}. Requires limits for its budget; the other daemon must enroll this one.",
+                "required": ["peer"],
+                "additionalProperties": false,
+                "properties": {
+                    "peer": {"type": "string", "description": "64-hex daemon ID or a link label."},
+                    "workspace": {"type": "string", "description": "Existing directory on that daemon; omitted creates a fresh one there."}
+                }
+            },
             "working_dir": {
                 "type": "string",
                 "description": "Spawn directory override; default is caller's directory."

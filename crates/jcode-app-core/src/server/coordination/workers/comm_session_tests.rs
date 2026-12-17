@@ -335,6 +335,7 @@ async fn assert_headless_initial_status(has_initial_turn: bool, expected: &str) 
         Some("owner".into()),
         has_initial_turn,
         crate::server::headless::HeadlessMemoryScope::IsolatedTest,
+        None,
     )
     .await;
     crate::env::remove_var("JCODE_HOME");

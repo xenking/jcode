@@ -462,6 +462,7 @@ fn test_comm_spawn_roundtrip_with_optional_nonce() -> Result<()> {
         effort: Some("low".to_string()),
         speed: Some(jcode_message_types::SpeedMode::Fast),
         label: Some("review auth flow".to_string()),
+        placement: None,
     };
     let json = serde_json::to_string(&req)?;
     assert!(json.contains("\"type\":\"comm_spawn\""));

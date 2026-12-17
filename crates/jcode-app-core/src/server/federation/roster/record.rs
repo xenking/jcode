@@ -21,6 +21,7 @@ pub(super) enum StopIntent {
     Pending(OpId),
     Accepted,
     Refused(String),
+    Unconfirmed(String),
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

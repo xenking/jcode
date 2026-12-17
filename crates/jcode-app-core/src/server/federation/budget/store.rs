@@ -38,7 +38,6 @@ impl Store {
         Ok(())
     }
 
-    #[cfg(any(debug_assertions, test))]
     pub(super) fn initialize(&self) -> Result<()> {
         if let Some(parent) = self.0.parent() {
             std::fs::create_dir_all(parent)?;

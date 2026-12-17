@@ -1,0 +1,219 @@
+//! The real daemon implementation of W's worker runtime.
+
+use std::{path::PathBuf, sync::Arc, time::Duration};
+
+use anyhow::Result;
+use jcode_federation_types::{DaemonId, OpId, SessionKey};
+use jcode_message_types::SpeedMode;
+use jcode_session_types::WorkerIsolation;
+
+use super::hosted::WorkerRuntime;
+use super::model::ModelRequest;
+use super::store::HostSeat;
+use super::write_roster_line;
+use crate::server::ServerHandles;
+use crate::server::harness_listener::federation::roster::Roster;
+use crate::server::live_turn::{
+    LiveTurnSwarmContext, idle_live_agent, spawn_live_turn, wake_input,
+};
+use crate::server::premium_spawn::PreparedSwarmWorker;
+use crate::server::spawn_model_selection::SwarmSpawnSelection;
+use jcode_federation_types::roster::{SeatLifecycle, StopProof};
+
+pub(super) struct RealRuntime {
+    home: PathBuf,
+    handles: ServerHandles,
+    roster: Arc<Roster>,
+}
+
+impl RealRuntime {
+    pub(super) fn new(home: PathBuf, handles: ServerHandles, roster: Arc<Roster>) -> Self {
+        Self {
+            home,
+            handles,
+            roster,
+        }
+    }
+}
+
+impl WorkerRuntime for RealRuntime {
+    fn model_request(&self, requested: Option<String>) -> ModelRequest {
+        let provider = &self.handles.provider;
+        let mut offered = provider.available_models_display();
+        for route in provider.model_routes() {
+            if route.available {
+                offered.push(route.model);
+            }
+        }
+        let default = crate::config::config()
+            .agents
+            .swarm_model
+            .clone()
+            .or_else(|| Some(provider.model()));
+        ModelRequest {
+            requested,
+            offered,
+            default,
+        }
+    }
+
+    fn ensure_session(&self, seat: &HostSeat, session: &SessionKey, _prompt: &str) -> Result<()> {
+        tokio::runtime::Handle::current().block_on(async {
+            if self.handles.sessions.get(session.as_str()).await.is_some() {
+                return Ok(());
+            }
+            let selection = SwarmSpawnSelection {
+                model: Some(seat.model.clone()),
+                provider_key: None,
+                route_api_method: None,
+                allow_account_failover: true,
+            };
+            let mut prepared = PreparedSwarmWorker::resolve(
+                self.handles.provider.as_ref(),
+                selection,
+                seat.effort.as_deref().unwrap_or("low"),
+                SpeedMode::Standard,
+            )?;
+            prepared.grant = None;
+            prepared.profile = None;
+            prepared.isolation = WorkerIsolation::Shared;
+            let command = format!("create_session:{}", seat.workspace);
+            crate::server::headless::create_headless_session(
+                &self.handles.sessions,
+                &self.handles.session_id,
+                &self.handles.provider,
+                &command,
+                &self.handles.swarm_state.members,
+                &self.handles.swarm_state.swarms_by_id,
+                &self.handles.swarm_state.coordinators,
+                &self.handles.swarm_state.plans,
+                &self.handles.soft_interrupt_queues,
+                false,
+                Some(prepared),
+                None,
+                Some(seat.coordinator.to_string()),
+                true,
+                crate::server::headless::HeadlessMemoryScope::RealProject,
+                Some(session.to_string()),
+            )
+            .await?;
+            Ok::<_, anyhow::Error>(())
+        })
+    }
+
+    fn stop_tree(&self, session: &SessionKey, _subtree: bool) -> Result<Vec<SessionKey>> {
+        let stopped = tokio::runtime::Handle::current().block_on(
+            crate::server::comm_session::stop_federated_seat(&self.handles, session.as_str()),
+        )?;
+        Ok(stopped
+            .into_iter()
+            .filter_map(|session| session.parse().ok())
+            .collect())
+    }
+
+    fn write_execute_binding(&self, seat: &HostSeat) {
+        let Some(session) = &seat.session else {
+            return;
+        };
+        let line = format!(
+            "execute {} {} {} {} {}",
+            seat.attempt.seat.0,
+            seat.coordinator,
+            session,
+            seat.coordinator_daemon,
+            seat.coordinator_address
+        );
+        write_roster_line(&self.home, &seat.attempt.seat.0.to_string(), line);
+        // W's own link so the worker can address its coordinator by name.
+        if let (Ok(local), Ok(address)) = (
+            session.as_str().parse::<SessionKey>(),
+            seat.coordinator_address
+                .parse::<super::super::RemoteAddress>(),
+        ) {
+            let link = super::super::Link {
+                local,
+                address,
+                daemon: seat.coordinator_daemon,
+                remote: seat.coordinator.clone(),
+            };
+            let path = self.home.join("federation").join("links");
+            let existing = super::super::Links::load(&path).unwrap_or_default();
+            if existing.outbound(link.local.as_str(), &link.address) != Some(&link) {
+                let _ = super::super::Links::unlink(&path, &link.local, &link.address);
+                let _ = super::super::Links::link(&path, link);
+            }
+        }
+    }
+
+    fn bind_budget(&self, seat: &HostSeat, session: &SessionKey, root: DaemonId) -> Result<()> {
+        super::super::budget::spawn_bind(&self.home, seat.attempt.seat, session.as_str(), root)
+    }
+
+    fn roster_waiting(&self, seat: &HostSeat, _restart: bool) {
+        if let Err(error) = self
+            .roster
+            .mark_spawn_phase(seat.attempt.seat, SeatLifecycle::Waiting)
+        {
+            crate::logging::warn(&format!("federation spawn roster phase: {error:#}"));
+        }
+    }
+
+    fn roster_stopped(&self, seat: &HostSeat, op: OpId) {
+        if let Err(error) = self.roster.mark_spawn_phase(
+            seat.attempt.seat,
+            SeatLifecycle::Stopped {
+                proof: StopProof { op },
+            },
+        ) {
+            crate::logging::warn(&format!("federation spawn roster stop: {error:#}"));
+        }
+    }
+
+    fn start_first_turn(&self, _seat: &HostSeat, session: &SessionKey, prompt: &str) {
+        let handles = self.handles.clone();
+        let session = session.as_str().to_owned();
+        let prompt = prompt.to_owned();
+        tokio::spawn(async move {
+            loop {
+                if crate::turn_activity::session_is_stopped(&session) {
+                    return;
+                }
+                if super::lease_live(&session) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            let swarm = LiveTurnSwarmContext::new(
+                &handles.swarm_state.members,
+                &handles.swarm_state.swarms_by_id,
+                &handles.event_history,
+                &handles.event_counter,
+                &handles.swarm_event_tx,
+            );
+            if let Some(agent) =
+                idle_live_agent(&session, &handles.sessions, &handles.swarm_state.members).await
+            {
+                let input = wake_input(&prompt, None);
+                spawn_live_turn(&session, agent, input, swarm, None).await;
+            }
+        });
+    }
+
+    fn resume_wakes(&self, _session: &SessionKey) {
+        crate::server::live_turn::deferred_wake::resume_deferred_wakes(&self.handles);
+    }
+
+    fn mark_restarted(&self, seat: &HostSeat) {
+        let Some(session) = &seat.session else {
+            return;
+        };
+        let session = session.as_str().to_owned();
+        let handles = self.handles.clone();
+        tokio::spawn(async move {
+            let mut members = handles.swarm_state.members.write().await;
+            if let Some(member) = members.get_mut(&session) {
+                member.status = "waiting".to_string();
+            }
+        });
+    }
+}

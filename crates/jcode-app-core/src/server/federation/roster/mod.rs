@@ -25,7 +25,9 @@ use hosted::HostedSeat;
 use projection::Projection;
 pub use projection::{PULSE_INTERVAL, PathKind};
 pub(super) use publication::start;
-pub(in crate::server) use publication::{publish_local_stop, rows_for, stop_response};
+pub(in crate::server) use publication::{
+    publish_local_stop, rows_for, rows_snapshot, stop_response,
+};
 use record::{Hosted, SeatRecord, StopIntent};
 pub(in crate::server) use stop::HostedStop;
 use stop::StopAcceptance;
@@ -95,6 +97,77 @@ impl Roster {
             }
             Ok(())
         })
+    }
+
+    pub(in crate::server) fn note_spawn_stop(&self, seat: SeatId, op: OpId) -> Result<()> {
+        self.seats.access(|seats| {
+            let Some(seat) = seats.get_mut(&seat) else {
+                return Ok(());
+            };
+            let Phase::Observe { projection, stop } = &mut seat.phase else {
+                return Ok(());
+            };
+            let next = Some(StopIntent::Pending(op));
+            SeatRecord::Observe(record::Observed {
+                checkpoint: projection.checkpoint(),
+                stop: next.clone(),
+            })
+            .save(&self.dir, &seat.binding)?;
+            *stop = next;
+            Ok(())
+        })
+    }
+
+    pub(in crate::server) fn note_spawn_unconfirmed(
+        &self,
+        seat: SeatId,
+        detail: String,
+    ) -> Result<()> {
+        self.seats.access(|seats| {
+            let Some(seat) = seats.get_mut(&seat) else {
+                return Ok(());
+            };
+            let Phase::Observe { projection, stop } = &mut seat.phase else {
+                return Ok(());
+            };
+            let next = Some(StopIntent::Unconfirmed(detail));
+            SeatRecord::Observe(record::Observed {
+                checkpoint: projection.checkpoint(),
+                stop: next.clone(),
+            })
+            .save(&self.dir, &seat.binding)?;
+            *stop = next;
+            Ok(())
+        })
+    }
+
+    pub(in crate::server) fn clear_spawn_stop(&self, seat: SeatId) -> Result<()> {
+        self.seats.access(|seats| {
+            let Some(seat) = seats.get_mut(&seat) else {
+                return Ok(());
+            };
+            let Phase::Observe { projection, stop } = &mut seat.phase else {
+                return Ok(());
+            };
+            if stop.is_none() {
+                return Ok(());
+            }
+            SeatRecord::Observe(record::Observed {
+                checkpoint: projection.checkpoint(),
+                stop: None,
+            })
+            .save(&self.dir, &seat.binding)?;
+            *stop = None;
+            Ok(())
+        })
+    }
+
+    pub(in crate::server) fn mark_spawn_phase(
+        &self,
+        seat: SeatId,
+        phase: SeatLifecycle,
+    ) -> Result<()> {
+        self.note_hosted_phase(seat, phase)
     }
 
     pub fn subscriptions(&self) -> Vec<(DaemonId, SeatBinding)> {

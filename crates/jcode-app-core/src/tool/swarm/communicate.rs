@@ -308,6 +308,13 @@ async fn stop_swarm_sessions(
             Ok(ServerEvent::RosterStopQueued { host, .. }) => {
                 pending.push(format!("{target} on {host}"))
             }
+            Ok(ServerEvent::RuntimeCommandResult { message, .. }) if !message.is_empty() => {
+                if message.starts_with("Stopped") {
+                    stopped.push(format!("{target} ({message})"));
+                } else {
+                    pending.push(message);
+                }
+            }
             Ok(response) => match ensure_success(&response) {
                 Ok(()) => stopped.push(target),
                 Err(error) => failed.push(format!("{} ({})", target, error)),
@@ -318,44 +325,9 @@ async fn stop_swarm_sessions(
     stop::WorkerCleanupOutcome::new(stopped, pending, failed)
 }
 
-async fn spawn_assignment_session(ctx: &ToolContext, worker: &WorkerSpawn) -> Result<Spawned> {
-    let spawn_request = Request::CommSpawn {
-        grant: None,
-        id: REQUEST_ID,
-        session_id: ctx.session_id.clone(),
-        working_dir: worker.working_dir.clone(),
-        isolation: None,
-        initial_message: None,
-        request_nonce: Some(ctx.tool_call_id.clone()),
-        spawn_mode: worker.spawn_mode.clone(),
-        model: worker.model.clone(),
-        // Worker effort is not agent-controlled: the server applies
-        // `agents.swarm_effort` (default "low").
-        effort: None,
-        speed: None,
-        label: None,
-        lane_id: None,
-        profile: worker.profile.clone(),
-    };
-
-    match send_request(spawn_request).await {
-        Ok(ServerEvent::CommSpawnResponse {
-            new_session_id,
-            approval_notes,
-            ..
-        }) if !new_session_id.is_empty() => Ok((new_session_id, approval_notes)),
-        Ok(spawn_response) => {
-            ensure_success(&spawn_response)?;
-            Err(anyhow::anyhow!(
-                "Spawn succeeded but new session ID was not returned."
-            ))
-        }
-        Err(e) => Err(anyhow::anyhow!(
-            "Failed to spawn agent for task assignment: {}",
-            e
-        )),
-    }
-}
+#[path = "communicate/assign.rs"]
+mod assign;
+use assign::spawn_assignment_session;
 
 async fn assign_task_to_session(
     ctx: &ToolContext,
@@ -1145,6 +1117,12 @@ impl Tool for CommunicateTool {
                     label: Some(label),
                     lane_id: Some(lane_id.clone()),
                     profile: spawn.profile,
+                    placement: spawn
+                        .placement
+                        .map(|placement| crate::protocol::SpawnPlacement {
+                            peer: placement.peer,
+                            workspace: placement.workspace,
+                        }),
                 };
 
                 match send_request(request).await {
@@ -1248,6 +1226,11 @@ impl Tool for CommunicateTool {
                 match send_request(request).await {
                     Ok(ServerEvent::RosterStopQueued { host, .. }) => {
                         Ok(ToolOutput::new(format!("Stop pending on {host}: {target}")))
+                    }
+                    Ok(ServerEvent::RuntimeCommandResult { message, .. })
+                        if !message.is_empty() =>
+                    {
+                        Ok(ToolOutput::new(message))
                     }
                     Ok(response) => {
                         ensure_success(&response)?;

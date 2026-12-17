@@ -357,6 +357,114 @@ async fn federation_hello(client: &Endpoint, addr: EndpointAddr) -> Result<wire:
         .map_err(|error| format!("{error:#}"))
 }
 
+/// Send one federation request and return the reply, or why the connection closed.
+async fn federation_request(
+    client: &Endpoint,
+    addr: EndpointAddr,
+    request: wire::Request,
+) -> Result<wire::Reply, String> {
+    let exchange = async {
+        let connection = client.connect(addr, FEDERATION_ALPN).await?;
+        let (mut send, mut recv) = connection.open_bi().await?;
+        send.write_all(&wire::encode_frame(&request)?).await?;
+        send.finish()?;
+        let mut header = [0; 4];
+        if let Err(error) = recv.read_exact(&mut header).await {
+            anyhow::bail!("{error}: {}", connection.closed().await);
+        }
+        let mut body = vec![0; wire::frame_len(header)?];
+        recv.read_exact(&mut body).await?;
+        Ok::<_, anyhow::Error>(wire::decode_frame(&body)?)
+    };
+    tokio::time::timeout(Duration::from_secs(5), exchange)
+        .await
+        .map_err(|_| "timed out".to_string())?
+        .map_err(|error| format!("{error:#}"))
+}
+
+fn spawn_request(kind: &str) -> wire::Request {
+    use wire::spawn::{
+        AttemptId, CommitRequest, PrepareRequest, SpawnCommand, SpawnOperation, StopRequest,
+    };
+    let attempt = AttemptId::new(wire::SeatId(wire::OpId::from_bytes([1; 16])), 1);
+    let body = match kind {
+        "prepare" => SpawnOperation::Prepare(PrepareRequest {
+            attempt,
+            coordinator: "session_root".parse().unwrap(),
+            model: None,
+            effort: None,
+            workspace: None,
+            budget: wire::budget::Envelope {
+                requests: 1,
+                ..wire::budget::Envelope::ZERO
+            },
+            label: None,
+        }),
+        "commit" => SpawnOperation::Commit(CommitRequest {
+            attempt,
+            prompt: "x".into(),
+            label: None,
+            address: "fox@w".into(),
+            coordinator_address: "coordinator@11111111".into(),
+        }),
+        _ => SpawnOperation::Stop(StopRequest {
+            attempt,
+            subtree: true,
+        }),
+    };
+    wire::Request::Spawn(SpawnCommand {
+        op: wire::OpId::from_bytes([2; 16]),
+        body,
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn peer_without_daemon_role_is_refused_on_prepare() {
+    assert_spawn_refused_without_daemon_role("prepare").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn peer_without_daemon_role_is_refused_on_commit() {
+    assert_spawn_refused_without_daemon_role("commit").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn peer_without_daemon_role_is_refused_on_stop() {
+    assert_spawn_refused_without_daemon_role("stop").await;
+}
+
+async fn assert_spawn_refused_without_daemon_role(kind: &str) {
+    let temp = tempfile::tempdir().unwrap();
+    let owner = SecretKey::generate();
+    let policy = policy(
+        temp.path(),
+        &format!("{} role=owner-device laptop\n", owner.public()),
+    );
+    let stub = Arc::new(Stub::default());
+    let (endpoint, addr) = listener().await;
+    let accepts = tokio::spawn({
+        let (endpoint, stub) = (endpoint.clone(), Arc::clone(&stub));
+        let socket = temp.path().join("daemon.sock");
+        async move { listen(&endpoint, policy, socket, stub).await }
+    });
+    let client = loopback().secret_key(owner).bind().await.unwrap();
+    let refused = federation_request(&client, addr, spawn_request(kind))
+        .await
+        .unwrap_err();
+    assert!(
+        refused.contains("federation needs the daemon role"),
+        "{refused}"
+    );
+    assert_eq!(
+        stub.0.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "a {kind} from a non-daemon peer must not reach the protocol"
+    );
+    client.close().await;
+    endpoint.close().await;
+    accepts.await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn only_a_daemon_peer_reaches_the_federation_protocol() {
     let temp = tempfile::tempdir().unwrap();

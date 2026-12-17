@@ -45,6 +45,17 @@ pub(in crate::server) fn rows_for(session: &str) -> Vec<RosterRow> {
     std::mem::take(rows.entry(session.to_owned()).or_default())
 }
 
+/// A non-consuming view of the rows for `session`, for await and list.
+pub(in crate::server) fn rows_snapshot(session: &str) -> Vec<RosterRow> {
+    let Some(roster) = active() else {
+        return Vec::new();
+    };
+    roster
+        .rows(Instant::now())
+        .remove(session)
+        .unwrap_or_default()
+}
+
 pub(in crate::server) fn stop_response(
     id: u64,
     requester: &str,
@@ -249,6 +260,7 @@ impl Roster {
                             stop: hosted.pending().map(|_| RosterStop::Pending),
                             hosted_here: true,
                             coordinator: Some(binding.address.to_string()),
+                            best_effort_stop: false,
                         },
                     ),
                     Phase::Observe { projection, stop } => {
@@ -271,6 +283,12 @@ impl Roster {
                             StopIntent::Refused(detail) => RosterStop::Refused {
                                 detail: detail.clone(),
                             },
+                            StopIntent::Unconfirmed(detail) => RosterStop::Unconfirmed {
+                                detail: detail.clone(),
+                            },
+                        });
+                        let best_effort_stop = view.latest.is_some_and(|event| {
+                            matches!(event.lifecycle, SeatLifecycle::Stopped { .. })
                         });
                         (
                             &binding.wire.coordinator,
@@ -287,6 +305,7 @@ impl Roster {
                                 stop,
                                 hosted_here: false,
                                 coordinator: None,
+                                best_effort_stop,
                             },
                         )
                     }

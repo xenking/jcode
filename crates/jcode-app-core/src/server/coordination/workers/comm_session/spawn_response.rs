@@ -12,25 +12,31 @@ pub(super) fn spawn_response<E: std::fmt::Display>(
 ) -> PersistedSwarmMutationResponse {
     match result {
         Ok(new_session_id) => {
-            let session = match Session::load_startup_stub(&new_session_id) {
-                Ok(session) => Some(session),
-                Err(error) => {
-                    crate::logging::warn(&format!(
-                        "spawn metadata unavailable for {new_session_id}: {error}"
-                    ));
-                    None
-                }
-            };
+            let (session, isolation, working_dir) =
+                match Session::load_startup_stub(&new_session_id) {
+                    Ok(session) => (
+                        session.speed_state().worker,
+                        session.worker_isolation(),
+                        session.working_dir().map(str::to_owned),
+                    ),
+                    Err(error) => {
+                        crate::logging::warn(&format!(
+                            "spawn metadata unavailable for {new_session_id}: {error}"
+                        ));
+                        let (isolation, working_dir) =
+                            crate::server::harness_listener::federation::spawn::remote_spawn_info(
+                                &new_session_id,
+                            )
+                            .map_or((Default::default(), None), |(isolation, working_dir)| {
+                                (isolation, working_dir)
+                            });
+                        (None, isolation, working_dir)
+                    }
+                };
             PersistedSwarmMutationResponse::Spawn {
-                worker_speed: session
-                    .as_ref()
-                    .and_then(|session| session.speed_state().worker),
-                isolation: session
-                    .as_ref()
-                    .map_or_else(Default::default, Session::worker_isolation),
-                working_dir: session
-                    .as_ref()
-                    .and_then(|session| session.working_dir().map(str::to_owned)),
+                worker_speed: session,
+                isolation,
+                working_dir,
                 new_session_id,
                 approval_notes,
             }

@@ -45,7 +45,7 @@ impl SpawnReplay {
     }
 }
 
-pub(super) struct PreparedSwarmWorker {
+pub(in crate::server) struct PreparedSwarmWorker {
     pub provider: Arc<dyn Provider>,
     pub model: String,
     pub provider_key: Option<String>,
@@ -61,7 +61,7 @@ pub(super) struct PreparedSwarmWorker {
 }
 
 impl PreparedSwarmWorker {
-    pub(super) fn resolve(
+    pub(in crate::server) fn resolve(
         template: &dyn Provider,
         selection: SwarmSpawnSelection,
         requested_effort: &str,

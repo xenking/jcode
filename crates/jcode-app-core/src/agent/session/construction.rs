@@ -52,13 +52,30 @@ impl Agent {
         working_dir: Option<&str>,
         parent_id: Option<String>,
     ) -> Self {
-        let mut agent = Self::new_with_initial_ownership(
+        Self::new_with_parent_session_and_working_dir(
             provider,
             registry,
             working_dir,
-            Session::create(parent_id, None),
-            true,
-        );
+            parent_id,
+            None,
+        )
+    }
+
+    /// A spawned session may need a deterministic ID (a remote attempt's
+    /// commit retry must reuse one session, never create a second).
+    pub(crate) fn new_with_parent_session_and_working_dir(
+        provider: Arc<dyn Provider>,
+        registry: Registry,
+        working_dir: Option<&str>,
+        parent_id: Option<String>,
+        session_id: Option<String>,
+    ) -> Self {
+        let session = match session_id {
+            Some(session_id) => Session::create_with_id(session_id, parent_id, None),
+            None => Session::create(parent_id, None),
+        };
+        let mut agent =
+            Self::new_with_initial_ownership(provider, registry, working_dir, session, true);
         agent.apply_root_profile_default();
         agent
     }

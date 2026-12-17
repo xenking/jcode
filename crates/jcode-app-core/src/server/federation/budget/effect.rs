@@ -32,6 +32,14 @@ impl Effect {
         };
         let mut parked = false;
         loop {
+            if !crate::server::harness_listener::federation::spawn::lease_live(session) {
+                if !parked {
+                    log_phase("lease-parked", session);
+                    parked = true;
+                }
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                continue;
+            }
             let db = store.clone();
             let worker = session.to_owned();
             let admitted = tokio::task::spawn_blocking(move || {
