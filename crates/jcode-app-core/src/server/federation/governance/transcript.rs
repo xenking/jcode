@@ -1,48 +1,42 @@
-//! Durable per-seat transcript journal projected from the stored session.
+//! Durable per-seat transcript journal written by the turn loop.
 //!
-//! The Harness API events are live only. The stored session transcript in
-//! `crate::session` is durable across a daemon restart and carries a stable id
-//! per record, so transcript items are derived from it. The governance store
-//! keeps one append-only journal per swarm: each entry carries the seat, a
-//! durable per-seat position and the item itself. Only this module's
-//! subscriber task reads stored sessions, so a slow subscriber never holds a
-//! turn and memory stays bounded to one delivery batch.
+//! The governance subscription used to reconstruct turns from stored session
+//! files. Now the agent of an observed seat emits each fact when it becomes
+//! true: prompts, assistant messages and tool results when the session stores
+//! them, and the turn outcome, error, usage and model at the turn exit. The
+//! registry is keyed by session id and lives in memory; a session outside it
+//! pays one lookup. The journal keeps one append-only file per swarm with a
+//! durable per-seat position, bounded retention and a gap marker, and delivery
+//! wakes on an append instead of polling.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     fs::OpenOptions,
     io::Write,
     path::{Path, PathBuf},
-    sync::Mutex,
-    time::Duration,
+    sync::{
+        Mutex, OnceLock, Weak,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use anyhow::{Context, Result};
-use chrono::{DateTime, Utc};
 use jcode_federation_types::{
     OpId,
     governance::{Position, ReplayItem, SeatId, SwarmId, TurnStop},
 };
 use serde::{Deserialize, Serialize};
+use tokio::sync::broadcast;
 
 use crate::{
     message::{ContentBlock, Role},
-    session::{
-        Session, StoredDisplayRole, StoredMessage, StoredReplayEvent, StoredReplayEventKind,
-    },
+    session::{Session, StoredDisplayRole, StoredMessage},
 };
-
-mod events;
-use events::{activation_scan, cap_text, derive, interrupted_text, join_text, record_keys};
 
 /// One text-bearing field of an item is capped at this many UTF-8 bytes.
 pub(super) const MAX_TEXT_BYTES: usize = 16 * 1024;
 /// Retained journal items per swarm. Older positions become a gap.
 const MAX_RETAINED_ITEMS: usize = 4096;
-/// Stored assistant text markers that end a turn as interrupted.
-const USER_CANCELLED_MARKER: &str = "[generation cancelled by the user]";
-/// How often a permitted subscription looks for new stored transcript records.
-pub(super) const POLL_INTERVAL: Duration = Duration::from_millis(1000);
 /// Most transcript items written to one connection before yielding.
 pub(super) const DELIVERY_BATCH: usize = 64;
 
@@ -173,73 +167,24 @@ struct JournalLine {
     item: TranscriptItem,
 }
 
-/// Ingest activation point for one seat. Existing stored history before this
-/// point is not replayed, like G1 native activity before a binding.
-#[derive(Clone, Serialize, Deserialize)]
+/// Durable progress of one seat in a swarm journal. `emitted` is the highest
+/// assigned position and `evicted` the last position dropped by retention.
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct SeatFloor {
-    session: String,
-    messages: usize,
-    replays: usize,
-    anchor: Option<String>,
-    activated_at: DateTime<Utc>,
-    /// True after compaction rewrote the stored arrays: fold from zero but
-    /// ignore records older than activation.
-    #[serde(default)]
-    filtered: bool,
-    /// Highest position ever emitted for this seat.
     #[serde(default)]
     emitted: u64,
-    /// Last position evicted by the retention cap. Zero when none.
     #[serde(default)]
     evicted: u64,
-    /// Next durable position to assign.
+    /// A previous append failed; the next successful append writes a gap
+    /// item first so the subscriber knows records are missing.
     #[serde(default)]
-    next_position: u64,
-    /// Incremental fold cursor after the last successful sync.
-    #[serde(default)]
-    scan: ScanState,
-    /// Candidates already committed to the journal by a crashed append whose
-    /// state write was lost; they must be skipped from `scan`.
-    #[serde(default)]
-    pending_commit: u64,
-    /// Prefix of `pending_commit` that retention already evicted.
-    #[serde(default)]
-    pending_evicted: u64,
-    /// Session model observed at the previous sync, for turn attribution.
-    #[serde(default)]
-    observed_model: Option<String>,
-    /// True after a seat departed the authorized swarm and its final stored
-    /// records were ingested. Later private activity is not journaled.
-    #[serde(default)]
-    closed: bool,
-}
-
-/// Everything needed to continue folding the stored transcript from where
-/// the last successful sync stopped.
-#[derive(Clone, Default, Serialize, Deserialize)]
-struct ScanState {
-    #[serde(default)]
-    messages: usize,
-    #[serde(default)]
-    replays: usize,
-    #[serde(default)]
-    last_message_time: Option<i64>,
-    /// Message id at `messages - 1`, used to detect a rewound history.
-    #[serde(default)]
-    anchor: Option<String>,
-    #[serde(default)]
-    in_turn: bool,
-    #[serde(default)]
-    interrupted: bool,
-    #[serde(default)]
-    pending: HashMap<String, String>,
-    #[serde(default)]
-    usage: UsageFold,
+    gap_pending: bool,
 }
 
 pub(super) struct Transcript {
     root: PathBuf,
     journals: Mutex<HashMap<SwarmId, SwarmJournal>>,
+    notify: broadcast::Sender<()>,
 }
 
 #[derive(Default)]
@@ -247,23 +192,10 @@ struct SwarmJournal {
     floors: BTreeMap<String, SeatFloor>,
     entries: Vec<JournalLine>,
     loaded: bool,
-    stamps: HashMap<SeatId, FileStamp>,
 }
 
-#[derive(Clone, PartialEq, Eq)]
-struct FileStamp {
-    snapshot: Option<(u64, i64)>,
-    journal: Option<(u64, i64)>,
-}
-
-struct Candidate {
-    source: String,
-    time: i64,
-    content: TranscriptContent,
-}
-
-#[derive(Clone, Default, Serialize, Deserialize)]
-struct UsageFold {
+#[derive(Clone, Default)]
+struct UsageAccum {
     input: u64,
     output: u64,
     cache_read: Option<u64>,
@@ -271,7 +203,7 @@ struct UsageFold {
     any: bool,
 }
 
-impl UsageFold {
+impl UsageAccum {
     fn add(&mut self, usage: &crate::session::StoredTokenUsage) {
         self.any = true;
         self.input = self.input.saturating_add(usage.input_tokens);
@@ -287,66 +219,295 @@ fn add_optional(total: &mut Option<u64>, value: Option<u64>) {
     }
 }
 
-#[derive(Default)]
-struct Fold {
-    pending: HashMap<String, String>,
-    usage: UsageFold,
-    in_turn: bool,
-    interrupted: bool,
-    legacy_closes: bool,
+/// Per-turn writer state held in the observed-seat registry. `message_id` is
+/// the first observed stored message of the turn, giving turn-level records a
+/// source-derived identity. Usage accumulates only from facts emitted while
+/// the seat was observed.
+struct TurnWriter {
+    message_id: String,
+    usage: UsageAccum,
+    /// A turn that was already running when the seat became observed reports
+    /// no usage item, because its earlier tokens were never emitted.
+    suppress_usage: bool,
+    seen: HashSet<String>,
 }
 
-impl Fold {
-    fn from_scan(scan: &ScanState) -> Self {
-        Self {
-            pending: scan.pending.clone(),
-            usage: scan.usage.clone(),
-            in_turn: scan.in_turn,
-            interrupted: scan.interrupted,
-            legacy_closes: false,
+struct ObservedSeat {
+    swarm: SwarmId,
+    native: String,
+    seat: SeatId,
+    active: bool,
+    transcript: Weak<Transcript>,
+    turn: Option<TurnWriter>,
+}
+
+struct Observed {
+    seats: HashMap<String, ObservedSeat>,
+}
+
+static OBSERVED: OnceLock<Mutex<Observed>> = OnceLock::new();
+/// Active observed seats, checked before taking any lock on the hot path.
+static OBSERVED_ACTIVE: AtomicUsize = AtomicUsize::new(0);
+
+fn observed() -> &'static Mutex<Observed> {
+    OBSERVED.get_or_init(|| {
+        Mutex::new(Observed {
+            seats: HashMap::new(),
+        })
+    })
+}
+
+fn observed_lock() -> std::sync::MutexGuard<'static, Observed> {
+    observed()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+#[cfg(test)]
+pub(super) fn session_observed(session: &str) -> bool {
+    observed_lock()
+        .seats
+        .get(session)
+        .is_some_and(|entry| entry.active)
+}
+
+fn set_active(entry: &mut ObservedSeat, active: bool) {
+    if entry.active == active {
+        return;
+    }
+    entry.active = active;
+    if active {
+        OBSERVED_ACTIVE.fetch_add(1, Ordering::AcqRel);
+    } else {
+        OBSERVED_ACTIVE.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Record the currently bound seats of one swarm and native target. New seats
+/// start observing now; seats no longer present are marked inactive.
+pub(super) fn observe_seats(
+    transcript: &std::sync::Arc<Transcript>,
+    swarm: SwarmId,
+    native: &str,
+    seats: &[(SeatId, String)],
+) {
+    let mut guard = observed_lock();
+    let obs = &mut *guard;
+    let current: HashSet<&str> = seats.iter().map(|(_, session)| session.as_str()).collect();
+    for (seat, session) in seats {
+        match obs.seats.get_mut(session) {
+            Some(entry) if entry.swarm == swarm && entry.native == native => {
+                entry.seat = *seat;
+                let next = std::sync::Arc::downgrade(transcript);
+                if !Weak::ptr_eq(&entry.transcript, &next) {
+                    entry.turn = None;
+                }
+                entry.transcript = next;
+                set_active(entry, true);
+            }
+            _ => {
+                if let Some(previous) = obs.seats.get(session) {
+                    if previous.active {
+                        OBSERVED_ACTIVE.fetch_sub(1, Ordering::AcqRel);
+                    }
+                }
+                obs.seats.insert(
+                    session.clone(),
+                    ObservedSeat {
+                        swarm,
+                        native: native.to_owned(),
+                        seat: *seat,
+                        active: true,
+                        transcript: std::sync::Arc::downgrade(transcript),
+                        turn: None,
+                    },
+                );
+                OBSERVED_ACTIVE.fetch_add(1, Ordering::AcqRel);
+            }
         }
     }
-
-    fn into_scan(
-        self,
-        messages: usize,
-        replays: usize,
-        last_message_time: Option<i64>,
-        anchor: Option<String>,
-    ) -> ScanState {
-        ScanState {
-            messages,
-            replays,
-            last_message_time,
-            anchor,
-            in_turn: self.in_turn,
-            interrupted: self.interrupted,
-            pending: self.pending,
-            usage: self.usage,
+    for (session, entry) in &mut obs.seats {
+        if entry.swarm == swarm && entry.native == native && !current.contains(session.as_str()) {
+            set_active(entry, false);
         }
     }
 }
 
-impl Fold {
-    fn add_message(
-        &mut self,
-        message: &StoredMessage,
-        model: &Option<String>,
-        out: &mut Vec<Candidate>,
-    ) {
-        let (time, source_prefix) = record_keys(message);
-        match message.role {
-            Role::User => self.add_user(message, time, out),
-            Role::Assistant => self.add_assistant(message, &source_prefix, time, model, out),
-        }
+/// A seat left its native swarm: no later fact is emitted until it rejoins.
+pub(crate) fn member_left(native: &str, session: &str) {
+    let mut guard = observed_lock();
+    if let Some(entry) = guard.seats.get_mut(session)
+        && entry.native == native
+    {
+        set_active(entry, false);
     }
+}
 
-    fn add_user(&mut self, message: &StoredMessage, time: i64, out: &mut Vec<Candidate>) {
-        let has_tool_result = message
+/// A previously observed seat rejoined its native swarm. Emission continues
+/// with new facts only, under a fresh turn writer.
+pub(crate) fn member_joined(native: &str, session: &str) {
+    let mut guard = observed_lock();
+    if let Some(entry) = guard.seats.get_mut(session)
+        && entry.native == native
+        && !entry.active
+    {
+        set_active(entry, true);
+    }
+}
+
+/// Emit the record(s) of a message the agent has just stored for a turn.
+/// Non-observed sessions return after one registry lookup.
+pub(crate) fn message_stored(session: &Session) {
+    if OBSERVED_ACTIVE.load(Ordering::Acquire) == 0 {
+        return;
+    }
+    let Some(message) = session.last_message() else {
+        return;
+    };
+    let candidates = message_candidates(session, message);
+    let assistant_usage = if message.role == Role::Assistant {
+        message.token_usage.as_ref()
+    } else {
+        None
+    };
+    if candidates.is_empty() && assistant_usage.is_none() {
+        return;
+    }
+    let mut guard = observed_lock();
+    let Some(entry) = guard.seats.get_mut(session.id()) else {
+        return;
+    };
+    if !entry.active && entry.turn.is_none() {
+        return;
+    }
+    let Some(transcript) = entry.transcript.upgrade() else {
+        return;
+    };
+    let starts_turn = message.role == Role::User
+        && !message
             .content
             .iter()
             .any(|block| matches!(block, ContentBlock::ToolResult { .. }));
-        if has_tool_result {
+    if !candidates.is_empty() {
+        match transcript.emit_batch(entry.swarm, entry.seat, candidates) {
+            Ok(_) => {}
+            Err(error) => {
+                crate::logging::warn(&format!(
+                    "governance transcript emit failed for {}: {error:#}",
+                    session.id()
+                ));
+                return;
+            }
+        }
+    }
+    let turn = entry.turn.get_or_insert_with(|| TurnWriter {
+        message_id: message.id.clone(),
+        usage: UsageAccum::default(),
+        suppress_usage: !starts_turn,
+        seen: HashSet::new(),
+    });
+    if let Some(usage) = assistant_usage
+        && turn.seen.insert(message.id.clone())
+    {
+        turn.usage.add(usage);
+    }
+}
+
+/// What the turn exit knows about the outcome.
+pub(crate) enum TurnOutcome {
+    Completed,
+    Interrupted,
+    Suspended,
+    Failed(String),
+}
+
+/// Emit the turn-level records at the exit that knows the outcome.
+/// A suspended reload turn writes no end record and keeps its writer state
+/// so the resumed exit closes the same turn.
+pub(crate) fn turn_finished(session: &Session, outcome: TurnOutcome, model: Option<String>) {
+    if matches!(outcome, TurnOutcome::Suspended) {
+        return;
+    }
+    if OBSERVED_ACTIVE.load(Ordering::Acquire) == 0 {
+        return;
+    }
+    let mut guard = observed_lock();
+    let Some(entry) = guard.seats.get_mut(session.id()) else {
+        return;
+    };
+    if !entry.active {
+        return;
+    }
+    let Some(transcript) = entry.transcript.upgrade() else {
+        return;
+    };
+    let turn = entry.turn.take().unwrap_or_else(|| TurnWriter {
+        message_id: session
+            .last_message()
+            .map(|message| message.id.clone())
+            .unwrap_or_else(|| "empty".to_owned()),
+        usage: UsageAccum::default(),
+        suppress_usage: false,
+        seen: HashSet::new(),
+    });
+    let id = turn.message_id;
+    let mut batch = Vec::new();
+    match outcome {
+        TurnOutcome::Completed => batch.push((
+            format!("m:{id}:turn_end"),
+            TranscriptContent::TurnEnd {
+                stop_reason: TurnStop::Completed,
+            },
+        )),
+        TurnOutcome::Interrupted => batch.push((
+            format!("m:{id}:turn_end"),
+            TranscriptContent::TurnEnd {
+                stop_reason: TurnStop::Interrupted,
+            },
+        )),
+        TurnOutcome::Failed(message) => {
+            let (message, truncated) = cap_text(&message);
+            batch.push((
+                format!("m:{id}:error"),
+                TranscriptContent::TurnError { message, truncated },
+            ));
+            batch.push((
+                format!("m:{id}:turn_end"),
+                TranscriptContent::TurnEnd {
+                    stop_reason: TurnStop::Failed,
+                },
+            ));
+        }
+        TurnOutcome::Suspended => unreachable!(),
+    }
+    if turn.usage.any && !turn.suppress_usage {
+        batch.push((
+            format!("m:{id}:usage"),
+            TranscriptContent::Usage {
+                model,
+                input_tokens: turn.usage.input,
+                output_tokens: turn.usage.output,
+                cache_read_tokens: turn.usage.cache_read,
+                cache_creation_tokens: turn.usage.cache_creation,
+            },
+        ));
+    }
+    if let Err(error) = transcript.emit_batch(entry.swarm, entry.seat, batch) {
+        crate::logging::warn(&format!(
+            "governance transcript turn exit emit failed for {}: {error:#}",
+            session.id()
+        ));
+    }
+}
+
+fn message_candidates(
+    session: &Session,
+    message: &StoredMessage,
+) -> Vec<(String, TranscriptContent)> {
+    let mut out = Vec::new();
+    match message.role {
+        Role::User => {
+            let mut has_results = false;
             for (block_index, block) in message.content.iter().enumerate() {
                 let ContentBlock::ToolResult {
                     tool_use_id,
@@ -356,185 +517,87 @@ impl Fold {
                 else {
                     continue;
                 };
-                let name = match self.pending.remove(tool_use_id) {
-                    Some(name) => name,
-                    None => "unknown".to_owned(),
-                };
+                has_results = true;
+                let name = tool_name(session, tool_use_id).unwrap_or_else(|| "unknown".to_owned());
                 let (output, truncated) = cap_text(content);
-                out.push(Candidate {
-                    source: format!("m:{}:tool:{block_index}:{tool_use_id}", message.id),
-                    time,
-                    content: TranscriptContent::ToolCall {
+                out.push((
+                    format!("m:{}:tool:{block_index}:{tool_use_id}", message.id),
+                    TranscriptContent::ToolCall {
                         call_id: tool_use_id.clone(),
                         name,
                         output,
                         is_error: is_error.unwrap_or(false),
                         truncated,
                     },
-                });
+                ));
             }
-            return;
-        }
-        let text = join_text(&message.content);
-        if text.trim().is_empty() {
-            return;
-        }
-        if message.display_role == Some(StoredDisplayRole::InterruptionNotice) {
-            let prefix = format!("m:{}", message.id);
-            let model = None;
-            self.emit_end(&prefix, time, TurnStop::Interrupted, &model, out);
-            return;
-        }
-        let (text, truncated) = cap_text(&text);
-        out.push(Candidate {
-            source: format!("m:{}:prompt", message.id),
-            time,
-            content: TranscriptContent::Prompt {
-                text,
-                display_role: message.display_role.map(StoredDisplayRole::wire_name),
-                truncated,
-            },
-        });
-        self.in_turn = true;
-    }
-
-    fn add_assistant(
-        &mut self,
-        message: &StoredMessage,
-        source_prefix: &str,
-        time: i64,
-        model: &Option<String>,
-        out: &mut Vec<Candidate>,
-    ) {
-        let mut has_tool_use = false;
-        for (block_index, block) in message.content.iter().enumerate() {
-            if let ContentBlock::ToolUse { id, name, .. } = block {
-                has_tool_use = true;
-                let key = if id.is_empty() {
-                    format!("anonymous-{block_index}")
-                } else {
-                    id.clone()
-                };
-                self.pending.insert(key, name.clone());
+            if has_results {
+                return out;
             }
-        }
-        let text = join_text(&message.content);
-        let interrupted = interrupted_text(&text);
-        self.in_turn = true;
-        if interrupted {
-            self.interrupted = true;
-        }
-        if !text.trim().is_empty() {
+            if message.display_role == Some(StoredDisplayRole::InterruptionNotice) {
+                return out;
+            }
+            let text = join_text(&message.content);
+            if text.trim().is_empty() {
+                return out;
+            }
             let (text, truncated) = cap_text(&text);
-            out.push(Candidate {
-                source: format!("{source_prefix}:text"),
-                time,
-                content: TranscriptContent::Message { text, truncated },
-            });
-        }
-        if let Some(usage) = &message.token_usage {
-            self.usage.add(usage);
-        }
-        if self.legacy_closes && !has_tool_use {
-            let stop_reason = if interrupted {
-                TurnStop::Interrupted
-            } else {
-                TurnStop::Completed
-            };
-            self.emit_end(source_prefix, time, stop_reason, model, out);
-        }
-    }
-
-    fn add_replay(
-        &mut self,
-        event: &StoredReplayEvent,
-        model: &Option<String>,
-        out: &mut Vec<Candidate>,
-    ) {
-        let StoredReplayEventKind::DisplayMessage { role, content, .. } = &event.kind else {
-            return;
-        };
-        let time = event.timestamp.timestamp_micros();
-        let prefix = format!("r:{time}");
-        match role.as_str() {
-            "turn_end" => {
-                if !self.in_turn {
-                    return;
-                }
-                let stop_reason = if self.interrupted {
-                    TurnStop::Interrupted
-                } else {
-                    match content.trim() {
-                        "failed" => TurnStop::Failed,
-                        "interrupted" => TurnStop::Interrupted,
-                        _ => TurnStop::Completed,
-                    }
-                };
-                self.emit_end(&prefix, time, stop_reason, model, out);
-            }
-            "error" => {
-                let (message, truncated) = cap_text(content);
-                out.push(Candidate {
-                    source: format!("{prefix}:error"),
-                    time,
-                    content: TranscriptContent::TurnError { message, truncated },
-                });
-                if self.in_turn {
-                    self.emit_end(&prefix, time, TurnStop::Failed, model, out);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    /// Emit the turn end and, once per turn, the summed usage and model.
-    fn emit_end(
-        &mut self,
-        source_prefix: &str,
-        time: i64,
-        stop_reason: TurnStop,
-        model: &Option<String>,
-        out: &mut Vec<Candidate>,
-    ) {
-        out.push(Candidate {
-            source: format!("{source_prefix}:turn_end"),
-            time,
-            content: TranscriptContent::TurnEnd { stop_reason },
-        });
-        if self.usage.any {
-            let usage = std::mem::take(&mut self.usage);
-            out.push(Candidate {
-                source: format!("{source_prefix}:usage"),
-                time,
-                content: TranscriptContent::Usage {
-                    model: model.clone(),
-                    input_tokens: usage.input,
-                    output_tokens: usage.output,
-                    cache_read_tokens: usage.cache_read,
-                    cache_creation_tokens: usage.cache_creation,
+            out.push((
+                format!("m:{}:prompt", message.id),
+                TranscriptContent::Prompt {
+                    text,
+                    display_role: message.display_role.map(StoredDisplayRole::wire_name),
+                    truncated,
                 },
-            });
+            ));
         }
-        self.pending.clear();
-        self.in_turn = false;
-        self.interrupted = false;
+        Role::Assistant => {
+            let text = join_text(&message.content);
+            if !text.trim().is_empty() {
+                let (text, truncated) = cap_text(&text);
+                out.push((
+                    format!("m:{}:text", message.id),
+                    TranscriptContent::Message { text, truncated },
+                ));
+            }
+        }
     }
+    out
 }
 
-fn file_stamp(path: &Path) -> Result<Option<(u64, i64)>> {
-    match std::fs::metadata(path) {
-        Ok(metadata) => {
-            let modified = metadata.modified().map_or(0, |time| {
-                match time.duration_since(std::time::UNIX_EPOCH) {
-                    Ok(duration) => i64::try_from(duration.as_nanos()).unwrap_or(i64::MAX),
-                    Err(error) => -i64::try_from(error.duration().as_nanos()).unwrap_or(i64::MAX),
-                }
-            });
-            Ok(Some((metadata.len(), modified)))
+fn tool_name(session: &Session, tool_use_id: &str) -> Option<String> {
+    for message in session.iter_messages().rev() {
+        for block in message.content.iter().rev() {
+            if let ContentBlock::ToolUse { id, name, .. } = block
+                && id == tool_use_id
+            {
+                return Some(name.clone());
+            }
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error).with_context(|| format!("stat {}", path.display())),
     }
+    None
+}
+
+fn join_text(blocks: &[ContentBlock]) -> String {
+    let mut parts = Vec::new();
+    for block in blocks {
+        if let ContentBlock::Text { text, .. } = block {
+            parts.push(text.as_str());
+        }
+    }
+    parts.join("\n")
+}
+
+/// Cut on a char boundary and mark the item truncated.
+pub(super) fn cap_text(text: &str) -> (String, bool) {
+    if text.len() <= MAX_TEXT_BYTES {
+        return (text.to_owned(), false);
+    }
+    let mut end = MAX_TEXT_BYTES;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    (text[..end].to_owned(), true)
 }
 
 fn seat_key(seat: SeatId) -> String {
@@ -551,10 +614,16 @@ impl Transcript {
             std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))
                 .with_context(|| format!("secure {}", root.display()))?;
         }
+        let (notify, _) = broadcast::channel(64);
         Ok(Self {
             root,
             journals: Mutex::new(HashMap::new()),
+            notify,
         })
+    }
+
+    pub(super) fn subscribe(&self) -> broadcast::Receiver<()> {
+        self.notify.subscribe()
     }
 
     fn journal_path(&self, swarm: SwarmId) -> PathBuf {
@@ -577,7 +646,6 @@ impl Transcript {
                 return Err(error).with_context(|| format!("read {}", state_path.display()));
             }
         }
-        journal.stamps.clear();
         journal.entries.clear();
         let path = self.journal_path(swarm);
         let data = match std::fs::read(&path) {
@@ -590,14 +658,7 @@ impl Transcript {
             None => 0,
         };
         if valid < data.len() {
-            // A crash mid-append leaves a partial trailing line. Drop it; the
-            // next sync derives those items again from the stored session.
-            let file = OpenOptions::new()
-                .write(true)
-                .open(&path)
-                .with_context(|| format!("open {} for truncation", path.display()))?;
-            file.set_len(valid as u64)
-                .with_context(|| format!("truncate {}", path.display()))?;
+            truncate_to(&path, valid as u64)?;
         }
         let mut first_position: HashMap<SeatId, u64> = HashMap::new();
         let mut last_position: HashMap<SeatId, u64> = HashMap::new();
@@ -619,52 +680,36 @@ impl Transcript {
                 .or_insert(position);
             journal.entries.push(parsed);
         }
-        let mut seats = Vec::new();
-        for (key, floor) in &journal.floors {
-            match key.parse::<OpId>() {
-                Ok(op) => seats.push((SeatId(op), floor.session.clone())),
-                Err(error) => crate::logging::debug(&format!(
-                    "governance transcript state key {key} is not a seat id: {error}"
-                )),
-            }
-        }
-        for (seat, _) in seats {
-            let key = seat_key(seat);
-            let first = first_position.get(&seat).copied();
-            let last = last_position.get(&seat).copied();
-            if let Some(floor) = journal.floors.get_mut(&key) {
-                if let Some(first) = first {
-                    floor.evicted = floor.evicted.max(first.saturating_sub(1));
-                }
-                if let Some(last) = last
-                    && last > floor.emitted
-                {
-                    // A crash after the journal append and before the state
-                    // write: every candidate between the saved emitted count
-                    // and the last durable position was already committed,
-                    // including ones retention may have evicted since.
-                    let committed = last - floor.emitted;
-                    let evicted_committed =
-                        floor.evicted.saturating_sub(floor.emitted).min(committed);
-                    floor.emitted = last;
-                    floor.next_position = floor.next_position.max(last.saturating_add(1));
-                    floor.pending_commit = floor.pending_commit.saturating_add(committed);
-                    floor.pending_evicted = floor.pending_evicted.saturating_add(evicted_committed);
-                }
+        for (seat, last) in last_position {
+            let first = first_position.get(&seat).copied().unwrap_or(last);
+            let floor = journal.floors.entry(seat_key(seat)).or_default();
+            // The journal is the durable source of positions. A checkpoint
+            // ahead of a lost journal tail rolls back to what survived.
+            floor.emitted = last;
+            floor.evicted = floor.evicted.max(first.saturating_sub(1));
+            if journal.entries.iter().rev().any(|line| {
+                line.item.seat == seat && matches!(line.item.content, TranscriptContent::Gap { .. })
+            }) {
+                floor.gap_pending = false;
             }
         }
         if trim(&mut journal.entries, &mut journal.floors) {
-            rewrite(&self.journal_path(swarm), &journal.entries)?;
-            crate::storage::write_json_secret_cache(&self.state_path(swarm), &journal.floors)?;
+            rewrite(&path, &journal.entries)?;
+            crate::storage::write_json_secret_cache(&state_path, &journal.floors)?;
         }
         journal.loaded = true;
         Ok(())
     }
 
-    /// Read any new stored transcript records for these seats and append
-    /// their items to the durable journal. Existing history before a seat is
-    /// first observed is not replayed.
-    pub(super) fn sync(&self, swarm: SwarmId, seats: &[(SeatId, String)]) -> Result<()> {
+    /// Append the new records of one stored message or one turn exit. A source
+    /// already in the journal is skipped, so a repeated fact never gets a
+    /// second position.
+    fn emit_batch(
+        &self,
+        swarm: SwarmId,
+        seat: SeatId,
+        batch: Vec<(String, TranscriptContent)>,
+    ) -> Result<usize> {
         let mut journals = self
             .journals
             .lock()
@@ -673,344 +718,76 @@ impl Transcript {
         if !journal.loaded {
             self.load(swarm, journal)?;
         }
-        // Live seats stay in scope. A previously observed seat that is no
-        // longer in the bound swarm gets one final sync for records saved
-        // just before departure, then a closed boundary; later private
-        // activity is not journaled.
-        let mut targets: Vec<(SeatId, String, bool)> = seats
-            .iter()
-            .map(|(seat, session)| (*seat, session.clone(), true))
-            .collect();
-        let mut known = Vec::new();
-        for (key, floor) in &journal.floors {
-            match key.parse::<OpId>() {
-                Ok(op) if !floor.closed => known.push((SeatId(op), floor.session.clone())),
-                Ok(_) => {}
-                Err(error) => crate::logging::debug(&format!(
-                    "governance transcript state key {key} is not a seat id: {error}"
-                )),
-            }
-        }
-        for pair in known {
-            if !targets.iter().any(|(seat, _, _)| *seat == pair.0) {
-                targets.push((pair.0, pair.1, false));
-            }
-        }
-        for (seat, session_id, live) in &targets {
-            let seat = *seat;
-            let live = *live;
-            let snapshot_path = crate::session::session_path(session_id)?;
-            let journal_path = crate::session::session_journal_path(session_id)?;
-            let stamp = FileStamp {
-                snapshot: file_stamp(&snapshot_path)?,
-                journal: file_stamp(&journal_path)?,
-            };
-            let key = seat_key(seat);
-            let known_floor = journal
-                .floors
-                .get(&key)
-                .is_some_and(|floor| &floor.session == session_id);
-            if !known_floor && stamp.snapshot.is_none() {
-                // The seat has not stored a session yet. Activate at zero so
-                // its first saved turn is replayed rather than skipped.
-                journal.floors.insert(
-                    key.clone(),
-                    SeatFloor {
-                        session: session_id.clone(),
-                        messages: 0,
-                        replays: 0,
-                        anchor: None,
-                        activated_at: Utc::now(),
-                        filtered: false,
-                        emitted: 0,
-                        evicted: 0,
-                        next_position: 1,
-                        scan: ScanState::default(),
-                        pending_commit: 0,
-                        pending_evicted: 0,
-                        observed_model: None,
-                        closed: false,
+        let key = seat_key(seat);
+        let mut floor = journal.floors.get(&key).cloned().unwrap_or_default();
+        let mut position_cursor = floor.emitted;
+        let mut new_lines = Vec::new();
+        if floor.gap_pending {
+            let gap_position = Position(position_cursor.saturating_add(1).max(1));
+            position_cursor = gap_position.0;
+            new_lines.push(JournalLine {
+                source: format!("gap:{}", gap_position.0),
+                item: TranscriptItem {
+                    seat,
+                    position: gap_position,
+                    content: TranscriptContent::Gap {
+                        resume_after: gap_position,
                     },
-                );
-                journal.stamps.insert(seat, stamp);
-                crate::storage::write_json_secret_cache(&self.state_path(swarm), &journal.floors)?;
-                continue;
-            }
-            if known_floor && journal.stamps.get(&seat) == Some(&stamp) {
-                continue;
-            }
-            if known_floor && stamp.snapshot.is_none() {
-                // The stored session disappeared after activation. Remember
-                // the stamp until it reappears instead of reading every poll.
-                journal.stamps.insert(seat, stamp);
-                continue;
-            }
-            let session = match Session::load(session_id) {
-                Ok(session) => session,
-                Err(error) => {
-                    crate::logging::debug(&format!(
-                        "governance transcript cannot read session {session_id}: {error:#}"
-                    ));
-                    continue;
-                }
-            };
-            let replays = session.replay_events();
-            let message_count = session.message_count();
-            let mut floor_changed = false;
-            let mut floor = match journal
-                .floors
-                .get(&key)
-                .filter(|floor| &floor.session == session_id)
-                .cloned()
-            {
-                Some(mut floor) => {
-                    if floor.next_position == 0 {
-                        floor.next_position = floor.emitted.saturating_add(1).max(1);
-                    }
-                    if live && floor.closed {
-                        // Rejoined the authorized swarm: resume after the
-                        // out-of-swarm history instead of replaying it.
-                        let anchor = if message_count > 0 {
-                            session
-                                .message_at(message_count - 1)
-                                .map(|message| message.id.clone())
-                        } else {
-                            None
-                        };
-                        let last_message_time = if message_count > 0 {
-                            session
-                                .message_at(message_count - 1)
-                                .and_then(|message| message.timestamp)
-                                .map(|timestamp| timestamp.timestamp_micros())
-                        } else {
-                            None
-                        };
-                        floor.messages = message_count;
-                        floor.replays = replays.len();
-                        floor.anchor = anchor.clone();
-                        floor.activated_at = Utc::now();
-                        floor.filtered = false;
-                        floor.scan = ScanState {
-                            messages: message_count,
-                            replays: replays.len(),
-                            last_message_time,
-                            anchor,
-                            in_turn: false,
-                            interrupted: false,
-                            pending: HashMap::new(),
-                            usage: UsageFold::default(),
-                        };
-                        floor.closed = false;
-                        floor_changed = true;
-                    }
-                    floor
-                }
-                None => {
-                    let messages = message_count;
-                    let anchor = if messages > 0 {
-                        session
-                            .message_at(messages - 1)
-                            .map(|message| message.id.clone())
-                    } else {
-                        None
-                    };
-                    // Fold the existing prefix only to recover pending tool
-                    // names and in-progress turn usage; nothing before
-                    // activation is emitted.
-                    let scan = activation_scan(&session);
-                    floor_changed = true;
-                    SeatFloor {
-                        session: session_id.clone(),
-                        messages,
-                        replays: replays.len(),
-                        anchor,
-                        activated_at: Utc::now(),
-                        filtered: false,
-                        emitted: 0,
-                        evicted: 0,
-                        next_position: 1,
-                        scan,
-                        pending_commit: 0,
-                        pending_evicted: 0,
-                        observed_model: None,
-                        closed: false,
-                    }
-                }
-            };
-            let moved = floor.messages > 0
-                && session
-                    .message_at(floor.messages - 1)
-                    .map(|message| &message.id)
-                    != floor.anchor.as_ref();
-            let activation_moved =
-                message_count < floor.messages || replays.len() < floor.replays || moved;
-            let scan_moved = floor.scan.messages > 0
-                && session
-                    .message_at(floor.scan.messages - 1)
-                    .map(|message| &message.id)
-                    != floor.scan.anchor.as_ref();
-            if activation_moved {
-                // Compaction rewrote the stored history. Fold from zero but
-                // keep only records from activation onward.
-                floor.messages = 0;
-                floor.replays = 0;
-                floor.anchor = None;
-                floor.filtered = true;
-                floor_changed = true;
-            }
-            let mut rebuild = activation_moved;
-            if scan_moved && !activation_moved {
-                // A rewind replaced messages after the activation anchor.
-                // Rebuild from that anchor and skip sources already journaled.
-                rebuild = true;
-            }
-            let rebuild_start = if rebuild {
-                if activation_moved {
-                    ScanState::default()
-                } else {
-                    let last_message_time = if floor.messages > 0 {
-                        session
-                            .message_at(floor.messages - 1)
-                            .and_then(|message| message.timestamp)
-                            .map(|timestamp| timestamp.timestamp_micros())
-                    } else {
-                        None
-                    };
-                    ScanState {
-                        messages: floor.messages,
-                        replays: floor.replays,
-                        last_message_time,
-                        anchor: floor.anchor.clone(),
-                        in_turn: false,
-                        interrupted: false,
-                        pending: HashMap::new(),
-                        usage: UsageFold::default(),
-                    }
-                }
-            } else {
-                floor.scan.clone()
-            };
-            let rebuild_map = rebuild.then(|| {
-                journal
-                    .entries
-                    .iter()
-                    .filter(|line| line.item.seat == seat)
-                    .map(|line| (line.source.clone(), line.item.position.0))
-                    .collect::<HashMap<_, _>>()
+                },
             });
-            let filter_after = floor
-                .filtered
-                .then_some(floor.activated_at.timestamp_micros());
-            let current_model = session.model().map(str::to_owned);
-            let attributed_model = match &floor.observed_model {
-                None => current_model.clone(),
-                Some(previous) if current_model.as_deref() == Some(previous.as_str()) => {
-                    current_model.clone()
-                }
-                Some(_) => None,
-            };
-            floor.observed_model = current_model;
-            let (candidates, new_scan) = derive(
-                &session,
-                &rebuild_start,
-                filter_after,
-                attributed_model.as_deref(),
-                false,
-            );
-            let committed_sources = if rebuild_map.is_none() && floor.pending_commit > 0 {
-                Some(
-                    journal
-                        .entries
-                        .iter()
-                        .filter(|line| line.item.seat == seat)
-                        .map(|line| (line.source.clone(), line.item.position.0))
-                        .collect::<HashMap<_, _>>(),
-                )
-            } else {
-                None
-            };
-            let previous_last_time = floor.scan.last_message_time;
-            let mut pending_evicted = floor.pending_evicted;
-            let mut ordinal = 0u64;
-            let mut next_position = floor.next_position.max(1);
-            let mut emitted = floor.emitted;
-            let mut new_lines = Vec::new();
-            for candidate in candidates {
-                if let Some(sources) = &rebuild_map {
-                    ordinal = ordinal.saturating_add(1);
-                    // Positions evicted before a rewind were still emitted.
-                    // Old records carry timestamps up to the previous scan
-                    // cursor; replacement records are newer.
-                    if ordinal <= floor.evicted
-                        && previous_last_time.is_none_or(|last_time| candidate.time <= last_time)
-                    {
-                        emitted = emitted.max(ordinal);
-                        next_position = next_position.max(ordinal.saturating_add(1));
-                        continue;
-                    }
-                    if let Some(position) = sources.get(&candidate.source) {
-                        emitted = emitted.max(*position);
-                        next_position = next_position.max(position.saturating_add(1));
-                        continue;
-                    }
-                } else if let Some(sources) = &committed_sources {
-                    if let Some(position) = sources.get(&candidate.source) {
-                        // Committed before the state write was lost.
-                        emitted = emitted.max(*position);
-                        next_position = next_position.max(position.saturating_add(1));
-                        continue;
-                    }
-                    if pending_evicted > 0 {
-                        // Early part of that committed batch was already
-                        // evicted by retention; later candidates are checked
-                        // by source above.
-                        pending_evicted -= 1;
-                        continue;
-                    }
-                }
-                let position_value = next_position.max(emitted.saturating_add(1));
-                let position = Position(position_value);
-                next_position = position_value.saturating_add(1);
-                emitted = emitted.max(position_value);
-                let item = TranscriptItem {
+        }
+        let mut records = 0usize;
+        for (source, content) in batch {
+            if journal
+                .entries
+                .iter()
+                .any(|line| line.item.seat == seat && line.source == source)
+                || new_lines
+                    .iter()
+                    .any(|line: &JournalLine| line.source == source)
+            {
+                continue;
+            }
+            let position = Position(position_cursor.saturating_add(1).max(1));
+            position_cursor = position.0;
+            records += 1;
+            new_lines.push(JournalLine {
+                source,
+                item: TranscriptItem {
                     seat,
                     position,
-                    content: candidate.content,
-                };
-                new_lines.push(JournalLine {
-                    source: candidate.source,
-                    item,
-                });
-            }
-            let appended = !new_lines.is_empty();
-            if appended {
-                // Apply nothing to the in-memory journal or state until the
-                // durable append succeeds. A failed append truncates any
-                // partial line so the next poll retries cleanly.
-                append(&self.journal_path(swarm), &new_lines)?;
-                journal.entries.extend(new_lines);
-            }
-            floor.next_position = next_position;
-            floor.emitted = emitted;
-            floor.scan = new_scan;
-            floor.pending_commit = 0;
-            floor.pending_evicted = 0;
-            if !live {
-                // Final records saved before departure are now ingested;
-                // later private activity is outside the mission scope.
-                floor.closed = true;
-            }
-            journal.floors.insert(key, floor);
-            if floor_changed || appended || rebuild {
-                // Keep the journal bounded independently of delivery.
-                if trim(&mut journal.entries, &mut journal.floors) {
-                    rewrite(&self.journal_path(swarm), &journal.entries)?;
-                }
-            }
-            journal.stamps.insert(seat, stamp);
-            crate::storage::write_json_secret_cache(&self.state_path(swarm), &journal.floors)?;
+                    content,
+                },
+            });
         }
-        Ok(())
+        if records == 0 && !floor.gap_pending {
+            return Ok(0);
+        }
+        if records == 0 {
+            return Ok(0);
+        }
+        let path = self.journal_path(swarm);
+        let appended = records;
+        if let Err(error) = append(&path, &new_lines) {
+            crate::logging::warn(&format!(
+                "governance transcript append failed, leaving gap: {error:#}"
+            ));
+            floor.gap_pending = true;
+            journal.floors.insert(key.clone(), floor);
+            let _ =
+                crate::storage::write_json_secret_cache(&self.state_path(swarm), &journal.floors);
+            return Ok(appended);
+        }
+        floor.emitted = position_cursor;
+        floor.gap_pending = false;
+        journal.entries.extend(new_lines);
+        journal.floors.insert(key, floor);
+        if trim(&mut journal.entries, &mut journal.floors) {
+            rewrite(&path, &journal.entries)?;
+        }
+        crate::storage::write_json_secret_cache(&self.state_path(swarm), &journal.floors)?;
+        let _ = self.notify.send(());
+        Ok(appended)
     }
 
     /// Emit at most `limit` items after the client's per-seat positions.
@@ -1022,13 +799,19 @@ impl Transcript {
         positions: &mut HashMap<SeatId, Position>,
         limit: usize,
     ) -> Vec<ReplayItem> {
-        let journals = self
+        let mut journals = self
             .journals
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let Some(journal) = journals.get(&swarm) else {
-            return Vec::new();
-        };
+        let journal = journals.entry(swarm).or_default();
+        if !journal.loaded {
+            if let Err(error) = self.load(swarm, journal) {
+                crate::logging::warn(&format!(
+                    "governance transcript journal load failed: {error:#}"
+                ));
+                return Vec::new();
+            }
+        }
         let mut out = Vec::new();
         let mut known: Vec<(SeatId, Position)> = Vec::new();
         for (key, floor) in &journal.floors {

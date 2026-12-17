@@ -4,7 +4,7 @@ use super::streaming::{AttemptEnd, AttemptRecorder, NetworkRecoveryAction};
 use super::turn_loop_policy::{FINISH_TOOL_REFUSAL, FinishPhase, FinishRequest};
 use super::*;
 use crate::provider::openai_request::freeze_deferred_tools;
-use crate::turn_cancel_registry::StopIntent;
+use crate::turn_cancel_registry::{ReasonCapture, StopIntent};
 use crate::{terminal_eprintln as eprintln, terminal_print as print, terminal_println as println};
 
 fn print_tool_summary(tool: &ToolCall) {
@@ -45,7 +45,7 @@ mod provider_prewarm;
 impl Agent {
     #[cfg(test)]
     pub(super) async fn run_turn(&mut self, print_output: bool) -> Result<String> {
-        self.run_turn_observed(&self.claim_server_turn()?, print_output, None)
+        self.run_turn_observed(&self.claim_server_turn()?, print_output, None, &mut None)
             .await
     }
 
@@ -55,6 +55,7 @@ impl Agent {
         lease: &TurnLease,
         print_output: bool,
         status: Option<&crate::server::CaptureStatus>,
+        interruption_reason: &mut Option<crate::turn_cancel_registry::TurnInterruptionReason>,
     ) -> Result<String> {
         self.validate_server_turn(lease)?;
         let _runtime_activity =
@@ -72,10 +73,11 @@ impl Agent {
         let _streaming_guard = crate::session::StreamingGuard::for_session(&self.session);
         // Register this turn's cancel signal so session-level cancels reach
         // this in-flight turn even through stale control handles (issue #428).
-        let _turn_cancel_guard = crate::turn_cancel_registry::register_active_turn(
+        let turn_cancel_guard = crate::turn_cancel_registry::register_active_turn(
             self.session.id(),
             self.graceful_shutdown.clone(),
         );
+        let _reason_capture = ReasonCapture::new(&turn_cancel_guard, interruption_reason);
         let mut final_text = String::new();
         let mut preview_shown = false;
         let trace = trace_enabled();
@@ -92,15 +94,14 @@ impl Agent {
         let mut receipts = super::streaming::ToolReceipts::default();
         let mut network_recovery = crate::network_retry::NetworkRecoveryTracker::new();
         let mut finish = FinishPhase::Open;
-        let mut worker_budget = WorkerBudget::for_turn(&self.session, &_turn_cancel_guard)?;
+        let mut worker_budget = WorkerBudget::for_turn(&self.session, &turn_cancel_guard)?;
         let mut attempt_timings = Vec::new();
-
         'turn_loop: loop {
             self.ensure_creation_policy_provider()?;
             // Do not start another provider request once a cancel has been
             // observed; the loop is re-entered by several recovery paths
             // (issue #732, regression of #428).
-            if _turn_cancel_guard.stop_intent() == StopIntent::Abort {
+            if turn_cancel_guard.stop_intent() == StopIntent::Abort {
                 logging::info("Cancel observed at turn-loop head - not starting another request");
                 break;
             }
@@ -112,12 +113,12 @@ impl Agent {
             }
             let budget_notice = worker_budget.before_round(&mut self.session)?;
             if !self
-                .prepare_worker_request_boundary(None, &_turn_cancel_guard)
+                .prepare_worker_request_boundary(None, &turn_cancel_guard)
                 .await?
             {
                 break;
             }
-            let finish_request = finish.start(&_turn_cancel_guard);
+            let finish_request = finish.start(&turn_cancel_guard);
             let finish_mode = finish_request.as_ref().map(|(mode, _)| *mode);
             let tools_forbidden = finish_mode == Some(FinishRequest::NoTools);
             self.apply_pending_reasoning_effort();
@@ -167,7 +168,6 @@ impl Agent {
                 let tools = self.prepare_tools_for_request(tools, &messages)?;
                 (tools, split_prompt, messages)
             };
-
             let tools = if tools_forbidden && !self.provider.supports_tool_choice_none() {
                 Vec::new()
             } else {
@@ -187,7 +187,6 @@ impl Agent {
             };
             // Use split prompt for better caching - static content cached, dynamic not
             self.log_prompt_prefix_accounting(&split_prompt, &tools);
-
             // The request snapshot now owns everything the provider needs. Drop
             // the session's derived transcript copy before the network wait.
             self.session.release_provider_messages_cache();
@@ -304,7 +303,7 @@ impl Agent {
             let cache_capture = cache_turn
                 .as_ref()
                 .map(crate::cache_keepalive::Turn::request);
-            let mut attempt = AttemptRecorder::new(&mut attempt_timings, &_turn_cancel_guard);
+            let mut attempt = AttemptRecorder::new(&mut attempt_timings, &turn_cancel_guard);
             let completion = jcode_provider_core::cache_keepalive::Capture::scope(
                 cache_capture.clone(),
                 worker_budget.request_scope(&self.session).run(
@@ -977,7 +976,7 @@ impl Agent {
                     } => {
                         if finish_mode.is_some()
                             || matches!(
-                                _turn_cancel_guard.stop_intent(),
+                                turn_cancel_guard.stop_intent(),
                                 StopIntent::FinishNow { .. }
                             )
                         {
@@ -1335,7 +1334,7 @@ impl Agent {
             }
             if tool_calls.is_empty()
                 && matches!(
-                    _turn_cancel_guard.stop_intent(),
+                    turn_cancel_guard.stop_intent(),
                     StopIntent::FinishNow { .. }
                 )
             {
@@ -1417,7 +1416,7 @@ impl Agent {
                 tool_calls.retain(|tc| JCODE_NATIVE_TOOLS.contains(&tc.name.as_str()));
                 if tool_calls.is_empty() {
                     if matches!(
-                        _turn_cancel_guard.stop_intent(),
+                        turn_cancel_guard.stop_intent(),
                         StopIntent::FinishNow { .. }
                     ) {
                         continue;
@@ -1466,7 +1465,7 @@ impl Agent {
                 .await;
             for (tool_index, tc) in tool_calls.iter().cloned().enumerate() {
                 if matches!(
-                    _turn_cancel_guard.stop_intent(),
+                    turn_cancel_guard.stop_intent(),
                     StopIntent::FinishNow { .. }
                 ) {
                     self.refuse_finish_tools(&tool_calls[tool_index..])?;

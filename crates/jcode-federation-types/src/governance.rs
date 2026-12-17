@@ -331,7 +331,7 @@ pub enum ReplayItem {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         truncated: bool,
     },
-    /// A turn ended. The stop reason is derived from the stored transcript.
+    /// A turn ended. The stop reason is reported by the turn exit.
     TranscriptTurnEnd {
         seat: SeatId,
         position: Position,
@@ -345,7 +345,7 @@ pub enum ReplayItem {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         truncated: bool,
     },
-    /// The usage and model of a turn, summed over its assistant messages.
+    /// The usage and model of a turn that opened while the seat was observed.
     TranscriptUsage {
         seat: SeatId,
         position: Position,

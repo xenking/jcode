@@ -132,6 +132,28 @@ pub struct ActiveTurnGuard {
     control: Arc<Mutex<TurnControl>>,
 }
 
+/// Reads the interruption reason while the guard is alive, as this value drops
+/// before the guard it borrows. Declare it after the turn guard.
+pub(crate) struct ReasonCapture<'a> {
+    guard: &'a ActiveTurnGuard,
+    out: &'a mut Option<TurnInterruptionReason>,
+}
+
+impl<'a> ReasonCapture<'a> {
+    pub(crate) fn new(
+        guard: &'a ActiveTurnGuard,
+        out: &'a mut Option<TurnInterruptionReason>,
+    ) -> Self {
+        Self { guard, out }
+    }
+}
+
+impl Drop for ReasonCapture<'_> {
+    fn drop(&mut self) {
+        *self.out = self.guard.interruption_reason();
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) enum StopIntent {
     #[default]

@@ -8,6 +8,8 @@ mod submit;
 mod tests;
 mod transcript;
 #[cfg(test)]
+mod transcript_emission_tests;
+#[cfg(test)]
 mod transcript_tests;
 mod transport;
 
@@ -35,7 +37,10 @@ use crate::server::{SessionAgents, live_turn::LiveTurnSwarmContext};
 use enrollment::{Enrollment, Principal};
 use projection::{BindingFloors, Epoch};
 use store::Store;
-use transcript::{DELIVERY_BATCH, POLL_INTERVAL, Transcript};
+use transcript::{DELIVERY_BATCH, Transcript};
+pub(crate) use transcript::{
+    TurnOutcome, member_joined, member_left, message_stored, turn_finished,
+};
 
 pub struct Governance {
     store: Store,
@@ -184,8 +189,8 @@ impl Governance {
             .collect();
 
         let mut events = self.swarm.event_tx.subscribe();
+        let mut transcript_wake = self.transcript.subscribe();
         let mut heartbeat = Instant::now();
-        let mut next_sync = Instant::now();
         loop {
             let Some(tick) = self.subscribe_replay(credential, swarm, after).await? else {
                 return transport::write(&mut send, &refused(Refusal::NotVisible)).await;
@@ -198,31 +203,14 @@ impl Governance {
             }
             let mut batch_full = false;
             if let Some(native) = transcript_native {
-                if Instant::now() >= next_sync {
-                    let seats = self.transcript_seats(swarm, &native).await;
-                    let transcript = Arc::clone(&self.transcript);
-                    match tokio::task::spawn_blocking(move || transcript.sync(swarm, &seats)).await
-                    {
-                        Ok(Ok(())) => {}
-                        Ok(Err(error)) => crate::logging::warn(&format!(
-                            "governance transcript sync failed: {error:#}"
-                        )),
-                        Err(error) => crate::logging::warn(&format!(
-                            "governance transcript sync task failed: {error}"
-                        )),
-                    }
-                    let items =
-                        self.transcript
-                            .deliver(swarm, &mut transcript_positions, DELIVERY_BATCH);
-                    batch_full = items.len() >= DELIVERY_BATCH;
-                    next_sync = if batch_full {
-                        Instant::now()
-                    } else {
-                        Instant::now() + POLL_INTERVAL
-                    };
-                    for item in items {
-                        transport::write(&mut send, &Reply::Replay { item }).await?;
-                    }
+                let seats = self.transcript_seats(swarm, &native).await;
+                transcript::observe_seats(&self.transcript, swarm, &native, &seats);
+                let items =
+                    self.transcript
+                        .deliver(swarm, &mut transcript_positions, DELIVERY_BATCH);
+                batch_full = items.len() >= DELIVERY_BATCH;
+                for item in items {
+                    transport::write(&mut send, &Reply::Replay { item }).await?;
                 }
             }
             if batch_full {
@@ -244,8 +232,12 @@ impl Governance {
                         return Ok(());
                     }
                 }
+                result = transcript_wake.recv(), if permitted => {
+                    if matches!(result, Err(RecvError::Closed)) {
+                        return Ok(());
+                    }
+                }
                 () = tokio::time::sleep_until(heartbeat) => {}
-                () = tokio::time::sleep_until(next_sync), if permitted => {}
             }
         }
     }

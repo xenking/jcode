@@ -258,7 +258,10 @@ async fn check_swarm_parallelism_delivery(streaming: bool) {
             .await
             .unwrap();
     } else {
-        agent.run_turn_observed(&lease, false, None).await.unwrap();
+        agent
+            .run_turn_observed(&lease, false, None, &mut None)
+            .await
+            .unwrap();
     }
     let reminder = crate::todo::SWARM_PARALLELISM_NUDGE_MESSAGE;
     let mut done = false;

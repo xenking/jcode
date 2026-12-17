@@ -8,46 +8,38 @@ mod session_memory_extraction;
 mod session_restore;
 
 impl Agent {
-    /// Persist the durable turn boundary consumed by the governance
-    /// transcript as `transcript_turn_end`.
-    pub(super) fn record_turn_completed(&mut self) {
-        self.record_turn_outcome("completed");
+    /// Emit the turn-level transcript records from the exit that knows the
+    /// outcome. The interruption reason is read while the turn guard is alive.
+    pub(super) fn finish_transcript_turn(
+        &self,
+        error: Option<String>,
+        interruption: Option<crate::turn_cancel_registry::TurnInterruptionReason>,
+    ) {
+        use crate::server::harness_listener::federation::governance::TurnOutcome;
+        use crate::turn_cancel_registry::TurnInterruptionReason;
+        let outcome = match interruption {
+            Some(TurnInterruptionReason::Cancel) => TurnOutcome::Interrupted,
+            Some(TurnInterruptionReason::Reload) => TurnOutcome::Suspended,
+            None => match error {
+                Some(message) => TurnOutcome::Failed(message),
+                None => TurnOutcome::Completed,
+            },
+        };
+        crate::server::harness_listener::federation::governance::turn_finished(
+            &self.session,
+            outcome,
+            Some(self.provider_model()),
+        );
     }
 
-    pub(super) fn record_turn_outcome(&mut self, reason: &str) {
-        self.session
-            .record_replay_display_message("turn_end", None, reason);
-        if let Err(error) = self.persist_session_now() {
-            logging::warn(&format!(
-                "Could not persist turn completion boundary: {error:#}"
-            ));
-        }
-    }
-
-    /// A turn ended without completing when shutdown interrupted it or when
-    /// it left an unanswered tool call for recovery to resume.
-    pub(super) fn turn_suspended_from(&self, start_message_index: usize) -> bool {
-        if self.is_graceful_shutdown() {
-            return true;
-        }
-        let results: std::collections::HashSet<&str> = self
-            .session
-            .iter_messages()
-            .flat_map(|message| message.content.iter())
-            .filter_map(|block| match block {
-                ContentBlock::ToolResult { tool_use_id, .. } => Some(tool_use_id.as_str()),
-                _ => None,
-            })
-            .collect();
-        self.session
-            .iter_messages_from(start_message_index)
-            .any(|message| {
-                message.role == Role::Assistant
-                    && message.content.iter().any(|block| match block {
-                        ContentBlock::ToolUse { id, .. } => !results.contains(id.as_str()),
-                        _ => false,
-                    })
-            })
+    /// A supervisor force stop aborts the turn future before its exit runs.
+    /// Close an open observed turn as interrupted from the abort path.
+    pub(crate) fn finish_force_stopped_transcript_turn(&self) {
+        crate::server::harness_listener::federation::governance::turn_finished(
+            &self.session,
+            crate::server::harness_listener::federation::governance::TurnOutcome::Interrupted,
+            Some(self.provider_model()),
+        );
     }
 
     pub(super) async fn run_reserved_turn_streaming_mpsc(
@@ -87,10 +79,15 @@ impl Agent {
         let start_message_index = self.message_count();
         let start_unknown_spend = self.session.unknown_spend_totals();
         self.fire_turn_start_hook("run");
-        let result = self.run_turn_observed(&lease, true, None).await.map(|_| ());
-        if result.is_ok() {
-            self.record_turn_completed();
-        }
+        let mut interruption = None;
+        let result = self
+            .run_turn_observed(&lease, true, None, &mut interruption)
+            .await
+            .map(|_| ());
+        self.finish_transcript_turn(
+            result.as_ref().err().map(|error| format!("{error:#}")),
+            interruption,
+        );
         // `jcode run` uses this path, so headless turns fire the same
         // lifecycle hooks as streaming turns (docs/HOOKS.md).
         self.fire_turn_end_hook(
@@ -167,10 +164,14 @@ impl Agent {
             eprintln!("[trace] session_id {}", self.session.id());
         }
         let start_message_index = self.message_count();
-        let result = self.run_turn_observed(&lease, false, status).await;
-        if result.is_ok() {
-            self.record_turn_completed();
-        }
+        let mut interruption = None;
+        let result = self
+            .run_turn_observed(&lease, false, status, &mut interruption)
+            .await;
+        self.finish_transcript_turn(
+            result.as_ref().err().map(|error| format!("{error:#}")),
+            interruption,
+        );
         // Headless and debug turns end here without the lifecycle hook.
         self.spawn_advisor_auto_review(result.is_ok(), start_message_index);
         if result.is_ok() {

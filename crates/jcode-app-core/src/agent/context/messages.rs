@@ -179,6 +179,7 @@ impl Agent {
     }
 
     fn note_session_message_added(&self) {
+        crate::server::harness_listener::federation::governance::message_stored(&self.session);
         let message = self.session.last_message();
         if let Some(message) = message.filter(|message| message.role == Role::Assistant) {
             self.turn_ownership.append_tool_call_snapshot(

@@ -205,6 +205,16 @@ async fn await_done(rx: &mut mpsc::UnboundedReceiver<ServerEvent>) {
     .expect("provider turn did not complete");
 }
 
+async fn await_observed(session: &str) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !super::transcript::session_observed(session) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("seat was not observed by the governance subscription");
+}
+
 async fn next_reply(client: &mut DuplexStream) -> Reply {
     tokio::time::timeout(Duration::from_secs(20), tests::reply(client))
         .await
@@ -361,6 +371,7 @@ async fn governance_transcript_stream_resumes_restarts_and_caps_items() {
         transcript: Vec::new(),
     };
     let (mut reader, reader_task) = tests::stream(&gov, CLIENT, &subscribe).await;
+    await_observed(&session).await;
     let submission = Request::Submit {
         op: TURN_OP,
         seat: SeatSelector { swarm, seat },
@@ -519,6 +530,7 @@ async fn governance_transcript_stream_resumes_restarts_and_caps_items() {
         transcript: resume_entries(&resume),
     };
     let (mut reader, reader_task) = tests::stream(&gov, CLIENT, &subscribe).await;
+    await_observed(&session).await;
     let second = Request::Submit {
         op: SECOND_OP,
         seat: SeatSelector { swarm, seat },
