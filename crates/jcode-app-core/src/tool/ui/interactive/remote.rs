@@ -212,7 +212,40 @@ pub(super) fn sender(state: &State, session_id: &str) -> Option<ClientTx> {
         .map(|client| client.target.clone())
 }
 
-/// Test helper: drop remote cards so a restarted coordinator test starts from
+/// Withdraw a remote deferred card when its waiting future is cancelled.
+pub(super) fn withdraw_deferred_on_drop(request_id: &str) {
+    if let Some(op) = request_id
+        .strip_prefix("remote-deferred-")
+        .and_then(|id| id.parse::<jcode_federation_types::OpId>().ok())
+        && let Err(error) = crate::server::harness_listener::federation::withdraw_remote_approval(
+            jcode_federation_types::approval::ApprovalId(op),
+            "the asking call was cancelled",
+        )
+    {
+        crate::logging::debug(&format!("remote approval withdrawal failed: {error:#}"));
+    }
+}
+
+/// Take remote deferred asks owned by `session_id` so the caller can withdraw
+/// their cards after releasing the interactive state lock.
+pub(super) fn take_remote_deferred(state: &mut State, session_id: &str) -> Vec<String> {
+    state
+        .deferred
+        .iter()
+        .filter(|(id, deferred)| {
+            deferred.requester == session_id && id.starts_with("remote-deferred-")
+        })
+        .map(|(id, _)| id.clone())
+        .collect()
+}
+
+pub(super) fn withdraw_remote_cards(ids: Vec<String>) {
+    for id in ids {
+        withdraw_deferred_on_drop(&id);
+    }
+}
+
+/// Test helper: drop remote cards/// Test helper: drop remote cards so a restarted coordinator test starts from
 /// an empty in-process UI, as a new process would.
 #[cfg(test)]
 pub(crate) fn clear_remote_cards_for_test(owner_session: &str) {

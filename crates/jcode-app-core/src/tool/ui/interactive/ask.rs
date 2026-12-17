@@ -65,15 +65,39 @@ async fn prepare(
         let parks_turn = request.parks_turn;
         let requester = request.requester.clone();
         let call = call.clone();
+        let questions = request.questions.clone();
+        let scope = mcp_scope;
         return Ok(Box::pin(async move {
+            if let Some(scope) = &scope
+                && scope.already_granted(&requester)
+            {
+                return Ok(AnsweredAsk {
+                    questions,
+                    response: covered_reply(0, None),
+                    by: "a saved grant".into(),
+                });
+            }
             let wait = fed::ask_remote(route, request, body);
-            if parks_turn {
+            let answered = if parks_turn {
                 crate::turn_activity::global()
                     .wait_for_ask(&requester, &call, wait)
-                    .await
+                    .await?
             } else {
-                wait.await
+                wait.await?
+            };
+            if let Some(scope) = &scope {
+                let choice = mcp_decision(&answered.response);
+                let gated = scope.server_gated && choice != ApprovalChoice::AllowForSession;
+                if !gated && SavedGrant::from_choice(choice).is_some() {
+                    scope.save(&requester, choice).map_err(|error| {
+                        AskFailure::ApprovalNotSaved(format!(
+                            "MCP tool '{}' on server '{}' was not run: the grant could not be saved ({error:#}). Answer \"Allow once\" to run it once.",
+                            scope.tool, scope.server
+                        ))
+                    })?;
+                }
             }
+            Ok(answered)
         }));
     }
     let (requester, attach_wait, parks_turn) = (
@@ -377,7 +401,7 @@ pub(super) async fn register(
 }
 
 pub(super) async fn wait_for_answer(
-    entry: Entry,
+    mut entry: Entry,
     answer_rx: AnswerRx,
     requester: &str,
     call: &str,
@@ -412,6 +436,9 @@ pub(super) async fn wait_for_answer(
         wait.await
     };
     complete(&mut state(), &entry.request_id, entry.generation);
+    if result.is_ok() || entry.request_id.starts_with("remote-deferred-") {
+        entry.withdraw_on_drop = false;
+    }
     remote::timing("resumed");
     result
 }

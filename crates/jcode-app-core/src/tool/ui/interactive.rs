@@ -668,6 +668,7 @@ impl Drop for Entry {
         if !self.withdraw_on_drop {
             return;
         }
+        remote::withdraw_deferred_on_drop(&self.request_id);
         let mut state = state();
         if ask::detach(&mut state, &self.request_id, self.generation) {
             return;
@@ -838,10 +839,11 @@ pub(crate) fn append_approval_note(output: &mut String, note: Option<&str>) {
 /// Withdraw everything `session_id` asked and forget its spawn chain. Called when
 /// the session stops, so no card outlives the call that asked it.
 pub(crate) fn withdraw(session_id: &str) {
-    let withdrawn: Vec<Pending> = {
+    let (withdrawn, remote): (Vec<Pending>, Vec<String>) = {
         let mut state = state();
         ask::withdraw_session(&mut state, session_id);
         state.spawn_chains.remove(session_id);
+        let remote = remote::take_remote_deferred(&mut state, session_id);
         state.deferred.retain(|_, ask| ask.requester != session_id);
         let ids = by_generation(&state, |pending| pending.requester == session_id);
         let withdrawn: Vec<Pending> = ids
@@ -862,11 +864,12 @@ pub(crate) fn withdraw(session_id: &str) {
             }
             present(&mut state, &id);
         }
-        withdrawn
+        (withdrawn, remote)
     };
     for pending in withdrawn {
         pending.closed.cancel();
     }
+    remote::withdraw_remote_cards(remote);
 }
 
 /// Record how to find the spawners of a session that runs without a client.

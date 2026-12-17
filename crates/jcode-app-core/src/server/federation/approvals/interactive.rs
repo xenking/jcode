@@ -43,11 +43,16 @@ pub(crate) fn open_remote_deferred(
     Ok((format!("remote-deferred-{}", approval.0), rx))
 }
 
-/// Withdraw a remote approval from W (open deferred asks that were withdrawn).
+/// Withdraw a remote approval from W (open deferred asks that were withdrawn,
+/// or a blocking ask whose waiting future was cancelled).
 pub(crate) fn withdraw_remote_approval(approval: ApprovalId, reason: &str) -> Result<()> {
     let Some(approvals) = instance_current() else {
         anyhow::bail!("federation approvals are not running on this daemon");
     };
+    withdraw_for_approvals(&approvals, approval, reason)
+}
+
+fn withdraw_for_approvals(approvals: &Approvals, approval: ApprovalId, reason: &str) -> Result<()> {
     approvals.store.commit(|db| {
         let row: Option<(String, String, i64, String)> = db
             .query_row(
@@ -120,6 +125,34 @@ async fn map_remote_answer(
     }
 }
 
+struct ParkedGuard {
+    approvals: Arc<Approvals>,
+    approval: ApprovalId,
+    armed: bool,
+}
+
+impl Drop for ParkedGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        self.approvals
+            .waiters
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.approval);
+        if let Err(error) = withdraw_for_approvals(
+            &self.approvals,
+            self.approval,
+            "the asking call was cancelled",
+        ) {
+            crate::logging::warn(&format!(
+                "federation approval cancellation withdrawal failed: {error:#}"
+            ));
+        }
+    }
+}
+
 /// Raise a remote approval through the daemon for a bound session. F4d calls
 /// the typed `Approvals::raise` path with real attempts; this wrapper is the
 /// interactive `ask` entrance. The future parks until R's decision arrives.
@@ -129,7 +162,7 @@ pub(crate) async fn ask_remote(
     body: Option<Box<jcode_applet_types::View>>,
 ) -> std::result::Result<crate::tool::interactive::AnsweredAsk, crate::tool::interactive::AskFailure>
 {
-    use crate::tool::interactive::{AnsweredAsk, AskFailure, AskRequest};
+    use crate::tool::interactive::{AskFailure, AskRequest};
     let AskRequest {
         questions, kind, ..
     } = request;
@@ -143,5 +176,12 @@ pub(crate) async fn ask_remote(
         Err(refusal) => return Err(AskFailure::WithdrawnWithReason(refusal.to_string())),
     };
     let approval = raised.approval;
-    map_remote_answer(approval, questions, raised.answer).await
+    let mut guard = ParkedGuard {
+        approvals: Arc::clone(&approvals),
+        approval,
+        armed: true,
+    };
+    let result = map_remote_answer(approval, questions, raised.answer).await;
+    guard.armed = false;
+    result
 }
