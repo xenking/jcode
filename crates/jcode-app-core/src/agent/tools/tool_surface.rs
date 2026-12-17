@@ -306,13 +306,13 @@ impl Agent {
             self.apply_mcp_tool_exposure(&mut tools);
         }
         let mut tools = crate::tool::sdk::apply_definitions(self.session.id(), tools);
-        // The fork retired the built-in `user_response`. A session restored
-        // with it in its cached prefix keeps it until compaction, and only
-        // while an opted-in client is attached. Eager definitions are frozen
-        // before the first request, so a late attach cannot change that prefix.
-        let keeps_user_response = self.tool_lock.keeps_user_response()
+        // The built-in `user_response` needs both the session's frozen choice
+        // (setting or restored list, see `ToolLock`) and an opted-in client.
+        // Eager definitions are frozen before the first request, so a late
+        // attach cannot change that prefix.
+        let offers_user_response = self.tool_lock.offers_user_response()
             && crate::tool::interactive::has_user_response_client(self.session.id());
-        if !keeps_user_response && !crate::tool::sdk::custom(self.session.id(), USER_RESPONSE) {
+        if !offers_user_response && !crate::tool::sdk::custom(self.session.id(), USER_RESPONSE) {
             tools.retain(|tool| tool.name != USER_RESPONSE);
         }
         if !cfg!(unix) && !crate::tool::sdk::custom(self.session.id(), "desktop") {

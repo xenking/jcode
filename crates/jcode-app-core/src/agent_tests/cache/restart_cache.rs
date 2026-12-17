@@ -1,7 +1,7 @@
 use super::*;
 use serde_json::{Value, json};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Dialect {
     Anthropic,
     Fable,
@@ -107,6 +107,9 @@ fn wire_request(
 
 #[path = "restart_cache_finish_tests.rs"]
 mod finish_tests;
+
+#[path = "restart_cache_user_response_tests.rs"]
+mod user_response_tests;
 
 fn append_text(agent: &mut Agent, role: Role, text: &str) {
     agent.add_message(role, Message::user(text).content.to_vec());
@@ -486,6 +489,52 @@ fn has_user_response(wire: &Value) -> bool {
         .unwrap()
         .iter()
         .any(|d| d["name"] == "user_response")
+}
+
+fn set_user_response_setting(home: &std::path::Path, enabled: bool) {
+    std::fs::write(
+        home.join("config.toml"),
+        format!("[tools]\nuser_response = {enabled}\n"),
+    )
+    .unwrap();
+    crate::config::Config::invalidate_cache();
+}
+
+/// `[tools] user_response` decides at session start and at the next cold
+/// unlock. Flipping it never rewrites a live session's frozen tool list.
+#[tokio::test]
+async fn user_response_setting_applies_at_session_start_and_cold_unlock() {
+    let _guard = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = super::cold_cache::TestHome(jcode_env::var_os("JCODE_HOME"), home);
+    crate::env::set_var("JCODE_HOME", _home.1.path());
+    let dialect = Dialect::Anthropic;
+
+    for enabled in [true, false] {
+        set_user_response_setting(_home.1.path(), enabled);
+        let mut agent = Agent::new_with_initial_working_dir(
+            Arc::new(dialect),
+            Registry::new(Arc::new(dialect)).await,
+            _home.1.path().to_str(),
+        );
+        let _desktop = crate::tool::interactive::attach_desktop(agent.session_id());
+        append_text(&mut agent, Role::User, "First turn.");
+        let first = request(&mut agent, dialect).await;
+        assert_eq!(has_user_response(&first), enabled, "session start");
+
+        // A flip mid-session waits for a cold unlock, even across a rebuild.
+        set_user_response_setting(_home.1.path(), !enabled);
+        agent.unlock_tools();
+        append_text(&mut agent, Role::Assistant, "Reply.");
+        append_text(&mut agent, Role::User, "After an MCP reload.");
+        let rebuilt = request(&mut agent, dialect).await;
+        assert_eq!(first["tools"], rebuilt["tools"], "warm rebuild");
+
+        agent.note_compaction_applied();
+        append_text(&mut agent, Role::User, "After compaction.");
+        let cold = request(&mut agent, dialect).await;
+        assert_eq!(has_user_response(&cold), !enabled, "cold unlock");
+    }
 }
 
 /// A session the previous daemon already sent `user_response` to keeps it
