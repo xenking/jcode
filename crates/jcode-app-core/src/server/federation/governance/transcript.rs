@@ -756,7 +756,10 @@ impl Transcript {
         let seat_keys: Vec<(String, SeatId)> = journal
             .floors
             .keys()
-            .filter_map(|key| key.parse::<OpId>().ok().map(|op| (key.clone(), SeatId(op))))
+            .filter_map(|key| match key.parse::<OpId>() {
+                Ok(op) => Some((key.clone(), SeatId(op))),
+                Err(_) => None,
+            })
             .collect();
         for (key, seat) in seat_keys {
             if !first_position.contains_key(&seat)
