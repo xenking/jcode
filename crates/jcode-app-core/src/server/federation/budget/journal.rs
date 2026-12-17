@@ -141,6 +141,39 @@ pub(super) fn reduce(
     Ok(())
 }
 
+pub(super) fn restore(
+    db: &Connection,
+    root: DaemonId,
+    credit: CreditId,
+    amount: Envelope,
+) -> Result<()> {
+    let row: Option<(String, String, String, i64)> = db
+        .query_row(
+            "SELECT seat,amount,usage,sealed FROM credits WHERE id=?1",
+            [credit.0.to_string()],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?;
+    let Some((seat, current, _usage, sealed)) = row else {
+        anyhow::bail!("unknown credit");
+    };
+    let binding = binding_for_seat(db, SeatId(seat.parse()?))?;
+    ensure!(
+        binding.root == root,
+        "peer is not the coordinator for this seat"
+    );
+    ensure!(sealed == 0, "credit already sealed");
+    let current: Envelope = serde_json::from_str(&current)?;
+    let next = current
+        .checked_add(amount)
+        .context("credit restoration overflow")?;
+    db.execute(
+        "UPDATE credits SET amount=?2 WHERE id=?1",
+        params![credit.0.to_string(), serde_json::to_string(&next)?],
+    )?;
+    Ok(())
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct DebitId(i64);
 

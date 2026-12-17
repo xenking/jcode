@@ -212,6 +212,7 @@ impl Coordinator {
             budget: spec.budget,
             label: Some(spec.label.clone()),
         };
+        let mut moved_from = None;
         let credit = if let Some(parent) = spec.parent {
             let parent_credit = match self.store.current_seat_logged(parent) {
                 Some(SeatBody::Coordinator(seat)) => seat.credit,
@@ -219,7 +220,7 @@ impl Coordinator {
             };
             match parent_credit {
                 Some(parent_credit) => {
-                    super::child_budget::reserve(
+                    let credit = super::child_budget::reserve(
                         &self.home,
                         self.transport.as_ref(),
                         parent,
@@ -228,7 +229,11 @@ impl Coordinator {
                         spec.placement.peer,
                         spec.budget,
                     )
-                    .await
+                    .await;
+                    if credit.is_ok() {
+                        moved_from = Some(parent_credit);
+                    }
+                    credit
                 }
                 None => Err(anyhow!("the parent seat has no credit to move to a child")),
             }
@@ -267,6 +272,7 @@ impl Coordinator {
             reported_status: None,
             report: None,
             credit: Some(credit.id),
+            parent_credit: moved_from,
             credit_sent: false,
             proof: Vec::new(),
             isolation: spec.isolation.clone(),
@@ -452,9 +458,25 @@ impl Coordinator {
     fn release_credit(&self, record: &CoordinatorSeat) {
         if !record.credit_sent
             && let Some(credit) = record.credit
-            && let Err(error) = budget::spawn_release_credit(&self.home, credit)
         {
-            crate::logging::warn(&format!("federation spawn credit release: {error:#}"));
+            if let Err(error) = budget::spawn_release_credit(&self.home, credit) {
+                crate::logging::warn(&format!("federation spawn credit release: {error:#}"));
+                return;
+            }
+            if let (Some(parent_credit), Some(parent)) = (record.parent_credit, record.parent)
+                && let Some(SeatBody::Coordinator(parent_seat)) =
+                    self.store.current_seat_logged(parent)
+                && let Err(error) = budget::spawn_restore_parent_credit(
+                    &self.home,
+                    parent_credit,
+                    credit,
+                    parent_seat.peer,
+                )
+            {
+                crate::logging::warn(&format!(
+                    "federation spawn parent credit restore: {error:#}"
+                ));
+            }
         }
     }
 
@@ -1109,6 +1131,7 @@ impl Coordinator {
     /// Retry stop requests for seats whose proof has not arrived yet. A late
     /// proof moves StopUnconfirmed or StopPending to Stopped (best effort).
     pub(crate) async fn retry_stops(&self, now_ms: u64) -> Option<StopOutcome> {
+        let _lifecycle = self.lifecycle.lock().await;
         let Ok(seats) = self.coordinator_seats() else {
             return None;
         };

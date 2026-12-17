@@ -12,7 +12,7 @@ mod tree;
 
 use std::path::Path;
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use jcode_federation_types::{
     Command, DaemonId, MessageId, OpId, Operation, Receipt, Refusal, RefusalKind, Reply,
     budget::{BudgetOperation, BudgetReceipt, BudgetResult, Credit, CreditId, Envelope, SeatId},
@@ -107,6 +107,10 @@ fn apply_action(
         }
         BudgetOperation::ReduceCredit { credit, amount } => {
             journal::reduce(db, peer, credit, amount)?;
+            BudgetResult::GrantChanged
+        }
+        BudgetOperation::RestoreCredit { credit, amount } => {
+            journal::restore(db, peer, credit, amount)?;
             BudgetResult::GrantChanged
         }
         BudgetOperation::RequestBudget { seat, amount } => {
@@ -319,6 +323,41 @@ pub(super) fn spawn_release_credit(home: &Path, credit: CreditId) -> Result<()> 
         tree.seal_unused(credit)?;
         store::save_tree(db, &tree)?;
         Ok(())
+    })
+}
+
+/// Give a failed nested child's reserved amount back to its parent credit on
+/// both daemons. The tree marker makes repeats idempotent and the outbox job
+/// retries delivery to the parent's executor.
+pub(super) fn spawn_restore_parent_credit(
+    home: &Path,
+    parent_credit: CreditId,
+    child_credit: CreditId,
+    executor: DaemonId,
+) -> Result<()> {
+    let store = Store::new(home);
+    if !store.exists()? {
+        return Ok(());
+    }
+    store.commit(|db| {
+        let mut tree = store::tree(db)?;
+        if !tree.restore_parent_credit(parent_credit, child_credit)? {
+            return Ok(());
+        }
+        let amount = tree
+            .credit_amount(child_credit)
+            .context("restored child credit is missing")?;
+        outbox::enqueue(
+            db,
+            &format!("spawn-restore:{}", child_credit.0),
+            executor,
+            outbox::fresh_id(),
+            BudgetOperation::RestoreCredit {
+                credit: parent_credit,
+                amount,
+            },
+        )?;
+        store::save_tree(db, &tree)
     })
 }
 

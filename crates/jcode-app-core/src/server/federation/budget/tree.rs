@@ -35,6 +35,8 @@ struct Allocation {
     credit: Credit,
     usage: UsageCheckpoint,
     sealed: bool,
+    #[serde(default)]
+    restored: bool,
 }
 
 impl Allocation {
@@ -259,6 +261,44 @@ impl BudgetTree {
         Ok(())
     }
 
+    /// Undo the parent-credit reduction for a child that failed before any
+    /// work was funded. The child allocation must already be sealed unused.
+    pub(super) fn restore_parent_credit(
+        &mut self,
+        parent_credit: CreditId,
+        child_credit: CreditId,
+    ) -> Result<bool> {
+        let Some(child) = self.allocations.get(&child_credit) else {
+            return Ok(false);
+        };
+        if child.restored {
+            return Ok(false);
+        }
+        ensure!(child.sealed, "release the child credit before restoring it");
+        ensure!(
+            child.usage.debited == Envelope::ZERO
+                && super::amount::in_flight(child.usage) == Some(Envelope::ZERO),
+            "child credit was already used"
+        );
+        let amount = child.credit.amount;
+        let parent = self
+            .allocations
+            .get_mut(&parent_credit)
+            .context("parent credit is missing")?;
+        ensure!(!parent.sealed, "parent credit is already sealed");
+        parent.credit.amount = add(parent.credit.amount, amount)?;
+        if let Some(child) = self.allocations.get_mut(&child_credit) {
+            child.restored = true;
+        }
+        Ok(true)
+    }
+
+    pub(super) fn credit_amount(&self, id: CreditId) -> Option<Envelope> {
+        self.allocations
+            .get(&id)
+            .map(|allocation| allocation.credit.amount)
+    }
+
     pub(super) fn request(
         &mut self,
         from: DaemonId,
@@ -318,6 +358,7 @@ impl BudgetTree {
                 credit,
                 usage: UsageCheckpoint::default(),
                 sealed: false,
+                restored: false,
             },
         );
         self.seats

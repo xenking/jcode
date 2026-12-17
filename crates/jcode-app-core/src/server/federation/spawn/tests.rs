@@ -919,6 +919,7 @@ async fn restart_of_a_stuck_preparing_seat_fails_it_and_releases_its_credit() {
         reported_status: None,
         report: None,
         credit: Some(credit.id),
+        parent_credit: None,
         credit_sent: false,
         proof: Vec::new(),
         isolation: None,

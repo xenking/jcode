@@ -55,6 +55,8 @@ pub(super) struct CoordinatorSeat {
     pub reported_status: Option<String>,
     pub report: Option<String>,
     pub credit: Option<CreditId>,
+    #[serde(default)]
+    pub parent_credit: Option<CreditId>,
     pub credit_sent: bool,
     pub proof: Vec<HostProof>,
     pub isolation: Option<String>,

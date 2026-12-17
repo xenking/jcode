@@ -106,6 +106,7 @@ impl Coordinator {
             reported_status: None,
             report: None,
             credit: None,
+            parent_credit: None,
             credit_sent: true,
             proof: Vec::new(),
             isolation: None,
