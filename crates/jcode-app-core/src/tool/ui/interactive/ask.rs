@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::mcp::approvals::{self, Grant};
+use crate::server::harness_listener::federation as fed;
 use anyhow::{Result, ensure};
 use jcode_tool_core::McpApprovalRequest;
 use serde::{Deserialize, Serialize};
@@ -60,8 +61,7 @@ async fn prepare(
     call: String,
     waiter: Option<Waiter>,
 ) -> Result<Pin<Box<dyn Future<Output = Result<AnsweredAsk, AskFailure>> + Send>>, AskFailure> {
-    use crate::server::harness_listener::federation as fed;
-    if let Some(route) = fed::approval_route_for_session(&request.requester) {
+    if let Some(route) = fed::approval_route_for_ask(&request.requester, request.kind) {
         let parks_turn = request.parks_turn;
         let requester = request.requester.clone();
         let call = call.clone();
@@ -150,6 +150,16 @@ pub(crate) async fn open(
     request: AskRequest,
     body: Option<Box<View>>,
 ) -> Result<String, AskFailure> {
+    if let Some(route) = fed::approval_route_for_ask(&request.requester, request.kind) {
+        let requester = request.requester.clone();
+        let generation = NEXT.fetch_add(1, Ordering::Relaxed);
+        let (request_id, answer) = fed::open_remote_deferred(route, request, body)?;
+        state().deferred.insert(
+            request_id.clone(),
+            Deferred::open(requester, generation, answer),
+        );
+        return Ok(request_id);
+    }
     Ok(register(request, body, true, None, None, None)
         .await?
         .0
@@ -448,7 +458,7 @@ pub(crate) async fn wait(
 
 pub(crate) fn owned_pending(requester: &str) -> Vec<(String, AskKind, u64)> {
     let state = state();
-    by_generation(&state, |pending| {
+    let mut asks: Vec<(String, AskKind, u64)> = by_generation(&state, |pending| {
         pending.requester == requester && pending.opener.is_none()
     })
     .into_iter()
@@ -456,7 +466,13 @@ pub(crate) fn owned_pending(requester: &str) -> Vec<(String, AskKind, u64)> {
         let pending = &state.pending[&id];
         (id, pending.kind, pending.revision)
     })
-    .collect()
+    .collect();
+    for (id, deferred) in &state.deferred {
+        if deferred.requester == requester && id.starts_with("remote-deferred-") {
+            asks.push((id.clone(), AskKind::Question, 0));
+        }
+    }
+    asks
 }
 
 pub(crate) fn update(
@@ -489,6 +505,11 @@ fn update_owned(
     client: bool,
 ) -> anyhow::Result<u64> {
     let mut state = state();
+    if state.deferred.get(request_id).is_some_and(|deferred| {
+        deferred.requester == requester && request_id.starts_with("remote-deferred-")
+    }) {
+        anyhow::bail!("a remote approval card cannot be updated; withdraw it and open a new card");
+    }
     let pending = state
         .pending
         .get(request_id)
@@ -580,6 +601,21 @@ fn withdraw_owned(
     client: bool,
 ) -> anyhow::Result<()> {
     let mut state = state();
+    let remote_op = request_id
+        .strip_prefix("remote-deferred-")
+        .map(|id| id.parse::<jcode_federation_types::OpId>());
+    if !client
+        && let Some(Ok(op)) = remote_op
+        && state
+            .deferred
+            .get(request_id)
+            .is_some_and(|deferred| deferred.requester == requester)
+    {
+        state.deferred.remove(request_id);
+        drop(state);
+        fed::withdraw_remote_approval(jcode_federation_types::approval::ApprovalId(op), &reason)?;
+        return Ok(());
+    }
     anyhow::ensure!(
         state.pending.get(request_id).is_some_and(
             |pending| pending.requester == requester && pending.opener.is_some() == client

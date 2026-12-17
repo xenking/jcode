@@ -3,6 +3,14 @@
 
 use super::*;
 
+/// Tells a client that an ask it was shown no longer takes its answer.
+#[cfg(test)]
+#[derive(Debug)]
+pub(crate) struct AskClosedNotice {
+    pub(crate) request_id: String,
+    pub(crate) closure: AskClosure,
+}
+
 pub(super) struct RemoteCard {
     pub(super) label: String,
     pub(super) status: Option<String>,

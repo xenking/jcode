@@ -170,6 +170,15 @@ pub enum ApprovalOperation {
     ApplyDecision { decision: OwnerDecision },
     /// W reports its local policy result after applying a decision.
     ReportOutcome { report: ApprovalReport },
+    /// W withdraws its own parked card on R (for example an open ask that was
+    /// withdrawn before anyone answered).
+    WithdrawApproval {
+        approval: ApprovalId,
+        seat: SeatId,
+        attempt: u64,
+        args_digest: Digest,
+        reason: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

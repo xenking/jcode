@@ -52,6 +52,8 @@ mod desktop;
 mod remote;
 pub(crate) use desktop::{applet_homes, has_user_response_client};
 #[cfg(test)]
+pub(crate) use remote::AskClosedNotice;
+#[cfg(test)]
 pub(crate) use remote::clear_remote_cards_for_test;
 pub(crate) use remote::{client_label, open_remote, set_remote_status, withdraw_remote};
 
@@ -60,14 +62,6 @@ mod reload;
 pub(crate) use reload::{exec_with_open_cards, restore_open_cards};
 
 type ClientTx = UnboundedSender<StdinInputRequest>;
-
-/// Tells a client that an ask it was shown no longer takes its answer.
-#[cfg(test)]
-#[derive(Debug)]
-pub(crate) struct AskClosedNotice {
-    pub(crate) request_id: String,
-    pub(crate) closure: AskClosure,
-}
 
 type EventTx = UnboundedSender<ServerEvent>;
 
@@ -993,7 +987,12 @@ impl Attachment {
         };
         let mut ids = by_generation(&state, |pending| {
             (pending.presented_to.as_deref() == Some(self.session_id.as_str())
-                || pending.remote.is_some())
+                || pending.remote.as_ref().is_some_and(|remote| {
+                    remote
+                        .sessions
+                        .iter()
+                        .any(|s| s == self.session_id.as_str())
+                }))
                 && client.can_answer(pending.kind)
                 && (pending.remote.is_none() || client.owner_ui)
         });
@@ -1131,8 +1130,7 @@ impl Drop for Attachment {
 }
 
 /// Whether `session_id` has a question waiting for a person. A tool blocked on
-/// an answer is not work to background: the prompt is the turn's, and the
-/// native `ask` picker already swallows Alt+B while it is open.
+/// an answer is not work to background, and `ask` swallows Alt+B while open.
 pub(crate) fn has_pending(session_id: &str) -> bool {
     remote::has_pending(&state(), session_id)
 }
@@ -1168,6 +1166,7 @@ pub(crate) fn answer_with_text(
             && !pending.questions.is_empty()
             && pending.revision == 0
             && pending.opener.is_none()
+            && pending.remote.is_none()
             && !state.deferred.contains_key(&pending.request_id)
     })
     .into_iter()

@@ -1,7 +1,7 @@
 //! Conversions between local cards and the wire, the origin label R shows,
 //! and timing events for the live measurement.
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use jcode_federation_types::approval::{
     ApprovalClass, ApprovalOption, ApprovalPayload, ApprovalQuestion, ApprovalTool,
 };
@@ -131,10 +131,9 @@ pub(super) fn local_questions(
         .iter()
         .map(local_question)
         .collect::<Result<Vec<_>>>()?;
-    let Some(first) = questions.first_mut() else {
-        bail!("a remote approval card needs at least one question");
-    };
-    first.question = format!("{origin} {}", first.question);
+    if let Some(first) = questions.first_mut() {
+        first.question = format!("{origin} {}", first.question);
+    }
     Ok(questions)
 }
 

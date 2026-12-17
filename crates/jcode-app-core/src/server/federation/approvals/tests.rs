@@ -682,6 +682,91 @@ async fn a_bound_sessions_ask_card_names_origin_host_and_seat_on_r() {
 }
 
 #[tokio::test]
+async fn a_remote_card_question_is_not_answered_by_a_chat_message() {
+    let world = World::new().await;
+    let seat = seat(150);
+    world.add_seat(seat);
+    let raised = world.raise(seat, "Typed?", None);
+    let (_owner, mut cards) = owner_client(&world);
+    let _card = next_card(&mut cards).await;
+    assert!(
+        !crate::tool::interactive::answer_with_text(&world.owner, "Approve (Recommended)", vec![]),
+        "a chat message must not answer a remote approval card"
+    );
+    assert_eq!(request_row(&world.w_home, raised.approval).0, "parked");
+}
+
+#[tokio::test]
+async fn a_form_only_remote_ask_reaches_the_owner_card() {
+    let world = World::new().await;
+    let seat = seat(151);
+    world.add_seat(seat);
+    let form = jcode_applet_types::compile_express(
+        r#"root = Form([{"type":"input","bind":"name","field":{"label":"Your name"}}])"#,
+    )
+    .unwrap();
+    let raised = world
+        .w()
+        .raise(
+            world.route(seat),
+            crate::protocol::AskKind::Question,
+            Vec::new(),
+            Some(Box::new(form)),
+            None,
+        )
+        .unwrap();
+    let (_owner, mut cards) = owner_client(&world);
+    let card = next_card(&mut cards).await;
+    let label = card.ask_requester_label.clone().unwrap_or_default();
+    assert!(label.contains(&seat.0.to_string()), "{label}");
+    assert!(label.contains(&card::host_label()), "{label}");
+    let _ = raised;
+}
+
+#[tokio::test]
+async fn an_executor_withdrawal_closes_the_card_and_resolves_w() {
+    let world = World::new().await;
+    let seat = seat(152);
+    world.add_seat(seat);
+    let raised = world.raise(seat, "Withdraw from W?", None);
+    let (_owner, mut cards) = owner_client(&world);
+    let _card = next_card(&mut cards).await;
+    let command = Command {
+        op: store::fresh_id(),
+        body: Operation::Approval(ApprovalOperation::WithdrawApproval {
+            approval: raised.approval,
+            seat,
+            attempt: DEFAULT_ATTEMPT,
+            args_digest: raised.digest,
+            reason: "owner withdrew the open ask".into(),
+        }),
+        pull_timeout_ms: None,
+    };
+    let receipt = reply_receipt(world.r().handle_command(W_DAEMON, command));
+    assert_eq!(receipt.result, ApprovalResult::OutcomeRecorded);
+    let outcome = tokio::time::timeout(Duration::from_secs(4), raised.answer)
+        .await
+        .expect("withdrawal decision did not reach W")
+        .expect("waiter dropped");
+    assert_eq!(
+        outcome.err(),
+        Some(ApprovalRefusal::Withdrawn(
+            "owner withdrew the open ask".into()
+        ))
+    );
+    let status: String = Store::new(&world.r_home)
+        .connect()
+        .unwrap()
+        .query_row(
+            "SELECT status FROM pending WHERE approval=?1",
+            [raised.approval.0.to_string()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(status, "withdrawn");
+}
+
+#[tokio::test]
 async fn a_report_from_the_executor_records_an_owner_readable_outcome() {
     let world = World::new().await;
     let seat = seat(140);

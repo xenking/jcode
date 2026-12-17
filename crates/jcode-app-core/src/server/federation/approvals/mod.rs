@@ -3,6 +3,7 @@
 
 mod card;
 pub(super) mod fixture;
+mod interactive;
 mod outbox;
 mod reaper;
 mod store;
@@ -43,6 +44,7 @@ use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
 use super::{Links, budget, request::Outbox};
+pub(crate) use interactive::{ask_remote, open_remote_deferred, withdraw_remote_approval};
 use store::Store;
 
 /// The attempt generation of a fixture-bound seat until F4d supplies real
@@ -218,6 +220,22 @@ impl Approvals {
             ApprovalOperation::ReportOutcome { report } => {
                 self.handle_report(peer, op, payload, report)
             }
+            ApprovalOperation::WithdrawApproval {
+                approval,
+                seat,
+                attempt,
+                args_digest,
+                reason,
+            } => self.handle_withdraw(
+                peer,
+                op,
+                payload,
+                approval,
+                seat,
+                attempt,
+                args_digest,
+                &reason,
+            ),
         };
         match result {
             Ok(reply) => reply,
@@ -458,6 +476,113 @@ impl Approvals {
             crate::tool::interactive::withdraw_remote(&request_id, reason);
         }
         changed
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn handle_withdraw(
+        &self,
+        peer: DaemonId,
+        op: OpId,
+        payload: Digest,
+        approval: ApprovalId,
+        seat: SeatId,
+        attempt: u64,
+        args_digest: Digest,
+        reason: &str,
+    ) -> Result<Reply> {
+        if !self.store.exists()? {
+            return Ok(Reply::Refused(Refusal::new(
+                RefusalKind::ApprovalNotPending,
+                "no approval card on this daemon",
+            )));
+        }
+        let reply = self.store.commit(|db| {
+            if let Some(existing) = store::receipt(db, peer, op)? {
+                return Ok(if existing.receipt.payload == payload {
+                    Reply::ApprovalReceipt(existing)
+                } else {
+                    super::budget::op_conflict()
+                });
+            }
+            let row: Option<(String, String, i64, String, String)> = db
+                .query_row(
+                    "SELECT peer,seat,attempt,digest,status FROM pending WHERE approval=?1",
+                    [approval.0.to_string()],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+                )
+                .optional()?;
+            let Some((row_peer, row_seat, row_attempt, row_digest, status)) = row else {
+                return Ok(Reply::Refused(Refusal::new(
+                    RefusalKind::ApprovalNotPending,
+                    "no approval card with that ID",
+                )));
+            };
+            if row_peer != peer.to_string() {
+                return Ok(Reply::Refused(Refusal::new(
+                    RefusalKind::ApprovalForbidden,
+                    "only the seat's executor may withdraw its card",
+                )));
+            }
+            if row_seat != seat.0.to_string()
+                || row_attempt != attempt as i64
+                || row_digest != args_digest.to_string()
+                || status != "pending"
+            {
+                return Ok(Reply::Refused(Refusal::new(
+                    RefusalKind::ApprovalMismatch,
+                    "withdrawal does not match a pending card",
+                )));
+            }
+            let changed = db.execute(
+                "UPDATE pending SET status='withdrawn', status_note=?2 WHERE approval=?1 AND status='pending'",
+                params![approval.0.to_string(), format!("withdrawn by the seat: {reason}")],
+            )?;
+            if changed != 1 {
+                return Ok(Reply::Refused(Refusal::new(
+                    RefusalKind::ApprovalNotPending,
+                    "the card was already resolved",
+                )));
+            }
+            let owner_decision = OwnerDecision {
+                approval,
+                seat,
+                attempt,
+                args_digest,
+                decision: ApprovalDecision::Withdrawn {
+                    reason: reason.to_owned(),
+                },
+            };
+            let decision_op = store::fresh_id();
+            let command = Command {
+                op: decision_op,
+                body: Operation::Approval(ApprovalOperation::ApplyDecision {
+                    decision: owner_decision,
+                }),
+                pull_timeout_ms: None,
+            };
+            store::enqueue(db, &format!("decision:{}", approval.0), peer, decision_op, &command)?;
+            let receipt = ApprovalReceipt {
+                receipt: Receipt {
+                    op,
+                    payload,
+                    message: MessageId::derive(peer, op),
+                },
+                result: ApprovalResult::OutcomeRecorded,
+            };
+            store::save_receipt(db, peer, &receipt)?;
+            Ok(Reply::ApprovalReceipt(receipt))
+        })?;
+        if matches!(reply, Reply::ApprovalReceipt(_)) {
+            let card_id = self
+                .cards
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&approval);
+            if let Some(request_id) = card_id {
+                crate::tool::interactive::withdraw_remote(&request_id, reason);
+            }
+        }
+        Ok(reply)
     }
 
     fn handle_report(
@@ -1006,6 +1131,11 @@ fn raise_persisted(
 
 /// The coordinator and seat a local session's approvals route to, if the
 /// session is bound to a remote coordinator.
+pub(crate) fn route_for_ask(session: &str, kind: crate::protocol::AskKind) -> Option<RemoteRoute> {
+    card::class_of(kind)?;
+    route_for_session(session)
+}
+
 pub(crate) fn route_for_session(session: &str) -> Option<RemoteRoute> {
     let home = match crate::storage::jcode_dir() {
         Ok(home) => home,
@@ -1042,64 +1172,4 @@ fn instance_current() -> Option<Arc<Approvals>> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .get(&home)
         .cloned()
-}
-
-/// Raise a remote approval through the daemon for a bound session. F4d calls
-/// the typed `Approvals::raise` path with real attempts; this wrapper is the
-/// interactive `ask` entrance. The future parks until R's decision arrives.
-pub(crate) async fn ask_remote(
-    route: RemoteRoute,
-    request: crate::tool::interactive::AskRequest,
-    body: Option<Box<jcode_applet_types::View>>,
-) -> std::result::Result<crate::tool::interactive::AnsweredAsk, crate::tool::interactive::AskFailure>
-{
-    use crate::tool::interactive::{AnsweredAsk, AskFailure, AskRequest};
-    let AskRequest {
-        questions, kind, ..
-    } = request;
-    let Some(approvals) = instance_current() else {
-        return Err(AskFailure::WithdrawnWithReason(
-            "federation approvals are not running on this daemon".into(),
-        ));
-    };
-    let raised = match approvals.raise(route, kind, questions.clone(), body, None) {
-        Ok(raised) => raised,
-        Err(refusal) => return Err(AskFailure::WithdrawnWithReason(refusal.to_string())),
-    };
-    let approval = raised.approval;
-    match raised.answer.await {
-        Ok(Ok(decision)) => match decision.decision {
-            ApprovalDecision::Answered { response } => {
-                match serde_json::from_value::<crate::protocol::AskResponse>(response) {
-                    Ok(response) => {
-                        card::timing("resumed", approval, &[]);
-                        Ok(AnsweredAsk {
-                            questions,
-                            response,
-                            by: "the owner UI on the coordinator".into(),
-                        })
-                    }
-                    Err(error) => Err(AskFailure::Invalid(error.to_string())),
-                }
-            }
-            ApprovalDecision::Withdrawn { reason } => Err(AskFailure::WithdrawnWithReason(
-                ApprovalRefusal::Withdrawn(reason).to_string(),
-            )),
-            ApprovalDecision::TimedOut => {
-                card::timing("resumed_refused", approval, &[("reason", "timeout".into())]);
-                Err(AskFailure::WithdrawnWithReason(
-                    ApprovalRefusal::TimedOut.to_string(),
-                ))
-            }
-        },
-        Ok(Err(refusal)) => {
-            card::timing(
-                "resumed_refused",
-                approval,
-                &[("reason", refusal.to_string())],
-            );
-            Err(AskFailure::WithdrawnWithReason(refusal.to_string()))
-        }
-        Err(_) => Err(AskFailure::Withdrawn),
-    }
 }
