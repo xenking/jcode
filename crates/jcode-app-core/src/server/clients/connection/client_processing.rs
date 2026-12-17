@@ -357,7 +357,7 @@ pub(super) async fn append_context_message(
         );
         return;
     };
-    let result = agent.append_user_context_message(content, images, attachment_data);
+    let result = agent.append_idle_context_message(content, images, attachment_data);
     let event = match result {
         Ok(()) => ServerEvent::ContextMessageAdded { id },
         Err(error) => ServerEvent::Error {

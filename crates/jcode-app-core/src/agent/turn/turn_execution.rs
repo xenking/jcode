@@ -173,6 +173,7 @@ impl Agent {
             None,
             None,
             None,
+            false,
         )?;
         if trace_enabled() {
             eprintln!("[trace] session_id {}", self.session.id());
@@ -382,6 +383,7 @@ impl Agent {
                                     Some(&ids),
                                     attachment_data,
                                     item.author,
+                                    false,
                                 )?);
                             }
                             self.session.save()
@@ -401,6 +403,7 @@ impl Agent {
                             queued_client_id.as_deref(),
                             attachment_data,
                             queued_items.first().and_then(|item| item.author.clone()),
+                            false,
                         )?);
                         Ok(())
                     }
@@ -645,6 +648,28 @@ impl Agent {
             None,
             attachment_data,
             None,
+            false,
+        )
+        .map(|_| ())
+    }
+
+    /// Append a context-only user message without starting a model turn or a
+    /// transcript turn writer.
+    pub(crate) fn append_idle_context_message(
+        &mut self,
+        user_message: &str,
+        images: Vec<(String, String)>,
+        attachment_data: Option<jcode_session_types::MessageAttachments>,
+    ) -> Result<()> {
+        self.append_user_context_message_with_display_role(
+            user_message,
+            images,
+            None,
+            false,
+            None,
+            attachment_data,
+            None,
+            true,
         )
         .map(|_| ())
     }
@@ -662,6 +687,7 @@ impl Agent {
             Some(&[delivery_id.to_owned()]),
             None,
             None,
+            true,
         )
         .map(|_| ())
     }
@@ -678,6 +704,7 @@ impl Agent {
         queued_client_id: Option<&[String]>,
         attachment_data: Option<jcode_session_types::MessageAttachments>,
         author: Option<jcode_session_types::MessageAuthor>,
+        context_only: bool,
     ) -> Result<Option<ServerEvent>> {
         let image_event = self.append_user_context_message_unpersisted(
             user_message,
@@ -687,6 +714,7 @@ impl Agent {
             queued_client_id,
             attachment_data,
             author,
+            context_only,
         )?;
         self.session.save()?;
         Ok(image_event)
@@ -702,6 +730,7 @@ impl Agent {
         queued_client_id: Option<&[String]>,
         attachment_data: Option<jcode_session_types::MessageAttachments>,
         author: Option<jcode_session_types::MessageAuthor>,
+        context_only: bool,
     ) -> Result<Option<ServerEvent>> {
         let text = if continues_turn {
             user_message.to_string()
@@ -746,7 +775,11 @@ impl Agent {
         });
         let starts_turn = !continues_turn && (blocks.len() > 1 || !user_message.trim().is_empty());
         let input_index = self.session.message_count();
-        let mut input_id = self.add_message_with_display_role(Role::User, blocks, display_role);
+        let mut input_id = if context_only {
+            self.add_message_with_display_role_context(Role::User, blocks, display_role)
+        } else {
+            self.add_message_with_display_role(Role::User, blocks, display_role)
+        };
         self.session.set_last_message_author(author);
         if let Some(attachment_data) = attachment_data {
             self.session.set_last_message_attachments(attachment_data);
@@ -759,14 +792,16 @@ impl Agent {
             self.begin_model_usage_turn(&input_id);
         }
         if let Some(text) = warning {
-            self.add_message_with_display_role(
-                Role::User,
-                vec![ContentBlock::Text {
-                    text,
-                    cache_control: None,
-                }],
-                Some(crate::session::StoredDisplayRole::System),
-            );
+            let blocks = vec![ContentBlock::Text {
+                text,
+                cache_control: None,
+            }];
+            let display = Some(crate::session::StoredDisplayRole::System);
+            if context_only {
+                self.add_message_with_display_role_context(Role::User, blocks, display);
+            } else {
+                self.add_message_with_display_role(Role::User, blocks, display);
+            }
         }
         Ok(if reports_images {
             self.user_image_ids_event(input_index, user_message, image_origin)

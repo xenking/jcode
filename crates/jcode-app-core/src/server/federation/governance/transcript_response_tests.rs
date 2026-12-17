@@ -265,3 +265,67 @@ async fn force_stop_during_fallback_keeps_fallback_model_on_usage() {
     );
     drop(h.agent);
 }
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn idle_worker_report_does_not_open_turn_for_departed_seat() {
+    let _lock = crate::storage::lock_test_env();
+    let provider = Scripted::new(vec![text_turn("private reply", 1, 1)]);
+    let mut h = harness(provider).await;
+    let (mut reader, task) = subscribe(&h.gov, &h.session, h.swarm).await;
+    {
+        let mut agent = h.agent.lock().await;
+        agent
+            .record_worker_report("worker report context", "delivery-1")
+            .unwrap();
+    }
+    let context = optional_transcript(&mut reader, Duration::from_millis(400)).await;
+    assert!(
+        matches!(&context, Some(ReplayItem::TranscriptPrompt { text, .. })
+            if text.contains("worker report context")),
+        "{context:?}"
+    );
+    h.gov.swarm.members.write().await.remove(&h.session);
+    h.gov.swarm.swarms_by_id.write().await.remove("native");
+    crate::server::harness_listener::federation::governance::member_left("native", &h.session);
+    {
+        let mut agent = h.agent.lock().await;
+        agent.run_once("private after leave").await.unwrap();
+    }
+    let quiet = optional_transcript(&mut reader, Duration::from_millis(400)).await;
+    task.abort();
+    assert!(quiet.is_none(), "left seat emitted {quiet:?}");
+    drop(h.agent);
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn idle_client_context_message_does_not_open_turn_for_departed_seat() {
+    let _lock = crate::storage::lock_test_env();
+    let provider = Scripted::new(vec![text_turn("private reply", 1, 1)]);
+    let mut h = harness(provider).await;
+    let (mut reader, task) = subscribe(&h.gov, &h.session, h.swarm).await;
+    {
+        let mut agent = h.agent.lock().await;
+        agent
+            .append_idle_context_message("client context", Vec::new(), None)
+            .unwrap();
+    }
+    let context = optional_transcript(&mut reader, Duration::from_millis(400)).await;
+    assert!(
+        matches!(&context, Some(ReplayItem::TranscriptPrompt { text, .. })
+            if text.contains("client context")),
+        "{context:?}"
+    );
+    h.gov.swarm.members.write().await.remove(&h.session);
+    h.gov.swarm.swarms_by_id.write().await.remove("native");
+    crate::server::harness_listener::federation::governance::member_left("native", &h.session);
+    {
+        let mut agent = h.agent.lock().await;
+        agent.run_once("private after leave").await.unwrap();
+    }
+    let quiet = optional_transcript(&mut reader, Duration::from_millis(400)).await;
+    task.abort();
+    assert!(quiet.is_none(), "left seat emitted {quiet:?}");
+    drop(h.agent);
+}

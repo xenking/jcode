@@ -90,6 +90,20 @@ impl Agent {
         id
     }
 
+    /// Store a context-only message without opening a transcript turn.
+    pub(crate) fn add_message_with_display_role_context(
+        &mut self,
+        role: Role,
+        content: impl Into<crate::message::SharedContent>,
+        display_role: Option<StoredDisplayRole>,
+    ) -> String {
+        let id = self
+            .session
+            .add_message_with_display_role(role, content, display_role);
+        self.note_context_message_added();
+        id
+    }
+
     /// Store the record of a client-opened ask a person answered, and persist
     /// it before anyone is told, so the record outlives a daemon restart.
     pub(crate) fn append_client_ask_record(
