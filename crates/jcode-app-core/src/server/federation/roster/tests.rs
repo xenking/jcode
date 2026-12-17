@@ -708,6 +708,33 @@ fn a_stop_op_is_claimed_for_its_peer_and_refused_for_another_seat() {
             ROOT,
             StopSeat {
                 op,
+                binding: other_binding.clone()
+            }
+        ),
+        Err(Refusal {
+            kind: RefusalKind::OpConflict,
+            ..
+        })
+    ));
+    let coalesced = OpId::from_bytes([8; 16]);
+    assert_eq!(
+        worker
+            .receive_stop(
+                ROOT,
+                StopSeat {
+                    op: coalesced,
+                    binding: binding()
+                }
+            )
+            .unwrap(),
+        RosterReply::StopAccepted
+    );
+    assert!(worker.uses_stop_op(ROOT, coalesced));
+    assert!(matches!(
+        worker.receive_stop(
+            ROOT,
+            StopSeat {
+                op: coalesced,
                 binding: other_binding
             }
         ),

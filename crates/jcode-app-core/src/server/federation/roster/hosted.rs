@@ -38,7 +38,8 @@ impl HostedSeat {
     }
 
     pub(super) fn uses_op(&self, op: OpId) -> bool {
-        self.record.pending == Some(op)
+        self.record.claims.contains(&op)
+            || self.record.pending == Some(op)
             || self.record.latest.is_some_and(|event| {
                 matches!(event.lifecycle, SeatLifecycle::Stopped { proof } if proof.op == op)
             })
@@ -139,12 +140,21 @@ impl Roster {
             )
         })?;
         if state.pending().is_some() || matches!(event.lifecycle, SeatLifecycle::Stopped { .. }) {
+            if !state.record.claims.contains(&op) {
+                let mut next = state.record.clone();
+                next.claims.insert(op);
+                SeatRecord::Execute(next.clone())
+                    .save(&self.dir, binding)
+                    .map_err(unavailable)?;
+                state.commit(next);
+            }
             return Ok(());
         }
-        let next = Hosted {
+        let mut next = Hosted {
             pending: Some(op),
             ..state.record.clone()
         };
+        next.claims.insert(op);
         SeatRecord::Execute(next.clone())
             .save(&self.dir, binding)
             .map_err(unavailable)?;
