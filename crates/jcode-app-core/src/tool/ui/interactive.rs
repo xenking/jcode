@@ -226,7 +226,11 @@ impl Pending {
     }
 
     fn sessions(&self) -> impl Iterator<Item = &str> {
-        presentation_sessions(&self.requester, &self.chain, self.kind)
+        presentation_sessions(
+            &self.requester,
+            &self.chain,
+            self.kind.is_question() && self.opener.is_none(),
+        )
     }
 
     fn withdrawal(&self, stopped: &str) -> AskClosure {
@@ -325,9 +329,9 @@ type Target = (Option<u64>, ClientTx);
 fn presentation_sessions<'a>(
     requester: &'a str,
     chain: &'a [String],
-    kind: AskKind,
+    worker_question: bool,
 ) -> impl Iterator<Item = &'a str> {
-    let owner_only = chain.len() > 1 || (kind.is_question() && !chain.is_empty());
+    let owner_only = chain.len() > 1 || (worker_question && !chain.is_empty());
     (!owner_only)
         .then_some(requester)
         .into_iter()
@@ -892,7 +896,7 @@ pub(crate) async fn spawn_info(session_id: &str) -> SpawnInfo {
 pub(crate) async fn has_reachable_client(session_id: &str) -> bool {
     let chain = spawn_chain(session_id).await;
     let state = state();
-    presentation_sessions(session_id, &chain, AskKind::Question).any(|session| {
+    presentation_sessions(session_id, &chain, true).any(|session| {
         state
             .clients
             .get(session)

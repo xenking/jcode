@@ -684,7 +684,7 @@ async fn an_ask_with_no_client_stays_pending_however_long_and_shows_when_one_att
 async fn a_workers_open_ask_reaches_its_owner_even_with_a_worker_tab_attached() {
     let worker = "attached-ask-worker";
     let owner = "attached-ask-owner";
-    let (_worker_tab, mut worker_rx) = client(worker, true);
+    let (worker_tab, mut worker_rx) = client(worker, true);
     let (owner_tab, mut owner_rx) = attach_desktop(owner);
     let id = ask::open(chained(worker, "attached-worker-open", &[owner]), None)
         .await
@@ -696,6 +696,10 @@ async fn a_workers_open_ask_reaches_its_owner_even_with_a_worker_tab_attached() 
     assert_eq!(ask::worker_question_ids(worker, owner), [id.clone()]);
     assert_eq!(ask::pending_for(owner)[0].3, worker);
     assert!(ask::pending_for("unrelated-ask-session").is_empty());
+    assert!(matches!(
+        worker_tab.answer(&id, serde_json::from_str(&pick("B")).unwrap()),
+        Err(AskAnswerRejection::NotPending)
+    ));
     let wait = tokio::spawn(ask::wait(worker, "attached-worker-wait", id.clone()));
     owner_tab
         .answer(&id, serde_json::from_str(&pick("B")).unwrap())
