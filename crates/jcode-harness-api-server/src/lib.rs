@@ -30,8 +30,11 @@ macro_rules! diag {
 pub mod allocator;
 pub mod background_progress;
 mod capabilities;
+mod framing;
+mod remote;
 pub mod search_index;
 pub mod timing;
+pub use remote::run_remote_bridge_stream;
 mod transcribe;
 pub mod translate;
 mod usage_stats;
@@ -63,7 +66,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+#[cfg(all(test, unix))]
+use tokio::io::AsyncBufReadExt;
+use tokio::io::{AsyncWriteExt, BufReader};
 // Unix sockets on Unix, named pipes on Windows, one API. Without this the
 // bridge simply did not compile for Windows, so the SDK could not run there at
 // all.
@@ -74,17 +79,9 @@ use jcode_transport::{Listener, Stream};
 // connect as a result).
 pub use jcode_harness_api::{api_socket_path, legacy_socket_path};
 
-/// Frames above this size are transient (history, transcripts, file reads).
-/// Their buffers are released instead of pinning that capacity for the rest
-/// of the connection, and the allocator is asked to return the pages.
-const LARGE_FRAME_BYTES: usize = 256 * 1024;
-
-fn release_large_frame(buffer: &mut Vec<u8>) {
-    if buffer.capacity() > LARGE_FRAME_BYTES {
-        *buffer = Vec::new();
-        allocator::trim();
-    }
-}
+#[cfg(test)]
+use framing::MAX_FRAME_BYTES;
+use framing::{LARGE_FRAME_BYTES, read_frame, read_frame_bytes, release_large_frame};
 
 mod session_controls;
 use capabilities::DaemonCapabilities;
@@ -196,56 +193,6 @@ async fn daemon_draft_models(socket: &std::path::Path) -> ApiEvent {
             message: "Draft model catalog timed out".into(),
         },
     }
-}
-
-/// Largest single request frame accepted from an API client, in bytes.
-///
-/// `read_line` grows its buffer until it finds a newline, so a client that
-/// never sends one makes the bridge allocate without bound: one connection can
-/// exhaust the host's memory, and the bridge serves every client on the
-/// machine. A 32 MiB aggregate PDF budget expands to ~43 MiB of base64,
-/// so 64 MiB leaves room for metadata while retaining a finite frame bound.
-const MAX_FRAME_BYTES: u64 = 64 * 1024 * 1024;
-
-/// Read one newline-delimited frame, refusing to buffer more than
-/// `MAX_FRAME_BYTES`. Returns `Ok(0)` at end of stream, like `read_line`.
-async fn read_frame<R>(reader: &mut R, line: &mut String) -> std::io::Result<usize>
-where
-    R: tokio::io::AsyncBufRead + Unpin,
-{
-    line.clear();
-    let mut limited = tokio::io::AsyncReadExt::take(reader, MAX_FRAME_BYTES);
-    let read = limited.read_line(line).await?;
-    // A full buffer with no terminator means the frame exceeded the cap (or is
-    // exactly at it and unterminated); either way it cannot be trusted.
-    if read as u64 == MAX_FRAME_BYTES && !line.ends_with('\n') {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!("frame exceeds {MAX_FRAME_BYTES} byte limit"),
-        ));
-    }
-    Ok(read)
-}
-
-/// Cancellation-safe variant for the multiplexed client loop. Tokio guarantees
-/// `read_until` retains bytes already appended to `frame` when another select
-/// branch wins, unlike `read_line` with a temporary String.
-async fn read_frame_bytes<R>(reader: &mut R, frame: &mut Vec<u8>) -> std::io::Result<usize>
-where
-    R: tokio::io::AsyncBufRead + Unpin,
-{
-    // A cancelled read retains its prefix. Limit the remaining bytes, not
-    // each invocation separately, or repeated cancellation defeats the cap.
-    let remaining = MAX_FRAME_BYTES.saturating_sub(frame.len() as u64);
-    let mut limited = tokio::io::AsyncReadExt::take(reader, remaining);
-    limited.read_until(b'\n', frame).await?;
-    if frame.len() as u64 >= MAX_FRAME_BYTES && !frame.ends_with(b"\n") {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!("frame exceeds {MAX_FRAME_BYTES} byte limit"),
-        ));
-    }
-    Ok(frame.len())
 }
 
 /// Run the bridge accept loop forever.
@@ -450,6 +397,7 @@ pub async fn run_bridge_stdio_with_cleanup(
         None,
         transcribe::installed(),
         cleanup_on_eof,
+        BridgeOrigin::Local,
     )
     .await
 }
@@ -475,6 +423,11 @@ where
     .await
 }
 
+enum BridgeOrigin {
+    Local,
+    Remote,
+}
+
 async fn run_bridge_stream_inner<R, W>(
     read_half: R,
     write_half: W,
@@ -493,6 +446,7 @@ where
         retiring,
         transcriber,
         false,
+        BridgeOrigin::Local,
     )
     .await
 }
@@ -504,6 +458,7 @@ async fn run_bridge_stream_with_cleanup<R, W>(
     retiring: Option<Arc<AtomicBool>>,
     transcriber: Option<Arc<dyn AudioTranscriber>>,
     cleanup_on_eof: bool,
+    origin: BridgeOrigin,
 ) -> Result<()>
 where
     R: tokio::io::AsyncRead + Unpin,
@@ -526,7 +481,7 @@ where
     // A malformed first frame used to abort the task, closing the connection
     // with no reply at all: the client saw only an EOF and could not tell a
     // protocol mistake from a crashed bridge. Say what was wrong, then close.
-    let hello: Value = match serde_json::from_str(line.trim()) {
+    let mut hello: Value = match serde_json::from_str(line.trim()) {
         Ok(value) => value,
         Err(error) => {
             let frame = ServerFrame::event(ApiEvent::Error {
@@ -537,6 +492,14 @@ where
             return Ok(());
         }
     };
+    if let BridgeOrigin::Remote = origin
+        && let Some(fields) = hello.as_object_mut()
+    {
+        fields.insert(
+            "client".into(),
+            Value::String("jcode-harness-remote".into()),
+        );
+    }
     let reply_to = hello["id"].as_u64().unwrap_or(0);
     if hello["req"] == "retire_bridge"
         && let Some(retiring) = retiring

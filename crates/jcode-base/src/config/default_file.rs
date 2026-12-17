@@ -1,19 +1,6 @@
 use super::*;
-use std::path::PathBuf;
 
 impl Config {
-    /// Create a default config file with comments
-    pub fn create_default_config_file() -> anyhow::Result<PathBuf> {
-        let path = Self::path().ok_or_else(|| anyhow::anyhow!("No config path"))?;
-
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-
-        std::fs::write(&path, Self::default_config_file_contents())?;
-        Ok(path)
-    }
-
     /// The commented config template written by [`Self::create_default_config_file`].
     ///
     /// Exposed separately so tests can check that the template we ship actually
@@ -998,6 +985,10 @@ enabled = false
 port = 7643
 # Bind address (0.0.0.0 for LAN/Tailscale reachability)
 bind_addr = "0.0.0.0"
+
+[iroh]
+# Enable the public-key Harness listener (requires a build with the iroh feature).
+enabled = false
 
 [session]
 # Hibernate idle caches without interrupting active work. Set to 0 to disable.

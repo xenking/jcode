@@ -264,6 +264,8 @@ const RUST_ONLY: &[&str] = &[
     "cancel_rollout",
     // Rust's native SSH launcher; same rationale as `connect_ssh`.
     "connect_native_ssh",
+    // Rust owns the optional iroh transport; TypeScript accepts a caller-supplied transport.
+    "connect_iroh",
     // The paired harness supervises a local CLI process pair, which
     // TypeScript clients do not provision.
     "connect_paired_harness",
@@ -294,6 +296,7 @@ const RUST_SOURCE_FILES: &[&str] = &[
     "client/side_questions.rs",
     "client/turn.rs",
     "native_ssh.rs",
+    "iroh.rs",
     "paired_harness.rs",
     "structured.rs",
 ];

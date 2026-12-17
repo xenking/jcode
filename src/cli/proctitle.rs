@@ -22,6 +22,8 @@ pub(crate) fn initial_title(args: &Args) -> String {
         Some(Command::Account { .. }) => "jcode account".to_string(),
         Some(Command::Mobile { .. }) => "jcode mobile".to_string(),
         Some(Command::Mcp { .. }) => "jcode mcp".to_string(),
+        #[cfg(feature = "iroh")]
+        Some(Command::Iroh { .. }) => "jcode iroh".to_string(),
         Some(Command::Repl) => "jcode repl".to_string(),
         Some(Command::Update { .. }) => "jcode update".to_string(),
         Some(Command::Version { .. }) => "jcode version".to_string(),

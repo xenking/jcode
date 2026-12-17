@@ -148,6 +148,8 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             unreachable!("local usage report handled before runtime setup")
         }
         Some(Command::Mcp { action }) => super::mcp::run(action).await?,
+        #[cfg(feature = "iroh")]
+        Some(Command::Iroh { action }) => super::iroh::run(action).await?,
         Some(Command::Serve {
             replace,
             temporary_server,
@@ -186,8 +188,10 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                     .await?;
             let provider_ms = provider_start.elapsed().as_millis();
             let server_new_start = Instant::now();
-            let server = server::Server::new_with_name(provider, server_name)
-                .with_harness_bridge(server_lifecycle::harness_bridge);
+            let server = server_lifecycle::with_harness(
+                server::Server::new_with_name(provider, server_name),
+                !temporary_server,
+            );
             let server_new_ms = server_new_start.elapsed().as_millis();
             crate::logging::info(&format!(
                 "[TIMING] serve bootstrap: provider_init={}ms, server_new={}ms, before_run={}ms",
@@ -1221,6 +1225,8 @@ fn print_provider_test_coverage_report(report: &str, colorize: bool) {
 }
 
 mod server_lifecycle;
+#[cfg(unix)]
+use server_lifecycle::prepare_api_daemon;
 pub(crate) use server_lifecycle::spawn_owned_server;
 #[cfg(test)]
 use server_lifecycle::{
@@ -1267,23 +1273,3 @@ fn should_default_to_serverless(
 /// background, so client startup neither waits for nor spawns a daemon.
 static SERVERLESS_SERVER_PENDING: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
-
-/// A serverless API endpoint must never poll the local daemon spawner.
-#[cfg(unix)]
-async fn prepare_api_daemon(
-    serverless: bool,
-    ready: impl std::future::Future<Output = bool>,
-    spawn_local: impl std::future::Future<Output = Result<()>>,
-) -> Result<()> {
-    if serverless {
-        if !ready.await {
-            anyhow::bail!(
-                "api: serverless daemon is unavailable, refusing to start a local daemon"
-            );
-        }
-        return Ok(());
-    }
-    tokio::time::timeout(std::time::Duration::from_secs(30), spawn_local)
-        .await
-        .context("api --stdio: timed out starting the jcode server")?
-}

@@ -3,10 +3,19 @@ use crate::gateway::HarnessStream;
 use futures::future::BoxFuture;
 use std::path::PathBuf;
 
-pub(super) fn harness_bridge(
-    stream: HarnessStream,
-    socket: PathBuf,
-) -> BoxFuture<'static, Result<()>> {
+pub(super) fn with_harness(
+    server: server::Server,
+    #[cfg_attr(not(feature = "iroh"), expect(unused_variables))] allow_remote: bool,
+) -> server::Server {
+    let server = server.with_harness_bridge(harness_bridge);
+    #[cfg(feature = "iroh")]
+    if allow_remote && crate::config::config().iroh.enabled {
+        return server.with_harness_listener(crate::cli::iroh::serve);
+    }
+    server
+}
+
+fn harness_bridge(stream: HarnessStream, socket: PathBuf) -> BoxFuture<'static, Result<()>> {
     match stream {
         HarnessStream::Ipc(stream) => {
             let (read, write) = stream.into_split();
@@ -29,6 +38,26 @@ pub(super) async fn await_serverless_startup(
     tokio::time::timeout(std::time::Duration::from_secs(30), startup)
         .await
         .context("serverless: timed out preparing the gateway runtime")?
+}
+
+/// A serverless API endpoint must never poll the local daemon spawner.
+#[cfg(unix)]
+pub(super) async fn prepare_api_daemon(
+    serverless: bool,
+    ready: impl std::future::Future<Output = bool>,
+    spawn_local: impl std::future::Future<Output = Result<()>>,
+) -> Result<()> {
+    if serverless {
+        if !ready.await {
+            anyhow::bail!(
+                "api: serverless daemon is unavailable, refusing to start a local daemon"
+            );
+        }
+        return Ok(());
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(30), spawn_local)
+        .await
+        .context("api --stdio: timed out starting the jcode server")?
 }
 
 pub(crate) async fn server_is_running() -> bool {

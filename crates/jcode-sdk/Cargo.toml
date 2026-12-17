@@ -42,6 +42,9 @@ jcode-logging = { path = "../jcode-logging", optional = true }
 russh = { version = "0.65", default-features = false, features = ["ring"], optional = true }
 rand = { version = "0.10", optional = true }
 tokio = { version = "1", features = ["rt", "sync", "time", "net", "io-util", "macros"] }
+iroh = { workspace = true, optional = true }
+iroh-tickets = { workspace = true, optional = true }
+tokio-util = { version = "0.7", features = ["io-util", "rt"], optional = true }
 
 [features]
 default = []
@@ -49,6 +52,7 @@ default = []
 cloud = ["dep:ureq", "dep:jcode-logging"]
 # Pure-Rust SSH transport with pinned host keys; also enables `cloud::connect`.
 ssh-native = ["cloud", "dep:russh", "dep:rand"]
+iroh = ["dep:iroh", "dep:iroh-tickets", "dep:tokio-util", "tokio/rt-multi-thread"]
 
 [dev-dependencies]
 

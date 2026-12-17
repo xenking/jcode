@@ -16,6 +16,8 @@ pub mod debug;
 pub mod dispatch;
 pub mod hibernate_wait;
 pub mod hot_exec;
+#[cfg(feature = "iroh")]
+mod iroh;
 pub mod login;
 pub mod macos_notification_broker;
 pub mod mcp;
