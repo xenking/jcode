@@ -4,7 +4,7 @@
 //! publish facts here before execution and retain their guards through cleanup.
 //! Checkpoint acknowledgement is explicit and follows durable transcript saving.
 use crate::protocol::{RolloutAdmissionHold, RolloutBlocker, RolloutHoldPhase};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
@@ -386,13 +386,13 @@ impl State {
             {
                 return true;
             }
-            match std::fs::remove_file(&path) {
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            match stop_fence::release(&path) {
+                Err(error) => {
                     crate::logging::warn(&format!(
                         "Cannot lift Stop for {session_id} after its turn exited: {error}"
                     ));
                 }
-                _ => lifted.push(session_id.clone()),
+                Ok(()) => lifted.push(session_id.clone()),
             }
             false
         });
@@ -575,19 +575,33 @@ impl ActivityRegistry {
     }
 
     pub(crate) fn stop(&self, session_id: &str) -> Result<SessionStopGuard> {
+        self.fence_stop(session_id, None)?
+            .context("local Stop did not acquire its fence")
+    }
+
+    pub(crate) fn governance_stop(
+        &self,
+        session_id: &str,
+        op: jcode_federation_types::OpId,
+    ) -> Result<Option<SessionStopGuard>> {
+        self.fence_stop(session_id, Some(op))
+    }
+
+    fn fence_stop(
+        &self,
+        session_id: &str,
+        op: Option<jcode_federation_types::OpId>,
+    ) -> Result<Option<SessionStopGuard>> {
         let path = stop_path(session_id)?;
         let mut state = self.lock();
         ensure!(
             !state.stopping.contains(&path),
             "Session is already stopping"
         );
-        if !path.try_exists()? {
-            // This independent marker cannot be overwritten by a turn saving
-            // its transcript or by reload restoring an older swarm snapshot.
-            crate::storage::write_json(&path, &session_id)?;
+        if !stop_fence::commit(&path, session_id, op)? {
+            return Ok(None);
         }
         state.stopping.insert(path.clone());
-        // A newer Stop outranks explicit input sent before it.
         state.resume_after_exit.remove(session_id);
         if let Some(session) = state.sessions.get_mut(session_id) {
             for participant in session.participants.values_mut() {
@@ -596,10 +610,10 @@ impl ActivityRegistry {
                 }
             }
         }
-        Ok(SessionStopGuard {
+        Ok(Some(SessionStopGuard {
             registry: self.clone(),
             path,
-        })
+        }))
     }
 
     pub(crate) fn resume(&self, session_id: &str) -> Result<()> {
@@ -616,11 +630,7 @@ impl ActivityRegistry {
                 .is_some_and(|state| !state.participants.is_empty()),
             "Stopped turn has not finished yet"
         );
-        match std::fs::remove_file(path) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(error.into()),
-        }
+        stop_fence::release(&path)
     }
 
     /// Lift a Stop for input the user explicitly sent. While the stopped turn
@@ -1009,19 +1019,9 @@ enum FencePolicy {
     Checkpointable,
 }
 
-fn stop_path(session_id: &str) -> Result<std::path::PathBuf> {
-    use sha2::{Digest, Sha256};
-    let key = Sha256::digest(session_id.as_bytes());
-    Ok(crate::storage::jcode_dir()?
-        .join("stopped-sessions")
-        .join(format!("{key:x}.json")))
-}
-
-pub(crate) fn session_is_stopped(session_id: &str) -> bool {
-    stop_path(session_id)
-        .and_then(|path| Ok(path.try_exists()?))
-        .unwrap_or(true)
-}
+mod stop_fence;
+use stop_fence::stop_path;
+pub(crate) use stop_fence::{governance_stop_committed, session_is_stopped, stop_state};
 
 pub(crate) struct SessionStopGuard {
     registry: ActivityRegistry,

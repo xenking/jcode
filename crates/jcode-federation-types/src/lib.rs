@@ -13,6 +13,7 @@
 pub mod approval;
 pub mod blob;
 pub mod budget;
+pub mod governance;
 mod ids;
 mod replay;
 pub mod roster;

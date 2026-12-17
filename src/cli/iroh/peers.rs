@@ -16,16 +16,19 @@ pub(crate) enum PeerRole {
     OwnerDevice,
     /// Another daemon: hello, ping and the published session list only.
     Daemon,
+    /// An enrolled OpenRig or other governance service, on governance ALPN only.
+    Governance,
 }
 
 impl PeerRole {
-    const ALL: [Self; 2] = [Self::OwnerDevice, Self::Daemon];
+    const ALL: [Self; 3] = [Self::OwnerDevice, Self::Daemon, Self::Governance];
 
     /// The spelling in the peers file and on the command line.
     fn name(self) -> &'static str {
         match self {
             Self::OwnerDevice => "owner-device",
             Self::Daemon => "daemon",
+            Self::Governance => "governance",
         }
     }
 

@@ -28,6 +28,7 @@ pub(in crate::server) async fn record_swarm_event(
         crate::await_members_state::forget_stopped_member(swarm, &session_id);
         crate::server::swarm_mutation_state::clear_departure(swarm, &session_id);
     }
+    let mut history = event_history.write().await;
     let swarm_event = SwarmEvent {
         id: event_counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
         session_id,
@@ -37,12 +38,12 @@ pub(in crate::server) async fn record_swarm_event(
         timestamp: Instant::now(),
         absolute_time: std::time::SystemTime::now(),
     };
-    let _ = swarm_event_tx.send(swarm_event.clone());
-    let mut history = event_history.write().await;
-    history.push_back(swarm_event);
+    history.push_back(swarm_event.clone());
     if history.len() > MAX_EVENT_HISTORY {
         history.pop_front();
     }
+    // Replay retains the event even when there is no live subscriber.
+    let _live_subscribers = swarm_event_tx.send(swarm_event);
 }
 
 pub(in crate::server) async fn record_swarm_event_for_session(

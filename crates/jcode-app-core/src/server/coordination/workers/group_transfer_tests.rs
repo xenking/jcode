@@ -859,3 +859,52 @@ async fn production_transport_inspect_prepare_abort_with_unrelated_active_sessio
     drop(reader);
     handler.await.unwrap().unwrap();
 }
+
+#[tokio::test]
+async fn import_publishes_membership_transitions_for_governance_replay() {
+    let _home = TestHome::new();
+    let sessions = agents();
+    let state = state();
+    let history: Arc<tokio::sync::RwLock<std::collections::VecDeque<SwarmEvent>>> =
+        Arc::new(tokio::sync::RwLock::new(std::collections::VecDeque::new()));
+    let counter = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let (tx, _rx) = tokio::sync::broadcast::channel(16);
+    let events = GroupTransferEvents {
+        event_history: &history,
+        event_counter: &counter,
+        swarm_event_tx: &tx,
+    };
+    for id in ["old", "new"] {
+        save_session(id, 1);
+        inbound_lease(id, 1);
+    }
+    let first = bundle(vec![swarm("selected", &["old"])], &["old"]);
+    import_bundle_with_events(&first, &sessions, &state, Some(&events))
+        .await
+        .unwrap();
+    let second = bundle(vec![swarm("selected", &["new"])], &["old", "new"]);
+    import_bundle_with_events(&second, &sessions, &state, Some(&events))
+        .await
+        .unwrap();
+    let membership: Vec<(String, Option<String>, String)> = history
+        .read()
+        .await
+        .iter()
+        .filter_map(|event| match &event.event {
+            crate::server::SwarmEventType::MemberChange { action } => Some((
+                event.session_id.clone(),
+                event.swarm_id.clone(),
+                action.clone(),
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        membership,
+        vec![
+            ("old".into(), Some("selected".into()), "joined".into()),
+            ("old".into(), Some("selected".into()), "left".into()),
+            ("new".into(), Some("selected".into()), "joined".into()),
+        ]
+    );
+}

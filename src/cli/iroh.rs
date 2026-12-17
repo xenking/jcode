@@ -14,13 +14,14 @@ use tokio::{sync::watch, task::JoinSet};
 
 use crate::server::harness_listener::federation::{
     Federation, Link, Links, RemoteAddress,
-    wire::{FEDERATION_ALPN, blob},
+    wire::{FEDERATION_ALPN, blob, governance::ALPN as GOVERNANCE_ALPN},
 };
 
 mod blobs;
 mod federation;
 use federation::Inbound;
 mod frames;
+mod governance;
 mod peers;
 mod policy;
 use peers::{PeerAllowlist, PeerRole};
@@ -68,6 +69,8 @@ pub(crate) enum Command {
     #[cfg(debug_assertions)]
     #[command(hide = true)]
     ApprovalTest { input: String },
+    /// Enroll a scoped service for governance, never owner or daemon access.
+    Governance(governance::EnrollArgs),
 }
 
 pub(super) async fn run(command: Command) -> Result<()> {
@@ -93,6 +96,10 @@ pub(super) async fn run(command: Command) -> Result<()> {
             label,
             role,
         } => {
+            anyhow::ensure!(
+                role != PeerRole::Governance,
+                "use 'jcode iroh governance' to set the service and mission scopes"
+            );
             PeerAllowlist::allow(&peers_dir()?, endpoint_id, &label, role)?;
             println!(
                 "Allowed {endpoint_id} as {role}. A running jcode serve applies it within a second."
@@ -149,6 +156,7 @@ pub(super) async fn run(command: Command) -> Result<()> {
             .await??;
             println!("pong");
         }
+        Command::Governance(args) => governance::enroll(args)?,
     }
     Ok(())
 }
@@ -184,6 +192,7 @@ pub(super) fn serve(
                 IROH_HARNESS_ALPN.to_vec(),
                 FEDERATION_ALPN.to_vec(),
                 blob::ALPN.to_vec(),
+                GOVERNANCE_ALPN.to_vec(),
             ])
             .transport_config(
                 QuicTransportConfig::builder()
@@ -261,6 +270,14 @@ async fn accept<F: Inbound>(
                         connection.close(1u32.into(), b"peer not allowed");
                         return;
                     };
+                    if connection.alpn() == GOVERNANCE_ALPN {
+                        governance::accept(connection, role, peers, federation.governance()).await;
+                        return;
+                    }
+                    if role == PeerRole::Governance {
+                        connection.close(3u32.into(), b"governance key needs governance ALPN");
+                        return;
+                    }
                     if matches!(connection.alpn(), FEDERATION_ALPN | blob::ALPN) {
                         if role != PeerRole::Daemon {
                             connection.close(3u32.into(), b"federation needs the daemon role");
@@ -297,6 +314,7 @@ async fn accept<F: Inbound>(
                         let access = match role {
                             PeerRole::OwnerDevice => RemoteAccess::Full,
                             PeerRole::Daemon => RemoteAccess::Inspect(policy.published()),
+                            PeerRole::Governance => unreachable!("governance peers were refused before stream acceptance"),
                         };
                         run_remote_bridge_stream(recv, send, socket.clone(), access)
                             .map(|result| {

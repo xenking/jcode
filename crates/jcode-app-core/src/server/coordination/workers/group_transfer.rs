@@ -11,11 +11,14 @@
 //! leases. Never abort the source after destination activation was attempted.
 use super::swarm_persistence::{self, PersistedSwarmState};
 use super::{SessionAgents, SwarmState};
+use crate::server::{SwarmEvent, SwarmEventType};
 use crate::storage::{self, SessionLease};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashSet};
-use std::sync::LazyLock;
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::sync::atomic::AtomicU64;
+use std::sync::{Arc, LazyLock};
+use tokio::sync::{RwLock, broadcast};
 
 const INBOUND_HOST: &str = "group-activation-pending";
 static TRANSFER_OPERATION: LazyLock<tokio::sync::Mutex<()>> =
@@ -234,6 +237,13 @@ fn validate_bundle(bundle: &GroupTransferBundle) -> Result<()> {
     Ok(())
 }
 
+/// Event publication handles used when an import changes native membership.
+pub(super) struct GroupTransferEvents<'a> {
+    pub(super) event_history: &'a Arc<RwLock<VecDeque<SwarmEvent>>>,
+    pub(super) event_counter: &'a Arc<AtomicU64>,
+    pub(super) swarm_event_tx: &'a broadcast::Sender<SwarmEvent>,
+}
+
 /// Operations fence the selected sessions and their complete swarm closure.
 /// Unknown-owner mutation remains globally exclusive with transfers. Snapshot
 /// expansion is verified again under admission and per-swarm operation locks.
@@ -241,15 +251,34 @@ pub(super) async fn handle(
     cmd: &str,
     sessions: &SessionAgents,
     state: &SwarmState,
+    events: &GroupTransferEvents<'_>,
 ) -> Result<Option<String>> {
-    handle_with_gate(cmd, sessions, state, crate::runtime_activity::global()).await
+    handle_with_gate_and_events(
+        cmd,
+        sessions,
+        state,
+        crate::runtime_activity::global(),
+        Some(events),
+    )
+    .await
 }
 
+#[cfg(test)]
 async fn handle_with_gate(
     cmd: &str,
     sessions: &SessionAgents,
     state: &SwarmState,
     gate: &crate::runtime_activity::ActivityGate,
+) -> Result<Option<String>> {
+    handle_with_gate_and_events(cmd, sessions, state, gate, None).await
+}
+
+async fn handle_with_gate_and_events(
+    cmd: &str,
+    sessions: &SessionAgents,
+    state: &SwarmState,
+    gate: &crate::runtime_activity::ActivityGate,
+    events: Option<&GroupTransferEvents<'_>>,
 ) -> Result<Option<String>> {
     let Some(rest) = cmd.strip_prefix("group_transfer:") else {
         return Ok(None);
@@ -460,7 +489,7 @@ async fn handle_with_gate(
         }
         "import" => {
             let bundle: GroupTransferBundle = serde_json::from_str(json)?;
-            import_bundle(&bundle, sessions, state).await?;
+            import_bundle_with_events(&bundle, sessions, state, events).await?;
             Ok(Some(serde_json::json!({"imported":bundle.sessions.iter().map(|s| &s.session_id).collect::<Vec<_>>(),"resumed":[]}).to_string()))
         }
         "check_import" => {
@@ -693,10 +722,20 @@ async fn validate_destination(
     Ok(())
 }
 
+#[cfg(test)]
 async fn import_bundle(
     bundle: &GroupTransferBundle,
     sessions: &SessionAgents,
     state: &SwarmState,
+) -> Result<()> {
+    import_bundle_with_events(bundle, sessions, state, None).await
+}
+
+async fn import_bundle_with_events(
+    bundle: &GroupTransferBundle,
+    sessions: &SessionAgents,
+    state: &SwarmState,
+    events: Option<&GroupTransferEvents<'_>>,
 ) -> Result<()> {
     validate_destination(bundle, sessions, state).await?;
     let mut destination_dirs = std::collections::HashMap::new();
@@ -771,7 +810,34 @@ async fn import_bundle(
     let mut by_id = state.swarms_by_id.write().await;
     let mut plans = state.plans.write().await;
     let mut coordinators = state.coordinators.write().await;
+    let mut transitions = Vec::new();
     for (swarm, restored_members) in swarms.into_iter().zip(restored_members) {
+        let swarm_id = Some(swarm.swarm_id.clone());
+        let previous: Vec<(String, Option<String>, String)> = members
+            .values()
+            .filter(|member| member.swarm_id.as_deref() == Some(swarm.swarm_id.as_str()))
+            .map(|member| {
+                (
+                    member.session_id.clone(),
+                    member.friendly_name.clone(),
+                    member.status.clone(),
+                )
+            })
+            .collect();
+        let previous_ids: HashSet<String> = previous.iter().map(|(id, ..)| id.clone()).collect();
+        let next_ids: HashSet<String> = restored_members
+            .iter()
+            .map(|member| member.session_id.clone())
+            .collect();
+        let statuses: HashMap<String, String> = restored_members
+            .iter()
+            .map(|member| (member.session_id.clone(), member.status.clone()))
+            .collect();
+        let joined: Vec<(String, Option<String>)> = restored_members
+            .iter()
+            .filter(|member| !previous_ids.contains(&member.session_id))
+            .map(|member| (member.session_id.clone(), member.friendly_name.clone()))
+            .collect();
         members.retain(|_, member| member.swarm_id.as_deref() != Some(&swarm.swarm_id));
         let mut member_ids = HashSet::new();
         for member in restored_members {
@@ -789,6 +855,58 @@ async fn import_bundle(
         coordinators.remove(&swarm.swarm_id);
         if let Some(coordinator) = swarm.coordinator_session_id {
             coordinators.insert(swarm.swarm_id, coordinator);
+        }
+        for (session_id, friendly_name, status) in previous {
+            if !next_ids.contains(&session_id) {
+                transitions.push((
+                    session_id,
+                    friendly_name,
+                    swarm_id.clone(),
+                    SwarmEventType::MemberChange {
+                        action: "left".into(),
+                    },
+                ));
+            } else if let Some(new_status) = statuses.get(&session_id)
+                && new_status != &status
+            {
+                transitions.push((
+                    session_id,
+                    friendly_name,
+                    swarm_id.clone(),
+                    SwarmEventType::StatusChange {
+                        old_status: status,
+                        new_status: new_status.clone(),
+                    },
+                ));
+            }
+        }
+        for (session_id, friendly_name) in joined {
+            transitions.push((
+                session_id,
+                friendly_name,
+                swarm_id.clone(),
+                SwarmEventType::MemberChange {
+                    action: "joined".into(),
+                },
+            ));
+        }
+    }
+    drop(coordinators);
+    drop(plans);
+    drop(by_id);
+    drop(members);
+    if let Some(events) = events {
+        for (session_id, session_name, swarm_id, event) in transitions {
+            crate::server::record_swarm_event(
+                events.event_history,
+                events.event_counter,
+                events.swarm_event_tx,
+                session_id,
+                session_name,
+                swarm_id,
+                event,
+            )
+            .await;
         }
     }
     Ok(())

@@ -4,7 +4,7 @@ An iroh-enabled Jcode can reach `jcode serve` without Tailscale, SSH, or the Web
 
 ## Pair two machines
 
-1. Build Jcode on both machines with `cargo build --bin jcode --features iroh` and use that binary for the commands below. The feature is off in default builds.
+1. Use the same Jcode build on both machines. Default builds include the transport. A build made with `--no-default-features` needs `--features iroh`. Nothing listens and no key is created until a machine runs a `jcode iroh` command or enables the transport in step 3.
 2. On the client, run `jcode iroh identity`. Give its **Endpoint ID** to the person running the daemon. Verify IDs through a channel you trust. A ticket is a public connection hint, not a credential. Do not copy or share `$JCODE_HOME/iroh/secret.key`.
 3. On the daemon machine, use `jcode iroh allow CLIENT_ENDPOINT_ID "Work laptop"`. Add this to that machine's `config.toml`:
 
