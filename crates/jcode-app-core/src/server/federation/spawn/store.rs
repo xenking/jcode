@@ -64,6 +64,8 @@ pub(super) struct CoordinatorSeat {
     pub prepare: jcode_federation_types::spawn::PrepareRequest,
     pub prompt: String,
     pub label: Option<String>,
+    #[serde(default)]
+    pub wake_sent: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -281,6 +283,29 @@ impl Store {
             if seat.attempt != attempt || seat.peer != peer || seat.state != RemoteState::Committed
             {
                 return Ok(None);
+            }
+            if crate::turn_activity::session_is_stopped(seat.coordinator.as_str()) {
+                return Ok(None);
+            }
+            if let Some(parent) = seat.parent {
+                let parent_current: Option<String> = tx
+                    .query_row(
+                        "SELECT body FROM seats WHERE seat=?1 AND generation=(SELECT generation FROM current WHERE seat=?1)",
+                        [parent.0.to_string()],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                let Some(body) = parent_current else {
+                    return Ok(None);
+                };
+                let Ok(SeatBody::Coordinator(parent_seat)) =
+                    serde_json::from_str::<SeatBody>(&body)
+                else {
+                    return Ok(None);
+                };
+                if parent_seat.state != RemoteState::Committed {
+                    return Ok(None);
+                }
             }
             seat.last_lease_ms = Some(now_ms);
             self.save_seat(

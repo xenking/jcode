@@ -184,6 +184,11 @@ pub(super) async fn stop_local_tree(
         for swarm_id in affected_swarms {
             persist_swarm_state_for(&swarm_id, &swarm_state).await;
         }
+        let stopped_sessions: std::collections::HashSet<String> = tree.keys().cloned().collect();
+        crate::server::harness_listener::federation::spawn::stop_coordinators_for_sessions(
+            &stopped_sessions,
+        )
+        .await;
         Ok::<_, anyhow::Error>(())
     };
     let result = stop.await;

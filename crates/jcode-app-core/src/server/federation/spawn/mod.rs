@@ -252,8 +252,33 @@ pub(in crate::server) fn handle(peer: DaemonId, command: SpawnCommand) -> SpawnR
         ));
     };
     match &command.body {
-        SpawnOperation::Prepare(_) | SpawnOperation::Commit(_) | SpawnOperation::Stop(_) => {
+        SpawnOperation::Prepare(_) | SpawnOperation::Commit(_) => {
             spawn.hosted.handle(peer, command)
+        }
+        SpawnOperation::Stop(request) => {
+            let reply = spawn.hosted.handle(peer, command.clone());
+            if !matches!(
+                &reply,
+                SpawnReply::Refused(refusal) if refusal.kind == SpawnRefusalKind::NotVisible
+            ) {
+                return reply;
+            }
+            let payload = match command.digest() {
+                Ok(payload) => payload,
+                Err(error) => {
+                    return SpawnReply::Refused(wire::spawn::SpawnRefusal::new(
+                        SpawnRefusalKind::Unsupported,
+                        error.to_string(),
+                    ));
+                }
+            };
+            let request = request.clone();
+            let op = command.op;
+            tokio::runtime::Handle::current().block_on(
+                spawn
+                    .coordinator
+                    .handle_relayed_stop(peer, op, payload, &request),
+            )
         }
         SpawnOperation::Report(report) => {
             let payload = match command.digest() {
@@ -265,9 +290,10 @@ pub(in crate::server) fn handle(peer: DaemonId, command: SpawnCommand) -> SpawnR
                     ));
                 }
             };
-            spawn
-                .coordinator
-                .handle_report(peer, command.op, payload, report)
+            let report = report.clone();
+            let op = command.op;
+            tokio::runtime::Handle::current()
+                .block_on(spawn.coordinator.handle_report(peer, op, payload, &report))
         }
         SpawnOperation::Child(child) => {
             let payload = match command.digest() {
@@ -357,7 +383,7 @@ pub(in crate::server) async fn spawn_remote(
     if let Some(host) = spawn.hosted.host_for_session(requester) {
         // A remote worker spawning a child: its coordinator reserves and owns
         // the child seat and the stop subtree.
-        let (peer, _) = resolve_peer(&spawn.home, peer_label)?;
+        let (peer, host_label) = resolve_peer(&spawn.home, peer_label)?;
         let parent_session: SessionKey = requester.parse().context("invalid requester session")?;
         let command = SpawnCommand {
             op: store::fresh_op(),
@@ -367,8 +393,8 @@ pub(in crate::server) async fn spawn_remote(
                 placement: Placement { peer, workspace },
                 label: label.to_owned(),
                 prompt: prompt.to_owned(),
-                model,
-                effort,
+                model: model.clone(),
+                effort: effort.clone(),
                 budget,
                 max_children,
             }),
@@ -388,6 +414,19 @@ pub(in crate::server) async fn spawn_remote(
                         peer,
                         &child.session,
                     );
+                    if let Err(error) = spawn.coordinator.remember_nested_child(
+                        &parent_session,
+                        host.coordinator_daemon,
+                        &host_label,
+                        label,
+                        prompt,
+                        model,
+                        effort,
+                        budget,
+                        &child,
+                    ) {
+                        crate::logging::warn(&format!("federation spawn nested proxy: {error:#}"));
+                    }
                     Ok(child.address)
                 }
                 other => Err(anyhow!("unexpected child spawn reply: {other:?}")),
@@ -511,6 +550,17 @@ pub(in crate::server) async fn stop_response(
         data: serde_json::json!({"stopped": outcome.stopped}),
         message: outcome.message,
     })
+}
+
+/// Stop remote seats whose local owner session is in a stopped local tree.
+pub(in crate::server) async fn stop_coordinators_for_sessions(sessions: &HashSet<String>) {
+    let Some(spawn) = active() else {
+        return;
+    };
+    spawn
+        .coordinator
+        .stop_owned_by_sessions(sessions, now_ms())
+        .await;
 }
 
 pub(in crate::server) fn await_remote(
