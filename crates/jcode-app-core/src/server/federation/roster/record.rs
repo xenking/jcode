@@ -1,4 +1,4 @@
-use std::{fs, io, path::Path};
+use std::{collections::BTreeSet, fs, io, path::Path};
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -29,6 +29,8 @@ pub(super) struct Observed {
 pub(super) struct Hosted {
     pub latest: Option<SeatEvent>,
     pub pending: Option<OpId>,
+    #[serde(default)]
+    pub claims: BTreeSet<OpId>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
