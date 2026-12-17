@@ -29,7 +29,7 @@ use tokio::{
 use super::{inbox::Inbox, next_boot, settle_forever, wake::SessionWakes};
 use crate::server::{SessionAgents, live_turn::LiveTurnSwarmContext};
 use enrollment::{Enrollment, Principal};
-use projection::Epoch;
+use projection::{BindingFloors, Epoch};
 use store::Store;
 
 pub struct Governance {
@@ -38,6 +38,7 @@ pub struct Governance {
     swarm: LiveTurnSwarmContext,
     inbox: Arc<Inbox<SessionWakes>>,
     epoch: Epoch,
+    binding_floors: BindingFloors,
 }
 
 impl Governance {
@@ -61,6 +62,15 @@ impl Governance {
             .try_lock()
             .context("another daemon owns this governance store")?;
         let epoch = Epoch::new(next_boot(&dir.join("boot"))?)?;
+        let binding_floors = match Enrollment::load(&dir) {
+            Ok(policy) => BindingFloors::new(policy.native_targets()),
+            Err(error) => {
+                crate::logging::warn(&format!(
+                    "Governance enrollment unavailable at startup: {error:#}"
+                ));
+                BindingFloors::new(std::iter::empty())
+            }
+        };
         let inbox = Arc::new(Inbox::open(
             dir.join("inbox"),
             dir.join("no-daemon-links"),
@@ -73,6 +83,7 @@ impl Governance {
             swarm,
             inbox,
             epoch,
+            binding_floors,
         }))
     }
 
@@ -268,7 +279,11 @@ impl Governance {
     }
 
     async fn inspect(&self, swarm: SwarmId, native: Option<&str>) -> Snapshot {
-        let cursor = self.epoch.latest(&*self.swarm.event_history.read().await);
+        let cursor = {
+            let history = self.swarm.event_history.read().await;
+            let latest = self.epoch.latest(&history);
+            latest.max(self.binding_floors.floor(native, latest))
+        };
         let mut seats = Vec::new();
         if let Some(native) = native {
             let members = self.swarm.members.read().await;
@@ -304,7 +319,12 @@ impl Governance {
             return Ok(None);
         };
         let history = self.swarm.event_history.read().await;
-        Ok(Some(self.epoch.replay(&history, swarm, native, after)))
+        let floor = self
+            .binding_floors
+            .floor(native, self.epoch.latest(&history));
+        Ok(Some(
+            self.epoch.replay(&history, swarm, native, after, floor),
+        ))
     }
 }
 

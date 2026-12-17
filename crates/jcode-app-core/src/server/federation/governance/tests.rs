@@ -290,6 +290,105 @@ async fn status(client: &mut DuplexStream) -> (Cursor, SeatStatus) {
 }
 
 #[tokio::test]
+async fn governance_first_binding_invalidates_open_and_resumed_cursors() {
+    let home = tempfile::tempdir().unwrap();
+    let gov = setup(home.path(), Arc::new(SessionManager::new()));
+    let mission: jcode_federation_types::governance::MissionKey = "other-mission".parse().unwrap();
+    let Reply::Ensured { swarm } = request(
+        &gov,
+        OTHER,
+        Request::EnsureSwarm {
+            op: OP,
+            mission: mission.clone(),
+            spec: SwarmSpec::default(),
+        },
+    )
+    .await
+    else {
+        panic!("expected an unbound swarm")
+    };
+    let Reply::Snapshot(before) = request(&gov, OTHER, Request::Inspect { swarm }).await else {
+        panic!("expected a snapshot")
+    };
+    assert!(before.seats.is_empty());
+    let subscription = Request::Subscribe {
+        swarm,
+        after: before.cursor,
+    };
+    let (mut live, task) = stream(&gov, OTHER, &subscription).await;
+    assert_eq!(
+        reply(&mut live).await,
+        Reply::Replay {
+            item: ReplayItem::Heartbeat
+        }
+    );
+    event(&gov, "newly-visible", "running").await;
+
+    enroll(
+        home.path(),
+        OTHER,
+        "other".parse().unwrap(),
+        [mission.clone()].into(),
+        [(mission, "newly-visible".to_owned())].into(),
+    )
+    .unwrap();
+    let (mut resumed, resumed_task) = stream(&gov, OTHER, &subscription).await;
+    let gap = |reply| match reply {
+        Reply::Replay {
+            item: ReplayItem::Gap { resume_after },
+        } => resume_after,
+        other => panic!("pre-binding cursor must not disclose events: {other:?}"),
+    };
+    let floor = gap(reply(&mut resumed).await);
+    let live_floor = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let next = reply(&mut live).await;
+            if next
+                != (Reply::Replay {
+                    item: ReplayItem::Heartbeat,
+                })
+            {
+                break gap(next);
+            }
+        }
+    })
+    .await
+    .expect("live stream did not invalidate its old cursor");
+    assert_eq!(floor, live_floor);
+    assert!(floor > before.cursor);
+    let Reply::Snapshot(fresh) = request(&gov, OTHER, Request::Inspect { swarm }).await else {
+        panic!("expected the bound snapshot");
+    };
+    assert_eq!(fresh.cursor, floor);
+    let (mut current, current_task) = stream(
+        &gov,
+        OTHER,
+        &Request::Subscribe {
+            swarm,
+            after: fresh.cursor,
+        },
+    )
+    .await;
+    assert_eq!(
+        reply(&mut current).await,
+        Reply::Replay {
+            item: ReplayItem::Heartbeat
+        }
+    );
+
+    event(&gov, "newly-visible", "ready").await;
+    for connection in [&mut live, &mut resumed, &mut current] {
+        let (cursor, item) = status(connection).await;
+        assert!(cursor > floor);
+        assert_eq!(item, SeatStatus::Ready);
+    }
+    for task in [task, resumed_task, current_task] {
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+    }
+}
+
+#[tokio::test]
 async fn replay_resumes_without_a_duplicate_and_marks_a_pre_restart_cursor() {
     let home = tempfile::tempdir().unwrap();
     let open = || setup(home.path(), Arc::new(SessionManager::new()));

@@ -79,6 +79,10 @@ impl Enrollment {
     pub(super) fn target(&self, mission: &MissionKey) -> Option<&str> {
         self.bindings.get(mission).map(String::as_str)
     }
+
+    pub(super) fn native_targets(&self) -> impl Iterator<Item = &str> {
+        self.bindings.values().map(String::as_str)
+    }
 }
 
 /// Register a credential or replace the service's exact mission scopes.

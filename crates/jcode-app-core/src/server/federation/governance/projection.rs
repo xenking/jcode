@@ -1,4 +1,7 @@
-use std::collections::VecDeque;
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::{Mutex, PoisonError},
+};
 
 use jcode_federation_types::{
     Cursor,
@@ -19,9 +22,8 @@ pub(super) fn seat(swarm: SwarmId, member: &SwarmMember) -> Seat {
     }
 }
 
-/// The upper half distinguishes retained history across daemon restarts. The
-/// lower half is the 1-based native event ID (zero is this boot's
-/// empty prefix). The daemon restarts long before four billion swarm events.
+/// The upper half distinguishes daemon boots. Within a boot, native events
+/// have even cursors and odd positions mark when a new binding became visible.
 #[derive(Clone, Copy)]
 pub(super) struct Epoch(u32);
 
@@ -35,7 +37,7 @@ impl Epoch {
     }
 
     fn event(self, event: &SwarmEvent) -> Cursor {
-        Cursor(self.base().0 + event.id)
+        Cursor(self.base().0 + event.id * 2)
     }
 
     pub(super) fn latest(self, history: &VecDeque<SwarmEvent>) -> Cursor {
@@ -50,11 +52,13 @@ impl Epoch {
         swarm: SwarmId,
         native: Option<&str>,
         after: Cursor,
+        binding_floor: Cursor,
     ) -> (Cursor, Vec<ReplayItem>) {
         let floor = history
             .front()
-            .map_or(self.base(), |event| Cursor(self.event(event).0 - 1));
-        let latest = self.latest(history);
+            .map_or(self.base(), |event| Cursor(self.event(event).0 - 2))
+            .max(binding_floor);
+        let latest = self.latest(history).max(binding_floor);
         let mut items = Vec::new();
         let after = if after == Cursor(0) && floor == self.base() {
             floor
@@ -98,5 +102,35 @@ impl Epoch {
             }));
         }
         (latest, items)
+    }
+}
+
+/// Existing bindings can replay the current boot. A newly observed binding
+/// starts after all native events already in the ring, even if the ring has
+/// not changed since an unbound snapshot. Enrollment never reassigns targets.
+pub(super) struct BindingFloors(Mutex<HashMap<String, Cursor>>);
+
+impl BindingFloors {
+    pub(super) fn new<'a>(initial: impl Iterator<Item = &'a str>) -> Self {
+        Self(Mutex::new(
+            initial
+                .map(|native| (native.to_owned(), Cursor(0)))
+                .collect(),
+        ))
+    }
+
+    /// Call while holding a read of the event ring so the activation position
+    /// cannot race native event publication.
+    pub(super) fn floor(&self, native: Option<&str>, latest: Cursor) -> Cursor {
+        let Some(native) = native else {
+            return Cursor(0);
+        };
+        let mut floors = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(floor) = floors.get(native) {
+            return *floor;
+        }
+        let floor = latest.next();
+        floors.insert(native.to_owned(), floor);
+        floor
     }
 }
