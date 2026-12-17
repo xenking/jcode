@@ -15,6 +15,7 @@ pub mod blob;
 pub mod budget;
 pub mod governance;
 mod ids;
+pub mod offers;
 mod replay;
 pub mod roster;
 pub mod spawn;
@@ -27,7 +28,7 @@ use std::net::SocketAddr;
 /// The QUIC ALPN. An incompatible major version gets a new ALPN.
 pub const FEDERATION_ALPN: &[u8] = b"jcode/federation/1";
 /// The highest minor version this build speaks.
-pub const MINOR: u16 = spawn::MINOR;
+pub const MINOR: u16 = offers::MINOR;
 /// The largest frame either side sends or accepts.
 pub const MAX_FRAME_BYTES: usize = 1 << 20;
 
@@ -46,10 +47,14 @@ pub enum Request {
         after: Cursor,
     },
     Roster(roster::RosterRequest),
-    /// Remote spawn operations: prepare, commit, stop, report, child spawn.
+    /// Remote spawn operations: prepare, commit, stop and report.
     Spawn(spawn::SpawnCommand),
     /// A worker's one-shot lease challenge to its coordinator.
     SpawnLease(spawn::LeaseChallenge),
+    /// The routes and tools W can run for a federation peer.
+    DescribeOffers,
+    /// R asks W to confirm a placement resolved from its offer table.
+    Resolve(Box<offers::ResolveRequest>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,6 +74,8 @@ pub enum Reply {
     Roster(roster::RosterReply),
     Spawn(spawn::SpawnReply),
     Lease(spawn::LeaseAnswer),
+    Offers(Box<offers::OfferTable>),
+    Resolve(Box<offers::ResolveReply>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

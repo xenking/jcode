@@ -168,7 +168,9 @@ mod name_policy;
 mod spawn_tool_policy;
 use name_policy::is_fixed_mcp_tool;
 pub(crate) use name_policy::{tool_name_is_allowed, tool_name_is_disabled};
-pub(crate) use spawn_tool_policy::{can_delegate_tool, intersect_tool_allowlists};
+pub(crate) use spawn_tool_policy::{
+    can_delegate_tool, intersect_tool_allowlists, tool_selector_covers,
+};
 
 #[path = "registry/builtin.rs"]
 mod builtin;

@@ -21,6 +21,44 @@ ADMISSION = ROOT / "scripts/build-admission.py"
 
 
 class HostAdmission(unittest.TestCase):
+    def test_macos_admits_build_with_reclaimable_cache(self):
+        # Reported rollout counters, with the file-backed count from a follow-up on the same Mac.
+        stats = b"""Mach Virtual Memory Statistics: (page size of 16384 bytes)
+Pages free:                                     7736.
+Pages active:                                1226128.
+Pages inactive:                              1171850.
+Pages speculative:                             59803.
+Pages wired down:                             410950.
+Pages purgeable:                                 5375.
+File-backed pages:                            662413.
+"""
+        functions = runpy.run_path(str(ADMISSION))["main"].__globals__
+        policy = {"max_load_1m": 20, "min_available_memory": 4 * 1024**3,
+                  "max_heavy_jobs": 2}
+        with tempfile.TemporaryDirectory() as directory, patch.object(sys, "platform", "darwin"), \
+             patch.object(os, "getloadavg", return_value=(2., 2., 2.)), \
+             patch.dict(functions, bounded_output=lambda _: stats):
+            self.assertGreater(functions["host_resources"]()[1], 8 * 1024**3)
+            budgets = functions["reserve"](Path(directory), {}, "test", dry_run=True, policy=policy)
+            self.assertIn("10.31 GiB available memory", budgets[0])
+
+    def test_macos_blocks_build_with_low_reclaimable_memory(self):
+        stats = b"""Mach Virtual Memory Statistics: (page size of 16384 bytes)
+Pages free:                                     8000.
+Pages inactive:                              1500000.
+Pages speculative:                             30000.
+Pages purgeable:                                 2000.
+File-backed pages:                            240000.
+"""
+        functions = runpy.run_path(str(ADMISSION))["main"].__globals__
+        policy = {"max_load_1m": 20, "min_available_memory": 4 * 1024**3,
+                  "max_heavy_jobs": 2}
+        with tempfile.TemporaryDirectory() as directory, patch.object(sys, "platform", "darwin"), \
+             patch.object(os, "getloadavg", return_value=(2., 2., 2.)), \
+             patch.dict(functions, bounded_output=lambda _: stats):
+            with self.assertRaisesRegex(functions["HostBusy"], "3.81 GiB available memory, 4.00 GiB required"):
+                functions["reserve"](Path(directory), {}, "test", dry_run=True, policy=policy)
+
     def test_host_pressure_waits_then_admits_or_blocks_without_reclaiming(self):
         functions = runpy.run_path(str(ADMISSION))["main"].__globals__
         policy = {"max_load_1m": 20, "min_available_memory": 4 * 1024**3,

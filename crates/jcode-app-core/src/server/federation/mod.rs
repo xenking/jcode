@@ -20,6 +20,7 @@ pub mod governance;
 mod inbox;
 mod links;
 mod observed;
+pub mod offers;
 mod presentation;
 mod request;
 pub mod roster;
@@ -77,6 +78,7 @@ pub struct Federation {
     #[allow(dead_code)]
     spawn: Arc<spawn::Spawn>,
     observed: Observed,
+    offers: Arc<offers::Offers>,
     outbox: Mutex<Option<mpsc::UnboundedReceiver<Outgoing>>>,
     #[cfg(feature = "federation-blobs")]
     blobs: Arc<blobs::BlobStore>,
@@ -105,6 +107,8 @@ impl Federation {
         let blobs = Arc::new(blobs::BlobStore::open(&dir.join("blobs"))?);
         let (outbox, outgoing) = Outbox::channel();
         let budget = Arc::new(budget::Budget::start(home, outbox.clone())?);
+        let offers =
+            offers::Offers::start(Arc::clone(&handles.provider), Arc::clone(&handles.mcp_pool));
         let approvals = approvals::Approvals::start(home, outbox.clone())?;
         let spawn = spawn::Spawn::start(home, handles, Arc::clone(&roster), outbox.clone())?;
         let inbox = Arc::new(inbox.with_budget(Arc::clone(&budget)));
@@ -126,6 +130,7 @@ impl Federation {
             approvals,
             spawn,
             observed: Observed::new(dir.join("observed")),
+            offers,
             outbox: Mutex::new(Some(outgoing)),
             #[cfg(feature = "federation-blobs")]
             blobs,
@@ -223,6 +228,14 @@ impl Federation {
             Request::Roster(request) => self.roster.handle(peer, request),
             Request::Spawn(command) => Reply::Spawn(self.spawn_handle(peer, command)),
             Request::SpawnLease(challenge) => spawn::handle_lease(peer, challenge),
+            Request::DescribeOffers => match self.offers.describe() {
+                Ok(table) => Reply::Offers(Box::new(table)),
+                Err(refusal) => Reply::Refused(Refusal::new(
+                    RefusalKind::Unavailable,
+                    refusal.detail.to_string(),
+                )),
+            },
+            Request::Resolve(request) => Reply::Resolve(Box::new(self.offers.confirm(*request))),
             Request::Subscribe { .. } => Reply::Refused(Refusal::new(
                 RefusalKind::Unsupported,
                 "subscribe opens an event stream",
