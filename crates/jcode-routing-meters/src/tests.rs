@@ -319,6 +319,137 @@ fn snapshot_cache_reuses_within_ttl_and_follows_the_policy() {
 }
 
 #[test]
+fn slow_snapshot_build_does_not_hold_up_other_decisions() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc;
+
+    let cache = SnapshotCache::new(Duration::from_secs(10));
+    let a = policy(HF_POLICY);
+    let b = policy(&HF_POLICY.replace("limit = 10", "limit = 11"));
+    let t0 = Instant::now();
+    let expired = t0 + Duration::from_secs(11);
+    let builds = AtomicUsize::new(0);
+    let build = || {
+        builds.fetch_add(1, Ordering::SeqCst);
+        Snapshot::default()
+    };
+    cache.get_at(t0, &a, build);
+    let (started_tx, started) = mpsc::channel();
+    std::thread::scope(|scope| {
+        // The history read behind a rebuild can take seconds under I/O load.
+        // A failed assertion drops `release`, so the slow build still ends.
+        let (release, release_rx) = mpsc::channel::<()>();
+        let (cache, a, build) = (&cache, &a, &build);
+        let slow = scope.spawn(move || {
+            cache.get_at(expired, a, || {
+                started_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                build()
+            })
+        });
+        started.recv().unwrap();
+        let (done_tx, done) = mpsc::channel();
+        for p in [a, &b] {
+            let done_tx = done_tx.clone();
+            scope.spawn(move || done_tx.send(cache.get_at(expired, p, build)).unwrap());
+        }
+        // Same policy: the expired snapshot. Other policy: its own build.
+        for _ in 0..2 {
+            done.recv_timeout(Duration::from_secs(5))
+                .expect("a routing decision queued behind another snapshot build");
+        }
+        release.send(()).unwrap();
+        slow.join().unwrap();
+    });
+    assert_eq!(builds.load(Ordering::SeqCst), 3);
+    cache.get_at(expired + Duration::from_secs(1), &a, build);
+    cache.get_at(expired + Duration::from_secs(1), &b, build);
+    assert_eq!(builds.load(Ordering::SeqCst), 3);
+}
+
+#[test]
+fn build_started_before_invalidation_does_not_replace_a_newer_snapshot() {
+    use std::sync::mpsc;
+
+    let marked = |value: f64| Snapshot {
+        ledger: BTreeMap::from([("marker".to_string(), value)]),
+        ..Snapshot::default()
+    };
+    let cache = SnapshotCache::new(Duration::from_secs(10));
+    let a = policy(HF_POLICY);
+    let t0 = Instant::now();
+    std::thread::scope(|scope| {
+        let (started_tx, started) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel::<()>();
+        let (cache, a) = (&cache, &a);
+        let old = scope.spawn(move || {
+            cache.get_at(t0, a, || {
+                started_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                marked(1.0)
+            })
+        });
+        started.recv().unwrap();
+        // Spend was recorded: everything built before this point is stale.
+        cache.invalidate();
+        assert_eq!(cache.get_at(t0, a, || marked(2.0)), marked(2.0));
+        release.send(()).unwrap();
+        old.join().unwrap();
+    });
+    assert_eq!(cache.get_at(t0, &a, || marked(3.0)), marked(2.0));
+}
+
+#[test]
+fn earlier_cold_build_finishing_last_does_not_replace_a_later_one() {
+    use std::sync::mpsc;
+
+    let marked = |value: f64| Snapshot {
+        ledger: BTreeMap::from([("marker".to_string(), value)]),
+        ..Snapshot::default()
+    };
+    let cache = SnapshotCache::new(Duration::from_secs(10));
+    let a = policy(HF_POLICY);
+    let t0 = Instant::now();
+    std::thread::scope(|scope| {
+        let (started_tx, started) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel::<()>();
+        let (cache, a) = (&cache, &a);
+        // No snapshot to fall back on yet, so both callers build.
+        let first = scope.spawn(move || {
+            cache.get_at(t0, a, || {
+                started_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                marked(1.0)
+            })
+        });
+        started.recv().unwrap();
+        assert_eq!(cache.get_at(t0, a, || marked(2.0)), marked(2.0));
+        release.send(()).unwrap();
+        first.join().unwrap();
+    });
+    assert_eq!(cache.get_at(t0, &a, || marked(3.0)), marked(2.0));
+}
+
+#[test]
+fn panicking_build_lets_the_next_caller_rebuild() {
+    let cache = SnapshotCache::new(Duration::from_secs(10));
+    let a = policy(HF_POLICY);
+    let t0 = Instant::now();
+    cache.get_at(t0, &a, Snapshot::default);
+    let expired = t0 + Duration::from_secs(11);
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        cache.get_at(expired, &a, || panic!("history read failed"))
+    }));
+    assert!(panicked.is_err());
+    let rebuilt = std::cell::Cell::new(false);
+    cache.get_at(expired, &a, || {
+        rebuilt.set(true);
+        Snapshot::default()
+    });
+    assert!(rebuilt.get());
+}
+
+#[test]
 fn ledger_crossing_a_budget_flips_the_verdict_from_use_to_gate_and_block() {
     // Only the metered account, so the verdict is about its budget alone.
     let only_hf = HF_POLICY.replace(
