@@ -160,8 +160,9 @@ pub enum Refusal {
     OpConflict,
     InvalidCommand,
     Unavailable,
-    SeatLifecycleRequiresF4d,
-    ObjectTransferRequiresF3a,
+    StartUnavailable,
+    RestoreUnavailable,
+    ObjectTransferUnavailable,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -175,7 +176,45 @@ pub struct Snapshot {
 pub struct Seat {
     pub id: SeatId,
     pub label: Option<String>,
-    pub status: String,
+    pub status: SeatStatus,
+}
+
+macro_rules! seat_status {
+    ($($variant:ident = $text:literal),+ $(,)?) => {
+        #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+        #[serde(from = "String", into = "String")]
+        pub enum SeatStatus {
+            $($variant,)+
+            Unknown(String),
+        }
+
+        impl From<String> for SeatStatus {
+            fn from(value: String) -> Self {
+                match value.as_str() {
+                    $($text => Self::$variant,)+
+                    _ => Self::Unknown(value),
+                }
+            }
+        }
+
+        impl From<SeatStatus> for String {
+            fn from(value: SeatStatus) -> Self {
+                match value {
+                    $(SeatStatus::$variant => $text.to_owned(),)+
+                    SeatStatus::Unknown(value) => value,
+                }
+            }
+        }
+    };
+}
+
+seat_status! {
+    Spawned = "spawned", Ready = "ready", Running = "running", RunningStale = "running_stale",
+    Completed = "completed", Done = "done", Failed = "failed", Stopped = "stopped",
+    Crashed = "crashed", Queued = "queued", Blocked = "blocked", Pending = "pending",
+    Todo = "todo", Cancelled = "cancelled", Idle = "idle", InProgress = "in_progress",
+    Streaming = "streaming", Thinking = "thinking", Waiting = "waiting", Disconnected = "disconnected",
+    Closed = "closed",
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -184,7 +223,7 @@ pub enum ReplayItem {
     SeatStatus {
         cursor: Cursor,
         seat: SeatId,
-        status: String,
+        status: SeatStatus,
     },
     SeatJoined {
         cursor: Cursor,
@@ -222,4 +261,25 @@ pub fn derived_id(domain: &str, parts: &[&str]) -> OpId {
 
 pub fn payload_digest(value: &impl Serialize) -> Result<Digest, serde_json::Error> {
     serde_json::to_vec(value).map(|bytes| Digest::of(&bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn governance_seat_status_round_trips_future_values() {
+        let encoded = r#"{"kind":"seat_status","cursor":42,"seat":"00000000000000000000000000000000","status":"quiescing_for_migration"}"#;
+        let event: ReplayItem = serde_json::from_str(encoded).unwrap();
+        assert!(matches!(
+            &event,
+            ReplayItem::SeatStatus { status: SeatStatus::Unknown(status), .. }
+                if status == "quiescing_for_migration"
+        ));
+        assert_eq!(serde_json::to_string(&event).unwrap(), encoded);
+        assert_eq!(
+            serde_json::from_str::<SeatStatus>(r#""running""#).unwrap(),
+            SeatStatus::Running
+        );
+    }
 }

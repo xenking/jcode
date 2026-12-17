@@ -15,7 +15,7 @@ pub(super) fn seat(swarm: SwarmId, member: &SwarmMember) -> Seat {
     Seat {
         id: seat_id(swarm, &member.session_id),
         label: member.friendly_name.clone(),
-        status: member.status.clone(),
+        status: member.status.clone().into(),
     }
 }
 
@@ -77,7 +77,7 @@ impl Epoch {
                         Some(ReplayItem::SeatStatus {
                             cursor,
                             seat: seat_id(swarm, &event.session_id),
-                            status: new_status.clone(),
+                            status: new_status.clone().into(),
                         })
                     }
                     SwarmEventType::MemberChange { action } if action == "joined" => {

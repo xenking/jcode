@@ -35,6 +35,8 @@ On iroh, open a bidirectional stream per request. The authenticated endpoint det
 | `subscribe` | `swarm`, `after` | `replay` stream with scoped seat changes, gaps and heartbeats |
 | `get_object` | `swarm`, `object` | Scoped refusal until blob transfer is integrated |
 
-Use a fresh 32-digit lowercase hex operation ID for each new mutation. Keep that ID and the same payload when retrying. Treat a disconnected or timed-out `submit` as unknown, even when you did not receive a receipt. `send` is idempotent and uses the daemon's durable DM inbox. `stop` fences new turns and asks the runtime to cancel active turns. Its receipt is not proof that all external effects have stopped. `start` and `restore` return `seat_lifecycle_requires_f4d`.
+Use a fresh 32-digit lowercase hex operation ID for each new mutation. Keep that ID and the same payload when retrying. Treat a disconnected or timed-out `submit` as unknown, even when you did not receive a receipt. `send` is idempotent and uses the daemon's durable DM inbox. `stop` fences new turns and asks the runtime to cancel active turns. Its receipt is not proof that all external effects have stopped. Until F4d, `start` and `restore` return `start_unavailable` and `restore_unavailable`. Until F3a integration, authorized `get_object` requests return `object_transfer_unavailable`.
+
+Snapshots and status changes carry a typed `SeatStatus`. Its JSON form is a string. Clients preserve an unrecognized status in `Unknown` with the original text.
 
 Persist the last applied event cursor and supply it as `after` when reconnecting. A heartbeat confirms liveness but does not advance the cursor. Use a read deadline longer than the two-second heartbeat interval. If the cursor has expired or the daemon restarted, the stream sends `gap`. Read a fresh snapshot and reopen from its cursor.

@@ -2,7 +2,7 @@ use std::{collections::HashMap, sync::atomic::AtomicU64, time::Duration};
 
 use jcode_federation_types::{
     OpId, decode_frame, encode_frame, frame_len,
-    governance::{ObjectRef, Receipt, ReplayItem, SeatId, SeatSelector, SwarmSpec},
+    governance::{ObjectRef, Receipt, ReplayItem, SeatId, SeatSelector, SeatStatus, SwarmSpec},
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, DuplexStream},
@@ -127,11 +127,11 @@ async fn another_mission_can_neither_discover_nor_control_a_swarm() {
     }
     assert_eq!(
         request(&gov, CLIENT, submit.clone()).await,
-        refused_for(&submit, Refusal::SeatLifecycleRequiresF4d)
+        refused_for(&submit, Refusal::StartUnavailable)
     );
     assert_eq!(
         request(&gov, CLIENT, get_object).await,
-        refused(Refusal::ObjectTransferRequiresF3a)
+        refused(Refusal::ObjectTransferUnavailable)
     );
 }
 
@@ -189,7 +189,7 @@ async fn event(gov: &Governance, target: &str, status: &str) {
     .await;
 }
 
-async fn status(client: &mut DuplexStream) -> (Cursor, String) {
+async fn status(client: &mut DuplexStream) -> (Cursor, SeatStatus) {
     loop {
         match reply(client).await {
             Reply::Replay {
@@ -220,7 +220,7 @@ async fn replay_resumes_without_a_duplicate_and_marks_a_pre_restart_cursor() {
     )
     .await;
     let (applied, current) = status(&mut connection).await;
-    assert_eq!(current, "running");
+    assert_eq!(current, SeatStatus::Running);
     drop(connection);
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());
@@ -237,10 +237,10 @@ async fn replay_resumes_without_a_duplicate_and_marks_a_pre_restart_cursor() {
     )
     .await;
     let (next, current) = status(&mut connection).await;
-    assert_eq!(current, "ready");
+    assert_eq!(current, SeatStatus::Ready);
     assert!(next > applied);
-    event(&gov, "native", "running again").await;
-    assert_eq!(status(&mut connection).await.1, "running again");
+    event(&gov, "native", "running_stale").await;
+    assert_eq!(status(&mut connection).await.1, SeatStatus::RunningStale);
     drop(connection);
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());

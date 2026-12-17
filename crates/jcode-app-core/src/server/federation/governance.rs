@@ -221,11 +221,12 @@ impl Governance {
                     None => SubmitOutcome::Refused {
                         reason: Refusal::NotVisible,
                     },
-                    Some(_) if matches!(command, Command::Start | Command::Restore) => {
-                        SubmitOutcome::Refused {
-                            reason: Refusal::SeatLifecycleRequiresF4d,
-                        }
-                    }
+                    Some(_) if command == Command::Start => SubmitOutcome::Refused {
+                        reason: Refusal::StartUnavailable,
+                    },
+                    Some(_) if command == Command::Restore => SubmitOutcome::Refused {
+                        reason: Refusal::RestoreUnavailable,
+                    },
                     Some(native) => {
                         match self.submit(&principal, native, op, seat, command).await {
                             Ok(outcome) => outcome,
@@ -242,7 +243,7 @@ impl Governance {
             }
             Request::GetObject { swarm, .. } => {
                 if self.scope(&policy, &principal, swarm)?.is_some() {
-                    refused(Refusal::ObjectTransferRequiresF3a)
+                    refused(Refusal::ObjectTransferUnavailable)
                 } else {
                     refused(Refusal::NotVisible)
                 }
