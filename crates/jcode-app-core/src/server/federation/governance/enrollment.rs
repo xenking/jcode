@@ -22,11 +22,17 @@ pub enum Credential {
 pub(super) struct Principal {
     pub(super) service: MissionKey,
     scopes: BTreeSet<MissionKey>,
+    transcripts: BTreeSet<MissionKey>,
 }
 
 impl Principal {
     pub(super) fn allows(&self, mission: &MissionKey) -> bool {
         self.scopes.contains(mission)
+    }
+
+    /// Reading a transcript is a separate permission from status scope.
+    pub(super) fn transcript_allows(&self, mission: &MissionKey) -> bool {
+        self.transcripts.contains(mission)
     }
 }
 
@@ -35,6 +41,9 @@ impl Principal {
 #[serde(deny_unknown_fields)]
 pub(super) struct Enrollment {
     services: BTreeMap<MissionKey, BTreeSet<MissionKey>>,
+    /// Missions for which a service may read seat transcripts. Off by default.
+    #[serde(default)]
+    transcripts: BTreeMap<MissionKey, BTreeSet<MissionKey>>,
     remote: BTreeMap<DaemonId, MissionKey>,
     local: BTreeMap<Digest, MissionKey>,
     bindings: BTreeMap<MissionKey, String>,
@@ -72,6 +81,11 @@ impl Enrollment {
             self.services.get(service).map(|scopes| Principal {
                 service: service.clone(),
                 scopes: scopes.clone(),
+                transcripts: self
+                    .transcripts
+                    .get(service)
+                    .cloned()
+                    .unwrap_or_else(BTreeSet::new),
             })
         }))
     }
@@ -85,20 +99,28 @@ impl Enrollment {
     }
 }
 
-/// Register a credential or replace the service's exact mission scopes.
-/// Native swarm bindings are immutable once published. There is no client API
-/// for enrolling, changing scope, or binding a native swarm.
+/// Register a credential or replace the service's exact mission scopes and
+/// transcript grants. Native swarm bindings are immutable once published.
+/// There is no client API for enrolling, changing scope, or binding a native
+/// swarm.
 pub fn enroll(
     home: &Path,
     credential: Credential,
     service: MissionKey,
     scopes: BTreeSet<MissionKey>,
+    transcripts: BTreeSet<MissionKey>,
     bindings: BTreeMap<MissionKey, String>,
 ) -> Result<()> {
     ensure!(
         !scopes.is_empty(),
         "a governance service needs at least one scope"
     );
+    for mission in &transcripts {
+        ensure!(
+            scopes.contains(mission),
+            "transcript permission is outside this enrollment's scopes"
+        );
+    }
     let dir = home.join("governance");
     fs::create_dir_all(&dir)?;
     let lock = OpenOptions::new()
@@ -133,6 +155,7 @@ pub fn enroll(
                 .insert(payload_digest(&token)?, service.clone());
         }
     }
-    policy.services.insert(service, scopes);
+    policy.services.insert(service.clone(), scopes);
+    policy.transcripts.insert(service, transcripts);
     crate::storage::write_json_secret(&path(&dir), &policy)
 }

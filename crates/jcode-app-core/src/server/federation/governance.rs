@@ -6,18 +6,28 @@ mod store;
 mod submit;
 #[cfg(test)]
 mod tests;
+mod transcript;
+#[cfg(test)]
+mod transcript_emission_tests;
+#[cfg(test)]
+mod transcript_failover_tests;
+#[cfg(test)]
+mod transcript_response_tests;
+#[cfg(test)]
+mod transcript_tests;
 mod transport;
 
 pub use enrollment::{Credential, enroll};
 pub use transport::local_socket_path;
 
-use std::{path::Path, sync::Arc};
+use std::{collections::HashMap, path::Path, sync::Arc};
 
 use anyhow::{Context, Result};
 use jcode_federation_types::{
     Cursor, FrameError, OpId, decode_frame,
     governance::{
-        Command, HEARTBEAT, Refusal, ReplayItem, Reply, Request, Snapshot, SubmitOutcome, SwarmId,
+        Command, HEARTBEAT, Position, Refusal, ReplayItem, Reply, Request, SeatId, Snapshot,
+        SubmitOutcome, SwarmId,
     },
 };
 use tokio::{
@@ -31,6 +41,21 @@ use crate::server::{SessionAgents, live_turn::LiveTurnSwarmContext};
 use enrollment::{Enrollment, Principal};
 use projection::{BindingFloors, Epoch};
 use store::Store;
+use transcript::{DELIVERY_BATCH, Transcript};
+pub(crate) use transcript::{
+    TurnOutcome, context_stored, inserted_message_stored, member_joined, member_left,
+    message_stored, observes, turn_finished,
+};
+
+#[cfg(test)]
+pub(crate) fn observe_for_test(session: &str) {
+    transcript::observe_test_seat(session);
+}
+
+#[cfg(test)]
+pub(crate) fn reset_observation_for_test() {
+    transcript::reset_for_test();
+}
 
 pub struct Governance {
     store: Store,
@@ -39,6 +64,7 @@ pub struct Governance {
     inbox: Arc<Inbox<SessionWakes>>,
     epoch: Epoch,
     binding_floors: BindingFloors,
+    transcript: Arc<Transcript>,
 }
 
 impl Governance {
@@ -76,6 +102,7 @@ impl Governance {
             dir.join("no-daemon-links"),
             SessionWakes::new(sessions, swarm.clone()).with_governance_lease(lease),
         )?);
+        let transcript = Arc::new(Transcript::open(&dir)?);
         let store = Store::open(dir)?;
         Ok(Arc::new(Self {
             store,
@@ -84,6 +111,7 @@ impl Governance {
             inbox,
             epoch,
             binding_floors,
+            transcript,
         }))
     }
 
@@ -146,7 +174,12 @@ impl Governance {
             };
             transport::write(&mut send, &reply).await?;
         };
-        let Request::Subscribe { swarm, mut after } = request else {
+        let Request::Subscribe {
+            swarm,
+            mut after,
+            transcript: resume,
+        } = request
+        else {
             let op = match &request {
                 Request::Submit { op, .. } => Some(*op),
                 _ => None,
@@ -165,16 +198,37 @@ impl Governance {
                 });
             return transport::write(&mut send, &reply).await;
         };
+        let mut transcript_positions: HashMap<SeatId, Position> = resume
+            .into_iter()
+            .map(|entry| (entry.seat, entry.after))
+            .collect();
 
         let mut events = self.swarm.event_tx.subscribe();
+        let mut transcript_wake = self.transcript.subscribe();
         let mut heartbeat = Instant::now();
         loop {
-            let Some((cursor, items)) = self.replay(credential, swarm, after).await? else {
+            let Some(tick) = self.subscribe_replay(credential, swarm, after).await? else {
                 return transport::write(&mut send, &refused(Refusal::NotVisible)).await;
             };
-            after = cursor;
-            for item in items {
+            after = tick.cursor;
+            let transcript_native = tick.transcript_native;
+            let permitted = transcript_native.is_some();
+            for item in tick.items {
                 transport::write(&mut send, &Reply::Replay { item }).await?;
+            }
+            let mut batch_full = false;
+            if let Some(native) = transcript_native {
+                self.observe_transcript_seats(swarm, &native).await;
+                let items =
+                    self.transcript
+                        .deliver(swarm, &mut transcript_positions, DELIVERY_BATCH);
+                batch_full = items.len() >= DELIVERY_BATCH;
+                for item in items {
+                    transport::write(&mut send, &Reply::Replay { item }).await?;
+                }
+            }
+            if batch_full {
+                continue;
             }
             if Instant::now() >= heartbeat {
                 transport::write(
@@ -188,6 +242,11 @@ impl Governance {
             }
             tokio::select! {
                 result = events.recv() => {
+                    if matches!(result, Err(RecvError::Closed)) {
+                        return Ok(());
+                    }
+                }
+                result = transcript_wake.recv(), if permitted => {
                     if matches!(result, Err(RecvError::Closed)) {
                         return Ok(());
                     }
@@ -308,26 +367,64 @@ impl Governance {
         }
     }
 
-    async fn replay(
+    async fn subscribe_replay(
         &self,
         credential: Credential,
         swarm: SwarmId,
         after: Cursor,
-    ) -> Result<Option<(Cursor, Vec<jcode_federation_types::governance::ReplayItem>)>> {
+    ) -> Result<Option<SubscribeTick>> {
         let Some((policy, principal)) = self.authority(credential)? else {
             return Ok(None);
         };
-        let Some(native) = self.scope(&policy, &principal, swarm)? else {
+        let Some(mission) = self
+            .store
+            .mission(swarm)?
+            .filter(|mission| principal.allows(mission))
+        else {
             return Ok(None);
         };
+        let native = policy.target(&mission);
         let history = self.swarm.event_history.read().await;
         let floor = self
             .binding_floors
             .floor(native, self.epoch.latest(&history));
-        Ok(Some(
-            self.epoch.replay(&history, swarm, native, after, floor),
-        ))
+        let (cursor, items) = self.epoch.replay(&history, swarm, native, after, floor);
+        let transcript_native = if principal.transcript_allows(&mission) {
+            native.map(str::to_owned)
+        } else {
+            None
+        };
+        Ok(Some(SubscribeTick {
+            cursor,
+            items,
+            transcript_native,
+        }))
     }
+
+    /// Snapshot the bound seats and apply them while the membership read lock
+    /// is held, so a concurrent departure cannot be overwritten by a stale
+    /// snapshot.
+    async fn observe_transcript_seats(&self, swarm: SwarmId, native: &str) {
+        let members = self.swarm.members.read().await;
+        let seats: Vec<(SeatId, String)> = members
+            .values()
+            .filter(|member| member.swarm_id.as_deref() == Some(native))
+            .map(|member| {
+                (
+                    projection::seat_id(swarm, &member.session_id),
+                    member.session_id.clone(),
+                )
+            })
+            .collect();
+        transcript::observe_seats(&self.transcript, swarm, native, &seats);
+    }
+}
+
+struct SubscribeTick {
+    cursor: Cursor,
+    items: Vec<ReplayItem>,
+    /// The bound native swarm when this principal may read transcripts.
+    transcript_native: Option<String>,
 }
 
 fn refused(reason: Refusal) -> Reply {

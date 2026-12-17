@@ -357,7 +357,7 @@ pub(super) async fn append_context_message(
         );
         return;
     };
-    let result = agent.append_user_context_message(content, images, attachment_data);
+    let result = agent.append_idle_context_message(content, images, attachment_data);
     let event = match result {
         Ok(()) => ServerEvent::ContextMessageAdded { id },
         Err(error) => ServerEvent::Error {
@@ -679,10 +679,8 @@ pub(super) async fn start_processing_message(
         let mut result = match outcome {
             Ok(Ok(result)) => result,
             Ok(Err(_aborted)) => {
-                let stopped_tools = report_agent
-                    .lock()
-                    .await
-                    .repair_force_stopped_tools(start_message_index);
+                let mut stopped_agent = report_agent.lock().await;
+                let stopped_tools = stopped_agent.repair_force_stopped_tools(start_message_index);
                 for (id, name) in stopped_tools {
                     let _ = tx.send(ServerEvent::ToolDone {
                         memory: None,
@@ -694,6 +692,8 @@ pub(super) async fn start_processing_message(
                         error: Some("stopped by user".into()),
                     });
                 }
+                stopped_agent.finish_force_stopped_transcript_turn();
+                drop(stopped_agent);
                 let _ = tx.send(ServerEvent::TurnStopped {
                     reason: crate::protocol::TurnStopReason::Interrupted,
                     message: "Turn force stopped by user".into(),

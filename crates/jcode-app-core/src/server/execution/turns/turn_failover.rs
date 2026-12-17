@@ -253,6 +253,10 @@ impl Drop for TurnFailoverScope<'_> {
     }
 }
 
+pub(super) fn capture_transcript_model(agent: &Agent) -> Option<String> {
+    crate::server::harness_listener::federation::governance::observes(agent.session_id())
+        .then(|| agent.transcript_model())
+}
 fn emit_model_changed(agent: &Agent, event_tx: &mpsc::UnboundedSender<ServerEvent>) {
     let _ = event_tx.send(ServerEvent::ModelChanged {
         id: 0,
@@ -322,10 +326,13 @@ pub(super) async fn process_reserved_message_with_server_failover(
     // the ones that asked for server-side failover.
     let enabled = enabled || (result.is_err() && super::routing_turn::owns_failover(&guard));
     if !enabled && result.is_err() && fallbacks.is_empty() {
-        return seal_failed_turn(&mut guard, result);
+        let result = seal_failed_turn(&mut guard, result);
+        let model = capture_transcript_model(&guard);
+        guard.finish_transcript_turn_observed(result.as_ref().err(), model);
+        return result;
     }
     let allowed = effective_worker_allowed_models(&guard);
-    let result = if enabled {
+    let (result, model) = if enabled {
         retry_turn_with_server_failover(
             &mut guard,
             lease,
@@ -337,9 +344,9 @@ pub(super) async fn process_reserved_message_with_server_failover(
         )
         .await
     } else {
-        result
+        (result, capture_transcript_model(&guard))
     };
-    let result = retry_turn_with_model_fallbacks(
+    let (result, model) = retry_turn_with_model_fallbacks(
         &mut guard,
         lease,
         result,
@@ -350,9 +357,12 @@ pub(super) async fn process_reserved_message_with_server_failover(
             fallbacks: &fallbacks,
             allowed_models: &allowed,
         },
+        model,
     )
     .await;
-    seal_failed_turn(&mut guard, result)?;
+    let result = seal_failed_turn(&mut guard, result);
+    guard.finish_transcript_turn_observed(result.as_ref().err(), model);
+    result?;
     let reload = is_reload_continuation(guard.session_id(), content, reminder.as_deref());
     run_reserved_followups(&mut guard, lease, event_tx, reload).await
 }
@@ -385,7 +395,7 @@ pub(super) async fn process_reserved_resume_with_server_failover(
     // A failed attempt is retried on another route with the same continuation,
     // never with a new prompt.
     let allowed = effective_worker_allowed_models(&guard);
-    let result = retry_turn_with_server_failover(
+    let (result, model) = retry_turn_with_server_failover(
         &mut guard,
         lease,
         attempt.map(|_| ()),
@@ -396,7 +406,7 @@ pub(super) async fn process_reserved_resume_with_server_failover(
     )
     .await;
     let fallbacks = effective_worker_fallbacks(&guard);
-    let result = retry_turn_with_model_fallbacks(
+    let (result, model) = retry_turn_with_model_fallbacks(
         &mut guard,
         lease,
         result,
@@ -407,9 +417,12 @@ pub(super) async fn process_reserved_resume_with_server_failover(
             fallbacks: &fallbacks,
             allowed_models: &allowed,
         },
+        model,
     )
     .await;
-    seal_failed_turn(&mut guard, result)?;
+    let result = seal_failed_turn(&mut guard, result);
+    guard.finish_transcript_turn_observed(result.as_ref().err(), model);
+    result?;
     run_reserved_followups(&mut guard, lease, event_tx, true).await?;
     Ok(outcome)
 }
@@ -482,7 +495,7 @@ pub(super) async fn process_reserved_locked_message_with_swarm_fallbacks(
     let (result, pending) = MessageTurn::new(content, images, system_reminder)
         .attempt(agent, lease, event_tx.clone())
         .await;
-    let result = retry_turn_with_server_failover(
+    let (result, model) = retry_turn_with_server_failover(
         agent,
         lease,
         result,
@@ -492,7 +505,7 @@ pub(super) async fn process_reserved_locked_message_with_swarm_fallbacks(
         allowed_models,
     )
     .await;
-    let result = retry_turn_with_model_fallbacks(
+    let (result, model) = retry_turn_with_model_fallbacks(
         agent,
         lease,
         result,
@@ -503,9 +516,12 @@ pub(super) async fn process_reserved_locked_message_with_swarm_fallbacks(
             fallbacks,
             allowed_models,
         },
+        model,
     )
     .await;
-    seal_failed_turn(agent, result)?;
+    let result = seal_failed_turn(agent, result);
+    agent.finish_transcript_turn_observed(result.as_ref().err(), model);
+    result?;
     let reload = is_reload_continuation(agent.session_id(), content, reminder.as_deref());
     run_reserved_followups(agent, lease, event_tx, reload).await
 }
@@ -625,6 +641,7 @@ fn is_policy_rejection(error: &str) -> bool {
 
 /// While the turn keeps failing, switch to each configured fallback model in
 /// order (skipping the model already in use) and retry the same turn.
+#[allow(clippy::too_many_arguments)]
 async fn retry_turn_with_model_fallbacks(
     agent: &mut Agent,
     lease: &crate::agent::TurnLease,
@@ -633,18 +650,22 @@ async fn retry_turn_with_model_fallbacks(
     pending: Option<MessageTurn<'_>>,
     event_tx: mpsc::UnboundedSender<ServerEvent>,
     policy: WorkerFallbackPolicy<'_>,
-) -> anyhow::Result<()> {
+    model_in: Option<String>,
+) -> (anyhow::Result<()>, Option<String>) {
     if result
         .as_ref()
         .is_err_and(|error| error.is::<super::route_pins::PinFailure>())
     {
-        return result;
+        return (result, model_in);
+    }
+    if result.is_ok() {
+        return (result, model_in);
     }
     let scope = TurnFailoverScope {
         agent,
         events: &event_tx,
     };
-    try_model_fallbacks(
+    let result = try_model_fallbacks(
         scope.agent,
         lease,
         result,
@@ -653,9 +674,13 @@ async fn retry_turn_with_model_fallbacks(
         scope.events,
         policy,
     )
-    .await
+    .await;
+    let served = match scope.agent.turn_failover.is_some() {
+        true => capture_transcript_model(scope.agent).or(model_in),
+        false => model_in,
+    };
+    (result, served)
 }
-
 async fn try_model_fallbacks(
     agent: &mut Agent,
     lease: &crate::agent::TurnLease,
@@ -822,7 +847,7 @@ pub(super) async fn process_reserved_locked_context_with_server_failover(
         );
     }
     let allowed = effective_worker_allowed_models(agent);
-    let result = retry_turn_with_server_failover(
+    let (result, model) = retry_turn_with_server_failover(
         agent,
         lease,
         result,
@@ -833,7 +858,7 @@ pub(super) async fn process_reserved_locked_context_with_server_failover(
     )
     .await;
     let fallbacks = effective_worker_fallbacks(agent);
-    let result = retry_turn_with_model_fallbacks(
+    let (result, model) = retry_turn_with_model_fallbacks(
         agent,
         lease,
         result,
@@ -844,9 +869,12 @@ pub(super) async fn process_reserved_locked_context_with_server_failover(
             fallbacks: &fallbacks,
             allowed_models: &allowed,
         },
+        model,
     )
     .await;
-    seal_failed_turn(agent, result)?;
+    let result = seal_failed_turn(agent, result);
+    agent.finish_transcript_turn_observed(result.as_ref().err(), model);
+    result?;
     let reload = is_reload_continuation(agent.session_id(), content, reminder.as_deref());
     run_reserved_followups(agent, lease, event_tx, reload).await
 }
@@ -1029,7 +1057,7 @@ pub(super) async fn run_reserved_followups(
                 .attempt(agent, lease, event_tx.clone())
                 .await;
         let allowed_models = effective_worker_allowed_models(agent);
-        let result = retry_turn_with_server_failover(
+        let (result, model) = retry_turn_with_server_failover(
             agent,
             lease,
             result,
@@ -1039,6 +1067,7 @@ pub(super) async fn run_reserved_followups(
             &allowed_models,
         )
         .await;
+        agent.finish_transcript_turn_observed(result.as_ref().err(), model);
         if result.is_ok() {
             // A poke that made no tool calls changed nothing. Block repeats of
             // the same open state instead of looping on "nothing to do".
@@ -1064,8 +1093,10 @@ pub(super) async fn retry_turn_with_server_failover(
     reminder: Option<String>,
     event_tx: mpsc::UnboundedSender<ServerEvent>,
     allowed_models: &[String],
-) -> anyhow::Result<()> {
-    agent.validate_server_turn(lease)?;
+) -> (anyhow::Result<()>, Option<String>) {
+    if let Err(error) = agent.validate_server_turn(lease) {
+        return (Err(error), None);
+    }
     let scope = TurnFailoverScope {
         agent,
         events: &event_tx,
@@ -1148,7 +1179,8 @@ pub(super) async fn retry_turn_with_server_failover(
             .continue_turn_after_failover(lease, reminder.clone(), event_tx.clone())
             .await;
     }
-    result
+    let served = capture_transcript_model(scope.agent);
+    (result, served)
 }
 
 #[cfg(test)]

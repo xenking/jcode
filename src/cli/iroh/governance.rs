@@ -38,6 +38,10 @@ pub(crate) struct EnrollArgs {
     /// Optionally bind a mission to an existing native swarm (MISSION=NATIVE-ID).
     #[arg(long = "bind", value_parser = binding)]
     bindings: Vec<(MissionKey, String)>,
+    /// Grant transcript reading for an exact mission key. Repeat to replace
+    /// this service's transcript set; omit it to revoke every grant.
+    #[arg(long = "transcript-mission", value_name = "MISSION")]
+    transcript_missions: Vec<MissionKey>,
 }
 
 fn binding(raw: &str) -> Result<(MissionKey, String)> {
@@ -53,6 +57,7 @@ fn binding(raw: &str) -> Result<(MissionKey, String)> {
 pub(super) fn enroll(args: EnrollArgs) -> Result<()> {
     let home = crate::storage::jcode_dir()?;
     let scopes: BTreeSet<_> = args.missions.into_iter().collect();
+    let transcripts: BTreeSet<_> = args.transcript_missions.into_iter().collect();
     let bindings: BTreeMap<_, _> = args.bindings.into_iter().collect();
     if let Some(endpoint) = args.endpoint {
         governance::enroll(
@@ -60,6 +65,7 @@ pub(super) fn enroll(args: EnrollArgs) -> Result<()> {
             Credential::Iroh(daemon_id(endpoint)),
             args.service.clone(),
             scopes,
+            transcripts,
             bindings,
         )?;
         PeerAllowlist::allow(
@@ -89,6 +95,7 @@ pub(super) fn enroll(args: EnrollArgs) -> Result<()> {
             Credential::Local(token),
             args.service,
             scopes,
+            transcripts,
             bindings,
         )?;
         println!("Enrolled local governance credential.");

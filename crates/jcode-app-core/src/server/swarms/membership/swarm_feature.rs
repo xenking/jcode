@@ -112,6 +112,7 @@ impl<'a> SwarmFeature<'a> {
             member.swarm_id = Some(swarm.clone());
             member.friendly_name.clone()
         };
+        crate::server::harness_listener::federation::governance::member_joined(&swarm, session);
         self.publish(session, swarm.clone(), name, "joined").await;
         broadcast_swarm_status(&swarm, &self.state.members, &self.state.swarms_by_id).await;
         persist_swarm_state_for(&swarm, &self.state).await;

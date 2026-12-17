@@ -20,11 +20,13 @@ pub(super) async fn process_reserved_message_streaming_mpsc(
     queued_client_id: Option<Vec<String>>,
     attachment_data: Option<jcode_session_types::MessageAttachments>,
 ) -> Result<()> {
-    MessageTurn::new(content, images, system_reminder)
+    let (result, _) = MessageTurn::new(content, images, system_reminder)
         .with_provenance(None, queued_client_id, attachment_data)
         .attempt(agent, lease, event_tx)
-        .await
-        .0
+        .await;
+    let model = super::turn_failover::capture_transcript_model(agent);
+    agent.finish_transcript_turn_observed(result.as_ref().err(), model);
+    result
 }
 
 pub(super) struct MessageTurn<'a> {

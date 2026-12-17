@@ -182,28 +182,28 @@ impl Agent {
             }
             for (offset, tool) in pending[index..end].iter().enumerate() {
                 let content = interrupted_tool_result_text(&tool.name, &background_note);
-                self.session.insert_message(
-                    message_index + 1 + inserted + offset,
-                    StoredMessage {
-                        memory: None,
-                        codemode: None,
-                        ask: None,
-                        id: id::new_id("message"),
-                        role: Role::User,
-                        content: vec![ContentBlock::ToolResult {
-                            tool_use_id: tool.id.clone(),
-                            content: content.clone(),
-                            is_error: Some(true),
-                        }]
-                        .into(),
-                        display_role: None,
-                        author: None,
-                        timestamp: Some(chrono::Utc::now()),
-                        tool_duration_ms: None,
-                        token_usage: None,
-                        attachment_data: None,
-                    },
-                );
+                let stored = StoredMessage {
+                    memory: None,
+                    codemode: None,
+                    ask: None,
+                    id: id::new_id("message"),
+                    role: Role::User,
+                    content: vec![ContentBlock::ToolResult {
+                        tool_use_id: tool.id.clone(),
+                        content: content.clone(),
+                        is_error: Some(true),
+                    }]
+                    .into(),
+                    display_role: None,
+                    author: None,
+                    timestamp: Some(chrono::Utc::now()),
+                    tool_duration_ms: None,
+                    token_usage: None,
+                    attachment_data: None,
+                };
+                self.record_inserted_transcript_message(&stored);
+                self.session
+                    .insert_message(message_index + 1 + inserted + offset, stored);
                 self.tool_call_ids.insert(tool.id.clone());
                 self.tool_result_ids.insert(tool.id.clone());
                 repaired.push((tool.id.clone(), tool.name.clone(), content));

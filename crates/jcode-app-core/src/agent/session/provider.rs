@@ -846,6 +846,7 @@ impl Agent {
         };
         crate::cache_keepalive::invalidate(self.session.id());
         let fallback = std::mem::replace(&mut self.provider, state.selected_provider);
+        self.turn_serving_model = Some(crate::provider_identity::model_label(fallback.as_ref()));
         self.publish_serving_provider(&fallback);
         self.retry_limits_in_place();
         match state.provider_session {
@@ -856,7 +857,6 @@ impl Agent {
         self.log_setting_changes("returning to the selected model for the next turn");
         true
     }
-
     fn publish_serving_provider(&self, previous: &Arc<dyn crate::provider::Provider>) {
         crate::server::session_manager::replace_session_provider_if_current(
             self.session.id(),
