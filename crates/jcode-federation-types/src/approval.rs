@@ -164,7 +164,7 @@ pub struct ApprovalReport {
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum ApprovalOperation {
     /// W asks R to show a card for one remote seat.
-    RequestApproval(RequestApproval),
+    RequestApproval(Box<RequestApproval>),
     /// R hands the owner's decision to W. Only R may send this; R refuses it
     /// from every peer.
     ApplyDecision { decision: OwnerDecision },

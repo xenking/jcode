@@ -215,7 +215,7 @@ impl Approvals {
         };
         let result = match action {
             ApprovalOperation::RequestApproval(request) => {
-                self.handle_request(peer, op, payload, request)
+                self.handle_request(peer, op, payload, *request)
             }
             ApprovalOperation::ApplyDecision { decision } => {
                 self.handle_apply(peer, op, payload, decision)
@@ -1098,7 +1098,9 @@ fn raise_persisted(
     let op = store::fresh_id();
     let command = Command {
         op,
-        body: Operation::Approval(ApprovalOperation::RequestApproval(request.clone())),
+        body: Operation::Approval(ApprovalOperation::RequestApproval(Box::new(
+            request.clone(),
+        ))),
         pull_timeout_ms: None,
     };
     if let Err(error) = jcode_federation_types::encode_frame(&Request::Command(command.clone())) {

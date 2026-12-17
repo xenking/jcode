@@ -303,7 +303,7 @@ fn request_from_peer(world: &World, seat: SeatId, text: &str, origin_host: &str)
     let (request, _) = request.seal().unwrap();
     let command = Command {
         op: store::fresh_id(),
-        body: Operation::Approval(ApprovalOperation::RequestApproval(request)),
+        body: Operation::Approval(ApprovalOperation::RequestApproval(Box::new(request))),
         pull_timeout_ms: None,
     };
     reply_receipt(world.r().handle_command(W_DAEMON, command));
