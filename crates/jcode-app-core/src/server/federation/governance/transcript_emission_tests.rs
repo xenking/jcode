@@ -156,6 +156,7 @@ struct Harness {
 }
 
 async fn harness(provider: Arc<Scripted>) -> Harness {
+    super::transcript::reset_for_test();
     let home = tempfile::tempdir().unwrap();
     let _home = HomeGuard::set(home.path());
     let mut agent = Agent::new(provider, Registry::empty());
@@ -769,6 +770,9 @@ async fn user_cancel_mid_turn_emits_interrupted_end() {
         next_transcript(&mut reader).await,
         ReplayItem::TranscriptPrompt { .. }
     ));
+    h.gov.swarm.members.write().await.remove(&h.session);
+    h.gov.swarm.swarms_by_id.write().await.remove("native");
+    crate::server::harness_listener::federation::governance::member_left("native", &h.session);
     crate::turn_cancel_registry::mark_interruption(
         &h.session,
         crate::turn_cancel_registry::TurnInterruptionReason::Cancel,
@@ -1057,6 +1061,7 @@ async fn non_seat_and_seat_sessions_have_no_turn_end_display_rows() {
 #[allow(clippy::await_holding_lock)]
 async fn two_governance_instances_keep_separate_observed_seats() {
     let _lock = crate::storage::lock_test_env();
+    super::transcript::reset_for_test();
     let root = tempfile::tempdir().unwrap();
     let _home = HomeGuard::set(root.path());
     let provider_a = Scripted::new(vec![text_turn("first instance reply", 1, 1)]);

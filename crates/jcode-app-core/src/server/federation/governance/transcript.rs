@@ -271,15 +271,25 @@ pub(super) fn session_observed(session: &str) -> bool {
         .is_some_and(|entry| entry.active)
 }
 
+#[cfg(test)]
+pub(super) fn reset_for_test() {
+    let mut guard = observed_lock();
+    guard.seats.clear();
+    OBSERVED_ACTIVE.store(0, Ordering::Release);
+}
+
 fn set_active(entry: &mut ObservedSeat, active: bool) {
-    if entry.active == active {
-        return;
-    }
+    let before = entry.active || entry.turn.is_some();
     entry.active = active;
-    if active {
-        OBSERVED_ACTIVE.fetch_add(1, Ordering::AcqRel);
-    } else {
-        OBSERVED_ACTIVE.fetch_sub(1, Ordering::AcqRel);
+    let after = entry.active || entry.turn.is_some();
+    match (before, after) {
+        (false, true) => {
+            OBSERVED_ACTIVE.fetch_add(1, Ordering::AcqRel);
+        }
+        (true, false) => {
+            OBSERVED_ACTIVE.fetch_sub(1, Ordering::AcqRel);
+        }
+        _ => {}
     }
 }
 
@@ -297,17 +307,21 @@ pub(super) fn observe_seats(
     for (seat, session) in seats {
         match obs.seats.get_mut(session) {
             Some(entry) if entry.swarm == swarm && entry.native == native => {
+                let before = entry.active || entry.turn.is_some();
                 entry.seat = *seat;
                 let next = std::sync::Arc::downgrade(transcript);
                 if !Weak::ptr_eq(&entry.transcript, &next) {
                     entry.turn = None;
                 }
                 entry.transcript = next;
-                set_active(entry, true);
+                entry.active = true;
+                if !before {
+                    OBSERVED_ACTIVE.fetch_add(1, Ordering::AcqRel);
+                }
             }
             _ => {
                 if let Some(previous) = obs.seats.get(session)
-                    && previous.active
+                    && (previous.active || previous.turn.is_some())
                 {
                     OBSERVED_ACTIVE.fetch_sub(1, Ordering::AcqRel);
                 }
@@ -471,7 +485,11 @@ pub(crate) fn turn_finished(session: &Session, outcome: TurnOutcome, model: Opti
         let Some(transcript) = entry.transcript.upgrade() else {
             return;
         };
-        (transcript, entry.swarm, entry.seat, entry.turn.take())
+        let turn = entry.turn.take();
+        if !entry.active && turn.is_some() {
+            OBSERVED_ACTIVE.fetch_sub(1, Ordering::AcqRel);
+        }
+        (transcript, entry.swarm, entry.seat, turn)
     };
     let turn = turn.unwrap_or_else(|| TurnWriter {
         message_id: session
