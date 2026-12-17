@@ -617,6 +617,19 @@ async fn await_returns_when_the_remote_worker_reports_done_and_when_unreachable(
         cut[0].done,
         "await returns with the typed unreachable state"
     );
+    let by_seat = coord.remote_members(
+        "session_root",
+        &[spawned.attempt.seat.0.to_string()],
+        &target,
+        &[row(
+            &spawned.address,
+            RosterLink::Connected,
+            RosterLifecycle::Running,
+        )],
+    );
+    assert_eq!(by_seat.len(), 1);
+    assert_eq!(by_seat[0].session_id, spawned.attempt.seat.0.to_string());
+    assert!(by_seat[0].done);
 }
 
 fn row(address: &str, link: RosterLink, lifecycle: RosterLifecycle) -> RosterRow {
@@ -912,6 +925,30 @@ async fn placement_without_the_iroh_transport_is_refused_with_one_sentence() {
         error
             .to_string()
             .contains("Remote spawn needs an iroh-enabled build"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn remote_spawn_refuses_worktree_isolation() {
+    let error = super::spawn_remote(
+        "session_root",
+        "ai-core",
+        None,
+        "fox",
+        "task",
+        None,
+        None,
+        Envelope {
+            requests: 1,
+            ..Envelope::ZERO
+        },
+        Some(jcode_session_types::WorkerIsolation::Worktree),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        error.to_string().contains("only isolation \"shared\""),
         "{error}"
     );
 }

@@ -14,7 +14,7 @@ mod store;
 mod tests;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError, Weak},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -35,7 +35,7 @@ use super::request::Outbox;
 use super::roster::{self, Roster};
 use super::wire;
 use super::{Link, Links, RemoteAddress};
-use crate::protocol::{AwaitedMemberStatus, ServerEvent, swarm_roster::RosterRow};
+use crate::protocol::{AwaitedMemberStatus, ServerEvent};
 use crate::server::ServerHandles;
 use hosted::{Hosted, WorkerRuntime};
 use hosted_runtime::RealRuntime;
@@ -94,71 +94,94 @@ impl Spawn {
     fn start_background(self: &Arc<Self>) {
         let weak = Arc::downgrade(self);
         tokio::spawn(async move {
+            enum Done {
+                Lease(SeatId),
+                Report(SeatId, Option<(String, Option<String>)>),
+                Stops,
+            }
             let mut last_sent: HashMap<SeatId, (String, Option<String>)> = HashMap::new();
             let mut tick = tokio::time::interval(Duration::from_millis(500));
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let mut stop_retry = 0u32;
+            let (done_tx, mut done_rx) = tokio::sync::mpsc::unbounded_channel::<Done>();
+            let mut leases = HashSet::new();
+            let mut reports = HashSet::new();
+            let mut stops = false;
             loop {
-                tick.tick().await;
-                let Some(spawn) = weak.upgrade() else {
-                    return;
-                };
-                let elapsed = spawn.started.elapsed();
-                spawn.hosted.retry_announcements();
-                for seat in spawn.hosted.committed_seats() {
-                    let attempt = seat.attempt;
-                    if let Some((peer, challenge)) = spawn.hosted.begin_challenge(attempt, elapsed)
-                    {
-                        let request = Request::SpawnLease(challenge.clone());
-                        if let Ok(Reply::Lease(answer)) =
-                            spawn.transport.request(peer, request).await
-                        {
-                            spawn.hosted.accept_lease(&answer, elapsed);
+                tokio::select! {
+                    Some(done) = done_rx.recv() => match done {
+                        Done::Lease(seat) => { leases.remove(&seat); }
+                        Done::Report(seat, sent) => {
+                            reports.remove(&seat);
+                            if let Some(sent) = sent { last_sent.insert(seat, sent); }
                         }
-                    }
-                    if let Some(session) = &seat.session {
-                        let current = {
-                            let members = spawn.handles.swarm_state.members.read().await;
-                            members.get(session.as_str()).map(|member| {
-                                (
-                                    member.status.clone(),
-                                    member.latest_completion_report.clone(),
-                                )
-                            })
-                        };
-                        if let Some((status, report)) = current.clone()
-                            && last_sent.get(&attempt.seat)
-                                != Some(&(status.clone(), report.clone()))
-                        {
-                            let command = SpawnCommand {
-                                op: store::fresh_op(),
-                                body: SpawnOperation::Report(WorkerReport {
-                                    attempt,
-                                    status,
-                                    report,
-                                }),
-                            };
-                            if matches!(
-                                spawn
-                                    .transport
-                                    .request(seat.coordinator_daemon, Request::Spawn(command))
-                                    .await,
-                                Ok(Reply::Spawn(SpawnReply::Receipt(_)))
-                            ) {
-                                last_sent.insert(
-                                    attempt.seat,
-                                    current.unwrap_or_else(|| ("running".into(), None)),
-                                );
+                        Done::Stops => { stops = false; }
+                    },
+                    _ = tick.tick() => {
+                        let Some(spawn) = weak.upgrade() else { return; };
+                        let elapsed = spawn.started.elapsed();
+                        spawn.hosted.retry_announcements();
+                        for seat in spawn.hosted.committed_seats() {
+                            let attempt = seat.attempt;
+                            if !leases.contains(&attempt.seat)
+                                && let Some((peer, challenge)) = spawn.hosted.begin_challenge(attempt, elapsed)
+                            {
+                                leases.insert(attempt.seat);
+                                let (task, tx) = (Arc::clone(&spawn), done_tx.clone());
+                                tokio::spawn(async move {
+                                    let request = Request::SpawnLease(challenge);
+                                    if let Ok(Reply::Lease(answer)) =
+                                        task.transport.request(peer, request).await
+                                    {
+                                        task.hosted.accept_lease(&answer, task.started.elapsed());
+                                    }
+                                    let _ = tx.send(Done::Lease(attempt.seat));
+                                });
+                            }
+                            if let Some(session) = &seat.session {
+                                let current = {
+                                    let members = spawn.handles.swarm_state.members.read().await;
+                                    members.get(session.as_str()).map(|member| {
+                                        (member.status.clone(), member.latest_completion_report.clone())
+                                    })
+                                };
+                                if let Some(current) = current
+                                    && last_sent.get(&attempt.seat) != Some(&current)
+                                    && !reports.contains(&attempt.seat)
+                                {
+                                    reports.insert(attempt.seat);
+                                    let command = SpawnCommand {
+                                        op: store::fresh_op(),
+                                        body: SpawnOperation::Report(WorkerReport {
+                                            attempt,
+                                            status: current.0.clone(),
+                                            report: current.1.clone(),
+                                        }),
+                                    };
+                                    let (task, tx) = (Arc::clone(&spawn), done_tx.clone());
+                                    tokio::spawn(async move {
+                                        let accepted = matches!(
+                                            task.transport.request(seat.coordinator_daemon, Request::Spawn(command)).await,
+                                            Ok(Reply::Spawn(SpawnReply::Receipt(_)))
+                                        );
+                                        let _ = tx.send(Done::Report(attempt.seat, accepted.then_some(current)));
+                                    });
+                                }
                             }
                         }
+                        stop_retry += 1;
+                        if stop_retry >= 4 && !stops {
+                            stop_retry = 0;
+                            stops = true;
+                            let (task, tx) = (Arc::clone(&spawn), done_tx.clone());
+                            tokio::spawn(async move {
+                                task.coordinator.retry_stops(now_ms()).await;
+                                task.coordinator.settle_stops(now_ms()).await;
+                                let _ = tx.send(Done::Stops);
+                            });
+                        }
                     }
                 }
-                stop_retry += 1;
-                if stop_retry >= 4 {
-                    stop_retry = 0;
-                    spawn.coordinator.retry_stops(now_ms()).await;
-                }
-                spawn.coordinator.settle_stops(now_ms()).await;
             }
         });
         let weak = Arc::downgrade(self);
@@ -302,6 +325,13 @@ pub(in crate::server) async fn spawn_remote(
     budget: Envelope,
     isolation: Option<WorkerIsolation>,
 ) -> Result<String> {
+    if let Some(isolation) = isolation
+        && isolation != WorkerIsolation::Shared
+    {
+        anyhow::bail!(
+            "Remote spawn supports only isolation \"shared\"; {isolation} needs a local placement."
+        );
+    }
     let Some(spawn) = active() else {
         anyhow::bail!(
             "Remote spawn needs an iroh-enabled build with [iroh] enabled = true; this daemon has no federation transport."

@@ -105,6 +105,10 @@ fn apply_action(
             journal::accept(db, peer, credit, request)?;
             BudgetResult::GrantChanged
         }
+        BudgetOperation::ReduceCredit { credit, amount } => {
+            journal::reduce(db, peer, credit, amount)?;
+            BudgetResult::GrantChanged
+        }
         BudgetOperation::RequestBudget { seat, amount } => {
             let mut tree = store::tree(db)?;
             tree.request(peer, seat, op, amount)?;
@@ -192,6 +196,47 @@ pub(super) fn spawn_send_credit(home: &Path, credit: Credit, executor: DaemonId)
                 request: None,
             },
         )
+    })
+}
+
+/// Reserve a nested child from its parent's existing credit. No ancestor
+/// envelope or cap grows; the parent's credit and executor ceiling shrink.
+pub(super) fn spawn_reserve_child(
+    home: &Path,
+    parent: SeatId,
+    parent_credit: CreditId,
+    child: SeatId,
+    executor: DaemonId,
+    amount: Envelope,
+) -> Result<Credit> {
+    let store = Store::new(home);
+    if !store.exists()? {
+        store.initialize()?;
+    }
+    store.commit(|db| {
+        let mut tree = store::tree(db)?;
+        let op = outbox::fresh_id();
+        let (credit, remaining, parent_executor) = tree.move_credit_to_child(
+            parent_credit,
+            CreditId(op),
+            child,
+            parent,
+            executor,
+            amount,
+        )?;
+        let reduce_op = outbox::fresh_id();
+        outbox::enqueue(
+            db,
+            &format!("spawn-reduce:{}:{reduce_op}", parent_credit.0),
+            parent_executor,
+            reduce_op,
+            BudgetOperation::ReduceCredit {
+                credit: parent_credit,
+                amount: remaining,
+            },
+        )?;
+        store::save_tree(db, &tree)?;
+        Ok(credit)
     })
 }
 

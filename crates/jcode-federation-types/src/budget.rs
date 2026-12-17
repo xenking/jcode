@@ -63,6 +63,10 @@ pub enum BudgetOperation {
         credit: Credit,
         request: Option<OpId>,
     },
+    ReduceCredit {
+        credit: CreditId,
+        amount: Envelope,
+    },
     UsageCheckpoint {
         credit: CreditId,
         usage: UsageCheckpoint,

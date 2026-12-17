@@ -171,6 +171,54 @@ impl BudgetTree {
         Ok(())
     }
 
+    /// Move part of a parent seat's credit to a nested child. Ancestor
+    /// envelopes and caps stay unchanged; the parent keeps the remainder.
+    pub(super) fn move_credit_to_child(
+        &mut self,
+        parent_credit: CreditId,
+        child_credit: CreditId,
+        child: SeatId,
+        parent: SeatId,
+        executor: DaemonId,
+        amount: Envelope,
+    ) -> Result<(Credit, Envelope, DaemonId)> {
+        ensure!(amount != Envelope::ZERO, "empty child budget");
+        let allocation = self
+            .allocations
+            .get(&parent_credit)
+            .context("unknown parent credit")?;
+        ensure!(
+            allocation.credit.seat == parent,
+            "parent credit belongs to another seat"
+        );
+        ensure!(!allocation.sealed, "parent credit is already sealed");
+        let remaining = allocation
+            .credit
+            .amount
+            .checked_sub(amount)
+            .context("child budget exceeds the parent's credit")?;
+        ensure!(
+            remaining.contains(allocation.usage.debited),
+            "child budget exceeds the parent's unspent credit"
+        );
+        let parent_executor = self.executor(parent)?;
+        let Entry::Vacant(entry) = self.seats.entry(child) else {
+            anyhow::bail!("seat already exists");
+        };
+        entry.insert(Seat {
+            parent: Some(parent),
+            executor,
+            envelope: amount,
+            cap: amount,
+            pending: None,
+        });
+        if let Some(allocation) = self.allocations.get_mut(&parent_credit) {
+            allocation.credit.amount = remaining;
+        }
+        let credit = self.reserve(child_credit, child, parent, amount, None)?;
+        Ok((credit, remaining, parent_executor))
+    }
+
     /// A coordinator seat created for a remote spawn. An existing seat gains
     /// the extra envelope (and its cap follows when it was not lowered).
     pub(super) fn ensure_root_seat(

@@ -12,20 +12,19 @@ use std::{
 use anyhow::{Result, anyhow};
 use futures::future::BoxFuture;
 use jcode_federation_types::{
-    Cursor, DaemonId, OpId, RefusalKind, Reply, Request, SeatId, SessionKey,
-    budget::{Credit, CreditId, Envelope},
+    DaemonId, OpId, RefusalKind, Reply, Request, SeatId, SessionKey,
+    budget::{Credit, Envelope},
     roster::SeatBinding,
     spawn::{
         AttemptId, ChildSpawn, ChildSpawned, CommitRequest, Committed, LeaseAnswer, LeaseChallenge,
         Placement, PrepareRequest, Prepared, SpawnCommand, SpawnOperation, SpawnOutcome,
-        SpawnReceipt, SpawnRefusalKind, StopReport, StopRequest, WorkerReport,
+        SpawnRefusalKind, StopReport, StopRequest, WorkerReport,
     },
 };
 
 use super::super::budget;
 use super::super::request::Outbox;
 use super::super::roster::Roster;
-use super::super::wire::roster::StopProof;
 use super::stop_helpers::{descendants, find_target, format_time, lifecycle_status, sanitize};
 use super::store::{CoordinatorSeat, HostProof, RemoteState, SeatBody, Store, fresh_op};
 use crate::protocol::swarm_roster::{RosterLink, RosterRow};
@@ -152,14 +151,21 @@ impl Coordinator {
             label: Some(spec.label.clone()),
         };
         let credit = if let Some(parent) = spec.parent {
-            budget::spawn_reserve(
-                &self.home,
-                parent,
-                false,
-                seat,
-                spec.placement.peer,
-                spec.budget,
-            )
+            let parent_credit = match self.store.current_seat_logged(parent) {
+                Some(SeatBody::Coordinator(seat)) => seat.credit,
+                _ => None,
+            }
+            .ok_or_else(|| anyhow!("the parent seat has no credit to move to a child"));
+            parent_credit.and_then(|parent_credit| {
+                budget::spawn_reserve_child(
+                    &self.home,
+                    parent,
+                    parent_credit,
+                    seat,
+                    spec.placement.peer,
+                    spec.budget,
+                )
+            })
         } else {
             let parent = coordinator_seat(&spec.coordinator);
             budget::spawn_reserve(
@@ -961,16 +967,20 @@ impl Coordinator {
                 continue;
             }
             let address = seat.address.clone();
-            if !requested.is_empty()
-                && !requested.iter().any(|target| {
-                    target == &address
-                        || target == &seat.attempt.seat.0.to_string()
+            let requested_as = if requested.is_empty() {
+                None
+            } else {
+                requested.iter().find(|target| {
+                    let target = target.as_str();
+                    target == address
+                        || target == seat.attempt.seat.0.to_string()
                         || seat
                             .executor
                             .as_ref()
                             .is_some_and(|session| session.as_str() == target)
                 })
-            {
+            };
+            if !requested.is_empty() && requested_as.is_none() {
                 continue;
             }
             let row = rows.iter().find(|row| row.address == address);
@@ -997,7 +1007,7 @@ impl Coordinator {
             let done = status == "unreachable" || target_status.iter().any(|s| s == &status);
             let friendly = address.split('@').next().map(str::to_string);
             out.push(crate::protocol::AwaitedMemberStatus {
-                session_id: address,
+                session_id: requested_as.cloned().unwrap_or(address),
                 friendly_name: friendly,
                 status,
                 done,

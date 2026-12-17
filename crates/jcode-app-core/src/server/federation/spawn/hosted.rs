@@ -384,6 +384,12 @@ impl Hosted {
                 "no attempt is known for this seat",
             ));
         };
+        if seat.coordinator_daemon != peer {
+            return Err(Refusal::new(
+                SpawnRefusalKind::NotVisible,
+                "this peer does not coordinate that seat",
+            ));
+        }
         if seat.attempt.generation != request.attempt.generation {
             return Err(Refusal::new(
                 SpawnRefusalKind::StaleAttempt,
