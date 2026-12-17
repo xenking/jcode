@@ -56,6 +56,10 @@ const LEDGER: &[(&str, Disposition)] = &[
     // Window-focus report that lets the server batch its stream coarsely for a
     // hidden TUI. Unacknowledged and purely a wakeup optimization.
     ("ClientFocus", ClientInternal),
+    (
+        "CommStop",
+        Gap("clients cannot stop a swarm seat the way the TUI roster does"),
+    ),
     ("Compact", Covered),
     ("ConfigureTools", Covered),
     ("CycleModel", ClientInternal),

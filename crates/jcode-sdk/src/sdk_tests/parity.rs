@@ -120,6 +120,7 @@ const CAPABILITIES: &[Capability] = &[
     cap("routing_intent", "routingIntent"),
     cap("route_pin", "routePin"),
     cap("routing_view", "routingView"),
+    cap("set_routing_multiplier", "setRoutingMultiplier"),
     cap("configure_tools", "configureTools"),
     cap("list_tools", "listTools"),
     cap("submit_tool_result", "submitToolResult"),

@@ -1426,6 +1426,19 @@ export class JcodeClient extends EventEmitter {
   }
 
   /**
+   * Set one account's capacity multiplier, or clear the override when
+   * `multiplier` is omitted. Returns the updated routing view.
+   */
+  async setRoutingMultiplier(account: string, multiplier?: number): Promise<RoutingView> {
+    this.requireRouting();
+    const request = multiplier === undefined
+      ? { req: "set_routing_multiplier" as const, account }
+      : { req: "set_routing_multiplier" as const, account, multiplier };
+    const frame = await this.expectReply(request, "routing_view");
+    return frame.view;
+  }
+
+  /**
    * Set how much the model deliberates before answering.
    *
    * Typically "minimal" | "low" | "medium" | "high" | "xhigh" | "max", but the
