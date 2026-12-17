@@ -27,9 +27,7 @@ pub(super) fn spawn_response<E: std::fmt::Display>(
                             crate::server::harness_listener::federation::spawn::remote_spawn_info(
                                 &new_session_id,
                             )
-                            .map_or((Default::default(), None), |(isolation, working_dir)| {
-                                (isolation, working_dir)
-                            });
+                            .unwrap_or((Default::default(), None));
                         (None, isolation, working_dir)
                     }
                 };
