@@ -275,7 +275,7 @@ pub(crate) fn provider_keys() -> Vec<ProviderKeys> {
 }
 
 /// A saved login or API key and how it is billed by default.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SavedAccount {
     /// `provider:label`, the id `[[routing.accounts]]` uses.
     pub id: String,
@@ -285,6 +285,8 @@ pub struct SavedAccount {
     /// Subscription for OAuth plans, metered for API keys, credits for
     /// credit-funded plans, until `[[routing.accounts]]` says otherwise.
     pub kind: AccountKind,
+    /// The plan's capacity multiplier when locally known, else `None`.
+    pub multiplier: Option<f64>,
     /// A labelled API key, never in the Auto-switch list until it is placed.
     pub api_key: bool,
 }
@@ -309,6 +311,10 @@ pub fn saved_accounts(keys: &[ProviderKeys]) -> Vec<SavedAccount> {
         saved.push(SavedAccount {
             display_name: identity.display_name,
             kind: credential_kind(identity.kind),
+            multiplier: identity
+                .plan
+                .as_deref()
+                .map(|plan| crate::auth::account_identity::plan_multiplier(Some(plan))),
             api_key: false,
             id: id.to_string(),
         });
@@ -322,6 +328,7 @@ pub fn saved_accounts(keys: &[ProviderKeys]) -> Vec<SavedAccount> {
                     |label| format!("{} · {label} · API key", provider.provider),
                 ),
                 kind: credential_kind(kind),
+                multiplier: None,
                 api_key: true,
                 id: account.id.to_string(),
             });

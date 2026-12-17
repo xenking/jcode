@@ -65,6 +65,7 @@ fn state(used: f64, grants: Vec<Grant>) -> AccountState {
         readings: vec![weekly(used)],
         availability: Availability::Ready,
         grants,
+        calibrated_multiplier: None,
     }
 }
 
@@ -369,10 +370,10 @@ fn wall_offers_redeem_and_compact_switch_in_the_gate() {
     ));
 }
 
-// Rule 5: a grant that would expire unused is free room, so load drains to
-// its account ahead of priority.
+// A grant that would expire unused shortens the deadline; with demand that
+// leaves the room use-or-lose, load drains there ahead of priority.
 #[test]
-fn a_wasting_grant_is_free_room_ahead_of_priority() {
+fn a_wasting_grant_that_leaves_room_use_or_lose_beats_priority() {
     let policy = policy(OnLimit::Switch);
     let fresh = Request {
         model: MODEL,
@@ -380,22 +381,22 @@ fn a_wasting_grant_is_free_room_ahead_of_priority() {
     };
     let without = decide(
         &policy,
-        &snapshot(state(30.0, vec![]), state(50.0, vec![])),
+        &{
+            let mut snap = snapshot(state(30.0, vec![]), state(50.0, vec![]));
+            snap.forecast_units_per_sec = Some(1.0 / 3_600.0);
+            snap
+        },
         &Intents::default(),
         fresh,
         NOW,
     );
     assert_eq!(account_of(&without), "claude:a");
-    let with = decide(
-        &policy,
-        &snapshot(
-            state(30.0, vec![]),
-            state(50.0, vec![weekly_grant(NOW + DAY)]),
-        ),
-        &Intents::default(),
-        fresh,
-        NOW,
+    let mut with_snap = snapshot(
+        state(30.0, vec![]),
+        state(50.0, vec![weekly_grant(NOW + DAY)]),
     );
+    with_snap.forecast_units_per_sec = Some(1.0 / 3_600.0);
+    let with = decide(&policy, &with_snap, &Intents::default(), fresh, NOW);
     assert_eq!(account_of(&with), "claude:b");
 }
 

@@ -74,12 +74,14 @@ pub fn effective(
             id: account.id.clone(),
             kind: Some(account.kind),
             priority: Some(PriorityConfig::Flat(position as u32)),
+            multiplier: account.multiplier,
             ..AccountConfig::default()
         };
         accounts.push(match listed(&account.id) {
             Some(entry) => AccountConfig {
                 kind: entry.kind.or(found.kind),
                 priority: entry.priority.or(found.priority),
+                multiplier: entry.multiplier.or(found.multiplier),
                 ..entry
             },
             None => found,

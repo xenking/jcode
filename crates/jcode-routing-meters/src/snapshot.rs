@@ -4,6 +4,7 @@ use chrono::TimeZone;
 use jcode_routing_policy::config::MeterSource;
 use jcode_routing_policy::{AccountId, AccountState, Balance, Grant, Policy, Reading, Snapshot};
 
+use crate::history::UsageHistory;
 use crate::ledger::{Ledger, window_reset, window_start};
 
 /// Where live provider readings come from. Implementations read caches only:
@@ -32,6 +33,7 @@ pub fn build<Tz: TimeZone>(
     now: i64,
     meters: &dyn Meters,
     ledger: Option<&Ledger>,
+    history: Option<&UsageHistory>,
     tz: &Tz,
 ) -> Snapshot {
     let mut snapshot = Snapshot::default();
@@ -44,15 +46,26 @@ pub fn build<Tz: TimeZone>(
             .readings(&account.id, now)
             .filter(|readings| !readings.is_empty());
         if let Some(readings) = readings {
+            let calibrated_multiplier = history
+                .and_then(|history| history.calibrated_multiplier(&account.id, &readings, now));
             snapshot.accounts.insert(
                 account.id.clone(),
                 AccountState {
                     readings,
                     grants: meters.grants(&account.id, now),
+                    calibrated_multiplier,
                     ..AccountState::default()
                 },
             );
         }
+    }
+    if let Some(history) = history {
+        let providers: Vec<String> = policy
+            .accounts
+            .iter()
+            .map(|account| account.id.provider().to_string())
+            .collect();
+        snapshot.forecast_units_per_sec = history.forecast_units_per_sec(&providers, now);
     }
     if let Some(ledger) = ledger {
         for budget in policy

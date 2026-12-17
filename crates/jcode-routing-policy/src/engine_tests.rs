@@ -55,6 +55,7 @@ fn snapshot(entries: Vec<(&str, Vec<Reading>)>) -> Snapshot {
                         readings,
                         availability: Availability::Ready,
                         grants: Vec::new(),
+                        calibrated_multiplier: None,
                     },
                 )
             })
@@ -665,6 +666,7 @@ fn pin_wins_over_priority_and_blocks_when_unavailable() {
             readings: vec![],
             availability: Availability::EgressDown,
             grants: Vec::new(),
+            calibrated_multiplier: None,
         },
     );
     assert!(matches!(
@@ -775,6 +777,7 @@ fn eviction_expires_and_egress_down_skips() {
             readings: vec![],
             availability: Availability::Evicted { until: NOW + 30 },
             grants: Vec::new(),
+            calibrated_multiplier: None,
         },
     );
     assert_eq!(
@@ -877,54 +880,64 @@ fn ready(account: AccountId, readings: Vec<Reading>) -> (AccountId, AccountState
             readings,
             availability: Availability::Ready,
             grants: Vec::new(),
+            calibrated_multiplier: None,
         },
     )
 }
 
-// Order of choice: room that would be lost beats priority, and only while
-// the pool is behind its pace line.
+// Rule 4: without demand history priority decides and no account is
+// use-or-lose, however near its reset its spare room is.
 #[test]
-fn expiring_room_behind_pace_beats_priority_only_while_behind() {
+fn without_forecast_history_priority_decides_and_nothing_is_use_or_lose() {
     let policy = policy(
         vec![
-            account("claude:low", AccountKind::Subscription, 5),
-            account("claude:high", AccountKind::Subscription, 1),
+            with_multiplier(account("claude:low", AccountKind::Subscription, 5), 1.0),
+            with_multiplier(account("claude:high", AccountKind::Subscription, 1), 1.0),
         ],
         vec![],
     );
-    let snap = |low_used: f64| {
-        let mut snap = Snapshot::default();
-        snap.accounts.insert(
-            id("claude:low"),
-            // 10h of the 7d window left.
-            ready(
-                id("claude:low"),
-                vec![pct_at(Window::days(7), low_used, NOW + 36_000)],
-            )
-            .1,
-        );
-        // 90% used with 80% of the 5h window gone: ahead of pace.
-        snap.accounts.insert(
-            id("claude:high"),
-            ready(id("claude:high"), vec![pct(Window::hours(5), 90.0)]).1,
-        );
-        snap
+    let state = || {
+        states_snapshot(
+            vec![
+                (
+                    "claude:low",
+                    capacity_state(two_readings(60.0, NOW + 36_000), vec![]),
+                ),
+                (
+                    "claude:high",
+                    capacity_state(two_readings(10.0, NOW + 120 * 3_600), vec![]),
+                ),
+            ],
+            1.0,
+        )
     };
-    let choose = |snap: &Snapshot| {
+    let absent = Snapshot {
+        forecast_units_per_sec: None,
+        ..state()
+    };
+    assert_eq!(
         used(&decide(
             &policy,
-            snap,
+            &absent,
             &Intents::default(),
             interactive("m"),
-            NOW,
-        ))
-        .to_string()
-    };
-    // 60% with 6% of the week left is far behind the pace line: the spare is
-    // lost at the reset, so it drains first.
-    assert_eq!(choose(&snap(60.0)), "claude:low");
-    // 94.5% is past the 94.05% pace line, so priority decides again.
-    assert_eq!(choose(&snap(94.5)), "claude:high");
+            NOW
+        )),
+        "claude:high",
+        "no history: priority only"
+    );
+    // Once a forecast exists, low's 40 units outlast the 10h demand it can
+    // absorb, so the use-or-lose account goes first.
+    assert_eq!(
+        used(&decide(
+            &policy,
+            &state(),
+            &Intents::default(),
+            interactive("m"),
+            NOW
+        )),
+        "claude:low"
+    );
 }
 
 #[test]
@@ -996,6 +1009,7 @@ fn state_at(used: f64, availability: Availability) -> AccountState {
         readings: vec![pct(Window::hours(5), used)],
         availability,
         grants: Vec::new(),
+        calibrated_multiplier: None,
     }
 }
 
@@ -1086,8 +1100,8 @@ fn a_forced_move_names_why_the_account_could_not_serve() {
     }
 }
 
-// The popover incident: another account is behind its pace line, so its room
-// is lost at the reset. That drains first for a session with nothing to lose,
+// The popover incident: another account is use-or-lose, so its room would be
+// lost at the reset. That drains first for a session with nothing to lose,
 // never for one with a warm cache.
 fn pace_pair() -> (Policy, Snapshot, AccountId) {
     let policy = policy(
@@ -1100,23 +1114,21 @@ fn pace_pair() -> (Policy, Snapshot, AccountId) {
     let mut snap = Snapshot::default();
     snap.accounts.insert(
         id("claude:otter"),
-        // Ahead of its pace line and still under the ceiling: nothing to lose.
-        ready(id("claude:otter"), vec![pct(Window::hours(5), 90.0)]).1,
+        // 10 units of room against 100h of demand: it will all be used, so
+        // there is nothing to lose by waiting.
+        capacity_state(two_readings(90.0, NOW + 100 * 3_600), vec![]),
     );
-    // 60% used with 6% of the week left: far behind pace.
+    // 40 units of room with its weekly reset in 10h: use-or-lose.
     snap.accounts.insert(
         id("claude:fox"),
-        ready(
-            id("claude:fox"),
-            vec![pct_at(Window::days(7), 60.0, NOW + 36_000)],
-        )
-        .1,
+        capacity_state(two_readings(60.0, NOW + 10 * 3_600), vec![]),
     );
+    snap.forecast_units_per_sec = hourly(1.0);
     (policy, snap, id("claude:otter"))
 }
 
 #[test]
-fn a_warm_session_is_never_moved_for_pace() {
+fn a_warm_session_is_never_moved_for_use_or_lose() {
     let (policy, snap, current) = pace_pair();
     let decision = decide(
         &policy,
@@ -1145,7 +1157,7 @@ fn a_warm_session_is_never_moved_for_pace() {
 }
 
 #[test]
-fn a_new_session_starts_on_the_account_behind_pace_without_leaving_anything() {
+fn a_new_session_starts_on_the_use_or_lose_account_without_leaving_anything() {
     let (policy, snap, current) = pace_pair();
     let decision = decide(
         &policy,
@@ -1160,4 +1172,312 @@ fn a_new_session_starts_on_the_account_behind_pace_without_leaving_anything() {
         "a new session has no account to leave: {}",
         reason_of(&decision)
     );
+}
+
+// ---- Use-or-lose on absolute capacity -------------------------------------
+
+fn hourly(rate: f64) -> Option<f64> {
+    Some(rate / 3_600.0)
+}
+
+fn with_multiplier(mut raw: AccountConfig, multiplier: f64) -> AccountConfig {
+    raw.multiplier = Some(multiplier);
+    raw
+}
+
+fn two_readings(week_used: f64, week_resets_at: i64) -> Vec<Reading> {
+    vec![
+        pct_at(Window::hours(5), 0.0, NOW + 5 * 3_600),
+        pct_at(Window::days(7), week_used, week_resets_at),
+    ]
+}
+
+fn weekly_grant_for(window: Window, expires_at: i64) -> crate::Grant {
+    crate::Grant {
+        expires_at,
+        windows: vec![window],
+        model_class: None,
+    }
+}
+
+fn states_snapshot(entries: Vec<(&str, AccountState)>, forecast_hourly: f64) -> Snapshot {
+    let mut snap = Snapshot {
+        accounts: entries
+            .into_iter()
+            .map(|(raw, state)| (id(raw), state))
+            .collect(),
+        ..Snapshot::default()
+    };
+    snap.forecast_units_per_sec = hourly(forecast_hourly);
+    snap
+}
+
+fn capacity_state(readings: Vec<Reading>, grants: Vec<crate::Grant>) -> AccountState {
+    AccountState {
+        readings,
+        availability: Availability::Ready,
+        grants,
+        calibrated_multiplier: None,
+    }
+}
+
+// U2: the team grant expires in 60h but the team can absorb all 115 units
+// before then; the personal Max's 2000 units would outlast its 150h reset.
+#[test]
+fn u2_room_a_light_account_can_absorb_does_not_beat_an_urgent_large_plan() {
+    let policy = policy(
+        vec![
+            with_multiplier(account("claude:team5x", AccountKind::Subscription, 0), 5.0),
+            with_multiplier(account("claude:own20x", AccountKind::Subscription, 1), 20.0),
+        ],
+        vec![],
+    );
+    let snap = states_snapshot(
+        vec![
+            (
+                "claude:team5x",
+                capacity_state(
+                    two_readings(77.0, NOW + 120 * 3_600),
+                    vec![weekly_grant_for(Window::days(7), NOW + 60 * 3_600)],
+                ),
+            ),
+            (
+                "claude:own20x",
+                capacity_state(two_readings(0.0, NOW + 150 * 3_600), vec![]),
+            ),
+        ],
+        2.8,
+    );
+    let decision = decide(&policy, &snap, &Intents::default(), interactive("m"), NOW);
+    assert_eq!(used(&decision), "claude:own20x", "{decision:?}");
+    assert!(
+        reason_of(&decision).contains("units would be lost"),
+        "{}",
+        reason_of(&decision)
+    );
+}
+
+// U3: personal Max has 60% of a 20x week left and resets in 8h. Its 1200
+// units are use-or-lose even though the higher-priority team seat is behind
+// its weekly pace line.
+#[test]
+fn u3_low_priority_large_room_resetting_soon_is_use_or_lose() {
+    let policy = policy(
+        vec![
+            with_multiplier(account("claude:team5x", AccountKind::Subscription, 0), 5.0),
+            with_multiplier(account("claude:own20x", AccountKind::Subscription, 1), 20.0),
+        ],
+        vec![],
+    );
+    let snap = states_snapshot(
+        vec![
+            (
+                "claude:team5x",
+                capacity_state(two_readings(0.0, NOW + 150 * 3_600), vec![]),
+            ),
+            (
+                "claude:own20x",
+                capacity_state(two_readings(40.0, NOW + 8 * 3_600), vec![]),
+            ),
+        ],
+        4.8,
+    );
+    let decision = decide(&policy, &snap, &Intents::default(), interactive("m"), NOW);
+    assert_eq!(used(&decision), "claude:own20x", "{decision:?}");
+    let reason = reason_of(&decision);
+    assert!(
+        reason.contains("1200 units") && reason.contains("reset in 8h"),
+        "{reason}"
+    );
+}
+
+// U6: a heavy week with a grant expiring in 38h on the low-priority personal
+// Max: its 800 units would be lost before its reset.
+#[test]
+fn u6_heavy_week_grant_on_low_priority_drains_first() {
+    let policy = policy(
+        vec![
+            with_multiplier(account("claude:team5x", AccountKind::Subscription, 0), 5.0),
+            with_multiplier(account("claude:own20x", AccountKind::Subscription, 1), 20.0),
+        ],
+        vec![],
+    );
+    let snap = states_snapshot(
+        vec![
+            (
+                "claude:team5x",
+                capacity_state(two_readings(0.0, NOW + 90 * 3_600), vec![]),
+            ),
+            (
+                "claude:own20x",
+                capacity_state(
+                    two_readings(60.0, NOW + 130 * 3_600),
+                    vec![weekly_grant_for(Window::days(7), NOW + 38 * 3_600)],
+                ),
+            ),
+        ],
+        10.2667,
+    );
+    let decision = decide(&policy, &snap, &Intents::default(), interactive("m"), NOW);
+    assert_eq!(used(&decision), "claude:own20x", "{decision:?}");
+    let reason = reason_of(&decision);
+    assert!(
+        reason.contains("grant on claude:own20x expires in 38h"),
+        "{reason}"
+    );
+}
+
+// U8: both accounts are use-or-lose; the team grant expires in 62h, sooner
+// than the higher-priority personal Max resets in 90h.
+#[test]
+fn u8_earlier_grant_deadline_beats_higher_priority_plan() {
+    let policy = policy(
+        vec![
+            with_multiplier(account("claude:own20x", AccountKind::Subscription, 0), 20.0),
+            with_multiplier(account("claude:team5x", AccountKind::Subscription, 1), 5.0),
+        ],
+        vec![],
+    );
+    let snap = states_snapshot(
+        vec![
+            (
+                "claude:own20x",
+                capacity_state(two_readings(0.0, NOW + 90 * 3_600), vec![]),
+            ),
+            (
+                "claude:team5x",
+                capacity_state(
+                    two_readings(20.0, NOW + 120 * 3_600),
+                    vec![weekly_grant_for(Window::days(7), NOW + 62 * 3_600)],
+                ),
+            ),
+        ],
+        5.6,
+    );
+    let decision = decide(&policy, &snap, &Intents::default(), interactive("m"), NOW);
+    assert_eq!(used(&decision), "claude:team5x", "{decision:?}");
+    assert!(
+        reason_of(&decision).contains("grant on claude:team5x expires in 62h"),
+        "{}",
+        reason_of(&decision)
+    );
+}
+
+// Hysteresis: the current account stays use-or-lose until its room falls
+// below 0.7 of what it can absorb, so spending it does not bounce the session
+// straight back to the higher-priority account.
+#[test]
+fn current_use_or_lose_account_stays_through_hysteresis_without_flapping() {
+    let policy = policy(
+        vec![
+            with_multiplier(account("claude:high", AccountKind::Subscription, 1), 1.0),
+            with_multiplier(account("claude:low", AccountKind::Subscription, 2), 1.0),
+        ],
+        vec![],
+    );
+    let choose = |low_used: f64, current: Option<&str>| {
+        let snap = states_snapshot(
+            vec![
+                (
+                    "claude:high",
+                    capacity_state(two_readings(0.0, NOW + 100 * 3_600), vec![]),
+                ),
+                (
+                    "claude:low",
+                    capacity_state(two_readings(low_used, NOW + 10 * 3_600), vec![]),
+                ),
+            ],
+            10.0,
+        );
+        let current = current.map(id);
+        let request = Request {
+            current: current.as_ref(),
+            ..interactive("m")
+        };
+        used(&decide(&policy, &snap, &Intents::default(), request, NOW)).to_string()
+    };
+    // low: 75 units of room, absorb 100 -> 0.7 x absorb = 70, so as current it
+    // remains use-or-lose and its 10h deadline wins.
+    assert_eq!(choose(25.0, Some("claude:low")), "claude:low");
+    // At 69 units of room it is below 0.7 x absorb and the priority account wins.
+    assert_eq!(choose(31.0, Some("claude:low")), "claude:high");
+    // Without being current, 75 units of room is not enough to be urgent.
+    assert_eq!(choose(25.0, None), "claude:high");
+}
+
+// Calibration refines the plan prior: the same 6% window room is 120 units
+// at a measured 20x scale and only 6 units at the 1x prior.
+#[test]
+fn calibrated_multiplier_refines_the_plan_prior() {
+    let policy = policy(
+        vec![
+            with_multiplier(account("claude:other", AccountKind::Subscription, 1), 1.0),
+            with_multiplier(account("claude:own", AccountKind::Subscription, 2), 1.0),
+        ],
+        vec![],
+    );
+    let mut own = capacity_state(two_readings(94.0, NOW + 8 * 3_600), vec![]);
+    let mut snap = states_snapshot(
+        vec![
+            (
+                "claude:other",
+                capacity_state(two_readings(0.0, NOW + 150 * 3_600), vec![]),
+            ),
+            ("claude:own", own.clone()),
+        ],
+        5.0,
+    );
+    // 6% x 1x = 6 units < 40 absorbed in 8h: not urgent, priority wins.
+    assert_eq!(
+        used(&decide(
+            &policy,
+            &snap,
+            &Intents::default(),
+            interactive("m"),
+            NOW
+        )),
+        "claude:other"
+    );
+    own.calibrated_multiplier = Some(20.0);
+    snap.accounts.insert(id("claude:own"), own);
+    // 6% x 20x = 120 units >= 40 absorbed in 8h: use-or-lose wins.
+    assert_eq!(
+        used(&decide(
+            &policy,
+            &snap,
+            &Intents::default(),
+            interactive("m"),
+            NOW
+        )),
+        "claude:own"
+    );
+}
+
+#[test]
+fn account_capacity_reports_room_deadline_and_use_or_lose() {
+    let policy = policy(
+        vec![with_multiplier(
+            account("claude:own20x", AccountKind::Subscription, 1),
+            20.0,
+        )],
+        vec![],
+    );
+    let snap = states_snapshot(
+        vec![(
+            "claude:own20x",
+            capacity_state(
+                two_readings(40.0, NOW + 8 * 3_600),
+                vec![weekly_grant_for(Window::days(7), NOW + 2 * 3_600)],
+            ),
+        )],
+        4.8,
+    );
+    let account = policy.account(&id("claude:own20x")).unwrap();
+    let capacity = crate::account_capacity(&snap, account, None, None, NOW);
+    assert_eq!(capacity.multiplier, 20.0);
+    assert_eq!(capacity.calibrated_multiplier, None);
+    assert_eq!(capacity.room_units, Some(1200.0));
+    assert_eq!(capacity.deadline, Some(NOW + 2 * 3_600));
+    assert_eq!(capacity.deadline_kind, Some(crate::DeadlineKind::Grant));
+    assert!(capacity.use_or_lose);
 }

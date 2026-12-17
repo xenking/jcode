@@ -231,6 +231,11 @@ fn strategy_fields_report_every_problem_at_once() {
         [[routing.accounts]]
         id = "openai:y"
         kind = "credits"
+        multiplier = 0
+
+        [[routing.accounts]]
+        id = "openai:z"
+        kind = "credits"
         weight = 0
 
         [[routing.budgets]]
@@ -248,6 +253,7 @@ fn strategy_fields_report_every_problem_at_once() {
         "evict_after",
         "evict_for",
         "weight must be positive",
+        "multiplier must be positive",
         "month@15 (day 1..=28)",
     ] {
         assert!(joined.contains(needle), "missing `{needle}` in:\n{joined}");

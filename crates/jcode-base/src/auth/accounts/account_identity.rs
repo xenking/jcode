@@ -41,6 +41,22 @@ pub fn plan_display(raw: &str) -> Option<String> {
     Some(words.join(" "))
 }
 
+/// A plan's capacity multiplier: x of API usage, one unit being 1% of a 1x
+/// weekly window. Claude Max 20x is 20, Max 5x and team seats are 5; unknown
+/// plans are the 1x prior until a routing config or measurement refines it.
+pub fn plan_multiplier(plan: Option<&str>) -> f64 {
+    let raw = plan
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase()
+        .replace([' ', '_', '-'], "");
+    match raw.as_str() {
+        "max20x" | "20x" => 20.0,
+        "max5x" | "5x" | "team" => 5.0,
+        _ => 1.0,
+    }
+}
+
 /// How a saved login is billed when the user has not said otherwise.
 ///
 /// OAuth plans are subscriptions with windows that reset on their own. API
@@ -252,6 +268,16 @@ mod tests {
             assert_eq!(plan_display(raw).as_deref(), Some(shown), "{raw}");
         }
         assert_eq!(plan_display("  "), None);
+    }
+
+    #[test]
+    fn plan_multipliers_follow_the_known_plans() {
+        assert_eq!(plan_multiplier(Some("max_20x")), 20.0);
+        assert_eq!(plan_multiplier(Some("Max 20x")), 20.0);
+        assert_eq!(plan_multiplier(Some("max_5x")), 5.0);
+        assert_eq!(plan_multiplier(Some("team")), 5.0);
+        assert_eq!(plan_multiplier(Some("pro")), 1.0);
+        assert_eq!(plan_multiplier(None), 1.0);
     }
 
     #[test]
