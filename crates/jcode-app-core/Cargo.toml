@@ -60,6 +60,8 @@ jcode-applet-types = { path = "../jcode-applet-types" }
 # `embeddings` feature to jcode-base rather than depending on jcode-embedding.
 jcode-harness-api = { path = "../jcode-harness-api" }
 jcode-federation-types = { path = "../jcode-federation-types" }
+blake3 = { version = "1.8", optional = true }
+pulldown-cmark = { version = "0.12", optional = true }
 jcode-sdk = { path = "../jcode-sdk" }
 jcode-productivity-core = { path = "../jcode-productivity-core" }
 jcode-import-core = { path = "../jcode-import-core" }
@@ -121,6 +123,7 @@ agentgrep = { git = "https://github.com/xenking/agentgrep.git", rev = "ff7ba8291
 
 [features]
 default = ["pdf", "bedrock"]
+federation-blobs = ["dep:blake3", "dep:pulldown-cmark"]
 # jemalloc allocator stats live in jcode-base (process_memory); forward there.
 jemalloc = ["jcode-base/jemalloc"]
 jemalloc-prof = ["jcode-base/jemalloc-prof"]

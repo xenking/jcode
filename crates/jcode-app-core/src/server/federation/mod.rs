@@ -12,6 +12,8 @@
 //! State lives under `$JCODE_HOME/federation/`: `links`, `inbox/`,
 //! `observed/` and `boot`.
 
+#[cfg(feature = "federation-blobs")]
+pub mod blobs;
 mod inbox;
 mod links;
 mod observed;
@@ -49,6 +51,8 @@ pub struct Federation {
     inbox: Arc<Inbox<SessionWakes>>,
     observed: Observed,
     outbox: Mutex<Option<mpsc::UnboundedReceiver<Outgoing>>>,
+    #[cfg(feature = "federation-blobs")]
+    blobs: Arc<blobs::BlobStore>,
 }
 
 impl Federation {
@@ -67,12 +71,50 @@ impl Federation {
             SessionWakes { sessions, swarm },
         )?);
         tokio::spawn(settle_forever(Arc::clone(&inbox)));
+        #[cfg(feature = "federation-blobs")]
+        let blobs = Arc::new(blobs::BlobStore::open(&dir.join("blobs"))?);
+        #[cfg(feature = "federation-blobs")]
+        tokio::spawn(reap_blobs(Arc::clone(&blobs)));
         Ok(Arc::new(Self {
             hello: Hello::new(boot),
             inbox,
             observed: Observed::new(dir.join("observed")),
-            outbox: Mutex::new(Some(send::open_outbox())),
+            outbox: Mutex::new(Some(send::open_outbox(
+                #[cfg(feature = "federation-blobs")]
+                Arc::clone(&blobs),
+            ))),
+            #[cfg(feature = "federation-blobs")]
+            blobs,
         }))
+    }
+
+    #[cfg(feature = "federation-blobs")]
+    pub fn blob_store(&self) -> Arc<blobs::BlobStore> {
+        self.blobs.clone()
+    }
+
+    #[cfg(feature = "federation-blobs")]
+    pub async fn receive_attached<F>(
+        &self,
+        peer: DaemonId,
+        command: wire::Command,
+        attempt: blobs::AttachmentAttempt,
+        limits: impl std::future::Future<Output = Result<wire::blob::TransferLimits>>,
+        pull: impl FnMut(wire::AttachmentOffer) -> F,
+    ) -> Reply
+    where
+        F: std::future::Future<Output = Result<blobs::VerifiedBlob>>,
+    {
+        blobs::dm::receive(
+            self.inbox.clone(),
+            self.blobs.clone(),
+            peer,
+            command,
+            attempt,
+            limits,
+            pull,
+        )
+        .await
     }
 
     pub fn hello(&self) -> Hello {
@@ -118,6 +160,19 @@ impl Federation {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take()
+    }
+}
+
+#[cfg(feature = "federation-blobs")]
+async fn reap_blobs(store: Arc<blobs::BlobStore>) {
+    loop {
+        let store = Arc::clone(&store);
+        match tokio::task::spawn_blocking(move || store.reap()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => crate::logging::warn(&format!("federation blob expiry: {error:#}")),
+            Err(error) => crate::logging::warn(&format!("federation blob expiry task: {error:#}")),
+        }
+        tokio::time::sleep(Duration::from_secs(60)).await;
     }
 }
 
