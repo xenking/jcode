@@ -89,10 +89,15 @@ async fn governance_and_other_roles_close_each_others_alpn_before_a_frame() {
         (
             daemon,
             GOVERNANCE_ALPN,
-            "governance needs an enrolled governance key",
+            "governance needs the governance role",
         ),
         (
             owner,
+            GOVERNANCE_ALPN,
+            "governance needs the governance role",
+        ),
+        (
+            governance.clone(),
             GOVERNANCE_ALPN,
             "governance needs an enrolled governance key",
         ),

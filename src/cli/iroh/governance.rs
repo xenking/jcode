@@ -103,10 +103,12 @@ pub(super) async fn accept(
     peers: watch::Receiver<Arc<PeerAllowlist>>,
     governance: Option<Arc<Governance>>,
 ) {
+    if role != PeerRole::Governance {
+        connection.close(3u32.into(), b"governance needs the governance role");
+        return;
+    }
     let credential = Credential::Iroh(daemon_id(connection.remote_id()));
-    let Some(governance) =
-        governance.filter(|handler| role == PeerRole::Governance && handler.admits(credential))
-    else {
+    let Some(governance) = governance.filter(|handler| handler.admits(credential)) else {
         connection.close(3u32.into(), b"governance needs an enrolled governance key");
         return;
     };
