@@ -681,6 +681,29 @@ async fn an_ask_with_no_client_stays_pending_however_long_and_shows_when_one_att
 }
 
 #[tokio::test]
+async fn a_workers_open_ask_reaches_its_owner_even_with_a_worker_tab_attached() {
+    let worker = "attached-ask-worker";
+    let owner = "attached-ask-owner";
+    let (_worker_tab, mut worker_rx) = client(worker, true);
+    let (owner_tab, mut owner_rx) = attach_desktop(owner);
+    let id = ask::open(chained(worker, "attached-worker-open", &[owner]), None)
+        .await
+        .unwrap();
+
+    assert_eq!(next(&mut owner_rx).await.request_id, id);
+    assert!(worker_rx.try_recv().is_err());
+    assert_eq!(owner_tab.pending_ask_ids(), [id.clone()]);
+    owner_tab
+        .answer(&id, serde_json::from_str(&pick("B")).unwrap())
+        .unwrap();
+
+    let answer = ask::wait(worker, "attached-worker-wait", id)
+        .await
+        .unwrap();
+    assert_eq!(answer.response.answers.unwrap()[0].selected, ["B"]);
+}
+
+#[tokio::test]
 async fn a_deep_workers_ask_is_shown_on_the_root_not_its_spawner() {
     let chain = ["near-spawner", "near-root"];
     let (_spawner, mut spawner_rx) = client("near-spawner", false);
