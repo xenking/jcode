@@ -19,9 +19,10 @@ fn envelope_from_grant(grant: Option<&SpawnGrant>) -> Envelope {
     let Some(limits) = grant.map(|grant| grant.limits) else {
         return Envelope::ZERO;
     };
+    let requests = u64::from(limits.requests.unwrap_or(0));
     Envelope {
-        requests: u64::from(limits.requests.unwrap_or(0)),
-        tool_calls: limits.tool_calls.unwrap_or(0),
+        requests,
+        tool_calls: limits.tool_calls.unwrap_or(requests),
         runtime_quanta: limits.runtime_secs.unwrap_or(0),
         currency_micros: limits.cost_usd_milli.unwrap_or(0).saturating_mul(1000),
     }

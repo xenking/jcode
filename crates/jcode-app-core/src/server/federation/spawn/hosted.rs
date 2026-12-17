@@ -51,6 +51,7 @@ pub(crate) struct Hosted {
     gates: Mutex<HashMap<SeatId, TurnGate>>,
     nonce: Mutex<u64>,
     announce: Mutex<Vec<HostSeat>>,
+    lifecycle: Mutex<()>,
 }
 
 impl Hosted {
@@ -62,6 +63,7 @@ impl Hosted {
             gates: Mutex::new(HashMap::new()),
             nonce: Mutex::new(0),
             announce: Mutex::new(Vec::new()),
+            lifecycle: Mutex::new(()),
         }
     }
 
@@ -70,6 +72,10 @@ impl Hosted {
     }
 
     pub(crate) fn handle(&self, peer: DaemonId, command: SpawnCommand) -> SpawnReply {
+        let _lifecycle = self
+            .lifecycle
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let payload = match command.digest() {
             Ok(payload) => payload,
             Err(error) => {

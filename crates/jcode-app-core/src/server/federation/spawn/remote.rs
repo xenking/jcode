@@ -1040,6 +1040,25 @@ impl Coordinator {
                         ));
                     }
                 }
+                RemoteState::Committed if !seat.credit_sent => {
+                    if let Some(credit_id) = seat.credit {
+                        let credit = Credit {
+                            id: credit_id,
+                            seat: seat.attempt.seat,
+                            amount: seat.prepare.budget,
+                        };
+                        if let Err(error) = budget::spawn_send_credit(&self.home, credit, seat.peer)
+                        {
+                            crate::logging::warn(&format!(
+                                "federation spawn restart credit enqueue: {error:#}"
+                            ));
+                        } else {
+                            let mut next = seat.clone();
+                            next.credit_sent = true;
+                            self.save_logged(&next);
+                        }
+                    }
+                }
                 RemoteState::StopPending => {
                     self.redrive_stop(seat).await;
                     let _outcome = self.settle_stops(now_ms).await;
