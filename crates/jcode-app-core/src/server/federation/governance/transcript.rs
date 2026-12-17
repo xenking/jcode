@@ -225,6 +225,10 @@ struct ScanState {
     #[serde(default)]
     anchor: Option<String>,
     #[serde(default)]
+    in_turn: bool,
+    #[serde(default)]
+    interrupted: bool,
+    #[serde(default)]
     pending: HashMap<String, String>,
     #[serde(default)]
     usage: UsageFold,
@@ -284,6 +288,8 @@ fn add_optional(total: &mut Option<u64>, value: Option<u64>) {
 struct Fold {
     pending: HashMap<String, String>,
     usage: UsageFold,
+    in_turn: bool,
+    interrupted: bool,
 }
 
 impl Fold {
@@ -291,6 +297,8 @@ impl Fold {
         Self {
             pending: scan.pending.clone(),
             usage: scan.usage.clone(),
+            in_turn: scan.in_turn,
+            interrupted: scan.interrupted,
         }
     }
 
@@ -306,6 +314,8 @@ impl Fold {
             replays,
             last_message_time,
             anchor,
+            in_turn: self.in_turn,
+            interrupted: self.interrupted,
             pending: self.pending,
             usage: self.usage,
         }
@@ -322,7 +332,7 @@ impl Fold {
         let (time, source_prefix) = record_keys(message);
         match message.role {
             Role::User => self.add_user(message, time, out),
-            Role::Assistant => self.add_assistant(message, &source_prefix, time, model, out),
+            Role::Assistant => self.add_assistant(message, &source_prefix, time, out),
         }
     }
 
@@ -380,6 +390,7 @@ impl Fold {
                 truncated,
             },
         });
+        self.in_turn = true;
     }
 
     fn add_assistant(
@@ -387,13 +398,10 @@ impl Fold {
         message: &StoredMessage,
         source_prefix: &str,
         time: i64,
-        model: &Option<String>,
         out: &mut Vec<Candidate>,
     ) {
-        let mut has_tool_use = false;
         for (block_index, block) in message.content.iter().enumerate() {
             if let ContentBlock::ToolUse { id, name, .. } = block {
-                has_tool_use = true;
                 let key = if id.is_empty() {
                     format!("anonymous-{block_index}")
                 } else {
@@ -404,6 +412,10 @@ impl Fold {
         }
         let text = join_text(&message.content);
         let interrupted = interrupted_text(&text);
+        self.in_turn = true;
+        if interrupted {
+            self.interrupted = true;
+        }
         if !text.trim().is_empty() {
             let (text, truncated) = cap_text(&text);
             out.push(Candidate {
@@ -414,14 +426,6 @@ impl Fold {
         }
         if let Some(usage) = &message.token_usage {
             self.usage.add(usage);
-        }
-        if !has_tool_use {
-            let stop_reason = if interrupted {
-                TurnStop::Interrupted
-            } else {
-                TurnStop::Completed
-            };
-            self.emit_end(source_prefix, time, stop_reason, model, out);
         }
     }
 
@@ -434,18 +438,37 @@ impl Fold {
         let StoredReplayEventKind::DisplayMessage { role, content, .. } = &event.kind else {
             return;
         };
-        if role != "error" {
-            return;
-        }
         let time = event.timestamp.timestamp_micros();
         let prefix = format!("r:{time}");
-        let (message, truncated) = cap_text(content);
-        out.push(Candidate {
-            source: format!("{prefix}:error"),
-            time,
-            content: TranscriptContent::TurnError { message, truncated },
-        });
-        self.emit_end(&prefix, time, TurnStop::Failed, model, out);
+        match role.as_str() {
+            "turn_end" => {
+                if !self.in_turn {
+                    return;
+                }
+                let stop_reason = if self.interrupted {
+                    TurnStop::Interrupted
+                } else {
+                    match content.trim() {
+                        "failed" => TurnStop::Failed,
+                        "interrupted" => TurnStop::Interrupted,
+                        _ => TurnStop::Completed,
+                    }
+                };
+                self.emit_end(&prefix, time, stop_reason, model, out);
+            }
+            "error" => {
+                let (message, truncated) = cap_text(content);
+                out.push(Candidate {
+                    source: format!("{prefix}:error"),
+                    time,
+                    content: TranscriptContent::TurnError { message, truncated },
+                });
+                if self.in_turn {
+                    self.emit_end(&prefix, time, TurnStop::Failed, model, out);
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Emit the turn end and, once per turn, the summed usage and model.
@@ -477,6 +500,8 @@ impl Fold {
             });
         }
         self.pending.clear();
+        self.in_turn = false;
+        self.interrupted = false;
     }
 }
 
@@ -844,6 +869,8 @@ impl Transcript {
                             replays: replays.len(),
                             last_message_time,
                             anchor,
+                            in_turn: false,
+                            interrupted: false,
                             pending: HashMap::new(),
                             usage: UsageFold::default(),
                         };
@@ -928,6 +955,8 @@ impl Transcript {
                         replays: floor.replays,
                         last_message_time,
                         anchor: floor.anchor.clone(),
+                        in_turn: false,
+                        interrupted: false,
                         pending: HashMap::new(),
                         usage: UsageFold::default(),
                     }

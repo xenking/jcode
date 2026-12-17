@@ -8,6 +8,18 @@ mod session_memory_extraction;
 mod session_restore;
 
 impl Agent {
+    /// Persist the durable turn boundary consumed by the governance
+    /// transcript as `transcript_turn_end`.
+    pub(super) fn record_turn_completed(&mut self) {
+        self.session
+            .record_replay_display_message("turn_end", None, "completed");
+        if let Err(error) = self.persist_session_now() {
+            logging::warn(&format!(
+                "Could not persist turn completion boundary: {error:#}"
+            ));
+        }
+    }
+
     pub(super) async fn run_reserved_turn_streaming_mpsc(
         &mut self,
         lease: &TurnLease,
@@ -46,6 +58,9 @@ impl Agent {
         let start_unknown_spend = self.session.unknown_spend_totals();
         self.fire_turn_start_hook("run");
         let result = self.run_turn_observed(&lease, true, None).await.map(|_| ());
+        if result.is_ok() {
+            self.record_turn_completed();
+        }
         // `jcode run` uses this path, so headless turns fire the same
         // lifecycle hooks as streaming turns (docs/HOOKS.md).
         self.fire_turn_end_hook(
@@ -123,6 +138,9 @@ impl Agent {
         }
         let start_message_index = self.message_count();
         let result = self.run_turn_observed(&lease, false, status).await;
+        if result.is_ok() {
+            self.record_turn_completed();
+        }
         // Headless and debug turns end here without the lifecycle hook.
         self.spawn_advisor_auto_review(result.is_ok(), start_message_index);
         if result.is_ok() {

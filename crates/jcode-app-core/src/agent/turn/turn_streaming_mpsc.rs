@@ -20,6 +20,21 @@ impl Agent {
         raw_event_tx: mpsc::UnboundedSender<ServerEvent>,
         unstarted: &[String],
     ) -> Result<()> {
+        let result = self
+            .run_turn_streaming_from_boundary_inner(lease, raw_event_tx, unstarted)
+            .await;
+        if result.is_ok() {
+            self.record_turn_completed();
+        }
+        result
+    }
+
+    async fn run_turn_streaming_from_boundary_inner(
+        &mut self,
+        lease: &TurnLease,
+        raw_event_tx: mpsc::UnboundedSender<ServerEvent>,
+        unstarted: &[String],
+    ) -> Result<()> {
         self.validate_server_turn(lease)?;
         let event_tx =
             crate::stream_batching::BatchingSender::new(raw_event_tx, self.session.id().to_owned());
