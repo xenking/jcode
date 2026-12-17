@@ -186,3 +186,53 @@ pub(super) async fn reaper_forever(approvals: Weak<Approvals>) {
         approvals.reap().await;
     }
 }
+
+pub(super) fn finish_card_mark(
+    approvals: &Approvals,
+    approval: ApprovalId,
+    answered: bool,
+    changed: bool,
+) {
+    if !changed {
+        return;
+    }
+    if answered {
+        card::timing("answered", approval, &[]);
+    }
+    approvals
+        .cards
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(&approval);
+    approvals
+        .reach
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(&approval);
+}
+
+/// Retain an owner's decision across transient storage failures instead
+/// of dropping it after the card has already closed.
+pub(super) async fn finish_card_with_retry(
+    approvals: &Approvals,
+    approval: ApprovalId,
+    decision: ApprovalDecision,
+) -> bool {
+    let answered = matches!(decision, ApprovalDecision::Answered { .. });
+    let mut delay = Duration::from_millis(200);
+    loop {
+        match finish_card_commit(&approvals.store, approval, decision.clone()) {
+            Ok(changed) => {
+                finish_card_mark(approvals, approval, answered, changed);
+                return changed;
+            }
+            Err(error) => {
+                crate::logging::warn(&format!(
+                    "federation approval {approval} decision is retained and retried: {error:#}"
+                ));
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(Duration::from_secs(5));
+            }
+        }
+    }
+}

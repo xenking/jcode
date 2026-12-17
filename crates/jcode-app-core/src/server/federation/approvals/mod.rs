@@ -427,7 +427,7 @@ impl Approvals {
                 },
             };
             if let Some(this) = this.as_ref().and_then(Weak::upgrade) {
-                this.finish_card_with_retry(approval, outcome).await;
+                reaper::finish_card_with_retry(&this, approval, outcome).await;
             }
         });
     }
@@ -437,7 +437,7 @@ impl Approvals {
         let answered = matches!(decision, ApprovalDecision::Answered { .. });
         match finish_card_commit(&self.store, approval, decision) {
             Ok(changed) => {
-                self.finish_card_mark(approval, answered, changed);
+                reaper::finish_card_mark(self, approval, answered, changed);
                 changed
             }
             Err(error) => {
@@ -445,49 +445,6 @@ impl Approvals {
                     "federation approval {approval} card finish: {error:#}"
                 ));
                 false
-            }
-        }
-    }
-
-    fn finish_card_mark(&self, approval: ApprovalId, answered: bool, changed: bool) {
-        if !changed {
-            return;
-        }
-        if answered {
-            card::timing("answered", approval, &[]);
-        }
-        self.cards
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&approval);
-        self.reach
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&approval);
-    }
-
-    /// Retain an owner's decision across transient storage failures instead
-    /// of dropping it after the card has already closed.
-    async fn finish_card_with_retry(
-        &self,
-        approval: ApprovalId,
-        decision: ApprovalDecision,
-    ) -> bool {
-        let answered = matches!(decision, ApprovalDecision::Answered { .. });
-        let mut delay = Duration::from_millis(200);
-        loop {
-            match finish_card_commit(&self.store, approval, decision.clone()) {
-                Ok(changed) => {
-                    self.finish_card_mark(approval, answered, changed);
-                    return changed;
-                }
-                Err(error) => {
-                    crate::logging::warn(&format!(
-                        "federation approval {approval} decision is retained and retried: {error:#}"
-                    ));
-                    tokio::time::sleep(delay).await;
-                    delay = (delay * 2).min(Duration::from_secs(5));
-                }
             }
         }
     }
