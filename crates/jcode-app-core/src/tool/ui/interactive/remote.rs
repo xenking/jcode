@@ -196,6 +196,32 @@ pub(super) fn has_pending(state: &State, session_id: &str) -> bool {
     })
 }
 
+/// A remote owner answer travels in one federation decision frame. Reject
+/// answers whose serialized response leaves less than the frame headroom, so
+/// the answer stays on the card instead of queuing an undeliverable decision.
+pub(super) fn check_response_size(
+    is_remote: bool,
+    response: &crate::protocol::AskResponse,
+) -> Result<(), crate::protocol::AskAnswerRejection> {
+    if !is_remote {
+        return Ok(());
+    }
+    const MAX_REMOTE_RESPONSE_BYTES: usize = 900 * 1024;
+    let too_large = match serde_json::to_vec(response) {
+        Ok(bytes) => bytes.len() > MAX_REMOTE_RESPONSE_BYTES,
+        Err(_) => true,
+    };
+    if too_large {
+        return Err(crate::protocol::AskAnswerRejection::FieldInvalid {
+            field_id: "answer".into(),
+            message:
+                "This answer is too large to send to the remote seat; shorten it or remove images."
+                    .into(),
+        });
+    }
+    Ok(())
+}
+
 /// Measurement hook enabled only with `JCODE_APPROVAL_TIMING=1`: one log line
 /// with the daemon's wall-clock milliseconds at each local ask boundary.
 pub(crate) fn timing(phase: &str) {
@@ -407,5 +433,25 @@ pub(crate) fn client_label(client_name: Option<&str>) -> String {
         "jcode-tui" => "the terminal".to_owned(),
         "" => "another client".to_owned(),
         name => format!("client {name}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oversized_remote_answer_is_rejected_before_closing_the_card() {
+        let answer = crate::protocol::AskResponse {
+            answers: Some(vec![crate::protocol::AskAnswer {
+                other: Some("x".repeat(901 * 1024)),
+                ..Default::default()
+            }]),
+            ..Default::default()
+        };
+        assert!(check_response_size(true, &answer).is_err());
+        assert!(check_response_size(false, &answer).is_ok());
+        let small = crate::protocol::AskResponse::default();
+        assert!(check_response_size(true, &small).is_ok());
     }
 }

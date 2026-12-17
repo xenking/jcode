@@ -12,9 +12,8 @@
 //! until it is answered or its waiter goes away. The entry records who asked and
 //! the spawn chain above them; the card is shown on the nearest client in
 //! `[asker, spawner, .., root]` and, when nobody is attached, stays pending until
-//! a client attaches to any of those sessions. There is no timeout and no
-//! assumed answer: nothing but a person's reply resolves an ask. A caller that
-//! cannot wait (an approval gate) bounds only the wait for a client to appear.
+//! a client attaches to any of those sessions. Nothing but a person's reply
+//! resolves an ask; a caller that cannot wait bounds only the wait for a client.
 //!
 //! A safe reload checkpoints the turn and transfers its original card to the
 //! replayed waiter, rather than transferring the waiter itself.
@@ -175,6 +174,7 @@ impl Pending {
     }
 
     fn validate_reply(&self, mut response: AskResponse) -> Result<AskResponse, AskAnswerRejection> {
+        remote::check_response_size(self.remote.is_some(), &response)?;
         if self.remote.is_none() && self.revision != response.revision.unwrap_or(0) {
             return Err(AskAnswerRejection::RevisionChanged);
         }
