@@ -327,7 +327,8 @@ pub(super) async fn process_reserved_message_with_server_failover(
     let enabled = enabled || (result.is_err() && super::routing_turn::owns_failover(&guard));
     if !enabled && result.is_err() && fallbacks.is_empty() {
         let result = seal_failed_turn(&mut guard, result);
-        guard.finish_transcript_turn(result.as_ref().err());
+        let model = capture_transcript_model(&guard);
+        guard.finish_transcript_turn_observed(result.as_ref().err(), model);
         return result;
     }
     let allowed = effective_worker_allowed_models(&guard);
