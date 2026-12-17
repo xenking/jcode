@@ -81,6 +81,7 @@ async fn prepare(
         request.attach_wait,
         request.parks_turn,
     );
+    remote::timing("asked");
     let restored = if let Some(waiter) = &waiter {
         reattach(&mut state(), &requester, waiter, None)?
     } else {
@@ -401,6 +402,7 @@ pub(super) async fn wait_for_answer(
         wait.await
     };
     complete(&mut state(), &entry.request_id, entry.generation);
+    remote::timing("resumed");
     result
 }
 

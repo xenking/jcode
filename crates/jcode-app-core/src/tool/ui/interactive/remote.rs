@@ -156,6 +156,53 @@ pub(crate) fn set_remote_status(request_id: &str, status: Option<String>) -> boo
     true
 }
 
+/// How a card names a worker: its spawn label, else its generated name.
+pub(crate) fn worker_name(session_id: &str, label: Option<&str>) -> String {
+    label
+        .map(str::trim)
+        .filter(|label| !label.is_empty())
+        .or_else(|| crate::id::extract_session_name(session_id))
+        .unwrap_or(session_id)
+        .to_owned()
+}
+
+pub(super) fn kind_of(state: &State, request_id: &str) -> Option<AskKind> {
+    state.pending.get(request_id).map(|pending| pending.kind)
+}
+
+pub(super) fn has_pending(state: &State, session_id: &str) -> bool {
+    state.pending.values().any(|pending| {
+        pending.requester == session_id || pending.presented_to.as_deref() == Some(session_id)
+    })
+}
+
+/// Measurement hook enabled only with `JCODE_APPROVAL_TIMING=1`: one log line
+/// with the daemon's wall-clock milliseconds at each local ask boundary.
+pub(crate) fn timing(phase: &str) {
+    if jcode_env::var("JCODE_APPROVAL_TIMING").as_deref() != Ok("1") {
+        return;
+    }
+    let unix_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis().to_string())
+        .unwrap_or_else(|error| error.to_string());
+    crate::logging::event_info(
+        "FEDERATION_APPROVAL",
+        vec![("phase", phase.to_owned()), ("unix_ms", unix_ms)],
+    );
+}
+
+/// The newest live client of `session_id`, for requests that are not asks.
+pub(super) fn sender(state: &State, session_id: &str) -> Option<ClientTx> {
+    state
+        .clients
+        .get(session_id)?
+        .iter()
+        .rev()
+        .find(|client| client.live())
+        .map(|client| client.target.clone())
+}
+
 /// Test helper: drop remote cards so a restarted coordinator test starts from
 /// an empty in-process UI, as a new process would.
 #[cfg(test)]

@@ -87,12 +87,7 @@ pub(crate) type AncestorLookup =
 
 /// How a card names a worker: its spawn label, else its generated name.
 pub(crate) fn worker_name(session_id: &str, label: Option<&str>) -> String {
-    label
-        .map(str::trim)
-        .filter(|label| !label.is_empty())
-        .or_else(|| crate::id::extract_session_name(session_id))
-        .unwrap_or(session_id)
-        .to_owned()
+    remote::worker_name(session_id, label)
 }
 
 #[derive(Default)]
@@ -432,6 +427,15 @@ fn show(state: &mut State, request_id: &str, session: &str, target: &Target) -> 
         Some(events) => events.send(pending.snapshot(session)).is_ok(),
         None => dispatch(pending, session, target),
     };
+    if shown {
+        if state
+            .pending
+            .get(request_id)
+            .is_some_and(|pending| pending.remote.is_none())
+        {
+            remote::timing("shown");
+        }
+    }
     if shown && let Some(pending) = state.pending.get_mut(request_id) {
         pending.ever_presented = true;
         if let Some(id) = target.0
@@ -587,6 +591,9 @@ fn finish_answer(
     let Some(pending) = state.pending.remove(request_id) else {
         return Err(AskAnswerRejection::NotPending);
     };
+    if pending.remote.is_none() {
+        remote::timing("answered");
+    }
     let (by, except) = match answerer {
         Answerer::Client(id) => (
             id.and_then(|id| client_by_id(state, id))
@@ -901,7 +908,7 @@ pub(crate) async fn has_reachable_client(session_id: &str) -> bool {
 
 /// What a pending ask is, for authority checks on a reply.
 pub(crate) fn kind_of(request_id: &str) -> Option<AskKind> {
-    state().pending.get(request_id).map(|pending| pending.kind)
+    remote::kind_of(&state(), request_id)
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -1127,20 +1134,12 @@ impl Drop for Attachment {
 /// an answer is not work to background: the prompt is the turn's, and the
 /// native `ask` picker already swallows Alt+B while it is open.
 pub(crate) fn has_pending(session_id: &str) -> bool {
-    state().pending.values().any(|pending| {
-        pending.requester == session_id || pending.presented_to.as_deref() == Some(session_id)
-    })
+    remote::has_pending(&state(), session_id)
 }
 
 /// The newest live client of `session_id`, for requests that are not asks.
 pub(crate) fn sender(session_id: &str) -> Option<ClientTx> {
-    state()
-        .clients
-        .get(session_id)?
-        .iter()
-        .rev()
-        .find(|client| client.live())
-        .map(|client| client.target.clone())
+    remote::sender(&state(), session_id)
 }
 
 /// A typed message answers the oldest question shown on `session_id` that a
