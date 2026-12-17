@@ -102,6 +102,7 @@ pub(crate) struct Coordinator {
     roster: Arc<Roster>,
     transport: Arc<dyn Transport>,
     self_daemon: Mutex<Option<DaemonId>>,
+    lifecycle: tokio::sync::Mutex<()>,
 }
 
 impl Coordinator {
@@ -112,6 +113,7 @@ impl Coordinator {
             roster,
             transport,
             self_daemon: Mutex::new(None),
+            lifecycle: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -132,6 +134,18 @@ impl Coordinator {
     }
 
     pub(crate) async fn spawn(&self, spec: SpawnSpec) -> Result<SpawnedRemote, SpawnFailure> {
+        let _lifecycle = self.lifecycle.lock().await;
+        if let Some(parent) = spec.parent {
+            match self.store.current_seat_logged(parent) {
+                Some(SeatBody::Coordinator(seat)) if seat.state == RemoteState::Committed => {}
+                _ => {
+                    return Err(SpawnFailure::new(
+                        SpawnRefusalKind::NotVisible,
+                        "the parent seat is not running",
+                    ));
+                }
+            }
+        }
         if spec.budget == Envelope::ZERO {
             return Err(SpawnFailure::new(
                 SpawnRefusalKind::BudgetRequired,
@@ -692,6 +706,7 @@ impl Coordinator {
         target: &str,
         now_ms: u64,
     ) -> Option<StopOutcome> {
+        let _lifecycle = self.lifecycle.lock().await;
         let seats = self.seats_logged()?;
         let target_seat = find_target(&seats, target)?;
         let mut root = target_seat;
