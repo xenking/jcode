@@ -303,7 +303,7 @@ async fn carry(
             .min(MAX_PULL_TIME);
         command.pull_timeout_ms = Some(budget.as_millis() as u32);
     }
-    let result = exchange(&connected.conn, request).await;
+    let result = exchange(&connected.conn, &request).await;
     if result.is_err() {
         connected.conn.close(0u32.into(), b"request failed");
     }
