@@ -20,7 +20,11 @@ impl Server {
         self
     }
 
-    pub(super) async fn spawn_harness_listener(&self, runtime: &ServerRuntime) {
+    pub(super) async fn spawn_harness_listener(
+        &self,
+        runtime: &ServerRuntime,
+        stop_hosted: federation::roster::HostedStop,
+    ) {
         let home = match crate::storage::jcode_dir() {
             Ok(home) => home,
             Err(error) => {
@@ -71,14 +75,13 @@ impl Server {
         let Some(listen) = self.harness_listener else {
             return;
         };
-        let federation =
-            match Federation::open(&home, Arc::clone(&handles.sessions), swarm, governance) {
-                Ok(federation) => federation,
-                Err(error) => {
-                    crate::logging::error(&format!("Federation state failed to open: {error:#}"));
-                    return;
-                }
-            };
+        let federation = match Federation::open(&home, handles, swarm, governance, stop_hosted) {
+            Ok(federation) => federation,
+            Err(error) => {
+                crate::logging::error(&format!("Federation state failed to open: {error:#}"));
+                return;
+            }
+        };
         let socket = self.socket_path.clone();
         runtime
             .spawn_background_task(async move {

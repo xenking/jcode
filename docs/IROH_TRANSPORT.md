@@ -37,7 +37,34 @@ Two daemons that allow each other with `--role daemon` also speak `jcode/federat
 2. On each machine, pair the two sessions. On the Mac: `jcode iroh link LOCAL_SESSION_ID fox@ai-core AI_CORE_ENDPOINT_ID REMOTE_SESSION_ID`. On ai-core, the same pair the other way round, for example `owl@mac`. The address is only how this machine names the other session. A message flows only between two sessions both owners linked. `jcode iroh unlink` removes a pairing.
 3. From the Mac session, `swarm action=message to_session=fox@ai-core message=...` sends it. The tool returns once ai-core has durably accepted the message. The recipient reads it as `DM from owl@mac: ...`, using its own link's address, and its next turn starts with it. If it is busy, the turn starts when the current one ends. If the session is not open on ai-core, the message waits until it is. If ai-core is unreachable, the sender retries the same operation for two minutes and ai-core applies it once.
 
-The pairings live in `$JCODE_HOME/federation/links`, the receipts and queued deliveries under `$JCODE_HOME/federation/inbox/`. A peer daemon cannot start a session, run a tool or read a transcript. Remote messages always wake the recipient and carry text only. Set `relay_only = true` under `[iroh]` to route every connection through the relay.
+The pairings live in `$JCODE_HOME/federation/links`, the receipts and queued deliveries under `$JCODE_HOME/federation/inbox/`. A peer daemon cannot start a session, run a tool or read a transcript. Remote messages always wake the recipient. They accept `[#img_…]` and explicit file shares with `[#file:relative/path]` on Unix.
+
+Set `relay_only = true` under `[iroh]` to force relay connections. `relay_blob_kib_per_sec` limits aggregate outbound blob traffic on relay paths. The default is 64 KiB/s. It applies to public and private relays, but not direct paths. Set it on the sender and restart the listener to pick up changes. Leave room for control traffic when raising it.
+
+Blob grants admit new pulls for an hour. An admitted pull keeps its source until it finishes or its stream fails. The receiver allows up to 110 seconds for preparation and pulling. At 64 KiB/s, a relay can carry at most 6.875 MiB in 110 seconds, less after setup. The receiver refuses a larger declared attachment set before pulling. Wait for a direct path or send a smaller extract or commit range.
+
+A receipt confirms the inbox write, not that the model turn finished. A refusal means the inbox did not commit the message. If the receipt might have been lost, the tool reports `delivery unknown` and shows the operation ID. Do not resend the same content as a new message. The tool does not report late receipt recovery to the sending session.
+
+The receiver reserves space for all attachments before starting a pull. Saved and reserved attachments share a 4 GiB quota. Each file uses at least 4 KiB of that quota. A full receiver refuses attached messages without waking the recipient. After a pre-commit refusal, the receiver removes only the files published by that attempt and keeps the verified staging bytes for a retry.
+
+Saved attachments are not deleted automatically. A process crash between file publication and the inbox write can leave an unreferenced file that counts toward the quota. Startup cleanup of those files is outside F3a.
+
+## Observe and stop a seat on another daemon
+
+Both daemons need the `daemon` role for each other and an explicit seat binding. Bind only existing sessions. A direct-message link does not grant this access.
+
+Put one of these lines in `$JCODE_HOME/federation/roster-seats` on each daemon. Use the same 32-digit lowercase hexadecimal seat ID and the same two session IDs on both ends. Use a new seat ID for a different pairing.
+
+```text
+# Coordinator's daemon
+observe SEAT_ID COORDINATOR_SESSION EXECUTOR_SESSION EXECUTOR_ENDPOINT fox@executor
+# Executor's daemon
+execute SEAT_ID COORDINATOR_SESSION EXECUTOR_SESSION COORDINATOR_ENDPOINT root@coordinator LOCAL_OWNER_SESSION
+```
+
+The last field is optional. Without it, the executor's own session is the local roster viewer. With it, attach the TUI to that local owner session. It sees the seat and can stop it without attaching to the executor's session. Use a mode `0600` file and replace it atomically. Remove the binding on both ends to stop sharing the seat.
+
+The TUI shows roster rows with the pinned swarm activity. Run `/swarm stop <address>` with the address shown in the row. The `swarm` tool also shows those rows with `action=list` and can stop a seat by its qualified address from the coordinator. `Stop pending` means the request is durable, not that the executor has stopped. `Stopped` appears only after the executor confirms its local stop procedure completed. A missed heartbeat marks the link `Unreachable` separately, without changing the last reported lifecycle. `Direct` or `Relayed` identifies the selected iroh path when it is known. A snapshot repairs current state after missed events and leaves a history gap marker.
 
 ## Revoke a key
 

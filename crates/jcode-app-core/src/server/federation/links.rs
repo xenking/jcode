@@ -28,6 +28,10 @@ pub struct RemoteAddress {
 impl RemoteAddress {
     const MAX_PART: usize = 64;
 
+    pub(super) fn host(&self) -> &str {
+        &self.peer
+    }
+
     fn valid_part(part: &str) -> bool {
         !part.is_empty()
             && part.len() <= Self::MAX_PART

@@ -1101,10 +1101,7 @@ impl crate::tui::TuiState for App {
             let subagent_status = self.subagent_status.clone();
             let mut members: Vec<crate::protocol::SwarmMemberStatus> = Vec::new();
             let (session_count, client_count, session_names, has_activity) = if self.is_remote {
-                // The compact swarm widget renders at most three rows. Keep the
-                // complete snapshot in `remote_swarm_members`, but do not clone
-                // every historical member (including large detail/todo payloads)
-                // on every frame just to discard almost all of them below.
+                // The compact widget draws three rows. Copy only those rows.
                 let has_members = !self.remote_swarm_members.is_empty();
                 let session_names = if has_members {
                     Vec::new()
@@ -1558,15 +1555,15 @@ impl crate::tui::TuiState for App {
         if self.debug_force_inline_gallery {
             return !self.remote_swarm_members.is_empty();
         }
-        if !self.swarm_enabled {
-            return false;
-        }
-        let self_id = if self.is_remote {
+        let session_id = if self.is_remote {
             self.remote_session_id.as_deref()
         } else {
             Some(self.session.id())
         };
-        self_id.is_some_and(|id| has_inline_swarm_descendants(&self.remote_swarm_members, id))
+        self.swarm_enabled
+            && session_id.is_some_and(|id| {
+                super::swarm_subtree::has_inline_swarm_descendants(&self.remote_swarm_members, id)
+            })
     }
 
     fn inline_swarm_members(&self) -> Vec<crate::protocol::SwarmMemberStatus> {
@@ -1584,6 +1581,18 @@ impl crate::tui::TuiState for App {
             }
         }
         members
+    }
+
+    fn federated_roster_rows(&self) -> &[crate::protocol::swarm_roster::RosterRow] {
+        let session = if self.is_remote {
+            self.remote_session_id.as_deref()
+        } else {
+            Some(self.session.id())
+        };
+        self.federated_roster
+            .as_ref()
+            .filter(|snapshot| Some(snapshot.session_id.as_str()) == session)
+            .map_or(&[], |snapshot| snapshot.rows.as_slice())
     }
 
     fn swarm_panel_selected(&self) -> usize {
@@ -1872,7 +1881,6 @@ impl App {}
 
 #[path = "tui_state/swarm_launch.rs"]
 mod swarm_launch;
-use super::swarm_subtree::has_inline_swarm_descendants;
 #[allow(unused_imports)]
 pub(crate) use swarm_launch::*;
 

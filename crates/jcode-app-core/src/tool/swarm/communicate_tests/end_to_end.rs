@@ -885,6 +885,7 @@ async fn journal_worker_dm_recovers_only_a_missing_coordinator_target() {
                     (1, Request::CommList { session_id, .. }) => {
                         assert_eq!(session_id, "worker");
                         ServerEvent::CommMembers {
+                            federated: Vec::new(),
                             id,
                             members: vec![AgentInfo {
                                 session_id: "worker".into(),

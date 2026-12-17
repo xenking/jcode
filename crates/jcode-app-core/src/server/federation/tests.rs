@@ -117,6 +117,7 @@ fn dm(op: u8, text: &str) -> Command {
             text: text.into(),
             tldr: None,
         }),
+        pull_timeout_ms: None,
     }
 }
 
@@ -132,6 +133,428 @@ fn refusal(reply: Reply) -> RefusalKind {
         Reply::Refused(refusal) => refusal.kind,
         other => panic!("expected a refusal, got {other:?}"),
     }
+}
+
+#[cfg(feature = "federation-blobs")]
+fn limits(direct: bool) -> jcode_federation_types::blob::TransferLimits {
+    jcode_federation_types::blob::TransferLimits {
+        direct,
+        relay_kib_per_sec: std::num::NonZeroU32::new(64).unwrap(),
+    }
+}
+
+#[cfg(feature = "federation-blobs")]
+fn attached_dm(store: &super::blobs::BlobStore, files: &[&[u8]]) -> Command {
+    use jcode_federation_types::{AttachedDirectMessage, AttachmentOffer, blob::ObjectKind};
+    let attachments = files
+        .iter()
+        .enumerate()
+        .map(|(index, &bytes)| {
+            let (permit, manifest) = store
+                .offer(
+                    OWL,
+                    ObjectKind::Attachment,
+                    "application/octet-stream".into(),
+                    bytes.len() as u64,
+                    bytes,
+                )
+                .unwrap();
+            AttachmentOffer {
+                name: format!("required-{index}.bin"),
+                permit,
+                manifest,
+            }
+        })
+        .collect();
+    let mut command = dm(1, "receive the entire attachment");
+    let Operation::DirectMessage(message) = command.body else {
+        panic!("expected a plain DM fixture")
+    };
+    command.body = Operation::AttachedDirectMessage(AttachedDirectMessage {
+        message,
+        attachments,
+    });
+    command
+}
+
+#[cfg(feature = "federation-blobs")]
+async fn receive_file(
+    inbox: Arc<Inbox<FakeWakes>>,
+    store: Arc<super::blobs::BlobStore>,
+    command: Command,
+    bytes: Option<&[u8]>,
+) -> Reply {
+    let (attempt, _response) =
+        super::blobs::AttachmentAttempt::open(std::time::Duration::from_secs(10));
+    super::blobs::dm::receive(
+        inbox,
+        store.clone(),
+        OWL,
+        command,
+        attempt,
+        std::future::ready(Ok(limits(true))),
+        |offer| {
+            let store = store.clone();
+            async move {
+                let bytes = bytes.expect("an already claimed operation must not pull");
+                let mut staged = store.stage(OWL, offer.permit, offer.manifest)?;
+                staged.accept(bytes)?;
+                staged.verify()
+            }
+        },
+    )
+    .await
+}
+
+#[cfg(feature = "federation-blobs")]
+#[tokio::test]
+async fn a_repeated_op_with_different_attachments_is_refused_before_pulling() {
+    let temp = linked_dir();
+    let wakes = FakeWakes::default();
+    let inbox = Arc::new(open(temp.path(), &wakes));
+    let store = Arc::new(super::blobs::BlobStore::open(&temp.path().join("blobs")).unwrap());
+    let original = attached_dm(&store, &[b"first"]);
+    let changed = attached_dm(&store, &[b"other"]);
+    assert_eq!(changed.op, original.op);
+    let first = receipt(receive_file(inbox, store.clone(), original.clone(), Some(b"first")).await);
+    wakes.run_turns();
+
+    let reopened = Arc::new(open(temp.path(), &wakes));
+    let replay = receive_file(reopened.clone(), store.clone(), original, None).await;
+    assert_eq!(receipt(replay), first);
+    let conflict = receive_file(reopened.clone(), store, changed, None).await;
+    assert_eq!(refusal(conflict), RefusalKind::OpConflict);
+    assert_eq!(receipt(reopened.receipt(OWL, first.op)), first);
+    assert!(wakes.runtime().queued.is_empty());
+    wakes.run_turns();
+    assert_eq!(wakes.turns(), 1);
+}
+
+#[cfg(feature = "federation-blobs")]
+#[tokio::test]
+async fn a_budget_bound_seat_can_wake_with_a_file_without_debiting_the_pull() {
+    use jcode_federation_types::budget::{BudgetOperation, Credit, CreditId, Envelope};
+
+    let temp = linked_dir();
+    super::register_bound_session(temp.path(), "session_fox");
+    let db = rusqlite::Connection::open(temp.path().join("federation/budgets.sqlite3")).unwrap();
+    db.execute(
+        "UPDATE bindings SET root=?1 WHERE session='session_fox'",
+        [OWL.to_string()],
+    )
+    .unwrap();
+    let seat: String = db
+        .query_row(
+            "SELECT seat FROM bindings WHERE session='session_fox'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let wakes = FakeWakes::default();
+    let (outbox, _outgoing) = super::request::Outbox::channel();
+    let budget = Arc::new(super::budget::Budget::start(temp.path(), outbox).unwrap());
+    let inbox = Arc::new(open(temp.path(), &wakes).with_budget(budget.clone()));
+    let store = Arc::new(super::blobs::BlobStore::open(&temp.path().join("blobs")).unwrap());
+    let command = attached_dm(&store, &[b"funded seat attachment"]);
+    let grant = |op| {
+        let action = BudgetOperation::Credit {
+            credit: Credit {
+                id: CreditId(op),
+                seat: jcode_federation_types::budget::SeatId(seat.parse().unwrap()),
+                amount: Envelope {
+                    requests: 1,
+                    tool_calls: 1,
+                    ..Envelope::ZERO
+                },
+            },
+            request: None,
+        };
+        inbox.apply_budget(OWL, op, || {
+            budget.command(
+                OWL,
+                Command {
+                    op,
+                    body: Operation::Budget(action),
+                    pull_timeout_ms: None,
+                },
+                action,
+            )
+        })
+    };
+    let credit_op = OpId::from_bytes([2; 16]);
+    assert!(matches!(grant(credit_op), Reply::BudgetReceipt(_)));
+    let totals = || -> (String, String, u64) {
+        db.query_row(
+            "SELECT amount, usage, (SELECT COUNT(*) FROM debits) FROM credits",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap()
+    };
+    let before = totals();
+    let mut conflicting = command.clone();
+    conflicting.op = credit_op;
+    let reply = receive_file(inbox.clone(), store.clone(), conflicting, None).await;
+    assert_eq!(refusal(reply), RefusalKind::OpConflict);
+    let accepted = receipt(
+        receive_file(
+            inbox.clone(),
+            store,
+            command,
+            Some(b"funded seat attachment"),
+        )
+        .await,
+    );
+    assert_eq!(refusal(grant(accepted.op)), RefusalKind::OpConflict);
+    wakes.run_turns();
+    assert_eq!(wakes.turns(), 1);
+    let runtime = wakes.runtime();
+    let (_, file) = runtime.transcript[0]
+        .1
+        .split_once("[Attached file: \"")
+        .unwrap();
+    let (file, _) = file.split_once('"').unwrap();
+    assert_eq!(std::fs::read(file).unwrap(), b"funded seat attachment");
+    assert_eq!(totals(), before);
+}
+
+#[cfg(feature = "federation-blobs")]
+#[tokio::test]
+async fn relay_refuses_an_oversized_set_before_pulling() {
+    let temp = linked_dir();
+    let wakes = FakeWakes::default();
+    let inbox = Arc::new(open(temp.path(), &wakes));
+    let store = Arc::new(super::blobs::BlobStore::open(&temp.path().join("blobs")).unwrap());
+    let chunk = vec![0; 96 * 1024];
+    let command = attached_dm(&store, &[&chunk, &chunk]);
+    let (attempt, _response) =
+        super::blobs::AttachmentAttempt::open(std::time::Duration::from_secs(2));
+    let reply = super::blobs::dm::receive(
+        inbox.clone(),
+        store,
+        OWL,
+        command.clone(),
+        attempt,
+        std::future::ready(Ok(limits(false))),
+        |_| async { panic!("oversized relay DM opened a pull") },
+    )
+    .await;
+    let Reply::Refused(refusal) = reply else {
+        panic!("expected a relay refusal")
+    };
+    assert_eq!(refusal.kind, RefusalKind::AttachmentRelayLimit);
+    assert!(
+        refusal.detail.contains("196608")
+            && refusal.detail.contains("direct path")
+            && refusal.detail.contains("smaller extract")
+    );
+    assert_eq!(
+        self::refusal(inbox.receipt(OWL, command.op)),
+        RefusalKind::UnknownOp
+    );
+    wakes.run_turns();
+    assert_eq!(wakes.turns(), 0);
+}
+
+#[cfg(feature = "federation-blobs")]
+#[tokio::test]
+async fn expired_pull_keeps_its_prefix_without_a_receipt_or_wake() {
+    use jcode_federation_types::blob::CHUNK_BYTES;
+    let temp = linked_dir();
+    let wakes = FakeWakes::default();
+    let inbox = Arc::new(open(temp.path(), &wakes));
+    let store = Arc::new(super::blobs::BlobStore::open(&temp.path().join("blobs")).unwrap());
+    let bytes = vec![1; CHUNK_BYTES + 1];
+    let command = attached_dm(&store, &[&bytes]);
+    let (attempt, _response) =
+        super::blobs::AttachmentAttempt::open(std::time::Duration::from_millis(800));
+    let reply = super::blobs::dm::receive(
+        inbox.clone(),
+        store.clone(),
+        OWL,
+        command.clone(),
+        attempt,
+        std::future::ready(Ok(limits(true))),
+        |offer| {
+            let store = store.clone();
+            let bytes = &bytes;
+            async move {
+                let mut stage = store.stage(OWL, offer.permit, offer.manifest)?;
+                stage.accept(&bytes[..CHUNK_BYTES])?;
+                std::future::pending::<()>().await;
+                stage.verify()
+            }
+        },
+    )
+    .await;
+    assert_eq!(refusal(reply), RefusalKind::AttachmentDeadlineExceeded);
+    assert_eq!(
+        refusal(inbox.receipt(OWL, command.op)),
+        RefusalKind::UnknownOp
+    );
+    wakes.run_turns();
+    assert_eq!(wakes.turns(), 0);
+    let Operation::AttachedDirectMessage(dm) = command.body else {
+        panic!("expected attached DM")
+    };
+    let offer = &dm.attachments[0];
+    let stage = store
+        .stage(OWL, offer.permit, offer.manifest.clone())
+        .unwrap();
+    assert_eq!(stage.prefix(), 1);
+}
+
+#[cfg(feature = "federation-blobs")]
+#[tokio::test]
+async fn full_registered_quota_refuses_an_attachment_before_pulling() {
+    use jcode_federation_types::{AttachedDirectMessage, AttachmentOffer, blob::ObjectKind};
+
+    let temp = linked_dir();
+    let wakes = FakeWakes::default();
+    let inbox = Arc::new(open(temp.path(), &wakes));
+    let root = temp.path().join("blobs");
+    let stored = root.join("registered/session_fox/fdm_older");
+    std::fs::create_dir_all(&stored).unwrap();
+    std::fs::File::create(stored.join("older.bin"))
+        .unwrap()
+        .set_len(4 << 30)
+        .unwrap();
+    let store = Arc::new(super::blobs::BlobStore::open(&root).unwrap());
+    let (permit, manifest) = store
+        .offer(
+            OWL,
+            ObjectKind::Attachment,
+            "application/octet-stream".into(),
+            1,
+            &b"x"[..],
+        )
+        .unwrap();
+    let command = dm(1, "refuse before contacting the peer");
+    let Operation::DirectMessage(message) = command.body else {
+        panic!("expected a plain DM fixture")
+    };
+    let command = Command {
+        op: command.op,
+        body: Operation::AttachedDirectMessage(AttachedDirectMessage {
+            message,
+            attachments: vec![AttachmentOffer {
+                name: "unpulled.bin".into(),
+                permit,
+                manifest,
+            }],
+        }),
+        pull_timeout_ms: None,
+    };
+    let (attempt, _response) =
+        super::blobs::AttachmentAttempt::open(std::time::Duration::from_secs(10));
+    let reply = super::blobs::dm::receive(
+        inbox.clone(),
+        store,
+        OWL,
+        command.clone(),
+        attempt,
+        std::future::ready(Ok(limits(true))),
+        |_| async { panic!("registered quota must be checked before pulling") },
+    )
+    .await;
+    assert_eq!(refusal(reply), RefusalKind::AttachmentQuotaExceeded);
+    assert_eq!(
+        refusal(inbox.receipt(OWL, command.op)),
+        RefusalKind::UnknownOp
+    );
+    wakes.run_turns();
+    assert_eq!(wakes.turns(), 0);
+}
+
+#[cfg(feature = "federation-blobs")]
+#[tokio::test]
+async fn attachment_failure_leaves_no_receipt_or_model_input() {
+    use jcode_federation_types::{AttachedDirectMessage, AttachmentOffer, blob::ObjectKind};
+
+    let temp = linked_dir();
+    let wakes = FakeWakes::default();
+    let inbox = Arc::new(open(temp.path(), &wakes));
+    let store = Arc::new(super::blobs::BlobStore::open(&temp.path().join("blobs")).unwrap());
+    let bytes = b"verified attachment";
+    let (permit, manifest) = store
+        .offer(
+            OWL,
+            ObjectKind::Attachment,
+            "application/octet-stream".into(),
+            bytes.len() as u64,
+            &bytes[..],
+        )
+        .unwrap();
+    let command = dm(1, "must arrive with attachment");
+    let Operation::DirectMessage(message) = command.body else {
+        panic!("expected a plain DM fixture")
+    };
+    let command = Command {
+        op: command.op,
+        body: Operation::AttachedDirectMessage(AttachedDirectMessage {
+            message,
+            attachments: vec![AttachmentOffer {
+                name: "required.txt".into(),
+                permit,
+                manifest,
+            }],
+        }),
+        pull_timeout_ms: None,
+    };
+    let (attempt, _response) =
+        super::blobs::AttachmentAttempt::open(std::time::Duration::from_secs(10));
+    let unavailable = super::blobs::dm::receive(
+        inbox.clone(),
+        store.clone(),
+        OWL,
+        command.clone(),
+        attempt,
+        std::future::ready(Ok(limits(true))),
+        |_| async { bail!("test peer refused attachment") },
+    )
+    .await;
+    assert_eq!(refusal(unavailable), RefusalKind::Unavailable);
+    assert_eq!(
+        refusal(inbox.receipt(OWL, command.op)),
+        RefusalKind::UnknownOp
+    );
+    wakes.run_turns();
+    assert_eq!(
+        wakes.turns(),
+        0,
+        "the recipient must not receive a text-only turn"
+    );
+
+    let (attempt, _retry_response) =
+        super::blobs::AttachmentAttempt::open(std::time::Duration::from_secs(10));
+    let accepted = super::blobs::dm::receive(
+        inbox,
+        store.clone(),
+        OWL,
+        command,
+        attempt,
+        std::future::ready(Ok(limits(true))),
+        |offer| {
+            let store = store.clone();
+            async move {
+                let mut staged = store.stage(OWL, offer.permit, offer.manifest)?;
+                staged.accept(bytes)?;
+                staged.verify()
+            }
+        },
+    )
+    .await;
+    receipt(accepted);
+    wakes.run_turns();
+    let runtime = wakes.runtime();
+    assert_eq!(runtime.transcript.len(), 1);
+    let input = &runtime.transcript[0].1;
+    let (_, file) = input
+        .split_once("[Attached file: \"")
+        .expect("local file reference");
+    let (file, _) = file.split_once('"').expect("complete reference");
+    assert!(Path::new(file).starts_with(temp.path()));
+    assert_eq!(std::fs::read(file).unwrap(), bytes);
 }
 
 #[test]
@@ -180,7 +603,9 @@ fn the_receipt_binds_the_operation_to_its_sender() {
         RefusalKind::UnknownOp
     );
     let mut unknown_target = dm(2, "hi");
-    let Operation::DirectMessage(message) = &mut unknown_target.body;
+    let Operation::DirectMessage(message) = &mut unknown_target.body else {
+        panic!("DM fixture produced a different operation");
+    };
     message.to = key("session_cat");
     assert_eq!(
         refusal(inbox.command(OWL, unknown_target)),

@@ -10,18 +10,21 @@
 //! The authenticated connection, never a field in a frame, says which daemon
 //! sent a request.
 
+pub mod blob;
+pub mod budget;
 pub mod governance;
 mod ids;
 mod replay;
+pub mod roster;
 
-pub use ids::{DaemonId, Digest, InvalidId, MessageId, OpId, SeatId, SessionKey};
+pub use ids::{DaemonId, Digest, GitOid, InvalidId, MessageId, OpId, SeatId, SessionKey};
 pub use replay::EventOrder;
 use serde::{Deserialize, Serialize};
 
 /// The QUIC ALPN. An incompatible major version gets a new ALPN.
 pub const FEDERATION_ALPN: &[u8] = b"jcode/federation/1";
 /// The highest minor version this build speaks.
-pub const MINOR: u16 = 0;
+pub const MINOR: u16 = roster::MINOR;
 /// The largest frame either side sends or accepts.
 pub const MAX_FRAME_BYTES: usize = 1 << 20;
 
@@ -39,6 +42,7 @@ pub enum Request {
     Subscribe {
         after: Cursor,
     },
+    Roster(roster::RosterRequest),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,9 +50,15 @@ pub enum Request {
 pub enum Reply {
     Hello(Hello),
     Receipt(Receipt),
+    BudgetReceipt(budget::BudgetReceipt),
     /// Nothing was stored. The same command may be sent again later.
     Refused(Refusal),
+    /// The storage operation failed without proving that the write did not land.
+    OutcomeUnknown {
+        op: OpId,
+    },
     Event(Event),
+    Roster(roster::RosterReply),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,12 +89,20 @@ impl Hello {
 pub struct Command {
     pub op: OpId,
     pub body: Operation,
+    /// Time left on this attempt, after allowing time for its reply.
+    /// Receipts bind only `body`, so a retry may have a smaller budget.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull_timeout_ms: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Operation {
     DirectMessage(DirectMessage),
+    /// A separate operation so an F2 receiver cannot ignore required bytes
+    /// and accept only the text as a complete direct message.
+    AttachedDirectMessage(AttachedDirectMessage),
+    Budget(budget::BudgetOperation),
 }
 
 impl Operation {
@@ -107,6 +125,19 @@ pub struct DirectMessage {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tldr: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachedDirectMessage {
+    pub message: DirectMessage,
+    pub attachments: Vec<AttachmentOffer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachmentOffer {
+    pub name: String,
+    pub permit: blob::PermitId,
+    pub manifest: blob::Manifest,
 }
 
 /// Proof the receiver durably accepted an operation. Acceptance is not
@@ -146,6 +177,12 @@ pub enum RefusalKind {
     Unsupported,
     /// The receiver could not store the operation. Retry later.
     Unavailable,
+    /// The receiver has no room to register all attachments in this command.
+    AttachmentQuotaExceeded,
+    /// The declared attachment set cannot fit on the selected relay path.
+    AttachmentRelayLimit,
+    /// Preparing required attachments did not finish before the commit deadline.
+    AttachmentDeadlineExceeded,
 }
 
 /// A position in the event stream one receiver keeps for one sender.
@@ -248,6 +285,7 @@ mod tests {
         let request = Request::Command(Command {
             op: OpId::from_bytes([1; 16]),
             body: dm("hello"),
+            pull_timeout_ms: None,
         });
         let frame = encode_frame(&request).unwrap();
         let len = frame_len(frame[..4].try_into().unwrap()).unwrap();

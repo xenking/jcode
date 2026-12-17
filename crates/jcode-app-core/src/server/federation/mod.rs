@@ -12,11 +12,16 @@
 //! State lives under `$JCODE_HOME/federation/`: `links`, `inbox/`,
 //! `observed/` and `boot`.
 
+#[cfg(feature = "federation-blobs")]
+pub mod blobs;
+mod budget;
 pub mod governance;
 mod inbox;
 mod links;
 mod observed;
 mod presentation;
+mod request;
+pub mod roster;
 mod send;
 #[cfg(test)]
 mod tests;
@@ -29,17 +34,26 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+#[cfg(debug_assertions)]
+pub use budget::budget_test;
+#[cfg(test)]
+pub(crate) use budget::register_bound_session;
+pub(crate) use budget::{
+    Effect as BudgetEffect, Permit as BudgetPermit, has_binding as has_budget_binding,
+};
 pub use jcode_federation_types as wire;
 use jcode_federation_types::{
-    Cursor, DaemonId, Event, Hello, Refusal, RefusalKind, Reply, Request,
+    Command, Cursor, DaemonId, Event, Hello, OpId, Refusal, RefusalKind, Reply, Request,
+    roster::{RosterReply, SeatBinding, SeatEvent},
 };
 pub use links::{Link, Links, RemoteAddress};
-pub use send::Outgoing;
+pub use request::Outgoing;
 pub(in crate::server) use send::{linked_target, send_direct_message};
 use tokio::sync::{broadcast, mpsc};
 
 use inbox::Inbox;
 use observed::Observed;
+use request::Outbox;
 use wake::SessionWakes;
 
 /// How often unsettled deliveries are checked while any exist.
@@ -47,10 +61,14 @@ const SETTLE_EVERY: Duration = Duration::from_secs(1);
 
 pub struct Federation {
     hello: Hello,
+    roster: Arc<roster::Roster>,
     governance: Option<Arc<governance::Governance>>,
     inbox: Arc<Inbox<SessionWakes>>,
+    budget: Arc<budget::Budget>,
     observed: Observed,
     outbox: Mutex<Option<mpsc::UnboundedReceiver<Outgoing>>>,
+    #[cfg(feature = "federation-blobs")]
+    blobs: Arc<blobs::BlobStore>,
 }
 
 impl Federation {
@@ -58,25 +76,77 @@ impl Federation {
     /// start routing outgoing remote messages to the returned handle.
     pub(in crate::server) fn open(
         home: &Path,
-        sessions: crate::server::SessionAgents,
+        handles: &crate::server::ServerHandles,
         swarm: crate::server::live_turn::LiveTurnSwarmContext,
         governance: Option<Arc<governance::Governance>>,
+        stop_hosted: roster::HostedStop,
     ) -> Result<Arc<Self>> {
         let dir = home.join("federation");
         let boot = next_boot(&dir.join("boot"))?;
-        let inbox = Arc::new(Inbox::open(
+        let roster = roster::Roster::new(dir.clone());
+        let inbox = Inbox::open(
             dir.join("inbox"),
             dir.join("links"),
-            SessionWakes::new(sessions, swarm),
-        )?);
+            SessionWakes {
+                sessions: Arc::clone(&handles.sessions),
+                swarm,
+            },
+        )?
+        .with_roster(Arc::clone(&roster));
+        #[cfg(feature = "federation-blobs")]
+        let blobs = Arc::new(blobs::BlobStore::open(&dir.join("blobs"))?);
+        let (outbox, outgoing) = Outbox::channel();
+        let budget = Arc::new(budget::Budget::start(home, outbox.clone())?);
+        let inbox = Arc::new(inbox.with_budget(Arc::clone(&budget)));
+        roster::start(&roster, handles, stop_hosted, outbox.clone());
         tokio::spawn(settle_forever(Arc::clone(&inbox)));
+        #[cfg(feature = "federation-blobs")]
+        tokio::spawn(reap_blobs(Arc::clone(&blobs)));
+        send::register(
+            outbox,
+            #[cfg(feature = "federation-blobs")]
+            Arc::clone(&blobs),
+        );
         Ok(Arc::new(Self {
             hello: Hello::new(boot),
+            roster,
             governance,
             inbox,
+            budget,
             observed: Observed::new(dir.join("observed")),
-            outbox: Mutex::new(Some(send::open_outbox())),
+            outbox: Mutex::new(Some(outgoing)),
+            #[cfg(feature = "federation-blobs")]
+            blobs,
         }))
+    }
+
+    #[cfg(feature = "federation-blobs")]
+    pub fn blob_store(&self) -> Arc<blobs::BlobStore> {
+        self.blobs.clone()
+    }
+
+    #[cfg(feature = "federation-blobs")]
+    pub async fn receive_attached<F>(
+        &self,
+        peer: DaemonId,
+        command: wire::Command,
+        attempt: blobs::AttachmentAttempt,
+        limits: impl std::future::Future<Output = Result<wire::blob::TransferLimits>>,
+        pull: impl FnMut(wire::AttachmentOffer) -> F,
+    ) -> Reply
+    where
+        F: std::future::Future<Output = Result<blobs::VerifiedBlob>>,
+    {
+        blobs::dm::receive(
+            self.inbox.clone(),
+            self.blobs.clone(),
+            peer,
+            command,
+            attempt,
+            limits,
+            pull,
+        )
+        .await
     }
 
     pub fn hello(&self) -> Hello {
@@ -87,17 +157,78 @@ impl Federation {
         self.governance.clone()
     }
 
+    pub fn roster_bindings(&self) -> Vec<(DaemonId, SeatBinding)> {
+        self.roster.subscriptions()
+    }
+
+    pub fn roster_resume_cursor(&self, peer: DaemonId, binding: &SeatBinding) -> Option<Cursor> {
+        self.roster.cursor(peer, binding)
+    }
+
+    pub fn observe_roster(
+        &self,
+        peer: DaemonId,
+        binding: &SeatBinding,
+        reply: RosterReply,
+        path: roster::PathKind,
+    ) -> Result<bool> {
+        self.roster.ingest(peer, binding, reply, path)
+    }
+
+    pub fn stream_roster(
+        &self,
+        peer: DaemonId,
+        binding: &SeatBinding,
+        after: Cursor,
+    ) -> Result<(Vec<SeatEvent>, broadcast::Receiver<SeatEvent>), Refusal> {
+        self.roster.hosted_events(peer, binding, after)
+    }
+
+    pub fn roster_head(&self, peer: DaemonId, binding: &SeatBinding) -> Result<Cursor, Refusal> {
+        self.roster
+            .hosted_event(peer, binding)
+            .map(|event| event.map_or(Cursor(0), |event| event.cursor))
+    }
+
     /// Answer one request from an authenticated `daemon` peer. `Subscribe` is
     /// a stream, served through [`Self::events_after`].
     pub fn handle(&self, peer: DaemonId, request: Request) -> Reply {
         match request {
             Request::Hello(_) => Reply::Hello(self.hello()),
-            Request::Command(command) => self.inbox.command(peer, command),
-            Request::GetReceipt { op } => self.inbox.receipt(peer, op),
+            Request::Command(command) => self.command(peer, command),
+            Request::GetReceipt { op } => self.receipt(peer, op),
+            Request::Roster(wire::roster::RosterRequest::Stop(stop)) => {
+                self.inbox.claim_roster_stop(peer, stop.op, || {
+                    self.roster
+                        .handle(peer, wire::roster::RosterRequest::Stop(stop))
+                })
+            }
+            Request::Roster(request) => self.roster.handle(peer, request),
             Request::Subscribe { .. } => Reply::Refused(Refusal::new(
                 RefusalKind::Unsupported,
                 "subscribe opens an event stream",
             )),
+        }
+    }
+
+    fn command(&self, peer: DaemonId, command: Command) -> Reply {
+        if let Some(action) = budget::split(&command) {
+            return self.inbox.apply_budget(peer, command.op, || {
+                self.budget.command(peer, command, action)
+            });
+        }
+        self.inbox.command(peer, command)
+    }
+
+    fn receipt(&self, peer: DaemonId, op: OpId) -> Reply {
+        let message = self.inbox.receipt(peer, op);
+        if matches!(message, Reply::Receipt(_)) {
+            return message;
+        }
+        match self.budget.receipt(peer, op) {
+            Ok(Some(receipt)) => Reply::BudgetReceipt(receipt),
+            Ok(None) => message,
+            Err(error) => budget::unavailable(error),
         }
     }
 
@@ -126,6 +257,19 @@ impl Federation {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take()
+    }
+}
+
+#[cfg(feature = "federation-blobs")]
+async fn reap_blobs(store: Arc<blobs::BlobStore>) {
+    loop {
+        let store = Arc::clone(&store);
+        match tokio::task::spawn_blocking(move || store.reap()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => crate::logging::warn(&format!("federation blob expiry: {error:#}")),
+            Err(error) => crate::logging::warn(&format!("federation blob expiry task: {error:#}")),
+        }
+        tokio::time::sleep(Duration::from_secs(60)).await;
     }
 }
 

@@ -2,7 +2,7 @@
 
 use super::*;
 
-/// Server event sent to client
+#[rustfmt::skip] // Keep compact legacy variants in the wire enum's size budget.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[expect(
@@ -359,10 +359,10 @@ pub enum ServerEvent {
     /// Upstream provider info (e.g., which provider OpenRouter routed to)
     UpstreamProvider { provider: String },
 
-    /// Swarm status update (subagent/session lifecycle info)
     SwarmStatus { members: Vec<SwarmMemberStatus> },
+    FederatedRoster(crate::swarm_roster::RosterSnapshot),
 
-    /// Full swarm plan snapshot for synchronization and UI rendering.
+    RosterStopQueued { id: u64, host: String },
     SwarmPlan {
         swarm_id: String,
         version: u64,
@@ -1122,11 +1122,11 @@ pub enum ServerEvent {
         entries: Vec<ContextEntry>,
     },
 
-    /// Response to comm_list request
-    #[serde(rename = "comm_members")]
-    CommMembers { id: u64, members: Vec<AgentInfo> },
-
-    /// Response to comm_list_swarms and comm_set_swarm_label requests
+    CommMembers {
+        id: u64, members: Vec<AgentInfo>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        federated: Vec<crate::swarm_roster::RosterRow>,
+    },
     #[serde(rename = "comm_swarms")]
     CommSwarms { id: u64, swarms: Vec<SwarmInfo> },
 

@@ -1343,7 +1343,7 @@ async fn comm_list_and_focus_sessions_across_swarms() {
 
     handle_comm_list_sessions(1, "session_alpha_1".to_string(), &tx, &swarm_members).await;
     match rx.recv().await {
-        Some(ServerEvent::CommMembers { id: 1, members }) => {
+        Some(ServerEvent::CommMembers { id: 1, members, .. }) => {
             let ids: Vec<&str> = members.iter().map(|m| m.session_id.as_str()).collect();
             assert_eq!(ids, vec!["session_beta_1"], "no self, no workers");
         }

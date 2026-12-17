@@ -190,18 +190,10 @@ pub(super) async fn spawn_tracked_live_turn_with_images(
 pub(super) async fn spawn_live_turn(
     session_id: &str,
     mut agent: OwnedMutexGuard<Agent>,
-    input: LiveTurnInput,
+    mut input: LiveTurnInput,
     swarm: LiveTurnSwarmContext,
     delivery_id: Option<String>,
 ) -> bool {
-    let LiveTurnInput {
-        message,
-        images,
-        system_reminder,
-        display_role,
-        status_detail,
-        report: _,
-    } = input;
     let Ok(_admission) = crate::runtime_activity::global().try_enter_session(session_id) else {
         return false;
     };
@@ -225,7 +217,7 @@ pub(super) async fn spawn_live_turn(
     update_member_status(
         session_id,
         "running",
-        status_detail,
+        input.status_detail.take(),
         &swarm.members,
         &swarm.swarms_by_id,
         Some(&swarm.event_history),
@@ -250,13 +242,13 @@ pub(super) async fn spawn_live_turn(
         let start_message_index = agent.message_count();
         let pending_queue = agent.soft_interrupt_queue();
         let outcome = futures::future::Abortable::new(catch_live_turn_panic(async {
-            if !images.is_empty() {
+            if !input.images.is_empty() && delivery_id.is_none() {
                 return super::turn_failover::process_reserved_locked_message_with_server_failover(
                     &mut agent,
                     &turn_lease,
-                    &message,
-                    images,
-                    system_reminder,
+                    &input.message,
+                    input.images,
+                    input.system_reminder,
                     event_tx.clone(),
                 )
                 .await;
@@ -264,9 +256,7 @@ pub(super) async fn spawn_live_turn(
             process_reserved_locked_context_with_server_failover(
                 &mut agent,
                 &turn_lease,
-                &message,
-                system_reminder,
-                display_role.unwrap_or(crate::session::StoredDisplayRole::System),
+                input,
                 delivery_id.map(|id| vec![id]),
                 event_tx.clone(),
             )
@@ -661,8 +651,19 @@ mod durable_error_tests {
     }
 
     #[tokio::test]
-    #[allow(clippy::await_holding_lock)]
     async fn failed_wake_error_is_durable_before_live_terminal_event() {
+        check_failed_wake(false).await;
+    }
+
+    #[tokio::test]
+    async fn durable_image_wake_records_the_delivery_receipt() {
+        check_failed_wake(true).await;
+    }
+
+    #[allow(clippy::await_holding_lock)]
+    async fn check_failed_wake(with_image: bool) {
+        const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEklEQVR4nGMQmKAwQUCBAUIBABXOAwEi9/aDAAAAAElFTkSuQmCC";
+        const DELIVERY_ID: &str = "image_delivery";
         let _lock = crate::storage::lock_test_env();
         let home = tempfile::tempdir().unwrap();
         struct RestoreHome(Option<std::ffi::OsString>);
@@ -732,21 +733,30 @@ mod durable_error_tests {
         );
         assert_eq!(provider.0.load(Ordering::SeqCst), 0);
         drop(accepted);
+        let mut input = wake_input("wake worker", None);
+        if with_image {
+            input.images.push(("image/png".into(), PNG.into()));
+        }
         assert!(
-            spawn_tracked_live_turn(
+            spawn_live_turn(
                 &session_id,
                 agent.clone().lock_owned().await,
-                "wake worker".into(),
-                None,
-                None,
-                None,
+                input,
                 swarm,
+                with_image.then(|| DELIVERY_ID.to_owned()),
             )
             .await
         );
 
         let mut stopped = false;
         let mut wake_entries = 0;
+        let check_wake_text = |content: &str| {
+            if with_image {
+                assert!(content.starts_with("wake worker"));
+            } else {
+                assert_eq!(content, "wake worker");
+            }
+        };
         let error_message = tokio::time::timeout(Duration::from_secs(10), async {
             loop {
                 let event = event_rx.recv().await.expect("live turn event stream");
@@ -758,12 +768,15 @@ mod durable_error_tests {
                     ServerEvent::SoftInterruptInjected {
                         content,
                         display_role,
+                        client_ids,
                         ..
                     } => {
-                        assert_eq!(content, "wake worker");
+                        check_wake_text(&content);
                         assert_eq!(display_role.as_deref(), Some("system"));
                         assert!(!stopped, "input delivery must precede terminal events");
-                        wake_entries += 1;
+                        if !with_image || client_ids.iter().any(|id| id == DELIVERY_ID) {
+                            wake_entries += 1;
+                        }
                     }
                     ServerEvent::TurnStopped {
                         reason, message, ..
@@ -792,6 +805,14 @@ mod durable_error_tests {
         // Loading as soon as Error arrives must already show the error. This
         // exercises the actual spawn path, not only the persistence helper.
         let loaded = Session::load(&session_id).unwrap();
+        if with_image {
+            assert!(deferred_wake::has_receipt(loaded.iter_messages(), DELIVERY_ID).unwrap());
+            assert!(loaded.iter_messages().any(|message| {
+                message.content.iter().any(|block| {
+                matches!(block, crate::message::ContentBlock::Image { data, .. } if data == PNG)
+            })
+            }));
+        }
         assert_eq!(loaded.replay_events().len(), 1);
         assert!(
             !serde_json::to_string(&loaded.cloned_messages())
@@ -804,7 +825,7 @@ mod durable_error_tests {
             .position(|message| message.role == "error")
             .unwrap();
         assert_eq!(history[failure].content, error_message);
-        assert_eq!(history[failure - 1].content, "wake worker");
+        check_wake_text(&history[failure - 1].content);
         assert_eq!(
             history
                 .iter()

@@ -1,9 +1,4 @@
-//! Backend abstraction for TUI runtime transports.
-//!
-//! This module provides a unified interface for message processing across
-//! local harnesses and server-backed remote clients.
-//!
-//! Also provides debug socket events for exposing full TUI state.
+//! TUI transport for server requests and debug socket events.
 
 #[path = "backend_poll_policy.rs"]
 mod poll_policy;
