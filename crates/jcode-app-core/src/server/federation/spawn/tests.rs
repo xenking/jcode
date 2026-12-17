@@ -486,7 +486,7 @@ fn unenrolled_peer_and_workspaces_outside_roots_are_refused() {
     let outside = home_w.join("outside");
     std::fs::create_dir_all(&root).unwrap();
     std::fs::create_dir_all(&outside).unwrap();
-    enroll::enroll(&home_w, R, &[root]).unwrap();
+    enroll::enroll(&home_w, R, std::slice::from_ref(&root)).unwrap();
     let mut cmd = prepare_cmd(2, seat, 1);
     if let SpawnOperation::Prepare(request) = &mut cmd.body {
         request.workspace = Some(outside.display().to_string());
