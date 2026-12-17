@@ -420,14 +420,6 @@ fn show(state: &mut State, request_id: &str, session: &str, target: &Target) -> 
         Some(events) => events.send(pending.snapshot(session)).is_ok(),
         None => dispatch(pending, session, target),
     };
-    if shown
-        && state
-            .pending
-            .get(request_id)
-            .is_some_and(|pending| pending.remote.is_none())
-    {
-        remote::timing("shown");
-    }
     if shown && let Some(pending) = state.pending.get_mut(request_id) {
         pending.ever_presented = true;
         if let Some(id) = target.0
@@ -583,9 +575,6 @@ fn finish_answer(
     let Some(pending) = state.pending.remove(request_id) else {
         return Err(AskAnswerRejection::NotPending);
     };
-    if pending.remote.is_none() {
-        remote::timing("answered");
-    }
     let (by, except) = match answerer {
         Answerer::Client(id) => (
             id.and_then(|id| client_by_id(state, id))
@@ -659,6 +648,8 @@ struct Entry {
     request_id: String,
     generation: u64,
     withdraw_on_drop: bool,
+    /// The answer lives on R; the request ID carries the remote prefix.
+    remote: bool,
 }
 
 impl Drop for Entry {
@@ -666,7 +657,9 @@ impl Drop for Entry {
         if !self.withdraw_on_drop {
             return;
         }
-        remote::withdraw_deferred_on_drop(&self.request_id);
+        if self.remote {
+            remote::withdraw_deferred_on_drop(&self.request_id);
+        }
         let mut state = state();
         if ask::detach(&mut state, &self.request_id, self.generation) {
             return;

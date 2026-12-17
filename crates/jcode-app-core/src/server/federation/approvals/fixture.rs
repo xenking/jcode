@@ -149,7 +149,6 @@ pub fn approval_test(input: &str) -> Result<Value> {
                     effect,
                 },
             )?;
-            card::timing("asked", approval, &[("seat", route.seat.0.to_string())]);
             Ok(json!({
                 "approval": approval.to_string(),
                 "seat": route.seat.0.to_string(),

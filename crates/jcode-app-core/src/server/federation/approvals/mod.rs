@@ -411,7 +411,6 @@ impl Approvals {
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .insert(approval, opened.request_id.clone());
             }
-            card::timing("shown", approval, &[("host", request.origin_host.clone())]);
             let outcome = match opened.answer.await {
                 Ok(Ok(answered)) => {
                     let response = serde_json::to_value(&answered.response).unwrap_or(Value::Null);
@@ -432,10 +431,9 @@ impl Approvals {
 
     /// Resolve one pending card exactly once and queue its decision for W.
     fn finish_card(&self, approval: ApprovalId, decision: ApprovalDecision) -> bool {
-        let answered = matches!(decision, ApprovalDecision::Answered { .. });
         match finish_card_commit(&self.store, approval, decision) {
             Ok(changed) => {
-                reaper::finish_card_mark(self, approval, answered, changed);
+                reaper::finish_card_mark(self, approval, changed);
                 changed
             }
             Err(error) => {
@@ -643,20 +641,6 @@ impl Approvals {
             store::save_receipt(db, peer, &receipt)?;
             Ok(Reply::ApprovalReceipt(receipt))
         })?;
-        if matches!(reply, Reply::ApprovalReceipt(_)) {
-            match &report.outcome {
-                ReportedOutcome::Applied => card::timing(
-                    "reported",
-                    report.approval,
-                    &[("outcome", "applied".into())],
-                ),
-                ReportedOutcome::Refused { detail } => card::timing(
-                    "reported",
-                    report.approval,
-                    &[("outcome", "refused".into()), ("detail", detail.clone())],
-                ),
-            }
-        }
         Ok(reply)
     }
 
@@ -697,21 +681,11 @@ impl Approvals {
             },
         );
         match result {
-            Ok((_, digest)) => {
-                card::timing(
-                    "asked",
-                    approval,
-                    &[
-                        ("seat", route.seat.0.to_string()),
-                        ("digest", digest.to_string()),
-                    ],
-                );
-                Ok(Raised {
-                    approval,
-                    digest,
-                    answer: rx,
-                })
-            }
+            Ok((_, digest)) => Ok(Raised {
+                approval,
+                digest,
+                answer: rx,
+            }),
             Err(error) => {
                 self.waiters
                     .lock()
@@ -890,17 +864,6 @@ impl Approvals {
                     detail: format!("{error:#}"),
                 },
             };
-            card::timing(
-                "effect",
-                approval,
-                &[(
-                    "outcome",
-                    match &outcome {
-                        ReportedOutcome::Applied => "applied".into(),
-                        ReportedOutcome::Refused { detail } => format!("refused: {detail}"),
-                    },
-                )],
-            );
             self.report(decision, outcome);
         }
     }

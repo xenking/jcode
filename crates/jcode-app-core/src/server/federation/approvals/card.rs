@@ -1,5 +1,4 @@
-//! Conversions between local cards and the wire, the origin label R shows,
-//! and timing events for the live measurement.
+//! Conversions between local cards and the wire and the origin label R shows.
 
 use anyhow::{Context, Result};
 use jcode_federation_types::approval::{
@@ -263,20 +262,6 @@ pub(super) fn host_label() -> String {
         .filter(|name| !name.is_empty())
         .unwrap_or("unknown-host")
         .to_owned()
-}
-
-pub(super) fn timing(
-    phase: &str,
-    approval: jcode_federation_types::approval::ApprovalId,
-    extra: &[(&str, String)],
-) {
-    let mut fields = vec![
-        ("phase", phase.to_owned()),
-        ("approval", approval.to_string()),
-        ("unix_ms", super::store::now_ms().to_string()),
-    ];
-    fields.extend(extra.iter().map(|(key, value)| (*key, value.clone())));
-    crate::logging::event_info("FEDERATION_APPROVAL", fields);
 }
 
 #[cfg(test)]

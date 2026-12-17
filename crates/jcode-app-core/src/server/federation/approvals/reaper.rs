@@ -144,11 +144,6 @@ impl Approvals {
             {
                 crate::tool::interactive::set_remote_status(&request_id, status);
             }
-            card::timing(
-                "reachability",
-                approval,
-                &[("reachable", reachable.to_string())],
-            );
         }
     }
 }
@@ -187,17 +182,9 @@ pub(super) async fn reaper_forever(approvals: Weak<Approvals>) {
     }
 }
 
-pub(super) fn finish_card_mark(
-    approvals: &Approvals,
-    approval: ApprovalId,
-    answered: bool,
-    changed: bool,
-) {
+pub(super) fn finish_card_mark(approvals: &Approvals, approval: ApprovalId, changed: bool) {
     if !changed {
         return;
-    }
-    if answered {
-        card::timing("answered", approval, &[]);
     }
     approvals
         .cards
@@ -218,12 +205,11 @@ pub(super) async fn finish_card_with_retry(
     approval: ApprovalId,
     decision: ApprovalDecision,
 ) -> bool {
-    let answered = matches!(decision, ApprovalDecision::Answered { .. });
     let mut delay = Duration::from_millis(200);
     loop {
         match finish_card_commit(&approvals.store, approval, decision.clone()) {
             Ok(changed) => {
-                finish_card_mark(approvals, approval, answered, changed);
+                finish_card_mark(approvals, approval, changed);
                 return changed;
             }
             Err(error) => {

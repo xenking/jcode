@@ -222,22 +222,6 @@ pub(super) fn check_response_size(
     Ok(())
 }
 
-/// Measurement hook enabled only with `JCODE_APPROVAL_TIMING=1`: one log line
-/// with the daemon's wall-clock milliseconds at each local ask boundary.
-pub(crate) fn timing(phase: &str) {
-    if jcode_env::var("JCODE_APPROVAL_TIMING").as_deref() != Ok("1") {
-        return;
-    }
-    let unix_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_millis().to_string())
-        .unwrap_or_else(|error| error.to_string());
-    crate::logging::event_info(
-        "FEDERATION_APPROVAL",
-        vec![("phase", phase.to_owned()), ("unix_ms", unix_ms)],
-    );
-}
-
 /// The newest live client of `session_id`, for requests that are not asks.
 pub(super) fn sender(state: &State, session_id: &str) -> Option<ClientTx> {
     state
@@ -305,9 +289,7 @@ pub(super) fn take_remote_deferred(state: &mut State, session_id: &str) -> Vec<S
     state
         .deferred
         .iter()
-        .filter(|(id, deferred)| {
-            deferred.requester == session_id && id.starts_with("remote-deferred-")
-        })
+        .filter(|(_, deferred)| deferred.requester == session_id && deferred.remote)
         .map(|(id, _)| id.clone())
         .collect()
 }

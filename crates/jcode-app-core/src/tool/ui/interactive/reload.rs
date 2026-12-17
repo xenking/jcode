@@ -152,14 +152,15 @@ pub(crate) fn restore_open_cards(reload_id: &str) -> Result<()> {
         }
         let (answer, receiver) = oneshot::channel();
         let request_id = card.request_id;
-        let deferred = !blocking && card.kind == AskKind::Question;
-        if deferred {
-            state.deferred.insert(
-                request_id.clone(),
-                Deferred::open(card.requester.clone(), generation, receiver),
-            );
-        }
         let remote_card = card.remote;
+        if !blocking {
+            let deferred = if remote_card {
+                Deferred::open_remote(card.requester.clone(), generation, receiver)
+            } else {
+                Deferred::open(card.requester.clone(), generation, receiver)
+            };
+            state.deferred.insert(request_id.clone(), deferred);
+        }
         state.pending.insert(
             request_id.clone(),
             Pending {
@@ -177,7 +178,7 @@ pub(crate) fn restore_open_cards(reload_id: &str) -> Result<()> {
                 presented_to: None,
                 ever_presented: card.ever_presented,
                 shown_on: Vec::new(),
-                deferred,
+                deferred: card.kind == AskKind::Question,
                 answer,
                 context_reply: None,
                 mcp_scope: card.mcp_scope,

@@ -110,7 +110,6 @@ async fn prepare(
         request.attach_wait,
         request.parks_turn,
     );
-    remote::timing("asked");
     let restored = if let Some(waiter) = &waiter {
         reattach(&mut state(), &requester, waiter, None)?
     } else {
@@ -146,6 +145,7 @@ pub(super) struct Deferred {
     generation: u64,
     answer: AnswerRx,
     observes_approval: bool,
+    pub(super) remote: bool,
 }
 
 impl Deferred {
@@ -155,6 +155,14 @@ impl Deferred {
             generation,
             answer,
             observes_approval: false,
+            remote: false,
+        }
+    }
+
+    pub(super) fn open_remote(requester: String, generation: u64, answer: AnswerRx) -> Self {
+        Self {
+            remote: true,
+            ..Self::open(requester, generation, answer)
         }
     }
 }
@@ -341,6 +349,7 @@ pub(super) async fn register(
                     request_id,
                     generation,
                     withdraw_on_drop: false,
+                    remote: false,
                 },
                 None,
             ));
@@ -361,6 +370,7 @@ pub(super) async fn register(
                     request_id,
                     generation,
                     withdraw_on_drop: false,
+                    remote: false,
                 },
                 answer_rx,
             ));
@@ -423,6 +433,7 @@ pub(super) async fn register(
         generation,
         // A client ask outlives the request that opened it.
         withdraw_on_drop: !deferred && opener.is_none(),
+        remote: false,
     };
     Ok((entry, answer_rx))
 }
@@ -458,7 +469,7 @@ fn register_remote(
         if let Some(rx) = deferred_rx {
             state.deferred.insert(
                 request_id.clone(),
-                Deferred::open(requester.clone(), generation, rx),
+                Deferred::open_remote(requester.clone(), generation, rx),
             );
         }
         state.pending.insert(
@@ -499,6 +510,7 @@ fn register_remote(
             request_id,
             generation,
             withdraw_on_drop: !deferred,
+            remote: true,
         },
         returned,
     ))
@@ -540,10 +552,9 @@ pub(super) async fn wait_for_answer(
         wait.await
     };
     complete(&mut state(), &entry.request_id, entry.generation);
-    if result.is_ok() || entry.request_id.starts_with("remote-") {
+    if result.is_ok() || entry.remote {
         entry.withdraw_on_drop = false;
     }
-    remote::timing("resumed");
     result
 }
 
@@ -578,6 +589,7 @@ pub(crate) async fn wait(
                     request_id,
                     generation: deferred.generation,
                     withdraw_on_drop: !deferred.observes_approval,
+                    remote: deferred.remote,
                 },
                 deferred.answer,
                 !deferred.observes_approval,
@@ -599,7 +611,7 @@ pub(crate) fn owned_pending(requester: &str) -> Vec<(String, AskKind, u64)> {
     })
     .collect();
     for (id, deferred) in &state.deferred {
-        if deferred.requester == requester && id.starts_with("remote-deferred-") {
+        if deferred.requester == requester && deferred.remote {
             asks.push((id.clone(), AskKind::Question, 0));
         }
     }
@@ -636,9 +648,10 @@ fn update_owned(
     client: bool,
 ) -> anyhow::Result<u64> {
     let mut state = state();
-    let remote_deferred = state.deferred.get(request_id).is_some_and(|deferred| {
-        deferred.requester == requester && request_id.starts_with("remote-deferred-")
-    });
+    let remote_deferred = state
+        .deferred
+        .get(request_id)
+        .is_some_and(|deferred| deferred.requester == requester && deferred.remote);
     let remote_pending = state
         .pending
         .get(request_id)
@@ -677,6 +690,7 @@ fn update_owned(
                 generation,
                 answer,
                 observes_approval: true,
+                remote: false,
             },
         );
         let Some(pending) = state.pending.get_mut(request_id) else {
@@ -737,9 +751,10 @@ fn withdraw_owned(
     client: bool,
 ) -> anyhow::Result<()> {
     let mut state = state();
-    let remote_deferred = state.deferred.get(request_id).is_some_and(|deferred| {
-        deferred.requester == requester && request_id.starts_with("remote-deferred-")
-    });
+    let remote_deferred = state
+        .deferred
+        .get(request_id)
+        .is_some_and(|deferred| deferred.requester == requester && deferred.remote);
     let remote_pending = state
         .pending
         .get(request_id)
@@ -1130,11 +1145,16 @@ pub(super) fn reattach(
     }
     parked.attached = true;
     parked.checkpointed = false;
+    let remote = state
+        .pending
+        .get(id)
+        .is_some_and(|pending| pending.remote.is_some());
     Ok(Some((
         Entry {
             request_id: id.clone(),
             generation: parked.generation,
             withdraw_on_drop: true,
+            remote,
         },
         receiver,
     )))

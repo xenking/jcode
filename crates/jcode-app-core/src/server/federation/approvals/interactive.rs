@@ -33,7 +33,7 @@ pub(crate) fn raise_remote_approval(
     let approval = raised.approval;
     let (tx, rx) = oneshot::channel();
     tokio::spawn(async move {
-        let result = map_decision_answer(approval, raised.answer).await;
+        let result = map_decision_answer(raised.answer).await;
         if tx.send(result).is_err() {
             crate::logging::debug("federation approval waiter left before the answer");
         }
@@ -78,7 +78,7 @@ pub(crate) fn restored_remote_approval(
     };
     let (tx, rx) = oneshot::channel();
     tokio::spawn(async move {
-        let result = map_decision_answer(approval, raw).await;
+        let result = map_decision_answer(raw).await;
         if tx.send(result).is_err() {
             crate::logging::debug("federation approval restored waiter left before the answer");
         }
@@ -87,7 +87,6 @@ pub(crate) fn restored_remote_approval(
 }
 
 async fn map_decision_answer(
-    approval: ApprovalId,
     answer: oneshot::Receiver<Result<OwnerDecision, ApprovalRefusal>>,
 ) -> std::result::Result<crate::protocol::AskResponse, crate::tool::interactive::AskFailure> {
     use crate::tool::interactive::AskFailure;
@@ -95,31 +94,18 @@ async fn map_decision_answer(
         Ok(Ok(decision)) => match decision.decision {
             ApprovalDecision::Answered { response } => {
                 match serde_json::from_value::<crate::protocol::AskResponse>(response) {
-                    Ok(response) => {
-                        card::timing("resumed", approval, &[]);
-                        Ok(response)
-                    }
+                    Ok(response) => Ok(response),
                     Err(error) => Err(AskFailure::Invalid(error.to_string())),
                 }
             }
             ApprovalDecision::Withdrawn { reason } => Err(AskFailure::WithdrawnWithReason(
                 ApprovalRefusal::Withdrawn(reason).to_string(),
             )),
-            ApprovalDecision::TimedOut => {
-                card::timing("resumed_refused", approval, &[("reason", "timeout".into())]);
-                Err(AskFailure::WithdrawnWithReason(
-                    ApprovalRefusal::TimedOut.to_string(),
-                ))
-            }
+            ApprovalDecision::TimedOut => Err(AskFailure::WithdrawnWithReason(
+                ApprovalRefusal::TimedOut.to_string(),
+            )),
         },
-        Ok(Err(refusal)) => {
-            card::timing(
-                "resumed_refused",
-                approval,
-                &[("reason", refusal.to_string())],
-            );
-            Err(AskFailure::WithdrawnWithReason(refusal.to_string()))
-        }
+        Ok(Err(refusal)) => Err(AskFailure::WithdrawnWithReason(refusal.to_string())),
         Err(_) => Err(AskFailure::Withdrawn),
     }
 }
