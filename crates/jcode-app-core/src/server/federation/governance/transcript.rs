@@ -837,6 +837,7 @@ impl Transcript {
                         floor.messages = message_count;
                         floor.replays = replays.len();
                         floor.anchor = anchor.clone();
+                        floor.activated_at = Utc::now();
                         floor.filtered = false;
                         floor.scan = ScanState {
                             messages: message_count,
