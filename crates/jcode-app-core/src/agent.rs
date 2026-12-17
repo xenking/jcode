@@ -426,7 +426,7 @@ struct RewindUndoSnapshot {
     visible_message_count: usize,
 }
 
-struct TurnFailover {
+pub(crate) struct TurnFailover {
     selected_provider: Arc<dyn Provider>,
     provider_key: Option<String>,
     route_api_method: Option<String>,
@@ -437,18 +437,14 @@ enum TurnProviderSession {
     Reset,
     Restore(Option<String>),
 }
-
 struct PinnedProvider {
     pin: jcode_session_types::routing::RoutingRoutePin,
     provider: Arc<dyn Provider>,
 }
-
 pub struct Agent {
     turn_ownership: turn_ownership::TurnOwnership,
     provider: Arc<dyn Provider>,
-    turn_failover: Option<TurnFailover>,
-    /// Model of the provider that served the turn, kept across failover
-    /// teardown so an aborted turn still attributes its usage.
+    pub(crate) turn_failover: Option<TurnFailover>,
     turn_serving_model: Option<String>,
     pinned_provider: Option<PinnedProvider>,
     registry: Registry,

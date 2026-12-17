@@ -19,7 +19,7 @@ use crate::message::{ContentBlock, Role, StreamEvent};
 async fn shown_user_response_answer_is_emitted_as_message() {
     let _lock = crate::storage::lock_test_env();
     let provider = Scripted::new(vec![text_turn("unused", 1, 1)]);
-    let mut h = harness(provider).await;
+    let h = harness(provider).await;
     let (mut reader, task) = subscribe(&h.gov, &h.session, h.swarm).await;
     {
         let mut agent = h.agent.lock().await;
@@ -79,7 +79,7 @@ async fn shown_user_response_answer_is_emitted_as_message() {
 async fn shown_user_response_answer_survives_assistant_commentary() {
     let _lock = crate::storage::lock_test_env();
     let provider = Scripted::new(vec![text_turn("unused", 1, 1)]);
-    let mut h = harness(provider).await;
+    let h = harness(provider).await;
     let (mut reader, task) = subscribe(&h.gov, &h.session, h.swarm).await;
     {
         let mut agent = h.agent.lock().await;
@@ -147,7 +147,7 @@ async fn shown_user_response_answer_survives_assistant_commentary() {
 async fn idle_client_ask_record_does_not_open_turn_for_departed_seat() {
     let _lock = crate::storage::lock_test_env();
     let provider = Scripted::new(vec![text_turn("private reply", 1, 1)]);
-    let mut h = harness(provider).await;
+    let h = harness(provider).await;
     let (mut reader, task) = subscribe(&h.gov, &h.session, h.swarm).await;
     let record = jcode_session_types::AskRecord::opened_by_client(
         vec![jcode_session_types::AskQuestion {
@@ -271,7 +271,7 @@ async fn force_stop_during_fallback_keeps_fallback_model_on_usage() {
 async fn idle_worker_report_does_not_open_turn_for_departed_seat() {
     let _lock = crate::storage::lock_test_env();
     let provider = Scripted::new(vec![text_turn("private reply", 1, 1)]);
-    let mut h = harness(provider).await;
+    let h = harness(provider).await;
     let (mut reader, task) = subscribe(&h.gov, &h.session, h.swarm).await;
     {
         let mut agent = h.agent.lock().await;
@@ -303,7 +303,7 @@ async fn idle_worker_report_does_not_open_turn_for_departed_seat() {
 async fn idle_client_context_message_does_not_open_turn_for_departed_seat() {
     let _lock = crate::storage::lock_test_env();
     let provider = Scripted::new(vec![text_turn("private reply", 1, 1)]);
-    let mut h = harness(provider).await;
+    let h = harness(provider).await;
     let (mut reader, task) = subscribe(&h.gov, &h.session, h.swarm).await;
     {
         let mut agent = h.agent.lock().await;

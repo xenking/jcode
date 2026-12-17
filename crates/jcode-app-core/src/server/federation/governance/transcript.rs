@@ -546,7 +546,7 @@ pub(crate) fn turn_finished(session: &Session, outcome: TurnOutcome, model: Opti
         (transcript, entry.swarm, entry.seat, turn, attempt_id)
     };
     let turn = turn.unwrap_or_else(|| TurnWriter {
-        message_id: format!("attempt-{}", attempt_id.unwrap_or_default()),
+        message_id: format!("attempt-{}", attempt_id.as_deref().unwrap_or("")),
         usage: UsageAccum::default(),
         suppress_usage: true,
         seen: HashSet::new(),

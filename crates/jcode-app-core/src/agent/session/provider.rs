@@ -837,14 +837,7 @@ impl Agent {
         }
         crate::cache_keepalive::invalidate(self.session.id());
         self.refresh_compaction_budget();
-        self.turn_serving_model = Some(crate::provider_identity::model_label(
-            self.provider.as_ref(),
-        ));
         Ok(())
-    }
-
-    pub(crate) fn has_turn_failover(&self) -> bool {
-        self.turn_failover.is_some()
     }
 
     pub(crate) fn finish_turn_failover(&mut self) -> bool {
@@ -864,7 +857,6 @@ impl Agent {
         self.log_setting_changes("returning to the selected model for the next turn");
         true
     }
-
     fn publish_serving_provider(&self, previous: &Arc<dyn crate::provider::Provider>) {
         crate::server::session_manager::replace_session_provider_if_current(
             self.session.id(),

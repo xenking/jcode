@@ -20,10 +20,8 @@ impl Agent {
         raw_event_tx: mpsc::UnboundedSender<ServerEvent>,
         unstarted: &[String],
     ) -> Result<()> {
-        let result = self
-            .run_turn_streaming_from_boundary_inner(lease, raw_event_tx, unstarted)
-            .await;
-        result
+        self.run_turn_streaming_from_boundary_inner(lease, raw_event_tx, unstarted)
+            .await
     }
 
     async fn run_turn_streaming_from_boundary_inner(

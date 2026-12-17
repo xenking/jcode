@@ -254,13 +254,9 @@ impl Drop for TurnFailoverScope<'_> {
 }
 
 pub(super) fn capture_transcript_model(agent: &Agent) -> Option<String> {
-    if crate::server::harness_listener::federation::governance::observes(agent.session_id()) {
-        Some(agent.transcript_model())
-    } else {
-        None
-    }
+    crate::server::harness_listener::federation::governance::observes(agent.session_id())
+        .then(|| agent.transcript_model())
 }
-
 fn emit_model_changed(agent: &Agent, event_tx: &mpsc::UnboundedSender<ServerEvent>) {
     let _ = event_tx.send(ServerEvent::ModelChanged {
         id: 0,
@@ -644,6 +640,7 @@ fn is_policy_rejection(error: &str) -> bool {
 
 /// While the turn keeps failing, switch to each configured fallback model in
 /// order (skipping the model already in use) and retry the same turn.
+#[allow(clippy::too_many_arguments)]
 async fn retry_turn_with_model_fallbacks(
     agent: &mut Agent,
     lease: &crate::agent::TurnLease,
@@ -677,15 +674,12 @@ async fn retry_turn_with_model_fallbacks(
         policy,
     )
     .await;
-    let attempted = scope.agent.has_turn_failover();
-    let served = if attempted {
-        capture_transcript_model(scope.agent).or(model_in)
-    } else {
-        model_in
+    let served = match scope.agent.turn_failover.is_some() {
+        true => capture_transcript_model(scope.agent).or(model_in),
+        false => model_in,
     };
     (result, served)
 }
-
 async fn try_model_fallbacks(
     agent: &mut Agent,
     lease: &crate::agent::TurnLease,
