@@ -733,13 +733,19 @@ impl Transcript {
         for (seat, last) in last_position {
             let first = first_position.get(&seat).copied().unwrap_or(last);
             let floor = journal.floors.entry(seat_key(seat)).or_default();
+            let saved_emitted = floor.emitted;
             // The journal is the durable source of positions. A checkpoint
             // ahead of a lost journal tail rolls back to what survived.
             floor.emitted = last;
             floor.evicted = floor.evicted.max(first.saturating_sub(1));
-            if journal.entries.iter().rev().any(|line| {
-                line.item.seat == seat && matches!(line.item.content, TranscriptContent::Gap { .. })
-            }) {
+            let expected_gap = saved_emitted.saturating_add(1);
+            if floor.gap_pending
+                && journal.entries.iter().any(|line| {
+                    line.item.seat == seat
+                        && line.item.position.0 == expected_gap
+                        && matches!(line.item.content, TranscriptContent::Gap { .. })
+                })
+            {
                 floor.gap_pending = false;
             }
         }

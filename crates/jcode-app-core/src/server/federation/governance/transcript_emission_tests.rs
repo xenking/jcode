@@ -152,7 +152,7 @@ pub(super) struct Harness {
     pub(super) home: tempfile::TempDir,
     _home: HomeGuard,
     pub(super) agent: Arc<Mutex<Agent>>,
-    sessions: Arc<SessionManager>,
+    pub(super) sessions: Arc<SessionManager>,
     pub(super) gov: Arc<Governance>,
     pub(super) swarm: SwarmId,
     pub(super) seat: SeatId,
@@ -201,7 +201,7 @@ pub(super) async fn harness(provider: Arc<Scripted>) -> Harness {
     }
 }
 
-fn context() -> LiveTurnSwarmContext {
+pub(super) fn context() -> LiveTurnSwarmContext {
     LiveTurnSwarmContext::new(
         &Arc::new(RwLock::default()),
         &Arc::new(RwLock::default()),
@@ -211,7 +211,10 @@ fn context() -> LiveTurnSwarmContext {
     )
 }
 
-async fn insert_member(gov: &Governance, session: &str) -> mpsc::UnboundedReceiver<ServerEvent> {
+pub(super) async fn insert_member(
+    gov: &Governance,
+    session: &str,
+) -> mpsc::UnboundedReceiver<ServerEvent> {
     use jcode_swarm_core::{SwarmLifecycleStatus, SwarmMemberRecord, SwarmRole};
 
     let (event_tx, event_rx) = mpsc::unbounded_channel();

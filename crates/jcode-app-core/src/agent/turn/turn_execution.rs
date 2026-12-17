@@ -11,11 +11,24 @@ impl Agent {
     /// Emit the turn-level transcript records from the exit that knows the
     /// outcome. Non-observed sessions pay one atomic observation check.
     pub(crate) fn finish_transcript_turn(&self, error: Option<&anyhow::Error>) {
-        use crate::server::harness_listener::federation::governance::TurnOutcome;
-        use crate::turn_cancel_registry::TurnInterruptionReason;
         if !crate::server::harness_listener::federation::governance::observes(self.session.id()) {
             return;
         }
+        self.finish_transcript_turn_observed(error, Some(self.provider_model()));
+    }
+
+    /// Finalize a turn whose exit already checked observation and captured
+    /// the serving model before failover restored the selected route.
+    pub(crate) fn finish_transcript_turn_observed(
+        &self,
+        error: Option<&anyhow::Error>,
+        model: Option<String>,
+    ) {
+        let Some(model) = model else {
+            return;
+        };
+        use crate::server::harness_listener::federation::governance::TurnOutcome;
+        use crate::turn_cancel_registry::TurnInterruptionReason;
         let interruption = crate::turn_cancel_registry::take_interruption(self.session.id());
         let outcome = match interruption {
             Some(TurnInterruptionReason::Cancel) => TurnOutcome::Interrupted,
@@ -28,7 +41,7 @@ impl Agent {
         crate::server::harness_listener::federation::governance::turn_finished(
             &self.session,
             outcome,
-            Some(self.provider_model()),
+            Some(model),
         );
     }
 

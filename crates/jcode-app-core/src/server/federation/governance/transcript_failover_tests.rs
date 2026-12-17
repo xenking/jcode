@@ -4,7 +4,8 @@ use jcode_federation_types::{
 };
 
 use super::transcript_emission_tests::{
-    Scripted, Step, collect_turn, harness, prompt_texts, submit_send, subscribe, text_turn,
+    Harness, Scripted, Step, await_done, collect_turn, context, harness, insert_member,
+    next_transcript, prompt_texts, submit_send, subscribe, text_turn,
 };
 
 #[tokio::test]
@@ -65,10 +66,105 @@ async fn failover_retry_emits_one_completed_turn_and_no_failed_error() {
         item,
         ReplayItem::TranscriptMessage { text, .. } if text == "after fallback"
     )));
+    let usage_model = items.iter().find_map(|item| match item {
+        ReplayItem::TranscriptUsage { model, .. } => model.clone(),
+        _ => None,
+    });
     assert!(
-        items
-            .iter()
-            .any(|item| matches!(item, ReplayItem::TranscriptUsage { .. }))
+        usage_model
+            .as_deref()
+            .is_some_and(|model| model.contains("claude-sonnet-5-5")),
+        "{usage_model:?}"
     );
     drop(h.agent);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn second_pending_append_failure_survives_restart_and_writes_its_own_gap() {
+    use std::os::unix::fs::PermissionsExt;
+    let _lock = crate::storage::lock_test_env();
+    let provider = Scripted::new(vec![
+        text_turn("lost one", 1, 1),
+        text_turn("kept", 2, 2),
+        text_turn("lost again", 3, 3),
+        text_turn("kept again", 4, 4),
+    ]);
+    let h = harness(provider).await;
+    let selector = SeatSelector {
+        swarm: h.swarm,
+        seat: h.seat,
+    };
+    let (mut reader, task) = subscribe(&h.gov, &h.session, h.swarm).await;
+    let journal = h
+        .home
+        .path()
+        .join("governance")
+        .join("transcript")
+        .join(format!("{}.jsonl", h.swarm.0));
+    std::fs::create_dir(&journal).unwrap();
+    submit_send(&h.gov, selector, OpId::from_bytes([44; 16]), "first loss").await;
+    await_done(&mut h.events).await;
+    std::fs::remove_dir(&journal).unwrap();
+    submit_send(&h.gov, selector, OpId::from_bytes([45; 16]), "kept").await;
+    await_done(&mut h.events).await;
+    let first = collect_turn(&mut reader).await;
+    assert!(
+        first
+            .iter()
+            .any(|item| matches!(item, ReplayItem::TranscriptGap { .. }))
+    );
+    std::fs::set_permissions(&journal, std::fs::Permissions::from_mode(0o400)).unwrap();
+    submit_send(&h.gov, selector, OpId::from_bytes([46; 16]), "second loss").await;
+    await_done(&mut h.events).await;
+    std::fs::set_permissions(&journal, std::fs::Permissions::from_mode(0o600)).unwrap();
+    task.abort();
+    let _ = task.await;
+    drop(reader);
+    let Harness {
+        home,
+        _home,
+        agent,
+        sessions,
+        gov,
+        swarm,
+        seat,
+        session,
+        events: _,
+    } = h;
+    drop(gov);
+    super::transcript::reset_for_test();
+    let gov = Governance::open(home.path(), sessions, context()).unwrap();
+    let mut events = insert_member(&gov, &session).await;
+    let (mut reader, task) = subscribe(&gov, &session, swarm).await;
+    let mut retained = Vec::new();
+    for _ in 0..5 {
+        retained.push(next_transcript(&mut reader).await);
+    }
+    assert!(
+        retained
+            .iter()
+            .any(|item| matches!(item, ReplayItem::TranscriptGap { .. }))
+    );
+    submit_send(
+        &gov,
+        SeatSelector { swarm, seat },
+        OpId::from_bytes([47; 16]),
+        "kept again",
+    )
+    .await;
+    await_done(&mut events).await;
+    assert!(matches!(
+        next_transcript(&mut reader).await,
+        ReplayItem::TranscriptGap { .. }
+    ));
+    let second = collect_turn(&mut reader).await;
+    task.abort();
+    assert!(
+        prompt_texts(&second)
+            .iter()
+            .any(|text| text.contains("kept again"))
+    );
+    drop(agent);
 }
