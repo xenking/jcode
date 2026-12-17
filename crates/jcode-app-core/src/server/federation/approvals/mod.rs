@@ -1105,6 +1105,9 @@ fn raise_persisted(
         body: Operation::Approval(ApprovalOperation::RequestApproval(request.clone())),
         pull_timeout_ms: None,
     };
+    if let Err(error) = jcode_federation_types::encode_frame(&Request::Command(command.clone())) {
+        anyhow::bail!("approval card cannot be sent over federation: {error}");
+    }
     store.commit(|db| {
         db.execute(
             "INSERT INTO requests(approval,seat,attempt,peer,class,digest,op,request,state,effect,created_ms)

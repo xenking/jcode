@@ -303,35 +303,69 @@ pub(super) fn spawn_remote_bridge(
             Ok(result) => result,
             Err(_) => Err(AskFailure::Withdrawn),
         };
-        complete_remote_pending(&request_id, generation, result);
+        let mut last_error = None;
+        for attempt in 0..30 {
+            match complete_remote_pending(&request_id, generation, &result) {
+                Ok(()) => return,
+                Err(error) => {
+                    last_error = Some(format!("{error:?}"));
+                    if attempt == 0 || attempt == 29 {
+                        crate::logging::warn(&format!(
+                            "remote approval answer completion retried: {error:?}"
+                        ));
+                    }
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+            }
+        }
+        fail_remote_pending(
+            &request_id,
+            generation,
+            format!(
+                "the answer could not be stored: {}",
+                last_error.unwrap_or_else(|| "unknown error".into())
+            ),
+        );
     });
 }
 
 pub(super) fn complete_remote_pending(
     request_id: &str,
     generation: u64,
-    result: Result<AskResponse, AskFailure>,
-) {
+    result: &Result<AskResponse, AskFailure>,
+) -> Result<(), crate::protocol::AskAnswerRejection> {
     let mut state = state();
     let Some(pending) = state
         .pending
         .get(request_id)
         .filter(|pending| pending.generation == generation)
     else {
-        return;
+        return Ok(());
     };
     let response = match result {
-        Ok(response) => match pending.validate_reply(response) {
+        Ok(response) => match pending.validate_reply(response.clone()) {
             Ok(response) => Ok(response),
             Err(error) => Err(AskFailure::Invalid(format!("{error:?}"))),
         },
-        Err(error) => Err(error),
+        Err(error) => Err(error.clone()),
     };
-    if let Err(reason) = finish_answer(&mut state, request_id, response, Answerer::Client(None)) {
-        crate::logging::warn(&format!(
-            "remote approval answer was not accepted: {reason:?}"
-        ));
+    finish_answer(&mut state, request_id, response, Answerer::Client(None))
+}
+
+fn fail_remote_pending(request_id: &str, generation: u64, reason: String) {
+    let mut state = state();
+    let Some(pending) = state
+        .pending
+        .remove(request_id)
+        .filter(|pending| pending.generation == generation)
+    else {
+        return;
+    };
+    if let Some(parked) = state.parked.get_mut(request_id) {
+        parked.record(&pending, Err(AskFailure::Invalid(reason.clone())), "", None);
     }
+    pending.closed.cancel();
+    pending.complete(Err(AskFailure::Invalid(reason)), "");
 }
 
 /// Test helper: drop remote cards/// Test helper: drop remote cards so a restarted coordinator test starts from

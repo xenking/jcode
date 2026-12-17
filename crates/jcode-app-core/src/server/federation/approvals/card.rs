@@ -101,22 +101,15 @@ pub(super) fn payload_of(
     questions: &[AskQuestion],
     body: Option<&serde_json::Value>,
 ) -> Result<ApprovalPayload> {
-    let arguments = questions
-        .iter()
-        .find_map(|question| {
-            question
-                .approval
-                .as_ref()
-                .map(|tool| tool.arguments.clone())
-        })
-        .unwrap_or(serde_json::Value::Null);
+    // Tool arguments already ride inside each question's tool approval; do
+    // not serialize them a second time at the payload top level.
     Ok(ApprovalPayload {
         questions: questions
             .iter()
             .map(wire_question)
             .collect::<Result<Vec<_>>>()?,
         body: body.cloned(),
-        arguments,
+        arguments: serde_json::Value::Null,
     })
 }
 
