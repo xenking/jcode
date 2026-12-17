@@ -786,8 +786,8 @@ async fn tool_descriptions_stay_under_token_cap() {
     );
 }
 
-/// Code Mode lists tools from the session catalog at call time. A session with
-/// no Desktop client must not be offered `user_response` there either.
+/// Code Mode lists tools from the session catalog at call time. The fork
+/// retired `user_response`, so it is absent even with a Desktop attached.
 #[tokio::test]
 async fn session_catalog_hides_user_response_without_a_desktop_client() {
     let provider: Arc<dyn Provider> = Arc::new(MockProvider);
@@ -796,6 +796,11 @@ async fn session_catalog_hides_user_response_without_a_desktop_client() {
     assert!(registered.iter().any(|def| def.name == "user_response"));
     let catalog = registry
         .definitions_for_session("session-without-desktop-client")
+        .await;
+    assert!(!catalog.iter().any(|def| def.name == "user_response"));
+    let _desktop = crate::tool::interactive::attach_desktop("catalog-with-desktop");
+    let catalog = registry
+        .definitions_for_session("catalog-with-desktop")
         .await;
     assert!(!catalog.iter().any(|def| def.name == "user_response"));
 }

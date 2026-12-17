@@ -7,6 +7,7 @@ use super::*;
 const MAX_ANNOUNCED_MCP_TOOLS: usize = 8;
 
 pub(super) use super::tool_lock::LATE_MCP_ANNOUNCEMENT_MARKER;
+use super::tool_lock::USER_RESPONSE;
 
 pub(super) use super::prompt_context::LATE_SKILL_ANNOUNCEMENT_MARKER;
 
@@ -305,12 +306,14 @@ impl Agent {
             self.apply_mcp_tool_exposure(&mut tools);
         }
         let mut tools = crate::tool::sdk::apply_definitions(self.session.id(), tools);
-        if !crate::tool::interactive::has_user_response_client(self.session.id())
-            && !crate::tool::sdk::custom(self.session.id(), "user_response")
-        {
-            // Eager definitions are frozen before the first request. A late
-            // attachment must not change that prefix; a detach falls back to text.
-            tools.retain(|tool| tool.name != "user_response");
+        // The fork retired the built-in `user_response`. A session restored
+        // with it in its cached prefix keeps it until compaction, and only
+        // while an opted-in client is attached. Eager definitions are frozen
+        // before the first request, so a late attach cannot change that prefix.
+        let keeps_user_response = self.tool_lock.keeps_user_response()
+            && crate::tool::interactive::has_user_response_client(self.session.id());
+        if !keeps_user_response && !crate::tool::sdk::custom(self.session.id(), USER_RESPONSE) {
+            tools.retain(|tool| tool.name != USER_RESPONSE);
         }
         if !cfg!(unix) && !crate::tool::sdk::custom(self.session.id(), "desktop") {
             tools.retain(|tool| tool.name != "desktop");

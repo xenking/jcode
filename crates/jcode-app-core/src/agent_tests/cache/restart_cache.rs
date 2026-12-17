@@ -470,18 +470,142 @@ async fn desktop_attach_after_restart_preserves_provider_tool_hash() {
     let desktop = crate::tool::interactive::attach_desktop(desktop_first.session_id());
     append_text(&mut desktop_first, Role::User, "With Desktop attached.");
     let attached = request(&mut desktop_first, dialect).await;
-    assert!(
-        attached["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|d| d["name"] == "user_response")
-    );
+    // The fork retired `user_response`: a new session never offers it, even
+    // to an opted-in Desktop.
+    assert!(!has_user_response(&attached));
     drop(desktop);
     assert_eq!(
         tool_hash(&attached),
         tool_hash(&request(&mut desktop_first, dialect).await)
     );
+}
+
+fn has_user_response(wire: &Value) -> bool {
+    wire["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|d| d["name"] == "user_response")
+}
+
+/// A session the previous daemon already sent `user_response` to keeps it
+/// across the reload, so its cached prefix survives the rollout. It drops the
+/// tool at the next compaction, where the prefix is rewritten anyway.
+#[tokio::test]
+async fn legacy_user_response_survives_restart_until_compaction() {
+    let _guard = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = super::cold_cache::TestHome(jcode_env::var_os("JCODE_HOME"), home);
+    crate::env::set_var("JCODE_HOME", _home.1.path());
+    std::fs::write(
+        _home.1.path().join("config.toml"),
+        "[compaction]\nsnapcompact = false\n",
+    )
+    .unwrap();
+    crate::config::Config::invalidate_cache();
+
+    let dialect = Dialect::Anthropic;
+    let registry = Registry::new(Arc::new(dialect)).await;
+    let user_response = registry
+        .definitions(None)
+        .await
+        .into_iter()
+        .find(|def| def.name == "user_response")
+        .expect("the built-in tool stays registered");
+    let mut agent =
+        Agent::new_with_initial_working_dir(Arc::new(dialect), registry, _home.1.path().to_str());
+    for _ in 0..8 {
+        append_text(&mut agent, Role::User, &"Build this feature. ".repeat(500));
+        append_text(&mut agent, Role::Assistant, "Done.");
+    }
+    request(&mut agent, dialect).await;
+    agent.session.save().unwrap();
+    let id = agent.session_id().to_owned();
+    drop(agent);
+
+    // What the previous daemon sent: the same surface with `user_response`.
+    let sidecar = crate::session::session_path(&id)
+        .unwrap()
+        .with_extension("tool-surface");
+    let mut surface: Value = serde_json::from_slice(&std::fs::read(&sidecar).unwrap()).unwrap();
+    // Eager definitions lead; deferred ones follow, as the lock replays them.
+    let tools = surface["tools"].as_array_mut().unwrap();
+    let eager_end = tools
+        .iter()
+        .position(|def| def["defer_loading"] == true)
+        .unwrap_or(tools.len());
+    tools.insert(eager_end, serde_json::to_value(&user_response).unwrap());
+    crate::storage::write_json_secret_sidecar(&sidecar, &surface).unwrap();
+    let sent: Vec<ToolDefinition> = serde_json::from_value(surface["tools"].clone()).unwrap();
+    let before = wire_request(dialect, &[], &sent, "", "");
+
+    let mut restored = Agent::new_with_session(
+        Arc::new(dialect),
+        Registry::new(Arc::new(dialect)).await,
+        Session::load(&id).unwrap(),
+        None,
+    );
+    let _desktop = crate::tool::interactive::attach_desktop(&id);
+    append_text(&mut restored, Role::User, "After reload.");
+    let after = request(&mut restored, dialect).await;
+    assert!(has_user_response(&after), "legacy session keeps the tool");
+    assert_eq!(
+        before["tools"].to_string(),
+        after["tools"].to_string(),
+        "tool definitions must be byte-identical across the reload"
+    );
+
+    // A rebuild that is not a compaction (MCP reload) keeps the tool.
+    restored.unlock_tools();
+    append_text(&mut restored, Role::Assistant, "Reply.");
+    append_text(&mut restored, Role::User, "After an MCP reload.");
+    assert!(has_user_response(&request(&mut restored, dialect).await));
+
+    append_text(
+        &mut restored,
+        Role::Assistant,
+        "Last reply before compaction.",
+    );
+    restored.session.save().unwrap();
+    restored
+        .registry
+        .compaction()
+        .write()
+        .await
+        .update_observed_input_tokens(190_000);
+    let (detail, started) = restored.request_manual_compaction();
+    assert!(started, "{detail}");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let (event, error, pending) = restored.poll_compaction_status();
+            if event.is_some() {
+                break;
+            }
+            assert!(pending, "{error:?}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    append_text(&mut restored, Role::User, "After compaction.");
+    let compacted = request(&mut restored, dialect).await;
+    assert!(
+        !has_user_response(&compacted),
+        "compaction retires the tool"
+    );
+
+    // Once retired, a later reload does not bring it back.
+    restored.session.save().unwrap();
+    drop(restored);
+    let mut reloaded = Agent::new_with_session(
+        Arc::new(dialect),
+        Registry::new(Arc::new(dialect)).await,
+        Session::load(&id).unwrap(),
+        None,
+    );
+    reloaded.unlock_tools();
+    append_text(&mut reloaded, Role::User, "After the second reload.");
+    assert!(!has_user_response(&request(&mut reloaded, dialect).await));
 }
 
 #[tokio::test]

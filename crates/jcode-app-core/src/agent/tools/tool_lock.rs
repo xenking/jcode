@@ -15,6 +15,10 @@ use std::collections::HashSet;
 /// earlier announcements when a session is restored.
 pub(in crate::agent) const LATE_MCP_ANNOUNCEMENT_MARKER: &str = "New MCP tools are available.";
 
+/// Retired in this fork: the answer arrived twice, as the card and as the
+/// follow-up turn. Only sessions that already sent it keep it.
+pub(in crate::agent) const USER_RESPONSE: &str = "user_response";
+
 pub(in crate::agent) struct ToolLock {
     /// MCP top-level definition exposure policy captured when the session starts.
     mcp_mode: McpToolsMode,
@@ -36,6 +40,11 @@ pub(in crate::agent) struct ToolLock {
     announced_mcp: HashSet<String>,
     /// Transcript index already scanned for MCP tools described there.
     announced_mcp_scanned: usize,
+    /// Whether rebuilt snapshots may still offer `user_response`. Set only
+    /// when a restored snapshot already offered it, so removing the tool does
+    /// not rewrite a warm cached prefix. Cleared when the prefix goes cold
+    /// (compaction, a new session).
+    keeps_user_response: bool,
 }
 
 pub(in crate::agent) fn tool_memory_metrics(tools: Option<&[ToolDefinition]>) -> (usize, usize) {
@@ -56,7 +65,19 @@ impl ToolLock {
             late_register_resolved: false,
             announced_mcp: HashSet::new(),
             announced_mcp_scanned: 0,
+            keeps_user_response: false,
         }
+    }
+
+    pub(in crate::agent) fn keeps_user_response(&self) -> bool {
+        self.keeps_user_response
+    }
+
+    /// The cached prefix is cold from here on: drop the snapshot and stop
+    /// offering `user_response` in the next one.
+    pub(in crate::agent) fn unlock_cold(&mut self) {
+        self.locked = None;
+        self.keeps_user_response = false;
     }
 
     pub(in crate::agent) fn mcp_mode(&self) -> McpToolsMode {
@@ -147,6 +168,7 @@ impl ToolLock {
         late_register_resolved: bool,
     ) {
         self.locked = Some(ToolDefinition::eager(saved));
+        self.keeps_user_response = saved.iter().any(|def| def.name == USER_RESPONSE);
         self.native_deferred = native_deferred;
         self.late_register_resolved = late_register_resolved;
         self.announced_mcp.extend(

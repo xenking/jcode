@@ -827,7 +827,9 @@ impl Agent {
         self.cache_tracker.reset();
         self.kv_cache_monitor.reset();
         self.last_usage = TokenUsage::default();
-        self.tool_lock.unlock();
+        // A new or restored session starts cold; a restore re-reads the
+        // sent tool list afterwards.
+        self.tool_lock.unlock_cold();
         self.sent_tool_surface = None;
         self.compaction_persist_pending = false;
         self.tool_lock.rearm_late_register();
@@ -968,7 +970,7 @@ impl Agent {
 
         self.cache_tracker.reset();
         self.kv_cache_monitor.reset();
-        self.tool_lock.unlock();
+        self.tool_lock.unlock_cold();
         self.tool_lock.rearm_late_register();
         self.provider_session_id = None;
         self.session.forget_provider_session();

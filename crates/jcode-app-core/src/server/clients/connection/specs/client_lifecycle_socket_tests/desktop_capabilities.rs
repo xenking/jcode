@@ -78,10 +78,9 @@ pub(super) async fn assert_desktop_capability_contract(
             panic!("expected tool list")
         };
         assert!(tools.iter().any(|tool| tool.name == "applet"));
-        assert_eq!(
-            tools.iter().any(|tool| tool.name == "user_response"),
-            capability
-        );
+        // Retired in this fork: a new session never lists it, whatever the
+        // client supports. Execution keeps working for restored sessions.
+        assert!(!tools.iter().any(|tool| tool.name == "user_response"));
         let catalog = serde_json::to_value(
             tools
                 .into_iter()
