@@ -679,7 +679,7 @@ pub(super) async fn start_processing_message(
         let mut result = match outcome {
             Ok(Ok(result)) => result,
             Ok(Err(_aborted)) => {
-                let stopped_agent = report_agent.lock().await;
+                let mut stopped_agent = report_agent.lock().await;
                 let stopped_tools = stopped_agent.repair_force_stopped_tools(start_message_index);
                 for (id, name) in stopped_tools {
                     let _ = tx.send(ServerEvent::ToolDone {
