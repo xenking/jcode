@@ -23,6 +23,12 @@ impl DaemonId {
     }
 }
 
+/// One seat of a swarm that spans daemons. The coordinator's daemon mints it,
+/// and every later operation on the seat names it: budget, roster, governance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SeatId(pub OpId);
+
 /// One command from one sender. The sender keeps it across retries, so the
 /// receiver can tell a retry from a new command.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
