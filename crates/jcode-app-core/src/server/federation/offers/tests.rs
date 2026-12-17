@@ -546,3 +546,43 @@ fn local_spawn_model_selection_baseline() {
     std::hint::black_box(selection);
     println!("LOCAL_SELECTION_NS={elapsed}");
 }
+
+#[test]
+fn executor_cap_without_a_declared_ladder_lowers_and_is_enforced() {
+    let offer = RouteOffer::new(id(1), FAKE_METHOD, "gpt-5.5", Vec::new(), None)
+        .unwrap()
+        .with_effort_cap(Some("low".into()))
+        .unwrap();
+    let table = OfferTable::build(
+        vec![offer],
+        vec![
+            ToolManifestEntry::new("read", &serde_json::json!({"type": "object"}), false).unwrap(),
+        ],
+    )
+    .unwrap();
+    let mut ask = request("openai-compatible:gpt-5.5");
+    ask.effort = Some("high".into());
+    let placement = resolve(
+        &AgentsConfig::default(),
+        &OwnerPolicy::default(),
+        &GrantConstraints::open(),
+        &table,
+        &ask,
+    )
+    .unwrap();
+    assert_eq!(placement.effort.as_deref(), Some("low"));
+    confirm_placement(&table, &placement).unwrap();
+    let mut above = placement;
+    above.effort = Some("high".into());
+    let refusal = confirm_placement(&table, &above).unwrap_err();
+    assert_eq!(refusal.cause, PlacementCause::EffortUnsupported);
+    assert!(refusal.detail.contains("caps effort"), "{}", refusal.detail);
+}
+
+#[test]
+fn an_invalid_allowlist_entry_fails_closed() {
+    assert!(parse_allowlist(&["".to_string()]).is_err());
+    assert!(parse_allowlist(&["not a route".to_string()]).is_err());
+    let parsed = parse_allowlist(&["openai:gpt-5.5".to_string(), "claude".to_string()]).unwrap();
+    assert_eq!(parsed.len(), 2);
+}

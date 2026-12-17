@@ -371,6 +371,10 @@ pub struct RouteOffer {
     /// lists them. Empty means the route declares no effort ladder.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub efforts: Vec<String>,
+    /// Highest effort W host policy permits, independent of the declared
+    /// ladder. Present when W caps the route even without a declared ladder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort_cap: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prices: Option<PriceBounds>,
 }
@@ -392,10 +396,29 @@ impl RouteOffer {
             route,
             api_method,
             efforts: normalize_efforts(efforts)?,
+            effort_cap: None,
             prices: prices.filter(|bounds| !bounds.is_empty()),
         };
         offer.validate()?;
         Ok(offer)
+    }
+
+    /// Bind W's host effort cap to the offer.
+    pub fn with_effort_cap(mut self, cap: Option<String>) -> Result<Self, RouteError> {
+        self.effort_cap = match cap {
+            None => None,
+            Some(cap) => {
+                let cap = cap.trim().to_ascii_lowercase();
+                if !is_canonical_effort(&cap) {
+                    return Err(RouteError(
+                        "offer effort cap must be lowercase without whitespace",
+                    ));
+                }
+                Some(cap)
+            }
+        };
+        self.validate()?;
+        Ok(self)
     }
 
     fn validate(&self) -> Result<(), RouteError> {
@@ -418,6 +441,15 @@ impl RouteOffer {
         }
         if self.efforts.windows(2).any(|pair| pair[0] == pair[1]) {
             return Err(RouteError("offer efforts must not repeat"));
+        }
+        if self
+            .effort_cap
+            .as_deref()
+            .is_some_and(|cap| !is_canonical_effort(cap))
+        {
+            return Err(RouteError(
+                "offer effort cap must be lowercase without whitespace",
+            ));
         }
         Ok(())
     }

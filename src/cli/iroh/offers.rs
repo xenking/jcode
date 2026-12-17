@@ -141,7 +141,7 @@ async fn run_connected(
         return Ok(());
     };
 
-    let owner = OwnerPolicy::from_config();
+    let owner = OwnerPolicy::from_config().map_err(|error| anyhow!("{error}"))?;
     let grant = match args.seat.as_deref() {
         Some(seat) => match crate::session::Session::load_startup_stub(seat)
             .with_context(|| format!("load seat {seat}"))

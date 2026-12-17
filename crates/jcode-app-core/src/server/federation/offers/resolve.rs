@@ -28,19 +28,12 @@ pub struct OwnerPolicy {
 impl OwnerPolicy {
     /// Build R's policy from the daemon configuration. An empty model
     /// allowlist is unrestricted, as for local workers.
-    pub fn from_config() -> Self {
+    pub fn from_config() -> Result<Self, String> {
         let config = crate::config::config();
-        let model_allowlist = config
-            .agents
-            .worker_model_choices()
-            .map(|choices| {
-                choices
-                    .models
-                    .iter()
-                    .filter_map(|model| model.parse::<RoutePattern>().ok())
-                    .collect()
-            })
-            .unwrap_or_default();
+        let model_allowlist = match config.agents.worker_model_choices() {
+            Some(choices) => super::parse_allowlist(&choices.models)?,
+            None => Vec::new(),
+        };
         let selection = config.tools.selection();
         let tools_allowed = selection.allowed_tools.map(|allowed| {
             let mut names: Vec<String> = allowed
@@ -58,12 +51,12 @@ impl OwnerPolicy {
             .collect();
         disabled.sort();
         disabled.dedup();
-        Self {
+        Ok(Self {
             model_allowlist,
             tools_allowed,
             tools_disabled: disabled,
             default_effort: config.agents.swarm_effort.clone(),
-        }
+        })
     }
 }
 
@@ -368,24 +361,43 @@ fn resolve_effort(
         clean(request.effort.as_deref()).or_else(|| clean(owner.default_effort.as_deref()));
     let wanted = match wanted {
         Some(effort) => effort.to_owned(),
-        None if offer.efforts.is_empty() => return Ok(None),
+        None if offer.efforts.is_empty() && offer.effort_cap.is_none() => return Ok(None),
         // Local spawn default when neither the request nor config names one.
         None => "low".to_owned(),
     };
     let levels: Vec<&str> = offer.efforts.iter().map(String::as_str).collect();
-    // W's side of the effort cap is the highest level its host policy offers
-    // for the route. Fold it into the same cap map the local spawn rule reads,
-    // so both caps resolve through one implementation.
+    // W's side of the effort cap is the stricter of its host cap and the
+    // highest level its declared ladder offers. Fold it into the same cap map
+    // the local spawn rule reads, so both caps resolve through one rule.
     let mut capped_agents = agents.clone();
-    if let Some((_, level)) = offer
+    let ladder_cap = offer
         .efforts
         .iter()
         .filter_map(|level| {
             jcode_provider_core::reasoning_effort_rank(level).map(|rank| (rank, level))
         })
         .max_by_key(|(rank, _)| *rank)
-    {
-        let w_rank = jcode_provider_core::reasoning_effort_rank(level);
+        .map(|(_, level)| level.clone());
+    let explicit_cap = offer
+        .effort_cap
+        .clone()
+        .filter(|cap| jcode_provider_core::reasoning_effort_rank(cap).is_some());
+    let w_cap = match (ladder_cap, explicit_cap) {
+        (Some(ladder), Some(explicit)) => {
+            let ladder_rank = jcode_provider_core::reasoning_effort_rank(&ladder);
+            let explicit_rank = jcode_provider_core::reasoning_effort_rank(&explicit);
+            if explicit_rank <= ladder_rank {
+                Some(explicit)
+            } else {
+                Some(ladder)
+            }
+        }
+        (Some(ladder), None) => Some(ladder),
+        (None, Some(explicit)) => Some(explicit),
+        (None, None) => None,
+    };
+    if let Some(level) = w_cap {
+        let w_rank = jcode_provider_core::reasoning_effort_rank(&level);
         let owner_rank = crate::agent::provider::worker_effort_cap(
             agents,
             Some(offer.route.provider()),
@@ -396,7 +408,7 @@ fn resolve_effort(
         if owner_rank.is_none_or(|rank| w_rank.is_some_and(|w_rank| w_rank < rank)) {
             capped_agents.swarm_effort_caps.insert(
                 format!("{}:{}", offer.route.provider(), offer.route.model()),
-                level.to_string(),
+                level.to_owned(),
             );
         }
     }

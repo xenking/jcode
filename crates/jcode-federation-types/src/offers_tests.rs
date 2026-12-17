@@ -118,6 +118,7 @@ fn offer_table_serializes_without_credentials_accounts_or_paths() {
                             "route",
                             "api_method",
                             "efforts",
+                            "effort_cap",
                             "prices",
                             "input_per_mtok_micros",
                             "output_per_mtok_micros",

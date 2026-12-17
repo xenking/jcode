@@ -96,7 +96,13 @@ impl Offers {
     /// the tool manifest.
     pub fn describe(&self) -> Result<OfferTable, PlacementRefusal> {
         let config = crate::config::config();
-        let host = HostPolicy::from_config();
+        let host = HostPolicy::from_config().map_err(|detail| {
+            PlacementRefusal::new(
+                PlacementCause::OffersUnavailable,
+                format!("W host policy: {detail}"),
+                RouteAvailability::default(),
+            )
+        })?;
         let Some(entries) = self.tool_entries() else {
             return Err(PlacementRefusal::new(
                 PlacementCause::OffersUnavailable,
@@ -231,6 +237,24 @@ pub fn confirm_placement(
             available,
         ));
     }
+    if let Some(cap) = offer.effort_cap.as_deref() {
+        let cap_rank = jcode_provider_core::reasoning_effort_rank(cap);
+        let placed_rank = placement
+            .effort
+            .as_deref()
+            .and_then(jcode_provider_core::reasoning_effort_rank);
+        if cap_rank.is_none_or(|cap_rank| placed_rank.is_none_or(|rank| rank > cap_rank)) {
+            return Err(PlacementRefusal::new(
+                PlacementCause::EffortUnsupported,
+                format!(
+                    "route {} caps effort at {cap:?}; placement asked for {:?}",
+                    offer.route,
+                    placement.effort.as_deref().unwrap_or("(none)"),
+                ),
+                available,
+            ));
+        }
+    }
     if let Some(effort) = placement.effort.as_deref()
         && !offer.efforts.is_empty()
         && !offer
@@ -278,20 +302,15 @@ pub(crate) struct HostPolicy {
 }
 
 impl HostPolicy {
-    pub(crate) fn from_config() -> Self {
+    pub(crate) fn from_config() -> Result<Self, String> {
         let config = crate::config::config();
-        let allowed_models = config
-            .agents
-            .spawn_allowed_models
-            .iter()
-            .filter_map(|entry| entry.parse::<RoutePattern>().ok())
-            .collect();
+        let allowed_models = parse_allowlist(&config.agents.spawn_allowed_models)?;
         let selection = config.tools.selection();
-        Self {
+        Ok(Self {
             allowed_models,
             tools_allowed: selection.allowed_tools,
             tools_disabled: selection.disabled_tools,
-        }
+        })
     }
 
     fn allows_model(&self, route: &RouteSpec) -> bool {
@@ -308,6 +327,19 @@ impl HostPolicy {
             .is_none_or(|allowed| allowed.contains(name))
             && !self.tools_disabled.contains(name)
     }
+}
+
+/// Parse a configured allowlist strictly. A non-empty list with an invalid
+/// entry is a policy error, never an empty (unrestricted) allowlist.
+pub(crate) fn parse_allowlist(entries: &[String]) -> Result<Vec<RoutePattern>, String> {
+    entries
+        .iter()
+        .map(|entry| {
+            entry
+                .parse::<RoutePattern>()
+                .map_err(|error| format!("invalid model allowlist entry {entry:?}: {error}"))
+        })
+        .collect()
 }
 
 /// Convert the daemon's available routes into wire offers. No account label,
@@ -334,17 +366,15 @@ pub(crate) fn build_offers(
         if !host.allows_model(&spec) {
             continue;
         }
-        let efforts = offered_efforts(agents, &spec, route.reasoning_efforts.as_deref());
+        let (efforts, effort_cap) =
+            offered_efforts(agents, &spec, route.reasoning_efforts.as_deref());
         let prices = price_bounds(route);
         let hidden = hidden_account(route);
         let route_id = route_id(salt, &spec, &api_method, &hidden);
-        offers.push(RouteOffer::new(
-            route_id,
-            &route.api_method,
-            &route.model,
-            efforts,
-            prices,
-        )?);
+        offers.push(
+            RouteOffer::new(route_id, &route.api_method, &route.model, efforts, prices)?
+                .with_effort_cap(effort_cap)?,
+        );
     }
     offers.sort_by(|left, right| {
         left.route
@@ -358,18 +388,26 @@ fn offered_efforts(
     agents: &AgentsConfig,
     route: &RouteSpec,
     declared: Option<&[String]>,
-) -> Vec<String> {
-    let Some(declared) = declared else {
-        return Vec::new();
-    };
-    let cap = crate::agent::provider::worker_effort_cap(
+) -> (Vec<String>, Option<String>) {
+    let host_cap = crate::agent::provider::worker_effort_cap(
         agents,
         Some(route.provider()),
         route.provider(),
         route.model(),
     )
-    .and_then(|cap| jcode_provider_core::reasoning_effort_rank(cap));
+    .and_then(|cap| {
+        jcode_provider_core::reasoning_effort_rank(cap).map(|_| cap.trim().to_ascii_lowercase())
+    });
+    let cap = host_cap
+        .as_deref()
+        .and_then(jcode_provider_core::reasoning_effort_rank);
     let pool = agents.swarm_pool_efforts(route.provider(), route.model());
+    let declared: Vec<&str> = match declared {
+        Some(declared) => declared.iter().map(String::as_str).collect(),
+        None => pool
+            .map(|levels| levels.iter().map(String::as_str).collect())
+            .unwrap_or_default(),
+    };
     let mut levels = Vec::new();
     for level in declared {
         let level = level.trim().to_ascii_lowercase();
@@ -390,7 +428,7 @@ fn offered_efforts(
         }
         levels.push(level);
     }
-    levels
+    (levels, host_cap)
 }
 
 fn price_bounds(route: &ModelRoute) -> Option<wire::PriceBounds> {
