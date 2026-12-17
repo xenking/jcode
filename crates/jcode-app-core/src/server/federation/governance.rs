@@ -185,7 +185,7 @@ impl Governance {
 
         let mut events = self.swarm.event_tx.subscribe();
         let mut heartbeat = Instant::now();
-        let mut poll = Instant::now() + POLL_INTERVAL;
+        let mut next_sync = Instant::now();
         loop {
             let Some(tick) = self.subscribe_replay(credential, swarm, after).await? else {
                 return transport::write(&mut send, &refused(Refusal::NotVisible)).await;
@@ -198,23 +198,31 @@ impl Governance {
             }
             let mut batch_full = false;
             if let Some(native) = transcript_native {
-                let seats = self.transcript_seats(swarm, &native).await;
-                let transcript = Arc::clone(&self.transcript);
-                match tokio::task::spawn_blocking(move || transcript.sync(swarm, &seats)).await {
-                    Ok(Ok(())) => {}
-                    Ok(Err(error)) => crate::logging::warn(&format!(
-                        "governance transcript sync failed: {error:#}"
-                    )),
-                    Err(error) => crate::logging::warn(&format!(
-                        "governance transcript sync task failed: {error}"
-                    )),
-                }
-                let items =
-                    self.transcript
-                        .deliver(swarm, &mut transcript_positions, DELIVERY_BATCH);
-                batch_full = items.len() >= DELIVERY_BATCH;
-                for item in items {
-                    transport::write(&mut send, &Reply::Replay { item }).await?;
+                if Instant::now() >= next_sync {
+                    let seats = self.transcript_seats(swarm, &native).await;
+                    let transcript = Arc::clone(&self.transcript);
+                    match tokio::task::spawn_blocking(move || transcript.sync(swarm, &seats)).await
+                    {
+                        Ok(Ok(())) => {}
+                        Ok(Err(error)) => crate::logging::warn(&format!(
+                            "governance transcript sync failed: {error:#}"
+                        )),
+                        Err(error) => crate::logging::warn(&format!(
+                            "governance transcript sync task failed: {error}"
+                        )),
+                    }
+                    let items =
+                        self.transcript
+                            .deliver(swarm, &mut transcript_positions, DELIVERY_BATCH);
+                    batch_full = items.len() >= DELIVERY_BATCH;
+                    next_sync = if batch_full {
+                        Instant::now()
+                    } else {
+                        Instant::now() + POLL_INTERVAL
+                    };
+                    for item in items {
+                        transport::write(&mut send, &Reply::Replay { item }).await?;
+                    }
                 }
             }
             if batch_full {
@@ -237,9 +245,7 @@ impl Governance {
                     }
                 }
                 () = tokio::time::sleep_until(heartbeat) => {}
-                () = tokio::time::sleep_until(poll), if permitted => {
-                    poll = Instant::now() + POLL_INTERVAL;
-                }
+                () = tokio::time::sleep_until(next_sync), if permitted => {}
             }
         }
     }

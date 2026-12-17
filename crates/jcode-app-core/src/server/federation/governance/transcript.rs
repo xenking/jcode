@@ -39,7 +39,7 @@ const MAX_RETAINED_ITEMS: usize = 4096;
 /// Stored assistant text markers that end a turn as interrupted.
 const USER_CANCELLED_MARKER: &str = "[generation cancelled by the user]";
 /// How often a permitted subscription looks for new stored transcript records.
-pub(super) const POLL_INTERVAL: Duration = Duration::from_millis(200);
+pub(super) const POLL_INTERVAL: Duration = Duration::from_millis(500);
 /// Most transcript items written to one connection before yielding.
 pub(super) const DELIVERY_BATCH: usize = 64;
 
