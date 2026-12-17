@@ -251,7 +251,8 @@ async fn a_budget_bound_seat_can_wake_with_a_file_without_debiting_the_pull() {
         )
         .unwrap();
     let wakes = FakeWakes::default();
-    let budget = Arc::new(super::budget::Budget::start(temp.path()).unwrap());
+    let (outbox, _outgoing) = super::request::Outbox::channel();
+    let budget = Arc::new(super::budget::Budget::start(temp.path(), outbox).unwrap());
     let inbox = Arc::new(open(temp.path(), &wakes).with_budget(budget.clone()));
     let store = Arc::new(super::blobs::BlobStore::open(&temp.path().join("blobs")).unwrap());
     let command = attached_dm(&store, &[b"funded seat attachment"]);

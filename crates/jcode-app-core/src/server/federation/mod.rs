@@ -19,6 +19,7 @@ mod inbox;
 mod links;
 mod observed;
 mod presentation;
+mod request;
 mod send;
 #[cfg(test)]
 mod tests;
@@ -43,12 +44,13 @@ use jcode_federation_types::{
     Command, Cursor, DaemonId, Event, Hello, OpId, Refusal, RefusalKind, Reply, Request,
 };
 pub use links::{Link, Links, RemoteAddress};
-pub use send::Outgoing;
+pub use request::Outgoing;
 pub(in crate::server) use send::{linked_target, send_direct_message};
 use tokio::sync::{broadcast, mpsc};
 
 use inbox::Inbox;
 use observed::Observed;
+use request::Outbox;
 use wake::SessionWakes;
 
 /// How often unsettled deliveries are checked while any exist.
@@ -74,29 +76,30 @@ impl Federation {
     ) -> Result<Arc<Self>> {
         let dir = home.join("federation");
         let boot = next_boot(&dir.join("boot"))?;
-        let budget = Arc::new(budget::Budget::start(home)?);
-        let inbox = Arc::new(
-            Inbox::open(
-                dir.join("inbox"),
-                dir.join("links"),
-                SessionWakes { sessions, swarm },
-            )?
-            .with_budget(Arc::clone(&budget)),
-        );
-        tokio::spawn(settle_forever(Arc::clone(&inbox)));
+        let inbox = Inbox::open(
+            dir.join("inbox"),
+            dir.join("links"),
+            SessionWakes { sessions, swarm },
+        )?;
         #[cfg(feature = "federation-blobs")]
         let blobs = Arc::new(blobs::BlobStore::open(&dir.join("blobs"))?);
+        let (outbox, outgoing) = Outbox::channel();
+        let budget = Arc::new(budget::Budget::start(home, outbox.clone())?);
+        let inbox = Arc::new(inbox.with_budget(Arc::clone(&budget)));
+        tokio::spawn(settle_forever(Arc::clone(&inbox)));
         #[cfg(feature = "federation-blobs")]
         tokio::spawn(reap_blobs(Arc::clone(&blobs)));
+        send::register(
+            outbox,
+            #[cfg(feature = "federation-blobs")]
+            Arc::clone(&blobs),
+        );
         Ok(Arc::new(Self {
             hello: Hello::new(boot),
             inbox,
             budget,
             observed: Observed::new(dir.join("observed")),
-            outbox: Mutex::new(Some(send::open_outbox(
-                #[cfg(feature = "federation-blobs")]
-                Arc::clone(&blobs),
-            ))),
+            outbox: Mutex::new(Some(outgoing)),
             #[cfg(feature = "federation-blobs")]
             blobs,
         }))

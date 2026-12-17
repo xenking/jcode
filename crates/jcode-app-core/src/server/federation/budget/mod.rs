@@ -19,6 +19,7 @@ use jcode_federation_types::{
 };
 use rusqlite::Connection;
 
+use super::request::Outbox;
 use store::Store;
 
 #[cfg(debug_assertions)]
@@ -28,10 +29,10 @@ pub(crate) use effect::{Effect, Permit, has_binding};
 pub(super) struct Budget(Store);
 
 impl Budget {
-    pub(super) fn start(home: &Path) -> Result<Self> {
+    pub(super) fn start(home: &Path, requests: Outbox) -> Result<Self> {
         let store = Store::new(home);
         store.recover_once(|| journal::recover(&store))?;
-        tokio::spawn(outbox::deliver_forever(store.clone()));
+        tokio::spawn(outbox::deliver_forever(store.clone(), requests));
         Ok(Self(store))
     }
 
