@@ -59,7 +59,23 @@ async fn prepare(
     mcp_scope: Option<Scope>,
     call: String,
     waiter: Option<Waiter>,
-) -> Result<impl Future<Output = Result<AnsweredAsk, AskFailure>> + use<>, AskFailure> {
+) -> Result<Pin<Box<dyn Future<Output = Result<AnsweredAsk, AskFailure>> + Send>>, AskFailure> {
+    use crate::server::harness_listener::federation as fed;
+    if let Some(route) = fed::approval_route_for_session(&request.requester) {
+        let parks_turn = request.parks_turn;
+        let requester = request.requester.clone();
+        let call = call.clone();
+        return Ok(Box::pin(async move {
+            let wait = fed::ask_remote(route, request, body);
+            if parks_turn {
+                crate::turn_activity::global()
+                    .wait_for_ask(&requester, &call, wait)
+                    .await
+            } else {
+                wait.await
+            }
+        }));
+    }
     let (requester, attach_wait, parks_turn) = (
         request.requester.clone(),
         request.attach_wait,
@@ -79,10 +95,10 @@ async fn prepare(
         })?;
         (entry, receiver)
     };
-    Ok(async move {
+    Ok(Box::pin(async move {
         let parks_turn = parks_turn && entry.withdraw_on_drop;
         wait_for_answer(entry, answer_rx, &requester, &call, attach_wait, parks_turn).await
-    })
+    }))
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -326,6 +342,7 @@ pub(super) async fn register(
                 mcp_scope,
                 closed: CancellationToken::new(),
                 opener: opener.clone(),
+                remote: None,
             },
         );
         if let Some(waiter) = waiter {
@@ -710,6 +727,23 @@ impl Waiter {
 }
 
 type Reply = Result<AnsweredAsk, AskFailure>;
+
+fn covered_reply(revision: u64, note: Option<&str>) -> AskResponse {
+    AskResponse {
+        revision: Some(revision),
+        answers: Some(vec![AskAnswer {
+            selected: vec![ApprovalChoice::AllowOnce.label().into()],
+            ..AskAnswer::default()
+        }]),
+        fields: note.map(|note| {
+            [(
+                "approval_note".into(),
+                serde_json::Value::String(note.into()),
+            )]
+            .into()
+        }),
+    }
+}
 
 pub(super) fn apply_saved_grant(
     state: &mut State,

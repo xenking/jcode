@@ -178,6 +178,7 @@ pub(crate) fn restore_open_cards(reload_id: &str) -> Result<()> {
                 mcp_scope: card.mcp_scope,
                 closed: CancellationToken::new(),
                 opener: None,
+                remote: None,
             },
         );
     }

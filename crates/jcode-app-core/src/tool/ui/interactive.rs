@@ -48,7 +48,12 @@ pub(super) use ask::{mcp_decision, prepare_mcp_ask};
 
 #[path = "interactive/desktop.rs"]
 mod desktop;
+#[path = "interactive/remote.rs"]
+mod remote;
 pub(crate) use desktop::{applet_homes, has_user_response_client};
+#[cfg(test)]
+pub(crate) use remote::clear_remote_cards_for_test;
+pub(crate) use remote::{client_label, open_remote, set_remote_status, withdraw_remote};
 
 #[path = "interactive/reload.rs"]
 mod reload;
@@ -164,6 +169,8 @@ struct Pending {
     /// did not. Only that path may update or withdraw it, and a message typed
     /// in the chat never answers it: it is not the turn's question.
     opener: Option<AskOpener>,
+    /// A card raised by a remote seat on R: shown only to a local owner UI.
+    remote: Option<remote::RemoteCard>,
 }
 
 impl Pending {
@@ -244,6 +251,9 @@ impl Pending {
     }
 
     fn questions_for(&self, session: &str) -> Vec<AskQuestion> {
+        if self.remote.is_some() {
+            return remote::questions(self);
+        }
         let mut questions = self.questions.clone();
         if session != self.requester && self.kind.is_question() {
             for question in &mut questions {
@@ -256,6 +266,9 @@ impl Pending {
     /// What a card shown on `session` names as its asker: the opening client,
     /// and the worker when it is shown away from the worker's own session.
     fn requester_label(&self, session: &str) -> Option<String> {
+        if let Some(remote) = &self.remote {
+            return Some(remote.label.clone());
+        }
         let away = session != self.requester;
         match &self.opener {
             Some(opener) if away => Some(format!("{} for {}", opener.client, self.worker)),
@@ -335,6 +348,9 @@ fn presentation_sessions<'a>(
 /// The nearest session up the chain with a client that may answer, and those
 /// clients.
 fn reachable(state: &State, pending: &Pending) -> Option<(String, Vec<Target>)> {
+    if pending.remote.is_some() {
+        return remote::reachable(state, pending);
+    }
     // A stopped session is not woken or asked on behalf of its descendants: the
     // stop marker outlives restarts, so a card never lands on it again.
     pending
@@ -639,23 +655,6 @@ fn settle_open_ask(state: &State, pending: &Pending, record: &crate::protocol::A
     }
 }
 
-fn covered_reply(revision: u64, note: Option<&str>) -> AskResponse {
-    AskResponse {
-        revision: Some(revision),
-        answers: Some(vec![AskAnswer {
-            selected: vec![ApprovalChoice::AllowOnce.label().into()],
-            ..AskAnswer::default()
-        }]),
-        fields: note.map(|note| {
-            [(
-                "approval_note".into(),
-                serde_json::Value::String(note.into()),
-            )]
-            .into()
-        }),
-    }
-}
-
 /// Removes the entry when the waiting call is dropped (cancelled turn, reload).
 struct Entry {
     request_id: String,
@@ -914,6 +913,7 @@ pub(crate) struct DesktopCapabilities {
 pub(crate) struct Attachment {
     session_id: String,
     id: u64,
+    owner_ui: bool,
     desktop: DesktopCapabilities,
 }
 
@@ -932,6 +932,7 @@ impl Attachment {
             .pending
             .get(request_id)
             .filter(|pending| pending.shown_on.contains(&self.id))
+            .filter(|pending| pending.remote.is_none() || self.owner_ui)
             .ok_or(AskAnswerRejection::NotPending)?;
         let response = pending.validate_reply(response)?;
         finish_answer(
@@ -984,8 +985,10 @@ impl Attachment {
             return Vec::new();
         };
         let mut ids = by_generation(&state, |pending| {
-            pending.presented_to.as_deref() == Some(self.session_id.as_str())
+            (pending.presented_to.as_deref() == Some(self.session_id.as_str())
+                || pending.remote.is_some())
                 && client.can_answer(pending.kind)
+                && (pending.remote.is_none() || client.owner_ui)
         });
         ids.sort_unstable();
         ids
@@ -1054,6 +1057,21 @@ pub(crate) fn attach_connection(
         let Some(pending) = state.pending.get(&request_id) else {
             continue;
         };
+        if pending
+            .remote
+            .as_ref()
+            .is_some_and(|remote| remote.sessions.iter().any(|s| s == session_id))
+        {
+            if owner_ui && !crate::turn_activity::session_is_stopped(session_id) {
+                show(
+                    &mut state,
+                    &request_id,
+                    session_id,
+                    &(Some(id), sender.clone()),
+                );
+            }
+            continue;
+        }
         match pending.presented_to.as_deref() {
             Some(session) if session == session_id => {
                 if (owner_ui || !pending.kind.is_owner_approval())
@@ -1074,6 +1092,7 @@ pub(crate) fn attach_connection(
     Attachment {
         session_id: session_id.to_owned(),
         id,
+        owner_ui,
         desktop: DesktopCapabilities::default(),
     }
 }
@@ -1172,23 +1191,6 @@ pub(crate) fn tell_session(session_id: &str, event: &ServerEvent) -> usize {
         .filter_map(|client| client.events.as_ref())
         .filter(|events| events.send(event.clone()).is_ok())
         .count()
-}
-
-/// How other clients name a client that answered, from the name it connected
-/// with (`jcode-desktop-remote/1.2.0`, `jcode-tui`, ...).
-pub(crate) fn client_label(client_name: Option<&str>) -> String {
-    let Some(name) = client_name.map(|name| name.split('/').next().unwrap_or(name)) else {
-        return "another client".to_owned();
-    };
-    match name {
-        "jcode-desktop-remote" | "jcode-desktop-paired" => {
-            "Jcode Desktop on a remote machine".to_owned()
-        }
-        name if name.starts_with("jcode-desktop") => "Jcode Desktop on the host machine".to_owned(),
-        "jcode-tui" => "the terminal".to_owned(),
-        "" => "another client".to_owned(),
-        name => format!("client {name}"),
-    }
 }
 
 #[cfg(test)]

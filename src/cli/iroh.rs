@@ -65,6 +65,9 @@ pub(crate) enum Command {
     #[cfg(debug_assertions)]
     #[command(hide = true)]
     BudgetTest { input: String },
+    #[cfg(debug_assertions)]
+    #[command(hide = true)]
+    ApprovalTest { input: String },
 }
 
 pub(super) async fn run(command: Command) -> Result<()> {
@@ -73,6 +76,11 @@ pub(super) async fn run(command: Command) -> Result<()> {
         Command::BudgetTest { input } => println!(
             "{}",
             crate::server::harness_listener::federation::budget_test(&input)?
+        ),
+        #[cfg(debug_assertions)]
+        Command::ApprovalTest { input } => println!(
+            "{}",
+            crate::server::harness_listener::federation::approval_test(&input)?
         ),
         Command::Identity => {
             let identity = IrohIdentity::load_or_create(&crate::storage::jcode_dir()?)?;

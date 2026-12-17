@@ -10,6 +10,7 @@
 //! The authenticated connection, never a field in a frame, says which daemon
 //! sent a request.
 
+pub mod approval;
 pub mod blob;
 pub mod budget;
 mod ids;
@@ -48,6 +49,7 @@ pub enum Reply {
     Hello(Hello),
     Receipt(Receipt),
     BudgetReceipt(budget::BudgetReceipt),
+    ApprovalReceipt(approval::ApprovalReceipt),
     /// Nothing was stored. The same command may be sent again later.
     Refused(Refusal),
     /// The storage operation failed without proving that the write did not land.
@@ -99,6 +101,7 @@ pub enum Operation {
     /// and accept only the text as a complete direct message.
     AttachedDirectMessage(AttachedDirectMessage),
     Budget(budget::BudgetOperation),
+    Approval(approval::ApprovalOperation),
 }
 
 impl Operation {
@@ -179,6 +182,14 @@ pub enum RefusalKind {
     AttachmentRelayLimit,
     /// Preparing required attachments did not finish before the commit deadline.
     AttachmentDeadlineExceeded,
+    /// A peer may not author an owner decision for any approval class.
+    ApprovalForbidden,
+    /// The decision names a different seat, attempt or card digest.
+    ApprovalMismatch,
+    /// The single-use decision was already redeemed.
+    ApprovalAlreadyRedeemed,
+    /// No parked approval with that ID.
+    ApprovalNotPending,
 }
 
 /// A position in the event stream one receiver keeps for one sender.

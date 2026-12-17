@@ -1,0 +1,192 @@
+//! Cards raised by a remote seat on R: shown only to R's local owner UI,
+//! across every attached session, and answerable only there.
+
+use super::*;
+
+pub(super) struct RemoteCard {
+    pub(super) label: String,
+    pub(super) status: Option<String>,
+    /// Owner-UI sessions on R that may show this card.
+    pub(super) sessions: Vec<String>,
+}
+
+/// Every live owner-UI client on this daemon is a target for a remote card.
+pub(super) fn reachable(state: &State, pending: &Pending) -> Option<(String, Vec<Target>)> {
+    let sessions = &pending.remote.as_ref()?.sessions;
+    let mut session = None;
+    let mut targets = Vec::new();
+    for sid in sessions {
+        for client in state.clients.get(sid).into_iter().flatten() {
+            if client.live() && client.owner_ui {
+                session.get_or_insert_with(|| sid.clone());
+                targets.push((Some(client.id), client.target.clone()));
+            }
+        }
+    }
+    session.map(|session| (session, targets))
+}
+
+pub(super) fn questions(pending: &Pending) -> Vec<AskQuestion> {
+    let mut questions = pending.questions.clone();
+    if let Some(status) = pending
+        .remote
+        .as_ref()
+        .and_then(|remote| remote.status.as_ref())
+        && let Some(first) = questions.first_mut()
+    {
+        first.question = format!("{}\n{status}", first.question);
+    }
+    questions
+}
+
+/// A remote card opened on this daemon and the channel its answer resolves.
+pub(crate) struct RemoteAsk {
+    pub(crate) request_id: String,
+    pub(crate) answer: AnswerRx,
+}
+
+pub(crate) async fn open_remote(
+    questions: Vec<AskQuestion>,
+    kind: AskKind,
+    label: String,
+    sessions: Vec<String>,
+    body: Option<Box<View>>,
+) -> Result<RemoteAsk, AskFailure> {
+    validate_card(kind, &questions, body.as_deref())
+        .map_err(|error| AskFailure::Invalid(error.to_string()))?;
+    let generation = NEXT.fetch_add(1, Ordering::Relaxed);
+    let request_id = format!("remote-approval-{}", crate::id::new_id("ask"));
+    let (answer_tx, answer_rx) = oneshot::channel();
+    let mut state = state();
+    state.pending.insert(
+        request_id.clone(),
+        Pending {
+            generation,
+            request_id: request_id.clone(),
+            call: "federation-approval".into(),
+            requester: format!("remote:{label}"),
+            chain: Vec::new(),
+            worker: "remote seat".into(),
+            questions,
+            revision: 0,
+            body,
+            kind,
+            direct: None,
+            presented_to: None,
+            ever_presented: false,
+            shown_on: Vec::new(),
+            deferred: false,
+            answer: answer_tx,
+            context_reply: None,
+            mcp_scope: None,
+            closed: CancellationToken::new(),
+            opener: None,
+            remote: Some(RemoteCard {
+                label,
+                status: None,
+                sessions,
+            }),
+        },
+    );
+    present(&mut state, &request_id);
+    Ok(RemoteAsk {
+        request_id,
+        answer: answer_rx,
+    })
+}
+
+/// Close a remote card without an owner answer and tell every client showing
+/// it why. Returns whether the card was still pending.
+pub(crate) fn withdraw_remote(request_id: &str, reason: &str) -> bool {
+    let mut state = state();
+    if !state
+        .pending
+        .get(request_id)
+        .is_some_and(|pending| pending.remote.is_some())
+    {
+        return false;
+    }
+    let Some(pending) = state.pending.remove(request_id) else {
+        return false;
+    };
+    let closure = AskClosure::Withdrawn {
+        reason: reason.to_owned(),
+    };
+    announce_closed(&state, &pending, &closure, None);
+    pending.closed.cancel();
+    pending.complete(
+        Err(AskFailure::WithdrawnWithReason(reason.to_owned())),
+        "the owner UI",
+    );
+    state.deferred.remove(request_id);
+    true
+}
+
+/// Update the seat reachability line of a pending remote card and resend it to
+/// the clients that show it.
+pub(crate) fn set_remote_status(request_id: &str, status: Option<String>) -> bool {
+    let mut state = state();
+    let Some(pending) = state.pending.get_mut(request_id) else {
+        return false;
+    };
+    let Some(remote) = pending.remote.as_mut() else {
+        return false;
+    };
+    if remote.status == status {
+        return true;
+    }
+    remote.status = status;
+    let shown = pending.shown_on.clone();
+    let session = pending.presented_to.clone().unwrap_or_else(String::new);
+    if shown.is_empty() {
+        present(&mut state, request_id);
+        return true;
+    }
+    for id in shown {
+        let Some(events) = client_by_id(&state, id).and_then(|client| client.events.as_ref())
+        else {
+            continue;
+        };
+        if let Some(pending) = state.pending.get(request_id)
+            && events.send(pending.snapshot(&session)).is_err()
+        {
+            crate::logging::debug("remote approval status update found no live client");
+        }
+    }
+    true
+}
+
+/// Test helper: drop remote cards so a restarted coordinator test starts from
+/// an empty in-process UI, as a new process would.
+#[cfg(test)]
+pub(crate) fn clear_remote_cards_for_test() {
+    let mut state = state();
+    let ids: Vec<String> = state
+        .pending
+        .iter()
+        .filter(|(_, pending)| pending.remote.is_some())
+        .map(|(id, _)| id.clone())
+        .collect();
+    for id in ids {
+        if let Some(pending) = state.pending.remove(&id) {
+            pending.closed.cancel();
+        }
+    }
+}
+
+/// How other clients name a client that answered, from the name it connected
+/// with (`jcode-desktop-remote/1.2.0`, `jcode-tui`, ...).
+pub(crate) fn client_label(client_name: Option<&str>) -> String {
+    let Some(name) = client_name.map(|name| name.split('/').next().unwrap_or(name)) else {
+        return "another client".to_owned();
+    };
+    match name {
+        "jcode-desktop-remote" | "jcode-desktop-paired" => {
+            "Jcode Desktop on a remote machine".to_owned()
+        }
+        name if name.starts_with("jcode-desktop") => "Jcode Desktop on the host machine".to_owned(),
+        "jcode-tui" => "the terminal".to_owned(),
+        "" => "another client".to_owned(),
+        name => format!("client {name}"),
+    }
+}
