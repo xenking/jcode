@@ -20,10 +20,11 @@ impl Agent {
         raw_event_tx: mpsc::UnboundedSender<ServerEvent>,
         unstarted: &[String],
     ) -> Result<()> {
+        let start_message_index = self.message_count();
         let result = self
             .run_turn_streaming_from_boundary_inner(lease, raw_event_tx, unstarted)
             .await;
-        if result.is_ok() {
+        if result.is_ok() && !self.turn_suspended_from(start_message_index) {
             self.record_turn_completed();
         }
         result

@@ -20,6 +20,32 @@ impl Agent {
         }
     }
 
+    /// A turn ended without completing when shutdown interrupted it or when
+    /// it left an unanswered tool call for recovery to resume.
+    pub(super) fn turn_suspended_from(&self, start_message_index: usize) -> bool {
+        if self.is_graceful_shutdown() {
+            return true;
+        }
+        let results: std::collections::HashSet<&str> = self
+            .session
+            .iter_messages()
+            .flat_map(|message| message.content.iter())
+            .filter_map(|block| match block {
+                ContentBlock::ToolResult { tool_use_id, .. } => Some(tool_use_id.as_str()),
+                _ => None,
+            })
+            .collect();
+        self.session
+            .iter_messages_from(start_message_index)
+            .any(|message| {
+                message.role == Role::Assistant
+                    && message.content.iter().any(|block| match block {
+                        ContentBlock::ToolUse { id, .. } => !results.contains(id.as_str()),
+                        _ => false,
+                    })
+            })
+    }
+
     pub(super) async fn run_reserved_turn_streaming_mpsc(
         &mut self,
         lease: &TurnLease,

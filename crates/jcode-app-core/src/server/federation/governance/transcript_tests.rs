@@ -379,7 +379,7 @@ async fn governance_transcript_stream_resumes_restarts_and_caps_items() {
         (reader, items)
     });
     await_done(&mut events).await;
-    let (reader, items) = collector.await.unwrap();
+    let (_reader, items) = collector.await.unwrap();
 
     let kinds: Vec<_> = items
         .iter()
