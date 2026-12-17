@@ -243,6 +243,7 @@ struct ObservedSeat {
     active: bool,
     transcript: Weak<Transcript>,
     turn: Option<TurnWriter>,
+    activated_mid_turn: bool,
 }
 
 struct Observed {
@@ -318,6 +319,10 @@ pub(super) fn observe_seats(
                     entry.turn = None;
                 }
                 entry.transcript = next;
+                if !entry.active {
+                    entry.activated_mid_turn =
+                        crate::turn_cancel_registry::has_active_turn(session);
+                }
                 entry.active = true;
                 if !before {
                     OBSERVED_ACTIVE.fetch_add(1, Ordering::AcqRel);
@@ -338,6 +343,7 @@ pub(super) fn observe_seats(
                         active: true,
                         transcript: std::sync::Arc::downgrade(transcript),
                         turn: None,
+                        activated_mid_turn: crate::turn_cancel_registry::has_active_turn(session),
                     },
                 );
                 OBSERVED_ACTIVE.fetch_add(1, Ordering::AcqRel);
@@ -369,6 +375,7 @@ pub(crate) fn member_joined(native: &str, session: &str) {
         && entry.native == native
         && !entry.active
     {
+        entry.activated_mid_turn = crate::turn_cancel_registry::has_active_turn(session);
         set_active(entry, true);
     }
 }
@@ -447,10 +454,12 @@ pub(crate) fn message_stored(session: &Session) {
     if !Weak::ptr_eq(&entry.transcript, &next) {
         return;
     }
+    let suppress_usage = entry.activated_mid_turn || !starts_turn;
+    entry.activated_mid_turn = false;
     let turn = entry.turn.get_or_insert_with(|| TurnWriter {
         message_id: message.id.clone(),
         usage: UsageAccum::default(),
-        suppress_usage: !starts_turn,
+        suppress_usage,
         seen: HashSet::new(),
     });
     if let Some(usage) = assistant_usage
@@ -490,6 +499,7 @@ pub(crate) fn turn_finished(session: &Session, outcome: TurnOutcome, model: Opti
             return;
         };
         let turn = entry.turn.take();
+        entry.activated_mid_turn = false;
         if !entry.active && turn.is_some() {
             OBSERVED_ACTIVE.fetch_sub(1, Ordering::AcqRel);
         }
