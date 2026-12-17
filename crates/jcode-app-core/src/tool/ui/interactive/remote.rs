@@ -223,6 +223,22 @@ pub(super) fn sender(state: &State, session_id: &str) -> Option<ClientTx> {
         .map(|client| client.target.clone())
 }
 
+/// Queue a withdrawal for a remote request ID (blocking or deferred).
+pub(super) fn withdraw_request(request_id: &str, reason: &str) {
+    let rest = request_id
+        .strip_prefix("remote-deferred-")
+        .or_else(|| request_id.strip_prefix("remote-blocking-"));
+    if let Some(rest) = rest
+        && let Ok(op) = rest.parse::<jcode_federation_types::OpId>()
+        && let Err(error) = crate::server::harness_listener::federation::withdraw_remote_approval(
+            jcode_federation_types::approval::ApprovalId(op),
+            reason,
+        )
+    {
+        crate::logging::debug(&format!("remote approval withdrawal failed: {error:#}"));
+    }
+}
+
 /// Withdraw a remote deferred card when its waiting future is cancelled.
 pub(super) fn withdraw_deferred_on_drop(request_id: &str) {
     let rest = request_id

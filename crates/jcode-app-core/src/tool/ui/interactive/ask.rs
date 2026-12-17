@@ -728,20 +728,19 @@ fn withdraw_owned(
     client: bool,
 ) -> anyhow::Result<()> {
     let mut state = state();
-    let remote_op = request_id
-        .strip_prefix("remote-deferred-")
-        .map(|id| id.parse::<jcode_federation_types::OpId>());
-    if !client
-        && let Some(Ok(op)) = remote_op
-        && state
-            .deferred
-            .get(request_id)
-            .is_some_and(|deferred| deferred.requester == requester)
-    {
+    let remote_deferred = state.deferred.get(request_id).is_some_and(|deferred| {
+        deferred.requester == requester && request_id.starts_with("remote-deferred-")
+    });
+    let remote_pending = state
+        .pending
+        .get(request_id)
+        .is_some_and(|pending| pending.requester == requester && pending.remote.is_some());
+    if !client && (remote_deferred || remote_pending) {
         state.deferred.remove(request_id);
-        drop(state);
-        fed::withdraw_remote_approval(jcode_federation_types::approval::ApprovalId(op), &reason)?;
-        return Ok(());
+        remote::withdraw_request(request_id, &reason);
+        if !state.pending.contains_key(request_id) {
+            return Ok(());
+        }
     }
     anyhow::ensure!(
         state.pending.get(request_id).is_some_and(
