@@ -31,9 +31,9 @@ pub(in crate::server) async fn handle_comm_list_models(
         let agent_sessions = sessions.snapshot().await;
         agent_sessions.get(req_session_id).cloned()
     };
-    let model_routes = match agent.as_ref().and_then(|agent| agent.try_lock().ok()) {
-        Some(agent_guard) => agent_guard.model_routes(),
-        None => template_offers(),
+    let model_routes = match agent.as_ref().map(|agent| agent.try_lock()) {
+        Some(Ok(agent_guard)) => agent_guard.model_routes(),
+        _ => template_offers(),
     };
     send_event(ServerEvent::CommListModelsResponse {
         id,

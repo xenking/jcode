@@ -26,7 +26,7 @@ use super::super::budget;
 use super::super::request::Outbox;
 use super::super::roster::Roster;
 use super::super::wire::roster::StopProof;
-use super::stop_helpers::{descendants, find_target, format_time};
+use super::stop_helpers::{descendants, find_target, format_time, lifecycle_status};
 use super::store::{CoordinatorSeat, HostProof, RemoteState, SeatBody, Store, fresh_op};
 use crate::protocol::swarm_roster::{RosterLink, RosterRow};
 
@@ -218,7 +218,7 @@ impl Coordinator {
                 next.model = prepared.model;
                 next.lease_length_ms = prepared.lease_length_ms;
                 next.state = RemoteState::Prepared;
-                let _ = self.save(&next);
+                self.save_logged(&next);
                 self.drive_commit(&next, &address).await
             }
             Err(failure) => {
@@ -273,7 +273,7 @@ impl Coordinator {
                 if failure.kind == SpawnRefusalKind::Stopped {
                     let mut next = record.clone();
                     next.state = RemoteState::Stopped;
-                    let _ = self.save(&next);
+                    self.save_logged(&next);
                     self.release_credit(record);
                 } else {
                     self.fail_and_release(record).await;
@@ -313,10 +313,14 @@ impl Coordinator {
                 remote: committed.session.clone(),
             };
             let path = self.home.join("federation").join("links");
-            let existing = super::super::Links::load(&path).unwrap_or_default();
+            let existing = super::load_links(&self.home);
             if existing.outbound(link.local.as_str(), &link.address) != Some(&link) {
-                let _ = super::super::Links::unlink(&path, &link.local, &link.address);
-                let _ = super::super::Links::link(&path, link);
+                if let Err(error) = super::super::Links::unlink(&path, &link.local, &link.address) {
+                    crate::logging::debug(&format!("federation spawn link replace: {error:#}"));
+                }
+                if let Err(error) = super::super::Links::link(&path, link) {
+                    crate::logging::warn(&format!("federation spawn link write: {error:#}"));
+                }
             }
         }
         write_observe_binding(
@@ -341,7 +345,7 @@ impl Coordinator {
                 crate::logging::warn(&format!("federation spawn credit enqueue: {error:#}"));
             } else {
                 next.credit_sent = true;
-                let _ = self.save(&next);
+                self.save_logged(&next);
             }
         }
         Ok(SpawnedRemote {
@@ -357,15 +361,48 @@ impl Coordinator {
     async fn fail_and_release(&self, record: &CoordinatorSeat) {
         let mut next = record.clone();
         next.state = RemoteState::Failed;
-        let _ = self.save(&next);
+        self.save_logged(&next);
         self.release_credit(record);
     }
 
     fn release_credit(&self, record: &CoordinatorSeat) {
         if !record.credit_sent
             && let Some(credit) = record.credit
+            && let Err(error) = budget::spawn_release_credit(&self.home, credit)
         {
-            let _ = budget::spawn_release_credit(&self.home, credit);
+            crate::logging::warn(&format!("federation spawn credit release: {error:#}"));
+        }
+    }
+
+    fn save_logged(&self, record: &CoordinatorSeat) {
+        if let Err(error) = self.save(record) {
+            crate::logging::warn(&format!("federation spawn seat write: {error:#}"));
+        }
+    }
+
+    fn commit_logged(&self, change: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<()>) {
+        if let Err(error) = self.store.commit(change) {
+            crate::logging::warn(&format!("federation spawn store write: {error:#}"));
+        }
+    }
+
+    fn seats_logged(&self) -> Option<BTreeMap<SeatId, CoordinatorSeat>> {
+        match self.coordinator_seats() {
+            Ok(seats) => Some(seats),
+            Err(error) => {
+                crate::logging::warn(&format!("federation spawn seats: {error:#}"));
+                None
+            }
+        }
+    }
+
+    fn load_coordinator_logged(&self, attempt: AttemptId) -> Option<CoordinatorSeat> {
+        match self
+            .store
+            .load_seat_logged(attempt.seat, attempt.generation)
+        {
+            Some(SeatBody::Coordinator(seat)) => Some(seat),
+            _ => None,
         }
     }
 
@@ -469,7 +506,7 @@ impl Coordinator {
             ));
         }
         seat.last_lease_ms = Some(now_ms);
-        let _ = self.save(&seat);
+        self.save_logged(&seat);
         Reply::Lease(LeaseAnswer {
             attempt: challenge.attempt,
             nonce: challenge.nonce,
@@ -495,14 +532,7 @@ impl Coordinator {
                 ))
             };
         }
-        let Ok(Some(mut seat)) = self
-            .store
-            .load_seat(report.attempt.seat, report.attempt.generation)
-            .map(|seat| match seat {
-                Some(SeatBody::Coordinator(seat)) => Some(seat),
-                _ => None,
-            })
-        else {
+        let Some(mut seat) = self.load_coordinator_logged(report.attempt) else {
             return jcode_federation_types::spawn::SpawnReply::Refused(SpawnRefusal::new(
                 SpawnRefusalKind::NotVisible,
                 "no such seat",
@@ -523,7 +553,7 @@ impl Coordinator {
             payload,
             outcome: SpawnOutcome::Reported,
         };
-        let _ = self.store.commit(|tx| {
+        self.commit_logged(|tx| {
             self.store.save_seat(
                 tx,
                 seat.attempt.seat,
@@ -558,9 +588,7 @@ impl Coordinator {
         }
         let parent = match self
             .store
-            .load_seat(child.parent.seat, child.parent.generation)
-            .ok()
-            .flatten()
+            .load_seat_logged(child.parent.seat, child.parent.generation)
         {
             Some(SeatBody::Coordinator(seat))
                 if seat.peer == peer && seat.state == RemoteState::Committed =>
@@ -608,7 +636,7 @@ impl Coordinator {
             payload,
             outcome,
         };
-        let _ = self.store.commit(|tx| {
+        self.commit_logged(|tx| {
             self.store.save_receipt(tx, peer, &receipt)?;
             Ok(())
         });
@@ -616,13 +644,9 @@ impl Coordinator {
     }
 
     fn host_label(&self, peer: DaemonId) -> String {
-        let path = self.home.join("federation").join("links");
-        if let Ok(links) = super::super::Links::load(&path) {
-            let mut links = links;
-            if let Some(label) = links.peer_label(peer) {
-                return label;
-            }
-            let _ = &mut links;
+        let links = super::load_links(&self.home);
+        if let Some(label) = links.peer_label(peer) {
+            return label;
         }
         peer.to_string()[..8].to_string()
     }
@@ -636,7 +660,7 @@ impl Coordinator {
         target: &str,
         now_ms: u64,
     ) -> Option<StopOutcome> {
-        let seats = self.coordinator_seats().ok()?;
+        let seats = self.seats_logged()?;
         let target_seat = find_target(&seats, target)?;
         let mut root = target_seat;
         while let Some(parent) = seats.get(&root).and_then(|seat| seat.parent) {
@@ -672,7 +696,7 @@ impl Coordinator {
             }
             next_seats.insert(*seat_id, next);
         }
-        let _ = self.store.commit(|tx| {
+        self.commit_logged(|tx| {
             for next in next_seats.values() {
                 self.store.save_seat(
                     tx,
@@ -684,10 +708,12 @@ impl Coordinator {
             Ok(())
         });
         for seat in &pending {
-            if seat.coordinator.as_str() == requester {
-                let _ = self
+            if seat.coordinator.as_str() == requester
+                && let Err(error) = self
                     .roster
-                    .note_spawn_stop(seat.attempt.seat, seat.stop_op.unwrap_or_else(fresh_op));
+                    .note_spawn_stop(seat.attempt.seat, seat.stop_op.unwrap_or_else(fresh_op))
+            {
+                crate::logging::warn(&format!("federation spawn roster stop note: {error:#}"));
             }
         }
         // Ask every host that still has a seat without proof.
@@ -738,9 +764,11 @@ impl Coordinator {
             best_effort: report.best_effort,
         });
         current.state = RemoteState::Stopped;
-        let _ = self.save(&current);
-        if current.coordinator.as_str() == seat.coordinator.as_str() {
-            let _ = self.roster.clear_spawn_stop(current.attempt.seat);
+        self.save_logged(&current);
+        if current.coordinator.as_str() == seat.coordinator.as_str()
+            && let Err(error) = self.roster.clear_spawn_stop(current.attempt.seat)
+        {
+            crate::logging::warn(&format!("federation spawn roster stop clear: {error:#}"));
         }
     }
 
@@ -748,13 +776,13 @@ impl Coordinator {
     /// otherwise once `last lease answer + L` has passed it becomes
     /// StopUnconfirmed. A late proof later moves it to Stopped (best effort).
     pub(crate) async fn settle_stops(&self, now_ms: u64) -> Option<StopOutcome> {
-        let seats = self.coordinator_seats().ok()?;
+        let seats = self.seats_logged()?;
         let scope: Vec<SeatId> = seats.keys().copied().collect();
         self.settle_stops_in(&scope, now_ms)
     }
 
     pub(crate) fn settle_stops_in(&self, scope: &[SeatId], now_ms: u64) -> Option<StopOutcome> {
-        let seats = self.coordinator_seats().ok()?;
+        let seats = self.seats_logged()?;
         for id in scope {
             let Some(seat) = seats.get(id) else {
                 continue;
@@ -770,7 +798,7 @@ impl Coordinator {
             if now_ms >= deadline && seat.proof.is_empty() {
                 let mut next = seat.clone();
                 next.state = RemoteState::StopUnconfirmed;
-                let _ = self.save(&next);
+                self.save_logged(&next);
                 let detail = format!(
                     "Stop unconfirmed on {} (no new turn since {} UTC)",
                     next.host_label,
@@ -780,12 +808,17 @@ impl Coordinator {
                             .unwrap_or(now_ms)
                     )
                 );
-                let _ = self
+                if let Err(error) = self
                     .roster
-                    .note_spawn_unconfirmed(next.attempt.seat, detail);
+                    .note_spawn_unconfirmed(next.attempt.seat, detail)
+                {
+                    crate::logging::warn(&format!(
+                        "federation spawn roster unconfirmed: {error:#}"
+                    ));
+                }
             }
         }
-        let current = self.coordinator_seats().ok()?;
+        let current = self.seats_logged()?;
         let in_scope: Vec<&CoordinatorSeat> =
             scope.iter().filter_map(|id| current.get(id)).collect();
         if in_scope.is_empty() {
@@ -964,8 +997,7 @@ impl Coordinator {
     }
 
     pub(crate) fn attempt_for_link(&self, local: &str, address: &str) -> Option<AttemptId> {
-        self.coordinator_seats()
-            .ok()?
+        self.seats_logged()?
             .values()
             .find(|seat| {
                 seat.state == RemoteState::Committed
@@ -980,12 +1012,7 @@ impl Coordinator {
         attempt: AttemptId,
         to: &SessionKey,
     ) -> std::result::Result<(), super::refusal::Refusal> {
-        let Some(SeatBody::Coordinator(seat)) = self
-            .store
-            .load_seat(attempt.seat, attempt.generation)
-            .ok()
-            .flatten()
-        else {
+        let Some(seat) = self.load_coordinator_logged(attempt) else {
             return Err(super::refusal::Refusal::new(
                 SpawnRefusalKind::NotVisible,
                 "no such remote seat here",
@@ -1007,8 +1034,7 @@ impl Coordinator {
     }
 
     pub(crate) fn seat_info(&self, address: &str) -> Option<CoordinatorSeat> {
-        self.coordinator_seats()
-            .ok()?
+        self.seats_logged()?
             .into_values()
             .find(|seat| seat.address == address)
     }
@@ -1028,7 +1054,7 @@ impl Coordinator {
                         next.model = prepared.model;
                         next.lease_length_ms = prepared.lease_length_ms;
                         next.state = RemoteState::Prepared;
-                        let _ = self.save(&next);
+                        self.save_logged(&next);
                         if let Err(failure) = self.drive_commit(&next, &next.address).await {
                             crate::logging::warn(&format!(
                                 "federation spawn restart commit refused: {}",
@@ -1054,7 +1080,7 @@ impl Coordinator {
                 }
                 RemoteState::StopPending => {
                     self.redrive_stop(seat).await;
-                    let _ = self.settle_stops(now_ms).await;
+                    let _outcome = self.settle_stops(now_ms).await;
                 }
                 _ => {}
             }
@@ -1079,7 +1105,10 @@ impl Coordinator {
     }
 
     async fn redrive_stop(&self, seat: &CoordinatorSeat) {
-        let seats = self.coordinator_seats().unwrap_or_default();
+        let seats = match self.seats_logged() {
+            Some(seats) => seats,
+            None => return,
+        };
         let subtree = descendants(&seats, seat.attempt.seat);
         for id in subtree {
             let Some(current) = seats.get(&id) else {
@@ -1141,20 +1170,6 @@ fn sanitize(text: &str) -> String {
     } else {
         trimmed.to_string()
     }
-}
-
-fn lifecycle_status(lifecycle: &crate::protocol::swarm_roster::RosterLifecycle) -> String {
-    use crate::protocol::swarm_roster::RosterLifecycle;
-    match lifecycle {
-        RosterLifecycle::Idle => "ready",
-        RosterLifecycle::Running => "running",
-        RosterLifecycle::Waiting => "waiting",
-        RosterLifecycle::Blocked => "blocked",
-        RosterLifecycle::Completed => "completed",
-        RosterLifecycle::Failed => "failed",
-        RosterLifecycle::Stopped { .. } => "stopped",
-    }
-    .to_string()
 }
 
 /// Write or replace one observe binding line in R's roster-seats file.

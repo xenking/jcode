@@ -107,7 +107,13 @@ impl WorkerRuntime for RealRuntime {
         )?;
         Ok(stopped
             .into_iter()
-            .filter_map(|session| session.parse().ok())
+            .filter_map(|session| match session.parse() {
+                Ok(key) => Some(key),
+                Err(error) => {
+                    crate::logging::warn(&format!("federation spawn stopped session id: {error}"));
+                    None
+                }
+            })
             .collect())
     }
 
@@ -137,10 +143,14 @@ impl WorkerRuntime for RealRuntime {
                 remote: seat.coordinator.clone(),
             };
             let path = self.home.join("federation").join("links");
-            let existing = super::super::Links::load(&path).unwrap_or_default();
+            let existing = super::load_links(&self.home);
             if existing.outbound(link.local.as_str(), &link.address) != Some(&link) {
-                let _ = super::super::Links::unlink(&path, &link.local, &link.address);
-                let _ = super::super::Links::link(&path, link);
+                if let Err(error) = super::super::Links::unlink(&path, &link.local, &link.address) {
+                    crate::logging::debug(&format!("federation spawn link replace: {error:#}"));
+                }
+                if let Err(error) = super::super::Links::link(&path, link) {
+                    crate::logging::warn(&format!("federation spawn link write: {error:#}"));
+                }
             }
         }
     }

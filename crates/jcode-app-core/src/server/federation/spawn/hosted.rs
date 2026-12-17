@@ -141,8 +141,7 @@ impl Hosted {
             offered_models: choice.offered.clone(),
             lease_length_ms,
         };
-        if let Some(SeatBody::Host(current)) =
-            self.store.current_seat(request.attempt.seat).ok().flatten()
+        if let Some(SeatBody::Host(current)) = self.store.current_seat_logged(request.attempt.seat)
             && current.attempt == request.attempt
         {
             return match current.state {
@@ -251,7 +250,13 @@ impl Hosted {
             HostState::Staged => {}
         }
         enroll::require_enrolled(&self.home, peer)?;
-        let session = deterministic_session(&seat.attempt);
+        let session = deterministic_session(&seat.attempt).map_err(|error| {
+            crate::logging::warn(&format!("federation spawn session id: {error:#}"));
+            Refusal::new(
+                SpawnRefusalKind::Unavailable,
+                "the executor could not name the worker session",
+            )
+        })?;
         self.runtime
             .bind_budget(&seat, &session, peer)
             .map_err(|error| {
@@ -277,7 +282,12 @@ impl Hosted {
         next.coordinator_daemon = peer;
         next.coordinator_address = request.coordinator_address.clone();
         next.address = request.address.clone();
-        let committed = committed_outcome(&next).expect("committed seat has a session");
+        let Some(committed) = committed_outcome(&next) else {
+            return Err(Refusal::new(
+                SpawnRefusalKind::Unavailable,
+                "the executor could not prepare the commit",
+            ));
+        };
         let receipt = SpawnReceipt {
             op,
             payload,
@@ -331,15 +341,22 @@ impl Hosted {
             {
                 continue;
             }
-            let sessions = old
+            let sessions = match old
                 .session
                 .as_ref()
-                .and_then(|session| self.runtime.stop_tree(session, true).ok())
-                .unwrap_or_default();
+                .map(|session| self.runtime.stop_tree(session, true))
+            {
+                Some(Ok(sessions)) => sessions,
+                Some(Err(error)) => {
+                    crate::logging::warn(&format!("federation spawn supersede stop: {error:#}"));
+                    Vec::new()
+                }
+                None => Vec::new(),
+            };
             let mut stopped = old.clone();
             stopped.state = HostState::Stopped;
             stopped.stop_sessions = sessions;
-            let _ = self.store.commit(|tx| {
+            self.commit_logged(|tx| {
                 self.store.save_seat_only(
                     tx,
                     stopped.attempt.seat,
@@ -358,8 +375,7 @@ impl Hosted {
         payload: jcode_federation_types::Digest,
         request: &StopRequest,
     ) -> Result<SpawnOutcome, Refusal> {
-        let Some(SeatBody::Host(seat)) =
-            self.store.current_seat(request.attempt.seat).ok().flatten()
+        let Some(SeatBody::Host(seat)) = self.store.current_seat_logged(request.attempt.seat)
         else {
             return Err(Refusal::new(
                 SpawnRefusalKind::NotVisible,
@@ -382,7 +398,7 @@ impl Hosted {
                 payload,
                 outcome: SpawnOutcome::Stopped(report.clone()),
             };
-            let _ = self.store.commit(|tx| {
+            self.commit_logged(|tx| {
                 self.store.save_receipt(tx, peer, &receipt)?;
                 Ok(())
             });
@@ -483,8 +499,7 @@ impl Hosted {
         attempt: AttemptId,
         to: &SessionKey,
     ) -> Result<(), Refusal> {
-        let Some(SeatBody::Host(seat)) = self.store.current_seat(attempt.seat).ok().flatten()
-        else {
+        let Some(SeatBody::Host(seat)) = self.store.current_seat_logged(attempt.seat) else {
             return Err(Refusal::new(
                 SpawnRefusalKind::NotVisible,
                 "no such remote seat here",
@@ -515,22 +530,25 @@ impl Hosted {
     }
 
     pub(crate) fn host_for_session(&self, session: &str) -> Option<HostSeat> {
-        self.store
-            .all_seats()
-            .ok()?
-            .into_iter()
-            .find_map(|seat| match seat {
-                SeatBody::Host(host)
-                    if host.state == HostState::Committed
-                        && host
-                            .session
-                            .as_ref()
-                            .is_some_and(|key| key.as_str() == session) =>
-                {
-                    Some(host)
-                }
-                _ => None,
-            })
+        let seats = match self.store.all_seats() {
+            Ok(seats) => seats,
+            Err(error) => {
+                crate::logging::warn(&format!("federation spawn seats: {error:#}"));
+                return None;
+            }
+        };
+        seats.into_iter().find_map(|seat| match seat {
+            SeatBody::Host(host)
+                if host.state == HostState::Committed
+                    && host
+                        .session
+                        .as_ref()
+                        .is_some_and(|key| key.as_str() == session) =>
+            {
+                Some(host)
+            }
+            _ => None,
+        })
     }
 
     /// A live lease is required for every turn and every paid effect.
@@ -545,9 +563,7 @@ impl Hosted {
     }
 
     pub(crate) fn accept_lease(&self, answer: &LeaseAnswer, now: Duration) -> bool {
-        let Some(SeatBody::Host(seat)) =
-            self.store.current_seat(answer.attempt.seat).ok().flatten()
-        else {
+        let Some(SeatBody::Host(seat)) = self.store.current_seat_logged(answer.attempt.seat) else {
             return false;
         };
         if seat.attempt != answer.attempt || seat.state != HostState::Committed {
@@ -576,7 +592,7 @@ impl Hosted {
         attempt: AttemptId,
         now: Duration,
     ) -> Option<(DaemonId, LeaseChallenge)> {
-        let SeatBody::Host(seat) = self.store.current_seat(attempt.seat).ok().flatten()? else {
+        let SeatBody::Host(seat) = self.store.current_seat_logged(attempt.seat)? else {
             return None;
         };
         if seat.attempt != attempt || seat.state != HostState::Committed {
@@ -643,7 +659,7 @@ impl Hosted {
                         let mut stopped = seat.clone();
                         stopped.state = HostState::Stopped;
                         stopped.stop_sessions = sessions;
-                        let _ = self.store.commit(|tx| {
+                        self.commit_logged(|tx| {
                             self.store.save_seat(
                                 tx,
                                 stopped.attempt.seat,
@@ -663,7 +679,7 @@ impl Hosted {
     }
 
     fn current_generation(&self, seat: SeatId) -> Option<u64> {
-        match self.store.current_seat(seat).ok().flatten()? {
+        match self.store.current_seat_logged(seat)? {
             SeatBody::Host(host) => Some(host.attempt.generation),
             SeatBody::Coordinator(_) => None,
         }
@@ -671,21 +687,32 @@ impl Hosted {
 
     pub(crate) fn owns_seat(&self, seat: SeatId) -> bool {
         matches!(
-            self.store.current_seat(seat).ok().flatten(),
+            self.store.current_seat_logged(seat),
             Some(SeatBody::Host(_))
         )
     }
 
     pub(crate) fn committed_seats(&self) -> Vec<HostSeat> {
-        self.store
-            .all_seats()
-            .unwrap_or_default()
+        let seats = match self.store.all_seats() {
+            Ok(seats) => seats,
+            Err(error) => {
+                crate::logging::warn(&format!("federation spawn seats: {error:#}"));
+                return Vec::new();
+            }
+        };
+        seats
             .into_iter()
             .filter_map(|seat| match seat {
                 SeatBody::Host(host) if host.state == HostState::Committed => Some(host),
                 _ => None,
             })
             .collect()
+    }
+
+    fn commit_logged(&self, change: impl FnOnce(&rusqlite::Transaction<'_>) -> anyhow::Result<()>) {
+        if let Err(error) = self.store.commit(change) {
+            crate::logging::warn(&format!("federation spawn store write: {error:#}"));
+        }
     }
 }
 
@@ -710,7 +737,7 @@ fn committed_outcome(seat: &HostSeat) -> Option<SpawnOutcome> {
 
 /// Deterministic per attempt, so a retried commit or a crash before the
 /// receipt reuses the same session instead of creating a second one.
-pub(crate) fn deterministic_session(attempt: &AttemptId) -> SessionKey {
+pub(crate) fn deterministic_session(attempt: &AttemptId) -> anyhow::Result<SessionKey> {
     use sha2::Digest as _;
     let mut hasher = sha2::Sha256::new();
     hasher.update(b"jcode-spawn-session:");
@@ -724,7 +751,7 @@ pub(crate) fn deterministic_session(attempt: &AttemptId) -> SessionKey {
         .collect();
     format!("session_spawn_{hex}")
         .parse()
-        .expect("valid session key")
+        .map_err(|error| anyhow::anyhow!("invalid spawn session id: {error}"))
 }
 
 impl HostSeat {

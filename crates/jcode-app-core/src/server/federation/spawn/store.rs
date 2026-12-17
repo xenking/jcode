@@ -233,6 +233,27 @@ impl Store {
         load_seat(&db, seat, generation as u64)
     }
 
+    /// Logged best-effort read for paths that have no error channel.
+    pub(super) fn current_seat_logged(&self, seat: SeatId) -> Option<SeatBody> {
+        match self.current_seat(seat) {
+            Ok(body) => body,
+            Err(error) => {
+                crate::logging::warn(&format!("federation spawn seat read: {error:#}"));
+                None
+            }
+        }
+    }
+
+    pub(super) fn load_seat_logged(&self, seat: SeatId, generation: u64) -> Option<SeatBody> {
+        match self.load_seat(seat, generation) {
+            Ok(body) => body,
+            Err(error) => {
+                crate::logging::warn(&format!("federation spawn seat read: {error:#}"));
+                None
+            }
+        }
+    }
+
     pub(super) fn all_seats(&self) -> Result<Vec<SeatBody>> {
         let db = self.connect()?;
         let mut query = db.prepare("SELECT body FROM seats ORDER BY seat, generation")?;

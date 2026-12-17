@@ -34,6 +34,22 @@ pub(super) fn find_target(
         .map(|seat| seat.attempt.seat)
 }
 
+pub(super) fn lifecycle_status(
+    lifecycle: &crate::protocol::swarm_roster::RosterLifecycle,
+) -> String {
+    use crate::protocol::swarm_roster::RosterLifecycle;
+    match lifecycle {
+        RosterLifecycle::Idle => "ready",
+        RosterLifecycle::Running => "running",
+        RosterLifecycle::Waiting => "waiting",
+        RosterLifecycle::Blocked => "blocked",
+        RosterLifecycle::Completed => "completed",
+        RosterLifecycle::Failed => "failed",
+        RosterLifecycle::Stopped { .. } => "stopped",
+    }
+    .to_string()
+}
+
 pub(super) fn descendants(seats: &BTreeMap<SeatId, CoordinatorSeat>, root: SeatId) -> Vec<SeatId> {
     let mut out = vec![root];
     let mut index = 0;

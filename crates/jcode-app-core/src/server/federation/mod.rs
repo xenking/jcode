@@ -64,6 +64,7 @@ pub struct Federation {
     roster: Arc<roster::Roster>,
     inbox: Arc<Inbox<SessionWakes>>,
     budget: Arc<budget::Budget>,
+    #[allow(dead_code)]
     spawn: Arc<spawn::Spawn>,
     observed: Observed,
     outbox: Mutex<Option<mpsc::UnboundedReceiver<Outgoing>>>,
@@ -241,7 +242,6 @@ impl Federation {
         peer: DaemonId,
         command: jcode_federation_types::spawn::SpawnCommand,
     ) -> jcode_federation_types::spawn::SpawnReply {
-        let _ = &self.spawn;
         spawn::handle(peer, command)
     }
 

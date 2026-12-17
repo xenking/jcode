@@ -17,7 +17,7 @@ use jcode_federation_types::{
     Command, DaemonId, MessageId, OpId, Operation, Receipt, Refusal, RefusalKind, Reply,
     budget::{BudgetOperation, BudgetReceipt, BudgetResult, Credit, CreditId, Envelope, SeatId},
 };
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 
 use super::request::Outbox;
 use store::Store;
@@ -222,7 +222,7 @@ pub(super) fn spawn_bind(home: &Path, seat: SeatId, session: &str, root: DaemonI
                 [seat.0.to_string()],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
-            .ok();
+            .optional()?;
         if let Some((bound_session, bound_root)) = existing {
             ensure!(
                 bound_session == session && bound_root == root.to_string(),

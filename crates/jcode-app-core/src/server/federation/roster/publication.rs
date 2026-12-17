@@ -50,10 +50,10 @@ pub(in crate::server) fn rows_snapshot(session: &str) -> Vec<RosterRow> {
     let Some(roster) = active() else {
         return Vec::new();
     };
-    roster
-        .rows(Instant::now())
-        .remove(session)
-        .unwrap_or_default()
+    match roster.rows(Instant::now()).remove(session) {
+        Some(rows) => rows,
+        None => Vec::new(),
+    }
 }
 
 pub(in crate::server) fn stop_response(

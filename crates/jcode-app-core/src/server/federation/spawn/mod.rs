@@ -268,11 +268,25 @@ pub(in crate::server) fn receipt(
     op: jcode_federation_types::OpId,
 ) -> Option<Reply> {
     let spawn = active()?;
-    let receipt = store::Store::new(&spawn.home)
-        .receipt(peer, op)
-        .ok()
-        .flatten()?;
+    let receipt = match store::Store::new(&spawn.home).receipt(peer, op) {
+        Ok(receipt) => receipt?,
+        Err(error) => {
+            crate::logging::warn(&format!("federation spawn receipt: {error:#}"));
+            return None;
+        }
+    };
     Some(Reply::Spawn(SpawnReply::Receipt(receipt)))
+}
+
+/// Load this daemon's links, logging an unreadable file instead of failing.
+pub(super) fn load_links(home: &Path) -> Links {
+    match Links::load(&home.join("federation").join("links")) {
+        Ok(links) => links,
+        Err(error) => {
+            crate::logging::warn(&format!("federation spawn links: {error:#}"));
+            Links::default()
+        }
+    }
 }
 
 /// Called by the swarm spawn tool when `placement` is present.
@@ -384,7 +398,7 @@ fn peer_labels_from_peers(home: &Path) -> Vec<(DaemonId, String)> {
 
 fn resolve_peer(home: &Path, text: &str) -> Result<(DaemonId, String)> {
     let text = text.trim();
-    let links = Links::load(&home.join("federation").join("links")).unwrap_or_default();
+    let links = load_links(home);
     let peers = peer_labels_from_peers(home);
     if let Ok(peer) = text.parse::<DaemonId>() {
         let label = links
@@ -492,8 +506,20 @@ pub(in crate::server) fn check_dm_attempt(
 pub(in crate::server) fn worker_parent_link(from_session: &str) -> Option<(Link, AttemptId)> {
     let spawn = active()?;
     let host = spawn.hosted.host_for_session(from_session)?;
-    let address: RemoteAddress = host.coordinator_address.parse().ok()?;
-    let local: SessionKey = from_session.parse().ok()?;
+    let address: RemoteAddress = match host.coordinator_address.parse() {
+        Ok(address) => address,
+        Err(error) => {
+            crate::logging::warn(&format!("federation spawn coordinator address: {error}"));
+            return None;
+        }
+    };
+    let local: SessionKey = match from_session.parse() {
+        Ok(local) => local,
+        Err(error) => {
+            crate::logging::warn(&format!("federation spawn worker session: {error}"));
+            return None;
+        }
+    };
     Some((
         Link {
             local,
@@ -532,12 +558,37 @@ pub(super) fn write_roster_line(home: &Path, seat_key: &str, line: String) {
         .truncate(false)
         .write(true)
         .open(home.join("federation").join("roster-seats.lock"));
-    let _guard = lock.ok().and_then(|lock| lock.lock().ok());
-    let existing = std::fs::read_to_string(&path).unwrap_or_default();
+    let _guard = match lock {
+        Ok(lock) => match lock.lock() {
+            Ok(guard) => Some(guard),
+            Err(error) => {
+                crate::logging::warn(&format!("federation spawn roster lock: {error}"));
+                None
+            }
+        },
+        Err(error) => {
+            crate::logging::warn(&format!("federation spawn roster lock file: {error}"));
+            None
+        }
+    };
+    let existing = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => {
+            crate::logging::warn(&format!("federation spawn roster read: {error}"));
+            String::new()
+        }
+    };
     let fields: Vec<&str> = line.split_whitespace().collect();
     let is_observe = fields.first() == Some(&"observe");
-    let coordinator = fields.get(2).copied().unwrap_or_default();
-    let address = fields.last().copied().unwrap_or_default();
+    let coordinator = match fields.get(2) {
+        Some(value) => *value,
+        None => "",
+    };
+    let address = match fields.last() {
+        Some(value) => *value,
+        None => "",
+    };
     let mut kept: Vec<&str> = existing
         .lines()
         .filter(|raw| {
