@@ -1,9 +1,7 @@
 #![cfg_attr(test, allow(clippy::items_after_test_module))]
 
 use super::super::{
-    SwarmEvent, SwarmMember, SwarmState, VersionedPlan, broadcast_swarm_status,
-    fanout_session_event, persist_swarm_state_for, remove_session_channel_subscriptions,
-    remove_session_from_swarm, swarm_id_for_session, truncate_detail, update_member_status,
+    SwarmEvent, SwarmMember, fanout_session_event, truncate_detail, update_member_status,
 };
 use super::*;
 use crate::agent::Agent;
@@ -20,7 +18,9 @@ use tokio::process::Command;
 use tokio::sync::{Mutex, RwLock, broadcast, mpsc};
 
 use super::super::SessionAgents;
-type ChannelSubscriptions = Arc<RwLock<HashMap<String, HashMap<String, HashSet<String>>>>>;
+
+#[path = "actions_swarm_feature.rs"]
+mod swarm_feature;
 
 const INPUT_SHELL_MAX_OUTPUT_LEN: usize = 30_000;
 
@@ -296,7 +296,7 @@ fn handle_run_subagent(
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "set feature mutates agent state, persistence, swarm/session metadata, and client notifications together"
+    reason = "feature requests carry session, swarm and reply context"
 )]
 pub(super) async fn handle_set_feature(
     id: u64,
@@ -304,14 +304,8 @@ pub(super) async fn handle_set_feature(
     enabled: bool,
     agent: &Arc<Mutex<Agent>>,
     client_session_id: &str,
-    _friendly_name: &Option<String>,
     swarm_enabled: &mut bool,
-    swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
-    swarms_by_id: &Arc<RwLock<HashMap<String, HashSet<String>>>>,
-    swarm_coordinators: &Arc<RwLock<HashMap<String, String>>>,
-    channel_subscriptions: &ChannelSubscriptions,
-    channel_subscriptions_by_session: &ChannelSubscriptions,
-    swarm_plans: &Arc<RwLock<HashMap<String, VersionedPlan>>>,
+    env: &ClientEnv,
     client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
 ) {
     match feature {
@@ -367,86 +361,15 @@ pub(super) async fn handle_set_feature(
             }
         }
         FeatureToggle::Swarm => {
-            if *swarm_enabled == enabled {
-                let _ = client_event_tx.send(ServerEvent::Done { id });
-                return;
-            }
-            *swarm_enabled = enabled;
-
-            let (old_swarm_id, working_dir) = {
-                let mut members = swarm_members.write().await;
-                if let Some(member) = members.get_mut(client_session_id) {
-                    let old = member.swarm_id.clone();
-                    let wd = member.working_dir.clone();
-                    member.swarm_enabled = enabled;
-                    if !enabled {
-                        member.swarm_id = None;
-                        member.role = "agent".to_string();
-                    }
-                    (old, wd)
-                } else {
-                    (None, None)
-                }
-            };
-
-            if let Some(ref old_id) = old_swarm_id {
-                remove_session_from_swarm(
+            swarm_feature::SwarmFeature::from_env(env)
+                .apply(
+                    id,
                     client_session_id,
-                    old_id,
-                    swarm_members,
-                    swarms_by_id,
-                    swarm_coordinators,
-                    swarm_plans,
+                    enabled,
+                    swarm_enabled,
+                    client_event_tx,
                 )
                 .await;
-                remove_session_channel_subscriptions(
-                    client_session_id,
-                    channel_subscriptions,
-                    channel_subscriptions_by_session,
-                )
-                .await;
-            }
-
-            if enabled {
-                let _ = working_dir;
-                let new_swarm_id = swarm_id_for_session(client_session_id);
-                if let Some(ref id) = new_swarm_id {
-                    {
-                        let mut swarms = swarms_by_id.write().await;
-                        swarms
-                            .entry(id.clone())
-                            .or_insert_with(HashSet::new)
-                            .insert(client_session_id.to_string());
-                    }
-
-                    {
-                        let mut members = swarm_members.write().await;
-                        if let Some(member) = members.get_mut(client_session_id) {
-                            member.swarm_id = Some(id.clone());
-                            member.role = "agent".to_string();
-                        }
-                    }
-
-                    broadcast_swarm_status(id, swarm_members, swarms_by_id).await;
-                    let swarm_state = SwarmState {
-                        members: Arc::clone(swarm_members),
-                        swarms_by_id: Arc::clone(swarms_by_id),
-                        plans: Arc::clone(swarm_plans),
-                        coordinators: Arc::clone(swarm_coordinators),
-                    };
-                    persist_swarm_state_for(id, &swarm_state).await;
-                } else {
-                    let _ = client_event_tx.send(ServerEvent::SwarmStatus {
-                        members: Vec::new(),
-                    });
-                }
-            } else {
-                let _ = client_event_tx.send(ServerEvent::SwarmStatus {
-                    members: Vec::new(),
-                });
-            }
-
-            let _ = client_event_tx.send(ServerEvent::Done { id });
         }
     }
 }
@@ -1616,14 +1539,8 @@ impl<'a> ActionCx<'a> {
                     enabled,
                     self.agent,
                     self.client_session_id,
-                    self.friendly_name,
                     self.swarm_enabled,
-                    &self.env.swarm_members,
-                    &self.env.swarms_by_id,
-                    &self.env.swarm_coordinators,
-                    &self.env.channel_subscriptions,
-                    &self.env.channel_subscriptions_by_session,
-                    &self.env.swarm_plans,
+                    self.env,
                     self.client_event_tx,
                 )
                 .await;
