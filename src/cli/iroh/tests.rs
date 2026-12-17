@@ -606,6 +606,7 @@ fn spawn_request(kind: &str) -> wire::Request {
                 ..wire::budget::Envelope::ZERO
             },
             label: None,
+            model_policy: None,
         }),
         "commit" => SpawnOperation::Commit(CommitRequest {
             attempt,

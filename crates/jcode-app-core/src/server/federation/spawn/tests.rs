@@ -9,8 +9,8 @@ use jcode_federation_types::{
     DaemonId, OpId, Refusal, RefusalKind, Reply, Request, SeatId, SessionKey,
     budget::Envelope,
     spawn::{
-        AttemptId, CommitRequest, LeaseChallenge, Placement, PrepareRequest, SpawnCommand,
-        SpawnOperation, SpawnOutcome, SpawnRefusalKind, StopRequest, WorkerReport,
+        AttemptId, CommitRequest, LeaseChallenge, ModelPolicy, Placement, PrepareRequest,
+        SpawnCommand, SpawnOperation, SpawnOutcome, SpawnRefusalKind, StopRequest, WorkerReport,
     },
 };
 
@@ -31,16 +31,23 @@ struct FakeRuntime {
     created: Mutex<Vec<String>>,
     stopped: Mutex<Vec<String>>,
     starts: Mutex<Vec<String>>,
+    model_override: Mutex<Option<ModelRequest>>,
     grandchild: bool,
 }
 
 impl WorkerRuntime for FakeRuntime {
     fn model_request(&self, requested: Option<String>) -> ModelRequest {
-        ModelRequest {
-            requested,
-            offered: vec!["fake-model".into(), "other".into()],
-            default: Some("fake-model".into()),
-        }
+        let base = self
+            .model_override
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or(ModelRequest {
+                requested: None,
+                offered: vec!["fake-model".into(), "other".into()],
+                default: Some("fake-model".into()),
+            });
+        ModelRequest { requested, ..base }
     }
 
     fn ensure_session(
@@ -181,6 +188,7 @@ fn prepare_cmd(op: u8, seat: SeatId, generation: u64) -> SpawnCommand {
                 ..Envelope::ZERO
             },
             label: Some("fox".into()),
+            model_policy: None,
         }),
     }
 }
@@ -235,6 +243,7 @@ fn spec(coordinator: &str, label: &str, peer: DaemonId, budget: Envelope) -> Spa
         effort: None,
         budget,
         isolation: None,
+        model_policy: None,
     }
 }
 
@@ -775,6 +784,7 @@ fn record_with(seat: SeatId, state: RemoteState, executor: Option<SessionKey>) -
                 ..Envelope::ZERO
             },
             label: Some("fox".into()),
+            model_policy: None,
         },
         prompt: "task".into(),
         label: Some("fox".into()),
@@ -967,6 +977,7 @@ async fn restart_of_a_stuck_preparing_seat_fails_it_and_releases_its_credit() {
                 ..Envelope::ZERO
             },
             label: Some("fox".into()),
+            model_policy: None,
         },
         prompt: "task".into(),
         label: Some("fox".into()),
@@ -1032,6 +1043,7 @@ async fn terminal_report_wakes_once_without_resetting_stop_pending_state() {
                     ..Envelope::ZERO
                 },
                 label: Some("fox".into()),
+                model_policy: None,
             },
             prompt: "task".into(),
             label: Some("fox".into()),
@@ -1088,6 +1100,7 @@ async fn placement_without_the_iroh_transport_is_refused_with_one_sentence() {
             ..Envelope::ZERO
         },
         None,
+        None,
     )
     .await
     .unwrap_err();
@@ -1114,6 +1127,7 @@ async fn remote_spawn_refuses_worktree_isolation() {
             ..Envelope::ZERO
         },
         Some(jcode_session_types::WorkerIsolation::Worktree),
+        None,
     )
     .await
     .unwrap_err();

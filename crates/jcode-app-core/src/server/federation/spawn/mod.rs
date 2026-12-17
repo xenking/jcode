@@ -26,8 +26,8 @@ use jcode_federation_types::{
     DaemonId, Refusal, RefusalKind, Reply, Request, SeatId, SessionKey,
     budget::Envelope,
     spawn::{
-        AttemptId, LeaseChallenge, Placement, SpawnCommand, SpawnOperation, SpawnRefusalKind,
-        SpawnReply, WorkerReport,
+        AttemptId, LeaseChallenge, ModelPolicy, Placement, SpawnCommand, SpawnOperation,
+        SpawnRefusalKind, SpawnReply, WorkerReport,
     },
 };
 use jcode_session_types::WorkerIsolation;
@@ -344,6 +344,7 @@ pub(in crate::server) async fn spawn_remote(
     effort: Option<String>,
     budget: Envelope,
     isolation: Option<WorkerIsolation>,
+    model_policy: Option<ModelPolicy>,
 ) -> Result<String> {
     if let Some(isolation) = isolation
         && isolation != WorkerIsolation::Shared
@@ -374,6 +375,7 @@ pub(in crate::server) async fn spawn_remote(
         effort,
         budget,
         isolation: isolation.map(|isolation| isolation.to_string()),
+        model_policy,
     };
     match spawn.coordinator.spawn(spec).await {
         Ok(spawned) => Ok(spawned.address),

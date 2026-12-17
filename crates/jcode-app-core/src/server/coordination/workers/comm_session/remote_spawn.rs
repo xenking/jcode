@@ -57,6 +57,15 @@ pub(super) async fn spawn_remote_worker(
         .filter(|prompt| !prompt.trim().is_empty())
         .unwrap_or_else(|| args.label.clone());
     let budget = envelope_from_grant(args.grant.as_ref());
+    let model_policy = args
+        .grant
+        .as_ref()
+        .map(|grant| &grant.model_policy)
+        .filter(|policy| !policy.is_empty())
+        .map(|policy| jcode_federation_types::spawn::ModelPolicy {
+            route_allowlists: policy.route_allowlists.clone(),
+            effort_cap: policy.effort_cap.clone(),
+        });
     crate::server::harness_listener::federation::spawn::spawn_remote(
         req_session_id,
         &args.placement.peer,
@@ -67,6 +76,7 @@ pub(super) async fn spawn_remote_worker(
         args.effort,
         budget,
         args.isolation,
+        model_policy,
     )
     .await
 }

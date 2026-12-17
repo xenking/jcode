@@ -84,6 +84,7 @@ async fn recover_serializes_with_a_concurrent_stop_so_it_cannot_overwrite_it() {
                     ..Envelope::ZERO
                 },
                 label: Some("fox".into()),
+                model_policy: None,
             },
             prompt: "task".into(),
             label: Some("fox".into()),
@@ -194,4 +195,71 @@ async fn reused_address_await_resolves_to_the_live_seat_and_keeps_seat_history()
     );
     assert_eq!(historical.len(), 1);
     assert_eq!(historical[0].status, "stopped");
+}
+
+#[test]
+fn hosted_prepare_persists_the_admitted_model_policy_for_the_worker_grant() {
+    let (_temp, _home_r, home_w) = peer_env();
+    let host = hosted(&home_w, Arc::new(FakeRuntime::default()));
+    let seat = SeatId(OpId::from_bytes([0x91; 16]));
+    let policy = ModelPolicy {
+        route_allowlists: vec![vec!["mock:fake-model".into()]],
+        effort_cap: Some("low".into()),
+    };
+    let mut cmd = prepare_cmd(1, seat, 1);
+    if let SpawnOperation::Prepare(request) = &mut cmd.body {
+        request.model_policy = Some(policy.clone());
+    }
+    assert!(matches!(
+        host.handle(R, cmd),
+        jcode_federation_types::spawn::SpawnReply::Receipt(_)
+    ));
+    let stored = Store::new(&home_w)
+        .all_seats()
+        .unwrap()
+        .into_iter()
+        .find_map(|body| match body {
+            SeatBody::Host(host) => host.model_policy,
+            _ => None,
+        })
+        .expect("prepare stores the model policy");
+    assert_eq!(stored, policy);
+    let grant = super::super::hosted_runtime::hosted_spawn_grant(Some(&policy))
+        .expect("a restricted policy is carried to the worker");
+    assert_eq!(grant.model_policy.route_allowlists, policy.route_allowlists);
+    assert_eq!(grant.model_policy.effort_cap, policy.effort_cap);
+    assert!(grant.spawn.is_none(), "a hosted seat cannot spawn");
+    assert!(
+        super::super::hosted_runtime::hosted_spawn_grant(None).is_none(),
+        "an unrestricted worker keeps no extra grant"
+    );
+}
+
+#[test]
+fn hosted_prepare_refuses_a_premium_model_that_needs_owner_approval() {
+    let (_temp, _home_r, home_w) = peer_env();
+    let runtime = Arc::new(FakeRuntime {
+        model_override: Mutex::new(Some(ModelRequest {
+            requested: None,
+            offered: vec!["claude-fable-5".into()],
+            default: Some("claude-fable-5".into()),
+        })),
+        ..Default::default()
+    });
+    let host = hosted(&home_w, runtime);
+    let seat = SeatId(OpId::from_bytes([0x92; 16]));
+    let reply = host.handle(R, prepare_cmd(1, seat, 1));
+    let jcode_federation_types::spawn::SpawnReply::Refused(refusal) = reply else {
+        panic!("premium model must be refused at prepare");
+    };
+    assert_eq!(refusal.kind, SpawnRefusalKind::ModelUnavailable);
+    assert!(
+        refusal.detail.contains("premium model"),
+        "{}",
+        refusal.detail
+    );
+    assert!(
+        Store::new(&home_w).all_seats().unwrap().is_empty(),
+        "refused prepare leaves no seat"
+    );
 }

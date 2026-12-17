@@ -60,6 +60,7 @@ pub(crate) struct SpawnSpec {
     pub effort: Option<String>,
     pub budget: Envelope,
     pub isolation: Option<String>,
+    pub model_policy: Option<jcode_federation_types::spawn::ModelPolicy>,
 }
 
 #[derive(Debug, Clone)]
@@ -179,6 +180,7 @@ impl Coordinator {
             workspace: spec.placement.workspace.clone(),
             budget: spec.budget,
             label: Some(spec.label.clone()),
+            model_policy: spec.model_policy.clone(),
         };
         let parent = coordinator_seat(&spec.coordinator);
         let credit =

@@ -97,6 +97,8 @@ pub(crate) struct HostSeat {
     pub effort: Option<String>,
     #[serde(default)]
     pub initial_prompt: Option<String>,
+    #[serde(default)]
+    pub model_policy: Option<jcode_federation_types::spawn::ModelPolicy>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

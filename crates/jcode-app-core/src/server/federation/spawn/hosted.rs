@@ -154,6 +154,15 @@ impl Hosted {
             let (kind, detail, choices) = refusal.into_detail();
             Refusal::new(kind, detail).with_choices(choices)
         })?;
+        if crate::session::WorkerModelApproval::required_for(&choice.model) {
+            return Err(Refusal::new(
+                SpawnRefusalKind::ModelUnavailable,
+                format!(
+                    "remote spawn cannot use premium model {:?} without owner approval; choose another model",
+                    choice.model
+                ),
+            ));
+        }
         let workspace_text = workspace.display().to_string();
         let lease_length_ms = jcode_federation_types::spawn::LEASE_LENGTH_MS;
         let prepared = Prepared {
@@ -202,6 +211,7 @@ impl Hosted {
             stop_sessions: Vec::new(),
             effort: request.effort.clone(),
             initial_prompt: None,
+            model_policy: request.model_policy.clone(),
         };
         self.store
             .commit(|tx| {

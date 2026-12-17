@@ -5,7 +5,7 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 use anyhow::Result;
 use jcode_federation_types::{DaemonId, OpId, SessionKey};
 use jcode_message_types::SpeedMode;
-use jcode_session_types::WorkerIsolation;
+use jcode_session_types::{SpawnGrant, SpawnModelPolicy, WorkerIsolation};
 
 use super::hosted::WorkerRuntime;
 use super::model::ModelRequest;
@@ -75,7 +75,8 @@ impl WorkerRuntime for RealRuntime {
                 SpeedMode::Standard,
             )?;
             // A hosted seat cannot spawn; its coordinator owns every spawn.
-            prepared.grant = None;
+            // Carry only the admitted model policy so retunes stay in bounds.
+            prepared.grant = hosted_spawn_grant(seat.model_policy.as_ref());
             prepared.profile = None;
             prepared.isolation = WorkerIsolation::Shared;
             let created = crate::server::headless::create_headless_session(
@@ -260,4 +261,18 @@ impl WorkerRuntime for RealRuntime {
             }
         });
     }
+}
+
+pub(super) fn hosted_spawn_grant(
+    policy: Option<&jcode_federation_types::spawn::ModelPolicy>,
+) -> Option<SpawnGrant> {
+    let policy = policy?;
+    let model_policy = SpawnModelPolicy {
+        route_allowlists: policy.route_allowlists.clone(),
+        effort_cap: policy.effort_cap.clone(),
+    };
+    (!model_policy.is_empty()).then(|| SpawnGrant {
+        model_policy,
+        ..Default::default()
+    })
 }
