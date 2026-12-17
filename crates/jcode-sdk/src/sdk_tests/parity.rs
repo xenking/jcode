@@ -268,6 +268,8 @@ const RUST_ONLY: &[&str] = &[
     "connect_native_ssh",
     // Rust owns the optional iroh transport; TypeScript accepts a caller-supplied transport.
     "connect_iroh",
+    // Relay selection travels with the Rust caller; TypeScript accepts a caller-supplied transport.
+    "connect_iroh_with_relays",
     // The paired harness supervises a local CLI process pair, which
     // TypeScript clients do not provision.
     "connect_paired_harness",
