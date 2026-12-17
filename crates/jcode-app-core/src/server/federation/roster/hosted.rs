@@ -107,11 +107,17 @@ impl Roster {
         request: StopSeat,
     ) -> Result<RosterReply, Refusal> {
         self.seats.access(|seats| {
-            let claimed_elsewhere = seats.values().any(|seat| {
-                seat.binding.peer == peer
-                    && seat.binding.wire.seat != request.binding.seat
-                    && matches!(&seat.phase, Phase::Execute(hosted) if hosted.uses_op(request.op))
-            });
+            let claimed_elsewhere = self
+                .claims
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(&(peer, request.op))
+                .is_some_and(|seat| *seat != request.binding.seat)
+                || seats.values().any(|seat| {
+                    seat.binding.peer == peer
+                        && seat.binding.wire.seat != request.binding.seat
+                        && matches!(&seat.phase, Phase::Execute(hosted) if hosted.uses_op(request.op))
+                });
             if claimed_elsewhere {
                 return Err(Refusal::new(
                     RefusalKind::OpConflict,
@@ -148,6 +154,7 @@ impl Roster {
                     .map_err(unavailable)?;
                 state.commit(next);
             }
+            self.note_stop_claim(binding.peer, binding.wire.seat, op);
             return Ok(());
         }
         let mut next = Hosted {
@@ -159,6 +166,7 @@ impl Roster {
             .save(&self.dir, binding)
             .map_err(unavailable)?;
         state.commit(next);
+        self.note_stop_claim(binding.peer, binding.wire.seat, op);
         Ok(())
     }
 

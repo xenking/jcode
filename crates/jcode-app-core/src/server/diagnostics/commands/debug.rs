@@ -450,6 +450,11 @@ pub(super) async fn handle_debug_client(
                                 plans: Arc::clone(&swarm_plans),
                                 coordinators: Arc::clone(&swarm_coordinators),
                             },
+                            &super::group_transfer::GroupTransferEvents {
+                                event_history: &event_history,
+                                event_counter: &event_counter,
+                                swarm_event_tx: &swarm_event_tx,
+                            },
                         )
                         .await
                         {

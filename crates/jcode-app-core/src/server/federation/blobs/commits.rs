@@ -74,7 +74,10 @@ fn pack(repo: &Repository, range: CommitRange) -> Result<File> {
         .stdout(Stdio::piped())
         .spawn()
         .context("start git pack-objects")?;
-    let stdout = child.stdout.take().expect("piped stdout");
+    let Some(stdout) = child.stdout.take() else {
+        git::stop_child(&mut child);
+        anyhow::bail!("git pack-objects did not expose piped stdout");
+    };
     let copied = io::copy(&mut stdout.take(MAX_BYTES + 1), &mut pack);
     if !matches!(copied, Ok(bytes) if bytes <= MAX_BYTES) {
         git::stop_child(&mut child);
