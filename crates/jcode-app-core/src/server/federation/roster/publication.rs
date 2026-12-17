@@ -69,6 +69,11 @@ fn active() -> Option<Arc<Roster>> {
         .upgrade()
 }
 
+#[cfg(test)]
+pub(in crate::server) fn activate_test(roster: &Arc<Roster>) {
+    *ACTIVE.lock().unwrap_or_else(PoisonError::into_inner) = Arc::downgrade(roster);
+}
+
 pub(in crate::server) fn start(
     roster: &Arc<Roster>,
     handles: &ServerHandles,

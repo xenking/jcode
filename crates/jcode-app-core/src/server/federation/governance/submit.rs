@@ -142,6 +142,13 @@ impl Governance {
                     .await;
                     drop(stop);
                 }
+                // The executor completed this stop locally, so a roster
+                // binding on this host records its proof; an observed bound
+                // seat still waits for its executor's proof.
+                crate::server::harness_listener::federation::roster::publish_local_stop(vec![
+                    session,
+                ])
+                .await;
                 Effect::StopAccepted
             }
             Command::Start {} | Command::Restore {} => {

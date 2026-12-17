@@ -87,10 +87,7 @@ impl Federation {
         let inbox = Inbox::open(
             dir.join("inbox"),
             dir.join("links"),
-            SessionWakes {
-                sessions: Arc::clone(&handles.sessions),
-                swarm,
-            },
+            SessionWakes::new(Arc::clone(&handles.sessions), swarm),
         )?
         .with_roster(Arc::clone(&roster));
         #[cfg(feature = "federation-blobs")]
