@@ -400,6 +400,37 @@ fn build_started_before_invalidation_does_not_replace_a_newer_snapshot() {
 }
 
 #[test]
+fn earlier_cold_build_finishing_last_does_not_replace_a_later_one() {
+    use std::sync::mpsc;
+
+    let marked = |value: f64| Snapshot {
+        ledger: BTreeMap::from([("marker".to_string(), value)]),
+        ..Snapshot::default()
+    };
+    let cache = SnapshotCache::new(Duration::from_secs(10));
+    let a = policy(HF_POLICY);
+    let t0 = Instant::now();
+    std::thread::scope(|scope| {
+        let (started_tx, started) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel::<()>();
+        let (cache, a) = (&cache, &a);
+        // No snapshot to fall back on yet, so both callers build.
+        let first = scope.spawn(move || {
+            cache.get_at(t0, a, || {
+                started_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                marked(1.0)
+            })
+        });
+        started.recv().unwrap();
+        assert_eq!(cache.get_at(t0, a, || marked(2.0)), marked(2.0));
+        release.send(()).unwrap();
+        first.join().unwrap();
+    });
+    assert_eq!(cache.get_at(t0, &a, || marked(3.0)), marked(2.0));
+}
+
+#[test]
 fn panicking_build_lets_the_next_caller_rebuild() {
     let cache = SnapshotCache::new(Duration::from_secs(10));
     let a = policy(HF_POLICY);
