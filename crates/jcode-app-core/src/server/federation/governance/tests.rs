@@ -1028,3 +1028,6 @@ async fn governance_stop_reports_executor_proof_to_a_roster_binding() {
         crate::env::remove_var("JCODE_HOME");
     }
 }
+
+#[path = "restart_tests.rs"]
+mod restart_tests;

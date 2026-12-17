@@ -153,9 +153,20 @@ async fn sample_hosts(roster: &Roster, handles: &ServerHandles, refresh: bool) {
             })
             .collect::<Vec<_>>()
     };
-    for (binding, phase) in samples {
+    for (binding, status) in samples {
         let session = binding.executor.as_str();
-        let phase = match phase {
+        if status.as_deref() == Some("stopped") {
+            if !crate::turn_cancel_registry::has_active_turn(session) {
+                // This daemon executes the seat, and its own member state is
+                // stopped with no turn active, so local completion is
+                // executor proof rather than an observer's guess.
+                if let Err(error) = roster.record_local_completion(&[session.to_owned()]) {
+                    crate::logging::warn(&format!("federation roster local stop proof: {error:#}"));
+                }
+            }
+            continue;
+        }
+        let phase = match status {
             Some(phase) => member_phase(&phase),
             None if crate::turn_cancel_registry::has_active_turn(session) => {
                 Some(SeatLifecycle::Running)
