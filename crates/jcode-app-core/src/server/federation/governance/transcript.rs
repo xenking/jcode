@@ -195,6 +195,10 @@ struct SeatFloor {
     /// Incremental fold cursor after the last successful sync.
     #[serde(default)]
     scan: ScanState,
+    /// Candidates already committed to the journal by a crashed append whose
+    /// state write was lost; they must be skipped from `scan`.
+    #[serde(default)]
+    pending_commit: u64,
 }
 
 /// Everything needed to continue folding the stored transcript from where
@@ -227,9 +231,6 @@ struct SwarmJournal {
     entries: Vec<JournalLine>,
     loaded: bool,
     stamps: HashMap<SeatId, FileStamp>,
-    /// Crash recovery: candidates already committed to the journal by a
-    /// batch whose state file write did not happen.
-    reconcile: HashMap<SeatId, u64>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -615,7 +616,6 @@ impl Transcript {
             }
         }
         journal.stamps.clear();
-        journal.reconcile.clear();
         journal.entries.clear();
         let path = self.journal_path(swarm);
         let data = match std::fs::read(&path) {
@@ -666,7 +666,6 @@ impl Transcript {
                 )),
             }
         }
-        let mut reconcile = HashMap::new();
         for (seat, _) in seats {
             let key = seat_key(seat);
             let first = first_position.get(&seat).copied();
@@ -685,11 +684,10 @@ impl Transcript {
                     let committed = last - floor.emitted;
                     floor.emitted = last;
                     floor.next_position = floor.next_position.max(last.saturating_add(1));
-                    reconcile.insert(seat, committed);
+                    floor.pending_commit = floor.pending_commit.saturating_add(committed);
                 }
             }
         }
-        journal.reconcile = reconcile;
         if trim(&mut journal.entries, &mut journal.floors) {
             rewrite(&self.journal_path(swarm), &journal.entries)?;
             crate::storage::write_json_secret(&self.state_path(swarm), &journal.floors)?;
@@ -756,6 +754,7 @@ impl Transcript {
                         evicted: 0,
                         next_position: 1,
                         scan: ScanState::default(),
+                        pending_commit: 0,
                     },
                 );
                 journal.stamps.insert(seat, stamp);
@@ -832,6 +831,7 @@ impl Transcript {
                             pending: HashMap::new(),
                             usage: UsageFold::default(),
                         },
+                        pending_commit: 0,
                     }
                 }
             };
@@ -898,12 +898,25 @@ impl Transcript {
                 .filtered
                 .then_some(floor.activated_at.timestamp_micros());
             let (candidates, new_scan) = derive(&session, &rebuild_start, filter_after);
-            let mut crash_skip = journal.reconcile.get(&seat).copied().unwrap_or(0);
+            let previous_last_time = floor.scan.last_message_time;
+            let mut crash_skip = floor.pending_commit;
+            let mut ordinal = 0u64;
             let mut next_position = floor.next_position.max(1);
             let mut emitted = floor.emitted;
             let mut new_lines = Vec::new();
             for candidate in candidates {
                 if let Some(sources) = &rebuild_map {
+                    ordinal = ordinal.saturating_add(1);
+                    // Positions evicted before a rewind were still emitted.
+                    // Old records carry timestamps up to the previous scan
+                    // cursor; replacement records are newer.
+                    if ordinal <= floor.evicted
+                        && previous_last_time.is_none_or(|last_time| candidate.time <= last_time)
+                    {
+                        emitted = emitted.max(ordinal);
+                        next_position = next_position.max(ordinal.saturating_add(1));
+                        continue;
+                    }
                     if let Some(position) = sources.get(&candidate.source) {
                         emitted = emitted.max(*position);
                         next_position = next_position.max(position.saturating_add(1));
@@ -941,8 +954,8 @@ impl Transcript {
             floor.next_position = next_position;
             floor.emitted = emitted;
             floor.scan = new_scan;
+            floor.pending_commit = 0;
             journal.floors.insert(key, floor);
-            journal.reconcile.remove(&seat);
             if floor_changed || appended || rebuild {
                 // Keep the journal bounded independently of delivery.
                 if trim(&mut journal.entries, &mut journal.floors) {
