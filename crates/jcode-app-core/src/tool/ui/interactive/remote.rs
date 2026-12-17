@@ -2,6 +2,7 @@
 //! across every attached session, and answerable only there.
 
 use super::*;
+use crate::server::harness_listener::federation as fed;
 
 static RESTORED_BRIDGES: std::sync::Mutex<Vec<(String, u64)>> = std::sync::Mutex::new(Vec::new());
 
@@ -64,6 +65,50 @@ pub(super) fn questions(pending: &Pending) -> Vec<AskQuestion> {
 pub(crate) struct RemoteAsk {
     pub(crate) request_id: String,
     pub(crate) answer: AnswerRx,
+}
+
+/// A consent card raised for a bound session goes to the coordinator owner
+/// instead of a local client, and withdraws on drop like a local card.
+#[cfg(target_os = "macos")]
+pub(super) async fn present_approval(
+    request: &AskRequest,
+) -> Result<Option<Pin<Box<dyn Future<Output = Result<AskResponse, AskFailure>> + Send>>>, AskFailure>
+{
+    let Some(route) = fed::approval_route_for_ask(&request.requester, request.kind) else {
+        return Ok(None);
+    };
+    validate_card(request.kind, &request.questions, None)
+        .map_err(|error| AskFailure::Invalid(error.to_string()))?;
+    let requester = request.requester.clone();
+    let call = request.call.clone();
+    let questions = request.questions.clone();
+    let kind = request.kind;
+    let info = spawn_info(&requester).await;
+    let worker = worker_name(&requester, info.label.as_deref());
+    let chain = request.chain.clone().unwrap_or(info.ancestors);
+    let (approval, mapped) = fed::raise_remote_approval(route, kind, questions.clone(), None)?;
+    let (entry, answer_rx) = ask::register_remote(
+        requester.clone(),
+        call.clone(),
+        questions,
+        None,
+        kind,
+        worker,
+        chain,
+        None,
+        None,
+        false,
+        approval,
+    )?;
+    let answer_rx = answer_rx.ok_or_else(|| {
+        AskFailure::Invalid("a blocking ask must register an answer receiver".into())
+    })?;
+    spawn_remote_bridge(&entry.request_id, entry.generation, mapped);
+    Ok(Some(Box::pin(async move {
+        ask::wait_for_answer(entry, answer_rx, &requester, &call, None, false)
+            .await
+            .map(|answered| answered.response)
+    })))
 }
 
 pub(crate) async fn open_remote(

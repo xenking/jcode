@@ -439,7 +439,7 @@ pub(super) async fn register(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn register_remote(
+pub(super) fn register_remote(
     requester: String,
     call: String,
     questions: Vec<AskQuestion>,

@@ -763,7 +763,10 @@ pub(crate) async fn ask(request: AskRequest) -> Result<AskResponse, AskFailure> 
 #[cfg(target_os = "macos")]
 pub(super) async fn present_ask(
     request: AskRequest,
-) -> Result<impl Future<Output = Result<AskResponse, AskFailure>>, AskFailure> {
+) -> Result<Pin<Box<dyn Future<Output = Result<AskResponse, AskFailure>> + Send>>, AskFailure> {
+    if let Some(waiter) = remote::present_approval(&request).await? {
+        return Ok(waiter);
+    }
     let (entry, answer_rx) = ask::register(request, None, false, None, None, None).await?;
     if state()
         .pending
@@ -773,13 +776,13 @@ pub(super) async fn present_ask(
         return Err(AskFailure::NoClient);
     }
     let answer_rx = answer_rx.expect("blocking ask has a receiver");
-    Ok(async move {
+    Ok(Box::pin(async move {
         let _entry = entry;
         Ok(answer_rx
             .await
             .map_err(|_| AskFailure::Withdrawn)??
             .response)
-    })
+    }))
 }
 
 tokio::task_local! {
