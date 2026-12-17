@@ -1,5 +1,8 @@
 use super::*;
 
+#[cfg(unix)]
+mod commits;
+
 const SOURCE: DaemonId = DaemonId::from_bytes([0x11; 32]);
 const TARGET: DaemonId = DaemonId::from_bytes([0x22; 32]);
 
@@ -91,6 +94,7 @@ fn a_refusal_at_the_inbox_boundary_restores_staging_and_releases_registered_quot
         command,
         registration,
         vec![stage.verify().unwrap()],
+        None,
         || published().then(super::attempt::expired),
     );
     assert!(
