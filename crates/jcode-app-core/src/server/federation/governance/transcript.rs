@@ -651,7 +651,7 @@ fn shown_user_response_candidate(
     }
     let (text, truncated) = cap_text(answer);
     Some((
-        format!("m:{}:text", assistant.id),
+        format!("m:{}:shown", assistant.id),
         TranscriptContent::Message { text, truncated },
     ))
 }

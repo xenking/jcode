@@ -1238,3 +1238,71 @@ async fn shown_user_response_answer_is_emitted_as_message() {
     assert!(extra.is_none(), "unexpected item {extra:?}");
     drop(h.agent);
 }
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn shown_user_response_answer_survives_assistant_commentary() {
+    let _lock = crate::storage::lock_test_env();
+    let provider = Scripted::new(vec![text_turn("unused", 1, 1)]);
+    let mut h = harness(provider).await;
+    let (mut reader, task) = subscribe(&h.gov, &h.session, h.swarm).await;
+    {
+        let mut agent = h.agent.lock().await;
+        agent.add_message(
+            Role::User,
+            vec![ContentBlock::Text {
+                text: "question".into(),
+                cache_control: None,
+            }],
+        );
+        agent.add_message(
+            Role::Assistant,
+            vec![
+                ContentBlock::Text {
+                    text: "Let me answer.".into(),
+                    cache_control: None,
+                },
+                ContentBlock::ToolUse {
+                    id: "call-1".into(),
+                    name: "user_response".into(),
+                    input: serde_json::json!({"content": "# Answer"}),
+                    thought_signature: None,
+                },
+            ],
+        );
+        agent.add_message(
+            Role::User,
+            vec![ContentBlock::ToolResult {
+                tool_use_id: "call-1".into(),
+                content: "Shown to the user.".into(),
+                is_error: None,
+            }],
+        );
+    }
+    let prompt = next_transcript(&mut reader).await;
+    let commentary = next_transcript(&mut reader).await;
+    let call = next_transcript(&mut reader).await;
+    let message = next_transcript(&mut reader).await;
+    let extra = optional_transcript(&mut reader, Duration::from_millis(300)).await;
+    task.abort();
+    assert!(
+        matches!(&prompt, ReplayItem::TranscriptPrompt { text, .. } if text == "question"),
+        "{prompt:?}"
+    );
+    assert!(
+        matches!(&commentary, ReplayItem::TranscriptMessage { text, .. }
+            if text == "Let me answer."),
+        "{commentary:?}"
+    );
+    assert!(
+        matches!(&call, ReplayItem::TranscriptToolCall { name, .. }
+            if name == "user_response"),
+        "{call:?}"
+    );
+    assert!(
+        matches!(&message, ReplayItem::TranscriptMessage { text, .. } if text == "# Answer"),
+        "{message:?}"
+    );
+    assert!(extra.is_none(), "unexpected item {extra:?}");
+    drop(h.agent);
+}
