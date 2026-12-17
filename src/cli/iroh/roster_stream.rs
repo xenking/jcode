@@ -12,10 +12,10 @@ use tokio::{
 };
 
 use super::{
-    Federation, PeerRole, Policy, Pool, exchange, peer_connection, read_frame, write_frame,
+    Federation, Inbound, PeerRole, Policy, Pool, exchange, peer_connection, read_frame, write_frame,
 };
 use crate::server::harness_listener::federation::{
-    roster::{PULSE_INTERVAL, PathKind, Roster},
+    roster::{PULSE_INTERVAL, PathKind},
     wire::{
         Cursor, DaemonId, Refusal, RefusalKind, Reply, Request, SeatId,
         roster::{RosterReply, RosterRequest, SeatBinding},
@@ -26,24 +26,17 @@ const INITIAL_RETRY: Duration = Duration::from_millis(250);
 const MAX_RETRY: Duration = Duration::from_secs(5);
 const IO_DEADLINE: Duration = Duration::from_secs(10);
 
-pub(super) async fn serve(
+pub(super) async fn serve<F: Inbound>(
     peer: DaemonId,
-    roster: Option<&Roster>,
+    federation: &F,
     binding: &SeatBinding,
     mut after: Cursor,
     send: &mut SendStream,
 ) -> Result<()> {
-    let Some(roster) = roster else {
-        return refuse(
-            send,
-            Refusal::new(RefusalKind::Unsupported, "no roster on this listener"),
-        )
-        .await;
-    };
     let mut pulse = interval(PULSE_INTERVAL);
     pulse.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
-        let (replay, mut live) = match roster.hosted_events(peer, binding, after) {
+        let (replay, mut live) = match federation.stream_roster(peer, binding, after) {
             Ok(stream) => stream,
             Err(refusal) => return refuse(send, refusal).await,
         };
@@ -55,11 +48,10 @@ pub(super) async fn serve(
             tokio::select! {
                 _ = send.stopped() => return Ok(()),
                 _ = pulse.tick() => {
-                    let latest = match roster.hosted_event(peer, binding) {
-                        Ok(latest) => latest,
+                    let head = match federation.roster_head(peer, binding) {
+                        Ok(head) => after.min(head),
                         Err(refusal) => return refuse(send, refusal).await,
                     };
-                    let head = after.min(latest.map_or(Cursor(0), |event| event.cursor));
                     write_frame(send, &Reply::Roster(RosterReply::Pulse { head })).await?;
                 }
                 result = live.recv() => match result {
@@ -98,7 +90,7 @@ pub(super) async fn follow_bindings(
                 running.retain(|_, (_, _, handle): &mut (DaemonId, SeatBinding, tokio::task::AbortHandle)| handle.id() != id);
             }
             _ = refresh.tick() => {
-                let bindings = federation.roster().subscriptions().into_iter()
+                let bindings = federation.roster_bindings().into_iter()
                     .filter(|(id, _)| EndpointId::from_bytes(id.as_bytes()).is_ok_and(|id| policy.peers().borrow().role(id) == Some(PeerRole::Daemon)))
                     .map(|(peer, binding)| (binding.seat, (peer, binding)))
                     .collect::<BTreeMap<_, _>>();
@@ -128,7 +120,7 @@ async fn follow(
     binding: &SeatBinding,
 ) {
     let mut pause = INITIAL_RETRY;
-    while let Some(after) = federation.roster().cursor(peer, binding) {
+    while let Some(after) = federation.roster_resume_cursor(peer, binding) {
         let result = async {
             let connected = timeout(
                 IO_DEADLINE,
@@ -142,7 +134,7 @@ async fn follow(
             );
             consume(
                 &connected.conn,
-                federation.roster(),
+                federation,
                 peer,
                 binding,
                 after,
@@ -161,7 +153,7 @@ async fn follow(
 
 async fn consume(
     connection: &Connection,
-    roster: &Roster,
+    federation: &Federation,
     peer: DaemonId,
     binding: &SeatBinding,
     after: Cursor,
@@ -194,7 +186,8 @@ async fn consume(
             );
             previous_path = Some(address);
         }
-        let gap = tokio::task::block_in_place(|| roster.ingest(peer, binding, reply, path))?;
+        let gap =
+            tokio::task::block_in_place(|| federation.observe_roster(peer, binding, reply, path))?;
         if gap && recovery.ready() {
             let query = Request::Roster(RosterRequest::Snapshot {
                 binding: binding.clone(),
@@ -202,7 +195,9 @@ async fn consume(
             let answer = timeout(Duration::from_secs(2), exchange(connection, &query)).await;
             match answer {
                 Ok(Ok(Reply::Roster(reply @ RosterReply::Snapshot { .. }))) => {
-                    if tokio::task::block_in_place(|| roster.ingest(peer, binding, reply, path))? {
+                    if tokio::task::block_in_place(|| {
+                        federation.observe_roster(peer, binding, reply, path)
+                    })? {
                         recovery.retry();
                     } else {
                         recovery = Recovery::default();
@@ -213,7 +208,7 @@ async fn consume(
                         "federation roster snapshot refused by {peer}: {}",
                         refusal.detail
                     ));
-                    recovery.refused = true;
+                    recovery.refuse();
                 }
                 other => {
                     crate::logging::debug(&format!(
@@ -234,6 +229,9 @@ struct Recovery {
 }
 
 impl Recovery {
+    fn refuse(&mut self) {
+        self.refused = true;
+    }
     fn ready(&self) -> bool {
         !self.refused && self.retry_at.is_none_or(|at| Instant::now() >= at)
     }

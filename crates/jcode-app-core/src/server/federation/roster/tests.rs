@@ -173,7 +173,9 @@ fn observer_replays_and_follows_a_burst_without_requesting_a_snapshot() {
 fn executor_restart_does_not_publish_a_cached_running_status_as_current() {
     let dir = tempfile::tempdir().unwrap();
     let worker = open(dir.path(), Role::Execute);
-    worker.note_hosted_phase(SEAT, SeatLifecycle::Running).unwrap();
+    worker
+        .note_hosted_phase(SEAT, SeatLifecycle::Running)
+        .unwrap();
     drop(worker);
     let worker = open(dir.path(), Role::Execute);
     assert!(matches!(

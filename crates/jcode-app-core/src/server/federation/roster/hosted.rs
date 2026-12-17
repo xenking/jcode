@@ -200,7 +200,10 @@ impl Roster {
 }
 
 fn not_sampled() -> Refusal {
-    Refusal::new(RefusalKind::Unavailable, "executor has not recovered this seat's status yet")
+    Refusal::new(
+        RefusalKind::Unavailable,
+        "executor has not recovered this seat's status yet",
+    )
 }
 
 fn not_hosted() -> Refusal {

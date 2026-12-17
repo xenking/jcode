@@ -32,6 +32,7 @@ use anyhow::{Context, Result};
 pub use jcode_federation_types as wire;
 use jcode_federation_types::{
     Cursor, DaemonId, Event, Hello, Refusal, RefusalKind, Reply, Request,
+    roster::{RosterReply, SeatBinding, SeatEvent},
 };
 pub use links::{Link, Links, RemoteAddress};
 pub use send::Outgoing;
@@ -87,8 +88,37 @@ impl Federation {
         self.hello.clone()
     }
 
-    pub fn roster(&self) -> &roster::Roster {
-        &self.roster
+    pub fn roster_bindings(&self) -> Vec<(DaemonId, SeatBinding)> {
+        self.roster.subscriptions()
+    }
+
+    pub fn roster_resume_cursor(&self, peer: DaemonId, binding: &SeatBinding) -> Option<Cursor> {
+        self.roster.cursor(peer, binding)
+    }
+
+    pub fn observe_roster(
+        &self,
+        peer: DaemonId,
+        binding: &SeatBinding,
+        reply: RosterReply,
+        path: roster::PathKind,
+    ) -> Result<bool> {
+        self.roster.ingest(peer, binding, reply, path)
+    }
+
+    pub fn stream_roster(
+        &self,
+        peer: DaemonId,
+        binding: &SeatBinding,
+        after: Cursor,
+    ) -> Result<(Vec<SeatEvent>, broadcast::Receiver<SeatEvent>), Refusal> {
+        self.roster.hosted_events(peer, binding, after)
+    }
+
+    pub fn roster_head(&self, peer: DaemonId, binding: &SeatBinding) -> Result<Cursor, Refusal> {
+        self.roster
+            .hosted_event(peer, binding)
+            .map(|event| event.map_or(Cursor(0), |event| event.cursor))
     }
 
     /// Answer one request from an authenticated `daemon` peer. `Subscribe` is

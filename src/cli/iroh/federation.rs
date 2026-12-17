@@ -22,10 +22,9 @@ use tokio::sync::{
 use super::{PeerRole, policy::Policy};
 use crate::server::harness_listener::federation::{
     Federation, Outgoing,
-    roster::Roster,
     wire::{
         self, Cursor, DaemonId, Event, FEDERATION_ALPN, Refusal, RefusalKind, Reply, Request,
-        roster::RosterRequest,
+        roster::{RosterRequest, SeatBinding, SeatEvent},
     },
 };
 
@@ -35,8 +34,16 @@ mod roster_stream;
 /// What the listener serves to an admitted `daemon` peer.
 pub(super) trait Inbound: Send + Sync + 'static {
     fn handle(&self, peer: DaemonId, request: Request) -> Reply;
-    fn roster(&self) -> Option<&Roster> {
-        None
+    fn stream_roster(
+        &self,
+        _peer: DaemonId,
+        _binding: &SeatBinding,
+        _after: Cursor,
+    ) -> Result<(Vec<SeatEvent>, broadcast::Receiver<SeatEvent>), Refusal> {
+        Err(no_roster())
+    }
+    fn roster_head(&self, _peer: DaemonId, _binding: &SeatBinding) -> Result<Cursor, Refusal> {
+        Err(no_roster())
     }
     fn events_after(
         &self,
@@ -50,8 +57,17 @@ impl Inbound for Federation {
         Federation::handle(self, peer, request)
     }
 
-    fn roster(&self) -> Option<&Roster> {
-        Some(Federation::roster(self))
+    fn stream_roster(
+        &self,
+        peer: DaemonId,
+        binding: &SeatBinding,
+        after: Cursor,
+    ) -> Result<(Vec<SeatEvent>, broadcast::Receiver<SeatEvent>), Refusal> {
+        Federation::stream_roster(self, peer, binding, after)
+    }
+
+    fn roster_head(&self, peer: DaemonId, binding: &SeatBinding) -> Result<Cursor, Refusal> {
+        Federation::roster_head(self, peer, binding)
     }
 
     fn events_after(
@@ -61,6 +77,10 @@ impl Inbound for Federation {
     ) -> (Vec<Event>, broadcast::Receiver<(DaemonId, Event)>) {
         Federation::events_after(self, peer, after)
     }
+}
+
+fn no_roster() -> Refusal {
+    Refusal::new(RefusalKind::Unsupported, "no roster on this listener")
 }
 
 pub(super) fn daemon_id(id: EndpointId) -> DaemonId {
@@ -92,7 +112,7 @@ pub(super) async fn serve_stream<F: Inbound>(
             stream_events(peer, federation.as_ref(), after, &mut send).await
         }
         Request::Roster(RosterRequest::Subscribe { binding, after }) => {
-            roster_stream::serve(peer, federation.roster(), &binding, after, &mut send).await
+            roster_stream::serve(peer, federation.as_ref(), &binding, after, &mut send).await
         }
         request => {
             let reply =
