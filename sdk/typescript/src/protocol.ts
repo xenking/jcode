@@ -399,6 +399,52 @@ export interface SwarmMemberInfo {
   pending_model?: string;
 }
 
+/** One supported seat in a federated swarm roster snapshot. */
+export interface RosterSnapshot {
+  session_id: string;
+  rows: RosterRow[];
+}
+
+export interface RosterRow {
+  seat_id: string;
+  address: string;
+  host: string;
+  execution: RosterExecution | null;
+  link: RosterLink;
+  path: RosterPath | null;
+  last_seen_unix_ms: number | null;
+  gap: RosterCursorRange | null;
+  history_hole: RosterCursorRange | null;
+  stop: RosterStop | null;
+  hosted_here: boolean;
+  coordinator: string | null;
+}
+
+export interface RosterCursorRange {
+  first: number;
+  last: number;
+}
+
+export interface RosterExecution {
+  lifecycle: RosterLifecycle;
+  source_cursor: number;
+}
+
+export type RosterLifecycle =
+  | { status: "idle" }
+  | { status: "running" }
+  | { status: "waiting" }
+  | { status: "blocked" }
+  | { status: "completed" }
+  | { status: "failed" }
+  | { status: "stopped"; proof_op: string };
+
+export type RosterLink = "local" | "connecting" | "connected" | "unreachable";
+
+export type RosterPath = "direct" | "relayed";
+
+export type RosterStop = { status: "pending" } | { status: "refused"; detail: string };
+
 /** What a session's own record says: model, effort, spend and live phase. */
 export interface WorkerMeta {
   model?: string;
@@ -1099,6 +1145,7 @@ export type ApiEvent =
   | { ev: "project_directories"; directory: string; directories: string[] }
   | { ev: "sessions"; sessions: SessionInfo[]; workers?: Record<string, WorkerMeta> }
   | { ev: "swarm_status"; session_id: string; updated_at_unix_ms: number; members: SwarmMemberInfo[] }
+  | ({ ev: "federated_roster" } & RosterSnapshot)
   | { ev: "attached"; session: SessionInfo; pending_ask_ids?: string[] }
   | { ev: "session_forked"; session: SessionInfo }
   | { ev: "side_question_forked"; topic: SideQuestionTopic }
@@ -1472,6 +1519,7 @@ export const KNOWN_EVENT_KINDS = [
   "project_directories",
   "sessions",
   "swarm_status",
+  "federated_roster",
   "attached",
   "session_forked",
   "side_question_forked",
