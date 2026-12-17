@@ -10,7 +10,7 @@ use jcode_federation_types::{
     budget::Envelope,
     spawn::{
         AttemptId, CommitRequest, LeaseChallenge, Placement, PrepareRequest, SpawnCommand,
-        SpawnOperation, SpawnOutcome, SpawnRefusalKind, StopRequest,
+        SpawnOperation, SpawnOutcome, SpawnRefusalKind, StopRequest, WorkerReport,
     },
 };
 
@@ -986,6 +986,90 @@ async fn restart_of_a_stuck_preparing_seat_fails_it_and_releases_its_credit() {
         state.contains("\"sealed\":true"),
         "credit not released: {state}"
     );
+}
+
+#[tokio::test]
+async fn terminal_report_wakes_once_without_resetting_stop_pending_state() {
+    let (_temp, home_r, _home_w) = peer_env();
+    Store::new(&home_r).initialize().unwrap();
+    let roster = Roster::new(home_r.clone());
+    let (coord, _transport) = coordinator(&home_r, HashMap::new());
+    drop(roster);
+    let seat = SeatId(OpId::from_bytes([0x73; 16]));
+    let attempt = AttemptId::new(seat, 1);
+    let stop_op = OpId::from_bytes([0x33; 16]);
+    insert_seat(
+        &home_r,
+        CoordinatorSeat {
+            attempt,
+            coordinator: key("session_report_stop_pending"),
+            peer: W,
+            host_label: "w".into(),
+            address: "fox@w".into(),
+            workspace: "/w".into(),
+            model: "fake-model".into(),
+            executor: Some(key("session_worker_report")),
+            state: RemoteState::StopPending,
+            prepare_op: OpId::from_bytes([0x31; 16]),
+            commit_op: OpId::from_bytes([0x32; 16]),
+            stop_op: Some(stop_op),
+            reported_status: None,
+            report: None,
+            credit: None,
+            credit_sent: true,
+            proof: Vec::new(),
+            isolation: None,
+            lease_length_ms: jcode_federation_types::spawn::LEASE_LENGTH_MS,
+            last_lease_ms: Some(400),
+            stop_requested_ms: Some(500),
+            prepare: PrepareRequest {
+                attempt,
+                coordinator: key("session_report_stop_pending"),
+                model: None,
+                effort: None,
+                workspace: None,
+                budget: Envelope {
+                    requests: 1,
+                    ..Envelope::ZERO
+                },
+                label: Some("fox".into()),
+            },
+            prompt: "task".into(),
+            label: Some("fox".into()),
+            wake_sent: false,
+        },
+    );
+    let mut bus = crate::bus::Bus::global().subscribe();
+    for (op, byte) in [(0x51u8, 0x41u8), (0x52u8, 0x42u8)] {
+        let report = WorkerReport {
+            attempt,
+            status: "ready".into(),
+            report: Some(format!("done {byte}")),
+        };
+        let payload = SpawnCommand {
+            op: OpId::from_bytes([byte; 16]),
+            body: SpawnOperation::Report(report.clone()),
+        }
+        .digest()
+        .unwrap();
+        coord
+            .handle_report(W, OpId::from_bytes([op; 16]), payload, &report)
+            .await;
+    }
+    let seat = coord.coordinator_seats().unwrap()[&seat].clone();
+    assert_eq!(seat.state, RemoteState::StopPending);
+    assert_eq!(seat.stop_op, Some(stop_op));
+    assert_eq!(seat.stop_requested_ms, Some(500));
+    assert!(seat.wake_sent);
+    let mut wakes = 0;
+    while let Ok(event) = bus.try_recv() {
+        if let crate::bus::BusEvent::SwarmWorkerReported(report) = event
+            && report.session_id == "session_report_stop_pending"
+        {
+            wakes += 1;
+        }
+    }
+    assert_eq!(wakes, 1, "one terminal report wakes the owner once");
 }
 
 #[tokio::test]

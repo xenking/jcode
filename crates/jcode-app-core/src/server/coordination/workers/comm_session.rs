@@ -822,7 +822,7 @@ pub(super) async fn handle_comm_spawn(
         )
         .await;
         match admitted {
-            Ok(grant) => (
+            Ok((grant, model)) => (
                 remote_spawn::spawn_remote_worker(
                     &req_session_id,
                     remote_spawn::RemoteSpawn {
@@ -830,7 +830,7 @@ pub(super) async fn handle_comm_spawn(
                         lane_id: lane_id.clone(),
                         label: label.clone().unwrap_or_else(|| "worker".to_string()),
                         prompt: initial_message.clone(),
-                        model: model.clone(),
+                        model,
                         effort: effort.clone(),
                         grant: grant.clone(),
                         isolation,
@@ -890,7 +890,7 @@ async fn admit_remote_placement(
     effort: Option<String>,
     profile: Option<String>,
     grant: Option<SpawnGrant>,
-) -> anyhow::Result<Option<SpawnGrant>> {
+) -> anyhow::Result<(Option<SpawnGrant>, Option<String>)> {
     if let Some(requested) = &grant
         && (requested.limits.runtime_secs.unwrap_or(0) != 0
             || requested.limits.cost_usd_milli.unwrap_or(0) != 0)
@@ -899,11 +899,22 @@ async fn admit_remote_placement(
             "Remote spawn enforces requests and tool_calls limits only; runtime_secs and cost_usd_milli are not available yet."
         );
     }
+    if let Some(requested) = &grant
+        && requested.limits.context_tokens.unwrap_or(0) != 0
+    {
+        anyhow::bail!(
+            "Remote spawn enforces requests and tool_calls limits only; context_tokens is not available yet."
+        );
+    }
     let agents_config = crate::config::config().agents.clone();
     let provider = provider_template.fork();
-    let target =
-        grants::GrantTarget::for_remote(provider.as_ref(), model.as_deref(), effort.as_deref());
-    grants::admit(
+    let effective_model = model.or_else(|| Some(provider.model()));
+    let target = grants::GrantTarget::for_remote(
+        provider.as_ref(),
+        effective_model.as_deref(),
+        effort.as_deref(),
+    );
+    let grant = grants::admit(
         req_session_id,
         swarm_members,
         &agents_config,
@@ -911,7 +922,8 @@ async fn admit_remote_placement(
         profile,
         &target,
     )
-    .await
+    .await?;
+    Ok((grant, effective_model))
 }
 
 #[allow(clippy::too_many_arguments)]

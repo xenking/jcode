@@ -98,19 +98,6 @@ pub(super) fn save_receipt(
     Ok(receipt)
 }
 
-pub(super) fn terminal(status: &str) -> bool {
-    matches!(
-        status,
-        "ready" | "completed" | "failed" | "crashed" | "stopped"
-    )
-}
-
-/// Wake once per owner seat, and only after a terminal status. Keeping the
-/// marker on the seat makes a retried report with a fresh operation ID safe.
-pub(super) fn should_wake(previous: &CoordinatorSeat, report: &WorkerReport) -> bool {
-    !previous.wake_sent && terminal(&report.status)
-}
-
 /// Wake the owner's model for a terminal remote report through the same bus
 /// path a local worker report uses.
 pub(super) fn publish_wake(seat: &CoordinatorSeat, status: &str, report: Option<&str>) {

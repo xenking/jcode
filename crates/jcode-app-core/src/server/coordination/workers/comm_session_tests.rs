@@ -735,7 +735,7 @@ async fn federation_budget_refuses_local_spawn_from_a_bound_seat() {
 async fn remote_placement_admits_a_model_only_the_executor_can_serve() {
     let provider: Arc<dyn Provider> = Arc::new(MockProvider);
     let members = Arc::new(RwLock::new(HashMap::new()));
-    let admitted = super::admit_remote_placement(
+    let (admitted, model) = super::admit_remote_placement(
         "session_remote_foreign_model",
         &members,
         &provider,
@@ -744,11 +744,54 @@ async fn remote_placement_admits_a_model_only_the_executor_can_serve() {
         None,
         None,
     )
-    .await;
-    assert!(
-        admitted.is_ok(),
-        "a remote placement model must not be resolved against the coordinator's local provider: {admitted:?}"
-    );
+    .await
+    .expect("a remote placement model must not resolve on the coordinator provider");
+    assert!(admitted.is_some());
+    assert_eq!(model.as_deref(), Some("gpt-5.6-foreign"));
+}
+
+#[tokio::test]
+async fn remote_placement_sends_an_explicit_authorized_model_when_none_was_asked() {
+    let provider: Arc<dyn Provider> = Arc::new(RoutingProvider::new("coordinator-default"));
+    let members = Arc::new(RwLock::new(HashMap::new()));
+    let (_grant, model) = super::admit_remote_placement(
+        "session_remote_default_model",
+        &members,
+        &provider,
+        None,
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(model.as_deref(), Some("coordinator-default"));
+}
+
+#[tokio::test]
+async fn remote_placement_rejects_an_unenforced_context_token_limit() {
+    let provider: Arc<dyn Provider> = Arc::new(MockProvider);
+    let members = Arc::new(RwLock::new(HashMap::new()));
+    let grant = jcode_session_types::SpawnGrant {
+        limits: jcode_session_types::SpawnLimits {
+            requests: Some(1),
+            context_tokens: Some(1_000),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let error = super::admit_remote_placement(
+        "session_remote_context_limit",
+        &members,
+        &provider,
+        Some("gpt-5.6-foreign".into()),
+        None,
+        None,
+        Some(grant),
+    )
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("context_tokens"), "{error:#}");
 }
 
 #[tokio::test]

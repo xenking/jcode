@@ -69,7 +69,7 @@ pub(super) struct CoordinatorSeat {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum HostState {
+pub(crate) enum HostState {
     Staged,
     Committed,
     Stopping,
@@ -77,7 +77,7 @@ pub(super) enum HostState {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(super) struct HostSeat {
+pub(crate) struct HostSeat {
     pub attempt: AttemptId,
     pub coordinator: SessionKey,
     pub coordinator_daemon: DaemonId,
@@ -318,6 +318,38 @@ impl Store {
                 &SeatBody::Coordinator(seat),
             )?;
             Ok(true)
+        })
+    }
+
+    /// Mark the owner woken for a terminal report without replacing any other
+    /// lifecycle field that may have advanced since the report loaded.
+    pub(super) fn claim_wake(
+        &self,
+        attempt: AttemptId,
+        peer: DaemonId,
+        status: &str,
+    ) -> Result<Option<CoordinatorSeat>> {
+        if !matches!(
+            status,
+            "ready" | "completed" | "failed" | "crashed" | "stopped"
+        ) {
+            return Ok(None);
+        }
+        self.commit(|tx| {
+            let Some(mut seat) = load_coordinator(tx, attempt)? else {
+                return Ok(None);
+            };
+            if seat.peer != peer || seat.wake_sent {
+                return Ok(None);
+            }
+            seat.wake_sent = true;
+            self.save_seat(
+                tx,
+                seat.attempt.seat,
+                seat.attempt.generation,
+                &SeatBody::Coordinator(seat.clone()),
+            )?;
+            Ok(Some(seat))
         })
     }
 

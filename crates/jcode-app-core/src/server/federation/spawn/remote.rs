@@ -64,11 +64,13 @@ pub(crate) struct SpawnSpec {
 
 #[derive(Debug, Clone)]
 pub(crate) struct SpawnedRemote {
+    #[allow(dead_code)]
     pub seat: SeatId,
+    #[allow(dead_code)]
     pub attempt: AttemptId,
     pub address: String,
+    #[allow(dead_code)]
     pub session: SessionKey,
-    pub workspace: String,
     #[allow(dead_code)]
     pub model: String,
 }
@@ -77,7 +79,6 @@ pub(crate) struct SpawnedRemote {
 pub(crate) struct SpawnFailure {
     pub kind: SpawnRefusalKind,
     pub detail: String,
-    pub choices: Vec<String>,
 }
 
 impl SpawnFailure {
@@ -85,7 +86,6 @@ impl SpawnFailure {
         Self {
             kind,
             detail: detail.into(),
-            choices: Vec::new(),
         }
     }
 }
@@ -354,7 +354,6 @@ impl Coordinator {
             attempt: record.attempt,
             address: address.to_string(),
             session: committed.session,
-            workspace: committed.workspace,
             model: committed.model,
         })
     }
@@ -369,10 +368,9 @@ impl Coordinator {
     fn release_credit(&self, record: &CoordinatorSeat) {
         if !record.credit_sent
             && let Some(credit) = record.credit
+            && let Err(error) = budget::spawn_release_credit(&self.home, credit)
         {
-            if let Err(error) = budget::spawn_release_credit(&self.home, credit) {
-                crate::logging::warn(&format!("federation spawn credit release: {error:#}"));
-            }
+            crate::logging::warn(&format!("federation spawn credit release: {error:#}"));
         }
     }
 
@@ -442,11 +440,7 @@ impl Coordinator {
                     return Ok(receipt.outcome);
                 }
                 Ok(Reply::Spawn(jcode_federation_types::spawn::SpawnReply::Refused(refusal))) => {
-                    return Err(SpawnFailure {
-                        kind: refusal.kind,
-                        detail: refusal.detail,
-                        choices: refusal.choices,
-                    });
+                    return Err(SpawnFailure::new(refusal.kind, refusal.detail));
                 }
                 Ok(Reply::Refused(refusal)) => {
                     let kind = match refusal.kind {
@@ -510,10 +504,9 @@ impl Coordinator {
         if let Some(reply) = super::report::existing_reply(&self.store, peer, op, payload) {
             return reply;
         }
-        let previous = match super::report::load_seat(&self.store, peer, report) {
-            Ok(seat) => seat,
-            Err(reply) => return *reply,
-        };
+        if let Err(reply) = super::report::load_seat(&self.store, peer, report) {
+            return *reply;
+        }
         if let Err(reply) = super::report::store_update(&self.store, peer, report) {
             return *reply;
         }
@@ -521,13 +514,14 @@ impl Coordinator {
             Ok(receipt) => receipt,
             Err(reply) => return *reply,
         };
-        let mut updated = self
-            .load_coordinator_logged(report.attempt)
-            .unwrap_or(previous.clone());
-        if super::report::should_wake(&previous, report) {
-            super::report::publish_wake(&updated, &report.status, report.report.as_deref());
-            updated.wake_sent = true;
-            self.save_logged(&updated);
+        match self.store.claim_wake(report.attempt, peer, &report.status) {
+            Ok(Some(claimed)) => {
+                super::report::publish_wake(&claimed, &report.status, report.report.as_deref());
+            }
+            Ok(None) => {}
+            Err(error) => {
+                crate::logging::warn(&format!("federation spawn wake claim: {error:#}"));
+            }
         }
         SpawnReply::Receipt(receipt)
     }
