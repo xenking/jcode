@@ -15,31 +15,40 @@ pub(super) async fn reply(id: u64) -> ServerEvent {
     }
 }
 
-/// Set or clear one account's multiplier override, then return the view it
-/// changed. The config write and the refreshed view share one blocking task.
+/// Run a slow reply off the connection loop and deliver it on the client event channel.
+pub(super) fn spawn_reply(
+    build: impl Future<Output = ServerEvent> + Send + 'static,
+    tx: tokio::sync::mpsc::UnboundedSender<ServerEvent>,
+) {
+    crate::runtime_activity::spawn(async move {
+        let _ = tx.send(build.await);
+    });
+}
+
+/// Set or clear one account's multiplier override. The caller awaits this, so
+/// config writes from one connection land in request order; the returned
+/// future builds the refreshed view and is safe to run off the connection loop.
 pub(super) async fn apply_multiplier(
     id: u64,
     account: String,
     multiplier: Option<f64>,
-) -> ServerEvent {
-    let result = tokio::task::spawn_blocking(move || -> anyhow::Result<ServerEvent> {
-        jcode_base::routing_accounts::set_multiplier(&account, multiplier)?;
-        let view = jcode_base::routing_accounts::view(chrono::Utc::now().timestamp());
-        Ok(ServerEvent::RoutingView { id, view })
+) -> Result<impl Future<Output = ServerEvent> + Send + 'static, ServerEvent> {
+    let written = tokio::task::spawn_blocking(move || {
+        jcode_base::routing_accounts::set_multiplier(&account, multiplier)
     })
     .await;
-    match result {
-        Ok(Ok(event)) => event,
-        Ok(Err(error)) => ServerEvent::Error {
+    match written {
+        Ok(Ok(())) => Ok(reply(id)),
+        Ok(Err(error)) => Err(ServerEvent::Error {
             id,
             message: error.to_string(),
             retry_after_secs: None,
-        },
-        Err(error) => ServerEvent::Error {
+        }),
+        Err(error) => Err(ServerEvent::Error {
             id,
             message: format!("Routing multiplier failed: {error}"),
             retry_after_secs: None,
-        },
+        }),
     }
 }
 
@@ -63,6 +72,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn blocked_build_does_not_block_the_caller() {
+        let gate = std::sync::Arc::new(tokio::sync::Notify::new());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let g = gate.clone();
+        spawn_reply(
+            async move {
+                g.notified().await;
+                ServerEvent::Done { id: 7 }
+            },
+            tx,
+        );
+        // Caller returned already; a "ping" proceeds while the build is blocked.
+        assert!(rx.try_recv().is_err());
+        gate.notify_one();
+        assert!(matches!(rx.recv().await, Some(ServerEvent::Done { id: 7 })));
+    }
+
+    #[tokio::test]
     #[allow(clippy::await_holding_lock)] // serializes JCODE_HOME across the async handler
     async fn set_and_clear_multiplier_persist_and_return_the_view() {
         let _lock = jcode_base::storage::lock_test_env();
@@ -76,7 +103,10 @@ mod tests {
         .unwrap();
         jcode_base::config::Config::invalidate_cache();
 
-        let set = apply_multiplier(1, "claude:team".into(), Some(20.0)).await;
+        let set = apply_multiplier(1, "claude:team".into(), Some(20.0))
+            .await
+            .expect("multiplier write")
+            .await;
         let cap = capacity(&set, "claude:team");
         assert_eq!(cap.multiplier, 20.0);
         assert_eq!(cap.effective_scale, 20.0);
@@ -84,13 +114,16 @@ mod tests {
         let text = std::fs::read_to_string(home.path().join("config.toml")).unwrap();
         assert!(text.contains("multiplier = 20.0"), "{text}");
 
-        let clear = apply_multiplier(2, "claude:team".into(), None).await;
+        let clear = apply_multiplier(2, "claude:team".into(), None)
+            .await
+            .expect("multiplier write")
+            .await;
         assert_eq!(capacity(&clear, "claude:team").multiplier, 1.0);
         let text = std::fs::read_to_string(home.path().join("config.toml")).unwrap();
         assert!(!text.contains("multiplier"), "{text}");
 
         let unknown = apply_multiplier(3, "claude:missing".into(), Some(5.0)).await;
-        assert!(matches!(unknown, ServerEvent::Error { id: 3, .. }));
+        assert!(matches!(unknown, Err(ServerEvent::Error { id: 3, .. })));
 
         match previous {
             Some(value) => crate::env::set_var("JCODE_HOME", value),

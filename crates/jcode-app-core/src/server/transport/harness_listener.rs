@@ -25,6 +25,15 @@ impl Server {
         runtime: &ServerRuntime,
         stop_hosted: federation::roster::HostedStop,
     ) {
+        self.open_harness_listener(runtime, stop_hosted).await;
+        crate::tool::interactive::reconnect_restored_bridges();
+    }
+
+    async fn open_harness_listener(
+        &self,
+        runtime: &ServerRuntime,
+        stop_hosted: federation::roster::HostedStop,
+    ) {
         let home = match crate::storage::jcode_dir() {
             Ok(home) => home,
             Err(error) => {

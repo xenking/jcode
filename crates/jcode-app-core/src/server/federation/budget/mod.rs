@@ -149,6 +149,72 @@ pub(super) fn split(command: &Command) -> Option<BudgetOperation> {
     }
 }
 
+/// The seat and coordinator daemon a local session is bound to, if any.
+pub(super) fn session_binding(
+    home: &Path,
+    session: &str,
+) -> Result<Option<(jcode_federation_types::SeatId, DaemonId)>> {
+    journal::session_binding(&Store::new(home), session)
+}
+
+/// The executor daemon that owns a seat, when R has one configured.
+pub(super) fn seat_executor(
+    home: &Path,
+    seat: jcode_federation_types::SeatId,
+) -> Result<Option<DaemonId>> {
+    let store = Store::new(home);
+    if !store.exists()? {
+        return Ok(None);
+    }
+    let tree = store::tree(&store.connect()?)?;
+    match tree.executor(seat) {
+        Ok(executor) => Ok(Some(executor)),
+        Err(_) => Ok(None),
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn register_binding_for_test(
+    home: &Path,
+    seat: jcode_federation_types::SeatId,
+    root: DaemonId,
+    session: &str,
+) -> Result<()> {
+    let store = Store::new(home);
+    if !store.exists()? {
+        store.initialize()?;
+    }
+    store.commit(|db| {
+        db.execute(
+            "INSERT INTO bindings(seat,session,root) VALUES(?1,?2,?3)",
+            rusqlite::params![seat.0.to_string(), session, root.to_string()],
+        )?;
+        Ok(())
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn register_seat_for_test(
+    home: &Path,
+    seat: jcode_federation_types::SeatId,
+    executor: DaemonId,
+) -> Result<()> {
+    let store = Store::new(home);
+    if !store.exists()? {
+        store.initialize()?;
+    }
+    store.commit(|db| {
+        let mut tree = store::tree(db)?;
+        tree.add_seat(
+            seat,
+            None,
+            executor,
+            jcode_federation_types::budget::Envelope::ZERO,
+        )?;
+        store::save_tree(db, &tree)
+    })
+}
+
 #[cfg(test)]
 mod tests;
 
