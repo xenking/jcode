@@ -148,6 +148,7 @@ pub(super) async fn handle_comm_list_sessions(
         ServerEvent::CommMembers {
             id,
             members: sessions,
+            federated: Vec::new(),
         },
         "client_comm_swarms: CommMembers",
     );

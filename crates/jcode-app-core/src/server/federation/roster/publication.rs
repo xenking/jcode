@@ -23,12 +23,25 @@ use crate::{
 
 static ACTIVE: Mutex<Weak<Roster>> = Mutex::new(Weak::new());
 
-pub(in crate::server) fn stop_from(requester: &str, target: &str) -> Option<Result<()>> {
-    let roster = ACTIVE
+pub(in crate::server) fn rows_for(session: &str) -> Vec<RosterRow> {
+    match active().and_then(|roster| roster.rows(Instant::now()).remove(session)) {
+        Some(rows) => rows,
+        None => Vec::new(),
+    }
+}
+
+pub(in crate::server) fn stop_from(
+    requester: &str,
+    target: &str,
+) -> Option<Result<super::StopAcceptance>> {
+    active()?.stop_from(requester, target)
+}
+
+fn active() -> Option<Arc<Roster>> {
+    ACTIVE
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .upgrade()?;
-    roster.stop_from(requester, target)
+        .upgrade()
 }
 
 pub(in crate::server) fn start(roster: &Arc<Roster>, handles: &ServerHandles) {
@@ -171,70 +184,74 @@ async fn publish(roster: &Roster, handles: &ServerHandles, previous: &mut Public
 impl Roster {
     pub(super) fn rows(&self, now: Instant) -> BTreeMap<String, Vec<RosterRow>> {
         let mut rows: BTreeMap<String, Vec<RosterRow>> = BTreeMap::new();
-        for seat in self.seats().values() {
-            let binding = &seat.binding;
-            let seat_id = binding.wire.seat.0.to_string();
-            let (session, row) = match &seat.phase {
-                Phase::Execute(hosted) => (
-                    &binding.local_viewer,
-                    RosterRow {
-                        seat_id,
-                        address: format!("{}@local", binding.wire.executor),
-                        host: "local".to_owned(),
-                        execution: hosted.latest().map(execution),
-                        link: RosterLink::Local,
-                        path: None,
-                        last_seen_unix_ms: None,
-                        gap: None,
-                        history_hole: None,
-                        stop: hosted.pending().map(|_| RosterStop::Pending),
-                        hosted_here: true,
-                        coordinator: Some(binding.address.to_string()),
-                    },
-                ),
-                Phase::Observe { projection, stop } => {
-                    let view = projection.view(now);
-                    let (link, path) = match view.link {
-                        LinkState::Connecting => (RosterLink::Connecting, None),
-                        LinkState::Connected(PathKind::Unknown) => (RosterLink::Connected, None),
-                        LinkState::Connected(PathKind::Direct) => {
-                            (RosterLink::Connected, Some(RosterPath::Direct))
-                        }
-                        LinkState::Connected(PathKind::Relayed) => {
-                            (RosterLink::Connected, Some(RosterPath::Relayed))
-                        }
-                        LinkState::Unreachable => (RosterLink::Unreachable, None),
-                    };
-                    let stop = stop.as_ref().map(|stop| match stop {
-                        StopIntent::Pending(_) | StopIntent::Accepted => RosterStop::Pending,
-                        StopIntent::Refused(detail) => RosterStop::Refused {
-                            detail: detail.clone(),
-                        },
-                    });
-                    (
-                        &binding.wire.coordinator,
+        self.seats.access(|seats| {
+            for seat in seats.values() {
+                let binding = &seat.binding;
+                let seat_id = binding.wire.seat.0.to_string();
+                let (session, row) = match &seat.phase {
+                    Phase::Execute(hosted) => (
+                        &binding.local_viewer,
                         RosterRow {
                             seat_id,
-                            address: binding.address.to_string(),
-                            host: binding.address.host().to_owned(),
-                            execution: view.latest.map(execution),
-                            link,
-                            path,
-                            last_seen_unix_ms: view.last_seen_unix_ms,
-                            gap: view.gap.map(range),
-                            history_hole: view.hole.map(range),
-                            stop,
-                            hosted_here: false,
-                            coordinator: None,
+                            address: format!("{}@local", binding.wire.executor),
+                            host: "local".to_owned(),
+                            execution: hosted.latest().map(execution),
+                            link: RosterLink::Local,
+                            path: None,
+                            last_seen_unix_ms: None,
+                            gap: None,
+                            history_hole: None,
+                            stop: hosted.pending().map(|_| RosterStop::Pending),
+                            hosted_here: true,
+                            coordinator: Some(binding.address.to_string()),
                         },
-                    )
-                }
-            };
-            rows.entry(session.as_str().to_owned())
-                .or_default()
-                .push(row);
-        }
-        rows
+                    ),
+                    Phase::Observe { projection, stop } => {
+                        let view = projection.view(now);
+                        let (link, path) = match view.link {
+                            LinkState::Connecting => (RosterLink::Connecting, None),
+                            LinkState::Connected(PathKind::Unknown) => {
+                                (RosterLink::Connected, None)
+                            }
+                            LinkState::Connected(PathKind::Direct) => {
+                                (RosterLink::Connected, Some(RosterPath::Direct))
+                            }
+                            LinkState::Connected(PathKind::Relayed) => {
+                                (RosterLink::Connected, Some(RosterPath::Relayed))
+                            }
+                            LinkState::Unreachable => (RosterLink::Unreachable, None),
+                        };
+                        let stop = stop.as_ref().map(|stop| match stop {
+                            StopIntent::Pending(_) | StopIntent::Accepted => RosterStop::Pending,
+                            StopIntent::Refused(detail) => RosterStop::Refused {
+                                detail: detail.clone(),
+                            },
+                        });
+                        (
+                            &binding.wire.coordinator,
+                            RosterRow {
+                                seat_id,
+                                address: binding.address.to_string(),
+                                host: binding.address.host().to_owned(),
+                                execution: view.latest.map(execution),
+                                link,
+                                path,
+                                last_seen_unix_ms: view.last_seen_unix_ms,
+                                gap: view.gap.map(range),
+                                history_hole: view.hole.map(range),
+                                stop,
+                                hosted_here: false,
+                                coordinator: None,
+                            },
+                        )
+                    }
+                };
+                rows.entry(session.as_str().to_owned())
+                    .or_default()
+                    .push(row);
+            }
+            rows
+        })
     }
 }
 

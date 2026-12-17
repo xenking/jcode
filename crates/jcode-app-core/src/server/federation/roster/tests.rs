@@ -227,9 +227,10 @@ fn stop_pending_persists_and_only_executor_proof_closes_it() {
     let root = open(dir.path(), Role::Observe);
     receive(&root, 1, SeatLifecycle::Idle);
     assert!(root.stop_from("session_stranger", "fox@worker").is_none());
-    root.stop_from("session_root", "fox@worker")
-        .unwrap()
-        .unwrap();
+    assert!(matches!(
+        root.stop_from("session_root", "fox@worker"),
+        Some(Ok(StopAcceptance::Pending { host })) if host == "worker"
+    ));
     assert_eq!(root_row(&root).stop, Some(RosterStop::Pending));
     drop(root);
 
@@ -251,9 +252,10 @@ fn stop_pending_persists_and_only_executor_proof_closes_it() {
     assert_eq!(root_row(&root).stop, Some(RosterStop::Pending));
     root.ingest(WORKER, &binding(), stopped, PathKind::Direct)
         .unwrap();
-    root.stop_from("session_root", "fox@worker")
-        .unwrap()
-        .unwrap();
+    assert!(matches!(
+        root.stop_from("session_root", "fox@worker"),
+        Some(Ok(StopAcceptance::Confirmed))
+    ));
     let stopped = root_row(&root);
     assert_eq!(stopped.stop, None);
     assert_eq!(

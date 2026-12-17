@@ -10,7 +10,7 @@ mod tests;
 use std::{
     collections::BTreeMap,
     path::PathBuf,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, PoisonError},
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -25,8 +25,9 @@ use hosted::HostedSeat;
 use projection::Projection;
 pub use projection::{PULSE_INTERVAL, PathKind};
 pub(super) use publication::start;
-pub(in crate::server) use publication::stop_from;
+pub(in crate::server) use publication::{rows_for, stop_from};
 use record::{Hosted, SeatRecord, StopIntent};
+pub(in crate::server) use stop::StopAcceptance;
 
 enum Phase {
     Observe {
@@ -41,62 +42,76 @@ struct Seat {
     phase: Phase,
 }
 
+#[derive(Default)]
+struct SeatTable(Mutex<BTreeMap<SeatId, Seat>>);
+
+impl SeatTable {
+    fn access<T>(&self, visit: impl FnOnce(&mut BTreeMap<SeatId, Seat>) -> T) -> T {
+        let mut seats = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        visit(&mut seats)
+    }
+}
+
 pub struct Roster {
     dir: PathBuf,
-    seats: Mutex<BTreeMap<SeatId, Seat>>,
+    seats: SeatTable,
 }
 
 impl Roster {
     pub(super) fn new(dir: PathBuf) -> Arc<Self> {
         Arc::new(Self {
             dir,
-            seats: Mutex::default(),
+            seats: SeatTable::default(),
         })
     }
 
     pub(super) fn refresh_bindings(&self) -> Result<()> {
-        let bindings =
-            bindings::read(&self.dir.join("roster-seats")).inspect_err(|_| self.seats().clear())?;
-        let mut seats = self.seats();
-        seats.retain(|id, seat| {
-            bindings.get(id).is_some_and(|next| {
-                next.wire == seat.binding.wire
-                    && next.role == seat.binding.role
-                    && next.peer == seat.binding.peer
-            })
-        });
-        for (id, binding) in bindings {
-            if let Some(seat) = seats.get_mut(&id) {
-                seat.binding = binding;
-                continue;
+        let bindings = bindings::read(&self.dir.join("roster-seats"))
+            .inspect_err(|_| self.seats.access(BTreeMap::clear))?;
+        self.seats.access(|seats| {
+            seats.retain(|id, seat| {
+                bindings.get(id).is_some_and(|next| {
+                    next.wire == seat.binding.wire
+                        && next.role == seat.binding.role
+                        && next.peer == seat.binding.peer
+                })
+            });
+            for (id, binding) in bindings {
+                if let Some(seat) = seats.get_mut(&id) {
+                    seat.binding = binding;
+                    continue;
+                }
+                let phase = match SeatRecord::open(&self.dir, &binding)? {
+                    SeatRecord::Observe(saved) => Phase::Observe {
+                        projection: Projection::new(saved.checkpoint),
+                        stop: saved.stop,
+                    },
+                    SeatRecord::Execute(saved) => Phase::Execute(HostedSeat::new(saved)),
+                };
+                seats.insert(id, Seat { binding, phase });
             }
-            let phase = match SeatRecord::open(&self.dir, &binding)? {
-                SeatRecord::Observe(saved) => Phase::Observe {
-                    projection: Projection::new(saved.checkpoint),
-                    stop: saved.stop,
-                },
-                SeatRecord::Execute(saved) => Phase::Execute(HostedSeat::new(saved)),
-            };
-            seats.insert(id, Seat { binding, phase });
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     pub fn subscriptions(&self) -> Vec<(DaemonId, SeatBinding)> {
-        self.seats()
-            .values()
-            .filter(|seat| seat.binding.role == Role::Observe)
-            .map(|seat| (seat.binding.peer, seat.binding.wire.clone()))
-            .collect()
+        self.seats.access(|seats| {
+            seats
+                .values()
+                .filter(|seat| seat.binding.role == Role::Observe)
+                .map(|seat| (seat.binding.peer, seat.binding.wire.clone()))
+                .collect()
+        })
     }
 
     pub fn cursor(&self, peer: DaemonId, binding: &SeatBinding) -> Option<Cursor> {
-        let seats = self.seats();
-        let seat = matching(&seats, peer, binding)?;
-        match &seat.phase {
-            Phase::Observe { projection, .. } => Some(projection.applied()),
-            Phase::Execute(_) => None,
-        }
+        self.seats.access(|seats| {
+            let seat = matching(seats, peer, binding)?;
+            match &seat.phase {
+                Phase::Observe { projection, .. } => Some(projection.applied()),
+                Phase::Execute(_) => None,
+            }
+        })
     }
 
     /// Only callers holding the authenticated event stream stamp observation.
@@ -108,50 +123,51 @@ impl Roster {
         reply: RosterReply,
         path: PathKind,
     ) -> Result<bool> {
-        let mut seats = self.seats();
-        let seat = matching_mut(&mut seats, peer, binding).context("roster binding changed")?;
-        let Phase::Observe { projection, stop } = &mut seat.phase else {
-            anyhow::bail!("roster seat is not observed here");
-        };
-        let mut next = projection.clone();
-        let now = Instant::now();
-        let wall_ms = wall_ms();
-        match reply {
-            RosterReply::Pulse { head } => next.pulse(head, now, wall_ms, path),
-            RosterReply::Event(event) => {
-                next.contact(event.cursor, now, wall_ms, path);
-                next.event(event);
+        self.seats.access(|seats| {
+            let seat = matching_mut(seats, peer, binding).context("roster binding changed")?;
+            let Phase::Observe { projection, stop } = &mut seat.phase else {
+                anyhow::bail!("roster seat is not observed here");
+            };
+            let mut next = projection.clone();
+            let now = Instant::now();
+            let wall_ms = wall_ms();
+            match reply {
+                RosterReply::Pulse { head } => next.pulse(head, now, wall_ms, path),
+                RosterReply::Event(event) => {
+                    next.contact(event.cursor, now, wall_ms, path);
+                    next.event(event);
+                }
+                RosterReply::Snapshot {
+                    latest: Some(event),
+                } => next.snapshot(event),
+                RosterReply::Snapshot { latest: None } => {}
+                RosterReply::StopAccepted => {
+                    anyhow::bail!("unexpected stop acceptance in roster stream")
+                }
             }
-            RosterReply::Snapshot {
-                latest: Some(event),
-            } => next.snapshot(event),
-            RosterReply::Snapshot { latest: None } => {}
-            RosterReply::StopAccepted => {
-                anyhow::bail!("unexpected stop acceptance in roster stream")
+            let view = next.view(now);
+            let next_stop = if view
+                .latest
+                .is_some_and(|event| matches!(event.lifecycle, SeatLifecycle::Stopped { .. }))
+            {
+                None
+            } else {
+                stop.clone()
+            };
+            if projection.applied() != next.applied()
+                || (projection.view(now).last_seen_unix_ms.is_none()
+                    && view.last_seen_unix_ms.is_some())
+            {
+                SeatRecord::Observe(record::Observed {
+                    checkpoint: next.checkpoint(),
+                    stop: next_stop.clone(),
+                })
+                .save(&self.dir, &seat.binding)?;
             }
-        }
-        let view = next.view(now);
-        let next_stop = if view
-            .latest
-            .is_some_and(|event| matches!(event.lifecycle, SeatLifecycle::Stopped { .. }))
-        {
-            None
-        } else {
-            stop.clone()
-        };
-        if projection.applied() != next.applied()
-            || (projection.view(now).last_seen_unix_ms.is_none()
-                && view.last_seen_unix_ms.is_some())
-        {
-            SeatRecord::Observe(record::Observed {
-                checkpoint: next.checkpoint(),
-                stop: next_stop.clone(),
-            })
-            .save(&self.dir, &seat.binding)?;
-        }
-        *projection = next;
-        *stop = next_stop;
-        Ok(view.gap.is_some())
+            *projection = next;
+            *stop = next_stop;
+            Ok(view.gap.is_some())
+        })
     }
 
     pub(super) fn handle(&self, peer: DaemonId, request: RosterRequest) -> Reply {
@@ -169,10 +185,6 @@ impl Roster {
             Ok(reply) => Reply::Roster(reply),
             Err(refusal) => Reply::Refused(refusal),
         }
-    }
-
-    fn seats(&self) -> MutexGuard<'_, BTreeMap<SeatId, Seat>> {
-        self.seats.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 

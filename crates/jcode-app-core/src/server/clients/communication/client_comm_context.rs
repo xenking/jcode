@@ -223,6 +223,7 @@ pub(super) async fn handle_comm_list(
     sessions: &super::SessionAgents,
     client_connections: &Arc<RwLock<HashMap<String, ClientConnectionInfo>>>,
 ) {
+    let federated = super::harness_listener::federation::roster::rows_for(&req_session_id);
     let swarm_id = swarm_id_for_session(&req_session_id, swarm_members).await;
 
     if let Some(swarm_id) = swarm_id {
@@ -358,12 +359,24 @@ pub(super) async fn handle_comm_list(
         let _ = client_event_tx.send(ServerEvent::CommMembers {
             id,
             members: member_list,
+            federated,
         });
-    } else {
+    } else if federated.is_empty() {
         let _ = client_event_tx.send(ServerEvent::Error {
             id,
             message: "Not in a swarm. Use a git repository to enable swarm features.".to_string(),
             retry_after_secs: None,
         });
+    } else {
+        if client_event_tx
+            .send(ServerEvent::CommMembers {
+                id,
+                members: Vec::new(),
+                federated,
+            })
+            .is_err()
+        {
+            crate::logging::debug("swarm roster requester disconnected");
+        }
     }
 }

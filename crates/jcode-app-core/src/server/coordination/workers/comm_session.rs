@@ -1188,11 +1188,11 @@ pub(super) async fn handle_comm_stop(
     soft_interrupt_queues: &SessionInterruptQueues,
     await_members_runtime: &super::await_members_state::AwaitMembersRuntime,
 ) {
-    if let Some(result) =
-        super::harness_listener::federation::roster::stop_from(&req_session_id, &target_session)
-    {
+    use super::harness_listener::federation::roster::{StopAcceptance, stop_from};
+    if let Some(result) = stop_from(&req_session_id, &target_session) {
         let response = match result {
-            Ok(()) => ServerEvent::Done { id },
+            Ok(StopAcceptance::Pending { host }) => ServerEvent::RosterStopQueued { id, host },
+            Ok(StopAcceptance::Confirmed) => ServerEvent::Done { id },
             Err(error) => ServerEvent::Error {
                 id,
                 message: format!("Cannot queue roster stop: {error:#}"),

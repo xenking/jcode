@@ -285,61 +285,11 @@ async fn cleanup_swarm_workers(ctx: &ToolContext, cleanup: Cleanup) -> Result<St
     Ok(stop_swarm_sessions(ctx, candidates, force).await.describe())
 }
 
-/// Result of stopping a batch of swarm sessions: which stops succeeded and
-/// which failed (with reasons). Split from the human-readable formatting so
-/// callers like the mid-run capacity recovery can count freed slots.
-struct WorkerCleanupOutcome {
-    stopped: Vec<String>,
-    failed: Vec<String>,
-}
-
-impl WorkerCleanupOutcome {
-    fn describe(&self) -> String {
-        let mut output = String::new();
-        if self.stopped.is_empty() {
-            output.push_str("Stopped no swarm workers.");
-        } else {
-            output.push_str(&format!(
-                "Stopped {} swarm worker(s): {}",
-                self.stopped.len(),
-                self.stopped.join(", ")
-            ));
-        }
-        if !self.failed.is_empty() {
-            output.push_str(&format!(
-                "\nFailed to stop {} worker(s): {}",
-                self.failed.len(),
-                self.failed.join(", ")
-            ));
-        }
-        output
-    }
-}
-
-async fn stop_swarm_sessions(
-    ctx: &ToolContext,
-    candidates: Vec<String>,
-    force: bool,
-) -> WorkerCleanupOutcome {
-    let mut stopped = Vec::new();
-    let mut failed = Vec::new();
-    for target in candidates {
-        let request = Request::CommStop {
-            id: REQUEST_ID,
-            session_id: ctx.session_id.clone(),
-            target_session: target.clone(),
-            force: Some(force),
-        };
-        match send_request(request).await {
-            Ok(response) => match ensure_success(&response) {
-                Ok(()) => stopped.push(target),
-                Err(error) => failed.push(format!("{} ({})", target, error)),
-            },
-            Err(error) => failed.push(format!("{} ({})", target, error)),
-        }
-    }
-    WorkerCleanupOutcome { stopped, failed }
-}
+#[path = "communicate/federated_members.rs"]
+mod federated_members;
+#[path = "communicate/stop.rs"]
+mod stop;
+use stop::stop_swarm_sessions;
 
 async fn spawn_assignment_session(ctx: &ToolContext, worker: &WorkerSpawn) -> Result<Spawned> {
     let spawn_request = Request::CommSpawn {
@@ -935,10 +885,9 @@ impl Tool for CommunicateTool {
                 };
 
                 match send_request(request).await {
-                    Ok(ServerEvent::CommMembers { members, .. }) => Ok(budget::with_status(
-                        format_members(&ctx, &members).output,
-                        members.iter().map(|member| member.session_id.as_str()),
-                    )),
+                    Ok(ServerEvent::CommMembers {
+                        members, federated, ..
+                    }) => federated_members::format(&ctx, &members, &federated),
                     Ok(response) => {
                         ensure_success(&response)?;
                         Ok(ToolOutput::new("No agents found."))
@@ -1244,7 +1193,7 @@ impl Tool for CommunicateTool {
 
             Command::StopMany { targets, force } => {
                 let outcome = stop_swarm_sessions(&ctx, targets, force).await;
-                if outcome.stopped.is_empty() {
+                if outcome.no_success() {
                     return Err(anyhow::Error::msg(outcome.describe()));
                 }
                 Ok(ToolOutput::new(outcome.describe()))
@@ -1259,6 +1208,9 @@ impl Tool for CommunicateTool {
                 };
 
                 match send_request(request).await {
+                    Ok(ServerEvent::RosterStopQueued { host, .. }) => {
+                        Ok(ToolOutput::new(format!("Stop pending on {host}: {target}")))
+                    }
                     Ok(response) => {
                         ensure_success(&response)?;
                         Ok(ToolOutput::new(format!("Stopped agent: {}", target)))

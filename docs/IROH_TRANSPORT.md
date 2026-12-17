@@ -54,7 +54,7 @@ execute SEAT_ID COORDINATOR_SESSION EXECUTOR_SESSION COORDINATOR_ENDPOINT root@c
 
 The last field is optional. Without it, the executor's own session is the local roster viewer. With it, attach the TUI to that local owner session. It sees the seat and can stop it without attaching to the executor's session. Use a mode `0600` file and replace it atomically. Remove the binding on both ends to stop sharing the seat.
 
-The TUI shows roster rows with the pinned swarm activity. Run `/swarm stop <address>` with the address shown in the row. `Stop pending` means the request is durable, not that the executor has stopped. `Stopped` appears only after the executor confirms its local stop procedure completed. A missed heartbeat marks the link `Unreachable` separately, without changing the last reported lifecycle. `Direct` or `Relayed` identifies the selected iroh path when it is known. A snapshot repairs current state after missed events and leaves a history gap marker.
+The TUI shows roster rows with the pinned swarm activity. Run `/swarm stop <address>` with the address shown in the row. The `swarm` tool also shows those rows with `action=list` and can stop a seat by its qualified address from the coordinator. `Stop pending` means the request is durable, not that the executor has stopped. `Stopped` appears only after the executor confirms its local stop procedure completed. A missed heartbeat marks the link `Unreachable` separately, without changing the last reported lifecycle. `Direct` or `Relayed` identifies the selected iroh path when it is known. A snapshot repairs current state after missed events and leaves a history gap marker.
 
 ## Revoke a key
 

@@ -60,12 +60,13 @@ impl Roster {
         peer: DaemonId,
         binding: &SeatBinding,
     ) -> Result<Option<SeatEvent>, Refusal> {
-        let seats = self.seats();
-        match matching(&seats, peer, binding).map(|seat| &seat.phase) {
-            Some(Phase::Execute(host)) if host.needs_sample => Err(not_sampled()),
-            Some(Phase::Execute(state)) => Ok(state.latest()),
-            _ => Err(not_hosted()),
-        }
+        self.seats.access(
+            |seats| match matching(seats, peer, binding).map(|seat| &seat.phase) {
+                Some(Phase::Execute(host)) if host.needs_sample => Err(not_sampled()),
+                Some(Phase::Execute(state)) => Ok(state.latest()),
+                _ => Err(not_hosted()),
+            },
+        )
     }
 
     pub fn hosted_events(
@@ -74,21 +75,22 @@ impl Roster {
         binding: &SeatBinding,
         after: Cursor,
     ) -> Result<(Vec<SeatEvent>, broadcast::Receiver<SeatEvent>), Refusal> {
-        let seats = self.seats();
-        let Some(Phase::Execute(host)) = matching(&seats, peer, binding).map(|seat| &seat.phase)
-        else {
-            return Err(not_hosted());
-        };
-        if host.needs_sample {
-            return Err(not_sampled());
-        }
-        let replay = host
-            .recent
-            .iter()
-            .filter(|event| event.cursor > after)
-            .copied()
-            .collect();
-        Ok((replay, host.live.subscribe()))
+        self.seats.access(|seats| {
+            let Some(Phase::Execute(host)) = matching(seats, peer, binding).map(|seat| &seat.phase)
+            else {
+                return Err(not_hosted());
+            };
+            if host.needs_sample {
+                return Err(not_sampled());
+            }
+            let replay = host
+                .recent
+                .iter()
+                .filter(|event| event.cursor > after)
+                .copied()
+                .collect();
+            Ok((replay, host.live.subscribe()))
+        })
     }
 
     pub(super) fn receive_stop(
@@ -96,13 +98,14 @@ impl Roster {
         peer: DaemonId,
         request: StopSeat,
     ) -> Result<RosterReply, Refusal> {
-        let mut seats = self.seats();
-        let seat = matching_mut(&mut seats, peer, &request.binding).ok_or_else(not_hosted)?;
-        let Phase::Execute(state) = &mut seat.phase else {
-            return Err(not_hosted());
-        };
-        self.queue_host_stop(&seat.binding, state, request.op)?;
-        Ok(RosterReply::StopAccepted)
+        self.seats.access(|seats| {
+            let seat = matching_mut(seats, peer, &request.binding).ok_or_else(not_hosted)?;
+            let Phase::Execute(state) = &mut seat.phase else {
+                return Err(not_hosted());
+            };
+            self.queue_host_stop(&seat.binding, state, request.op)?;
+            Ok(RosterReply::StopAccepted)
+        })
     }
 
     pub(super) fn queue_host_stop(
@@ -132,70 +135,76 @@ impl Roster {
     }
 
     pub(super) fn hosts(&self, refresh: bool) -> Vec<SeatBinding> {
-        self.seats()
-            .values()
-            .filter_map(|seat| match &seat.phase {
-                Phase::Execute(hosted) if refresh || hosted.latest().is_none() => {
-                    Some(seat.binding.wire.clone())
-                }
-                _ => None,
-            })
-            .collect()
+        self.seats.access(|seats| {
+            seats
+                .values()
+                .filter_map(|seat| match &seat.phase {
+                    Phase::Execute(hosted) if refresh || hosted.latest().is_none() => {
+                        Some(seat.binding.wire.clone())
+                    }
+                    _ => None,
+                })
+                .collect()
+        })
     }
 
     pub(super) fn host_for_session(&self, session: &str) -> Option<SeatId> {
-        self.seats().values().find_map(|seat| {
-            (seat.binding.role == super::Role::Execute
-                && seat.binding.wire.executor.as_str() == session)
-                .then_some(seat.binding.wire.seat)
+        self.seats.access(|seats| {
+            seats.values().find_map(|seat| {
+                (seat.binding.role == super::Role::Execute
+                    && seat.binding.wire.executor.as_str() == session)
+                    .then_some(seat.binding.wire.seat)
+            })
         })
     }
 
     pub(super) fn note_hosted_phase(&self, id: SeatId, phase: SeatLifecycle) -> anyhow::Result<()> {
-        let mut seats = self.seats();
-        let Some(seat) = seats.get_mut(&id) else {
-            return Ok(());
-        };
-        let Phase::Execute(state) = &mut seat.phase else {
-            return Ok(());
-        };
-        let mut next = state.record.clone();
-        if next.phase(phase) {
+        self.seats.access(|seats| {
+            let Some(seat) = seats.get_mut(&id) else {
+                return Ok(());
+            };
+            let Phase::Execute(state) = &mut seat.phase else {
+                return Ok(());
+            };
+            let mut next = state.record.clone();
+            if next.phase(phase) {
+                SeatRecord::Execute(next.clone()).save(&self.dir, &seat.binding)?;
+                if state.needs_sample {
+                    state.recent.clear();
+                }
+                state.commit(next);
+            }
+            state.needs_sample = false;
+            Ok(())
+        })
+    }
+
+    pub(super) fn confirm_host_stop(&self, binding: &SeatBinding, op: OpId) -> anyhow::Result<()> {
+        self.seats.access(|seats| {
+            let Some(seat) = seats.get_mut(&binding.seat) else {
+                return Ok(());
+            };
+            let Phase::Execute(state) = &mut seat.phase else {
+                return Ok(());
+            };
+            if seat.binding.wire != *binding || state.pending() != Some(op) {
+                return Ok(());
+            }
+            let mut next = Hosted {
+                pending: None,
+                ..state.record.clone()
+            };
+            next.phase(SeatLifecycle::Stopped {
+                proof: StopProof { op },
+            });
             SeatRecord::Execute(next.clone()).save(&self.dir, &seat.binding)?;
             if state.needs_sample {
                 state.recent.clear();
             }
             state.commit(next);
-        }
-        state.needs_sample = false;
-        Ok(())
-    }
-
-    pub(super) fn confirm_host_stop(&self, binding: &SeatBinding, op: OpId) -> anyhow::Result<()> {
-        let mut seats = self.seats();
-        let Some(seat) = seats.get_mut(&binding.seat) else {
-            return Ok(());
-        };
-        let Phase::Execute(state) = &mut seat.phase else {
-            return Ok(());
-        };
-        if seat.binding.wire != *binding || state.pending() != Some(op) {
-            return Ok(());
-        }
-        let mut next = Hosted {
-            pending: None,
-            ..state.record.clone()
-        };
-        next.phase(SeatLifecycle::Stopped {
-            proof: StopProof { op },
-        });
-        SeatRecord::Execute(next.clone()).save(&self.dir, &seat.binding)?;
-        if state.needs_sample {
-            state.recent.clear();
-        }
-        state.commit(next);
-        state.needs_sample = false;
-        Ok(())
+            state.needs_sample = false;
+            Ok(())
+        })
     }
 }
 

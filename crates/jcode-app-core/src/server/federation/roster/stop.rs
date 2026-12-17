@@ -14,6 +14,11 @@ use super::record::Observed;
 use super::{Phase, Roster, SeatRecord, StopIntent, matching_mut};
 use crate::server::ServerHandles;
 
+pub(in crate::server) enum StopAcceptance {
+    Pending { host: String },
+    Confirmed,
+}
+
 #[derive(PartialEq, Eq)]
 enum Work {
     Remote { peer: DaemonId, request: StopSeat },
@@ -29,95 +34,123 @@ impl Work {
 }
 
 impl Roster {
-    pub(super) fn stop_from(&self, requester: &str, target: &str) -> Option<Result<()>> {
+    pub(super) fn stop_from(
+        &self,
+        requester: &str,
+        target: &str,
+    ) -> Option<Result<StopAcceptance>> {
         let seat_id = match target.strip_prefix("seat:").map(str::parse::<OpId>) {
             Some(Ok(id)) => Some(SeatId(id)),
             Some(Err(error)) => return Some(Err(error.into())),
             None => None,
         };
-        let mut seats = self.seats();
-        let seat = seats.values_mut().find(|seat| match &seat.phase {
-            Phase::Observe { .. } => {
-                seat.binding.wire.coordinator.as_str() == requester
-                    && (Some(seat.binding.wire.seat) == seat_id
-                        || seat.binding.address.to_string() == target)
+        self.seats.access(|seats| {
+            let seat = seats.values_mut().find(|seat| match &seat.phase {
+                Phase::Observe { .. } => {
+                    seat.binding.wire.coordinator.as_str() == requester
+                        && (Some(seat.binding.wire.seat) == seat_id
+                            || seat.binding.address.to_string() == target)
+                }
+                Phase::Execute(_) => {
+                    seat.binding.local_viewer.as_str() == requester
+                        && Some(seat.binding.wire.seat) == seat_id
+                }
+            })?;
+            let op = OpId::from_bytes(uuid::Uuid::new_v4().into_bytes());
+            if let Phase::Execute(hosted) = &mut seat.phase {
+                if hosted
+                    .latest()
+                    .is_some_and(|event| matches!(event.lifecycle, SeatLifecycle::Stopped { .. }))
+                {
+                    return Some(Ok(StopAcceptance::Confirmed));
+                }
+                return Some(
+                    self.queue_host_stop(&seat.binding, hosted, op)
+                        .map(|()| StopAcceptance::Pending {
+                            host: "local".into(),
+                        })
+                        .map_err(|error| anyhow!(error.detail)),
+                );
             }
-            Phase::Execute(_) => {
-                seat.binding.local_viewer.as_str() == requester
-                    && Some(seat.binding.wire.seat) == seat_id
-            }
-        })?;
-        let op = OpId::from_bytes(uuid::Uuid::new_v4().into_bytes());
-        if let Phase::Execute(hosted) = &mut seat.phase {
-            return Some(
-                self.queue_host_stop(&seat.binding, hosted, op)
-                    .map_err(|error| anyhow!(error.detail)),
-            );
-        }
-        let Phase::Observe { projection, stop } = &mut seat.phase else {
-            unreachable!()
-        };
-        if stop.is_some()
-            || projection
+            let Phase::Observe { projection, stop } = &mut seat.phase else {
+                unreachable!()
+            };
+            if projection
                 .view(std::time::Instant::now())
                 .latest
                 .is_some_and(|event| matches!(event.lifecycle, SeatLifecycle::Stopped { .. }))
-        {
-            return Some(Ok(()));
-        }
-        let pending = Some(StopIntent::Pending(op));
-        Some(
-            SeatRecord::Observe(Observed {
-                checkpoint: projection.checkpoint(),
-                stop: pending.clone(),
-            })
-            .save(&self.dir, &seat.binding)
-            .map(|()| *stop = pending),
-        )
+            {
+                return Some(Ok(StopAcceptance::Confirmed));
+            }
+            let acceptance = StopAcceptance::Pending {
+                host: seat.binding.address.host().to_owned(),
+            };
+            if let Some(intent) = stop {
+                return Some(match intent {
+                    StopIntent::Refused(detail) => Err(anyhow!("{detail}")),
+                    StopIntent::Pending(_) | StopIntent::Accepted => Ok(acceptance),
+                });
+            }
+            let pending = Some(StopIntent::Pending(op));
+            Some(
+                SeatRecord::Observe(Observed {
+                    checkpoint: projection.checkpoint(),
+                    stop: pending.clone(),
+                })
+                .save(&self.dir, &seat.binding)
+                .map(|()| {
+                    *stop = pending;
+                    acceptance
+                }),
+            )
+        })
     }
 
     fn stop_work(&self) -> Vec<Work> {
-        self.seats()
-            .values()
-            .filter_map(|seat| {
-                let make = |op| StopSeat {
-                    op,
-                    binding: seat.binding.wire.clone(),
-                };
-                match &seat.phase {
-                    Phase::Observe {
-                        stop: Some(StopIntent::Pending(op)),
-                        ..
-                    } => Some(Work::Remote {
-                        peer: seat.binding.peer,
-                        request: make(*op),
-                    }),
-                    Phase::Execute(hosted) => hosted.pending().map(|op| Work::Local(make(op))),
-                    _ => None,
-                }
-            })
-            .collect()
+        self.seats.access(|seats| {
+            seats
+                .values()
+                .filter_map(|seat| {
+                    let make = |op| StopSeat {
+                        op,
+                        binding: seat.binding.wire.clone(),
+                    };
+                    match &seat.phase {
+                        Phase::Observe {
+                            stop: Some(StopIntent::Pending(op)),
+                            ..
+                        } => Some(Work::Remote {
+                            peer: seat.binding.peer,
+                            request: make(*op),
+                        }),
+                        Phase::Execute(hosted) => hosted.pending().map(|op| Work::Local(make(op))),
+                        _ => None,
+                    }
+                })
+                .collect()
+        })
     }
 
     fn note_stop_reply(&self, peer: DaemonId, request: &StopSeat, next: StopIntent) -> Result<()> {
-        let mut seats = self.seats();
-        let Some(seat) = matching_mut(&mut seats, peer, &request.binding) else {
-            return Ok(());
-        };
-        let Phase::Observe { projection, stop } = &mut seat.phase else {
-            return Ok(());
-        };
-        if stop.as_ref() != Some(&StopIntent::Pending(request.op)) {
-            return Ok(());
-        }
-        let next = Some(next);
-        SeatRecord::Observe(Observed {
-            checkpoint: projection.checkpoint(),
-            stop: next.clone(),
+        self.seats.access(|seats| {
+            let Some(seat) = matching_mut(seats, peer, &request.binding) else {
+                return Ok(());
+            };
+            let Phase::Observe { projection, stop } = &mut seat.phase else {
+                return Ok(());
+            };
+            if stop.as_ref() != Some(&StopIntent::Pending(request.op)) {
+                return Ok(());
+            }
+            let next = Some(next);
+            SeatRecord::Observe(Observed {
+                checkpoint: projection.checkpoint(),
+                stop: next.clone(),
+            })
+            .save(&self.dir, &seat.binding)?;
+            *stop = next;
+            Ok(())
         })
-        .save(&self.dir, &seat.binding)?;
-        *stop = next;
-        Ok(())
     }
 }
 
