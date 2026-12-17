@@ -387,9 +387,12 @@ pub(crate) fn build_offers(
         if !host.allows_model(&spec) {
             continue;
         }
-        let Some((efforts, effort_cap)) =
-            offered_efforts(agents, &spec, route.reasoning_efforts.as_deref())
-        else {
+        let Some((efforts, effort_cap)) = offered_efforts(
+            agents,
+            &spec,
+            &api_method,
+            route.reasoning_efforts.as_deref(),
+        ) else {
             continue;
         };
         let prices = price_bounds(route);
@@ -411,21 +414,20 @@ pub(crate) fn build_offers(
 fn offered_efforts(
     agents: &AgentsConfig,
     route: &RouteSpec,
+    api_method: &str,
     declared: Option<&[String]>,
 ) -> Option<(Vec<String>, Option<String>)> {
-    let host_cap = crate::agent::provider::worker_effort_cap(
-        agents,
-        Some(route.provider()),
-        route.provider(),
-        route.model(),
-    )
-    .and_then(|cap| {
-        jcode_provider_core::reasoning_effort_rank(cap).map(|_| cap.trim().to_ascii_lowercase())
-    });
+    let runtime_name = provider_name_for_effort(api_method, route.provider());
+    let host_cap = strictest_effort_cap(agents, route.provider(), runtime_name, route.model())
+        .and_then(|cap| {
+            jcode_provider_core::reasoning_effort_rank(cap).map(|_| cap.trim().to_ascii_lowercase())
+        });
     let cap = host_cap
         .as_deref()
         .and_then(jcode_provider_core::reasoning_effort_rank);
-    let pool = agents.swarm_pool_efforts(route.provider(), route.model());
+    let pool = agents
+        .swarm_pool_efforts(route.provider(), route.model())
+        .or_else(|| agents.swarm_pool_efforts(runtime_name, route.model()));
     let policy_levels: Option<Vec<&str>> = match declared {
         Some(declared) if !declared.is_empty() => {
             Some(declared.iter().map(String::as_str).collect())
@@ -458,6 +460,33 @@ fn offered_efforts(
         return None;
     }
     Some((levels, host_cap))
+}
+
+/// Runtime provider name used in effort-cap and pool lookups, alongside the
+/// canonical route provider.
+pub(crate) fn provider_name_for_effort<'a>(api_method: &str, provider: &'a str) -> &'a str {
+    if api_method.starts_with("openai-compatible:") {
+        "openrouter"
+    } else {
+        provider
+    }
+}
+
+/// Strictest cap under both the canonical provider key and the runtime
+/// provider name.
+pub(crate) fn strictest_effort_cap<'a>(
+    agents: &'a AgentsConfig,
+    provider: &str,
+    runtime_name: &str,
+    model: &str,
+) -> Option<&'a String> {
+    [
+        crate::agent::provider::worker_effort_cap(agents, Some(provider), provider, model),
+        crate::agent::provider::worker_effort_cap(agents, Some(provider), runtime_name, model),
+    ]
+    .into_iter()
+    .flatten()
+    .min_by_key(|cap| jcode_provider_core::reasoning_effort_rank(cap).unwrap_or(u8::MAX))
 }
 
 fn price_bounds(route: &ModelRoute) -> Option<wire::PriceBounds> {

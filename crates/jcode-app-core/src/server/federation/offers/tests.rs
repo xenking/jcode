@@ -680,3 +680,79 @@ fn confirmation_requires_effort_for_a_restricted_ladder() {
         refusal.detail
     );
 }
+
+#[test]
+fn pool_only_high_moves_the_default_low_up() {
+    let table = fake_table(&[("gpt-5.5", &["high"])], &["read"]);
+    let ask = PlacementRequest {
+        model: Some("openai-compatible:gpt-5.5".into()),
+        ..PlacementRequest::default()
+    };
+    let placement = resolve(
+        &AgentsConfig::default(),
+        &OwnerPolicy::default(),
+        &GrantConstraints::open(),
+        &table,
+        &ask,
+    )
+    .unwrap();
+    assert_eq!(placement.effort.as_deref(), Some("high"));
+    confirm_placement(&table, &placement).unwrap();
+}
+
+#[test]
+fn runtime_provider_effort_caps_apply_to_compatible_profiles() {
+    let route = ModelRoute {
+        speed_options: Vec::new(),
+        reasoning_efforts: Some(vec!["low".into(), "medium".into(), "high".into()]),
+        model: "gpt-5.5".into(),
+        provider: "OpenCode Go".into(),
+        api_method: "openai-compatible:opencode-go".into(),
+        available: true,
+        detail: String::new(),
+        cheapness: None,
+        usage: None,
+        account: None,
+        icon: None,
+    };
+    let host = HostPolicy {
+        allowed_models: Vec::new(),
+        tools_allowed: None,
+        tools_disabled: Default::default(),
+    };
+    let mut agents = AgentsConfig::default();
+    agents
+        .swarm_effort_caps
+        .insert("openrouter:gpt-5.5".into(), "low".into());
+    let offers = build_offers(&[route], &host, &agents, [2; 32]).unwrap();
+    assert_eq!(offers.len(), 1);
+    assert_eq!(offers[0].efforts, vec!["low"]);
+    assert_eq!(offers[0].effort_cap.as_deref(), Some("low"));
+    let table = OfferTable::build(
+        vec![
+            RouteOffer::new(
+                id(1),
+                FAKE_METHOD,
+                "gpt-5.5",
+                vec!["low".into(), "high".into()],
+                None,
+            )
+            .unwrap(),
+        ],
+        vec![
+            ToolManifestEntry::new("read", &serde_json::json!({"type": "object"}), false).unwrap(),
+        ],
+    )
+    .unwrap();
+    let mut ask = request("openai-compatible:gpt-5.5");
+    ask.effort = Some("high".into());
+    let placement = resolve(
+        &agents,
+        &OwnerPolicy::default(),
+        &GrantConstraints::open(),
+        &table,
+        &ask,
+    )
+    .unwrap();
+    assert_eq!(placement.effort.as_deref(), Some("low"));
+}

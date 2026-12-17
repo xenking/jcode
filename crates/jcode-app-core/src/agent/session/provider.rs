@@ -102,7 +102,7 @@ pub(crate) fn capped_worker_effort(
 /// Nearest effort the pool allows for `requested`: the request itself, else the
 /// closest allowed level above it, else the closest below. Levels the model does
 /// not support are skipped.
-fn pool_effort(
+pub(crate) fn pool_effort(
     pool: &[String],
     requested: &str,
     available: &[&str],

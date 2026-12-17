@@ -361,60 +361,41 @@ fn resolve_effort(
         clean(request.effort.as_deref()).or_else(|| clean(owner.default_effort.as_deref()));
     // Local spawn default when neither the request nor config names one.
     let wanted = wanted.unwrap_or("low").to_owned();
-    let levels: Vec<&str> = offer.efforts.iter().map(String::as_str).collect();
-    // W's side of the effort cap is the stricter of its host cap and the
-    // highest level its declared ladder offers. Fold it into the same cap map
-    // the local spawn rule reads, so both caps resolve through one rule.
-    let mut capped_agents = agents.clone();
-    let ladder_cap = offer
-        .efforts
-        .iter()
-        .filter_map(|level| {
-            jcode_provider_core::reasoning_effort_rank(level).map(|rank| (rank, level))
-        })
-        .max_by_key(|(rank, _)| *rank)
-        .map(|(_, level)| level.clone());
-    let explicit_cap = offer
+    let runtime_name = super::provider_name_for_effort(&offer.api_method, offer.route.provider());
+    let owner_cap = super::strictest_effort_cap(
+        agents,
+        offer.route.provider(),
+        runtime_name,
+        offer.route.model(),
+    );
+    let owner_rank = owner_cap.and_then(|cap| jcode_provider_core::reasoning_effort_rank(cap));
+    let w_cap = offer
         .effort_cap
-        .clone()
+        .as_deref()
         .filter(|cap| jcode_provider_core::reasoning_effort_rank(cap).is_some());
-    let w_cap = match (ladder_cap, explicit_cap) {
-        (Some(ladder), Some(explicit)) => {
-            let ladder_rank = jcode_provider_core::reasoning_effort_rank(&ladder);
-            let explicit_rank = jcode_provider_core::reasoning_effort_rank(&explicit);
-            if explicit_rank <= ladder_rank {
-                Some(explicit)
-            } else {
-                Some(ladder)
-            }
-        }
-        (Some(ladder), None) => Some(ladder),
-        (None, Some(explicit)) => Some(explicit),
+    let w_rank = w_cap.and_then(jcode_provider_core::reasoning_effort_rank);
+    let mut capped_agents = agents.clone();
+    if let Some(level) = w_cap
+        && owner_rank.is_none_or(|rank| w_rank.is_some_and(|w_rank| w_rank < rank))
+    {
+        capped_agents.swarm_effort_caps.insert(
+            format!("{}:{}", offer.route.provider(), offer.route.model()),
+            level.to_owned(),
+        );
+    }
+    let cap_rank = match (owner_rank, w_rank) {
+        (Some(owner), Some(w)) => Some(owner.min(w)),
+        (Some(owner), None) => Some(owner),
+        (None, Some(w)) => Some(w),
         (None, None) => None,
     };
-    if let Some(level) = w_cap {
-        let w_rank = jcode_provider_core::reasoning_effort_rank(&level);
-        let owner_rank = crate::agent::provider::worker_effort_cap(
-            agents,
-            Some(offer.route.provider()),
-            offer.route.provider(),
-            offer.route.model(),
-        )
-        .and_then(|cap| jcode_provider_core::reasoning_effort_rank(cap));
-        if owner_rank.is_none_or(|rank| w_rank.is_some_and(|w_rank| w_rank < rank)) {
-            capped_agents.swarm_effort_caps.insert(
-                format!("{}:{}", offer.route.provider(), offer.route.model()),
-                level.to_owned(),
-            );
-        }
-    }
     let lowered = crate::agent::provider::capped_worker_effort(
         &capped_agents,
         Some(offer.route.provider()),
-        offer.route.provider(),
+        runtime_name,
         offer.route.model(),
         &wanted,
-        &levels,
+        &[],
     )
     .map_err(|error| {
         refuse(
@@ -427,6 +408,23 @@ fn resolve_effort(
             available.clone(),
         )
     })?;
+    let lowered = if offer.efforts.is_empty() {
+        lowered
+    } else {
+        crate::agent::provider::pool_effort(&offer.efforts, &lowered, &[], cap_rank).ok_or_else(
+            || {
+                refuse(
+                    PlacementCause::EffortUnsupported,
+                    format!(
+                        "effort {lowered:?} cannot be placed on {}: W permits {}.",
+                        offer.route,
+                        list_or_none(&offer.efforts),
+                    ),
+                    available.clone(),
+                )
+            },
+        )?
+    };
     if let Some(cap) = grant.effort_cap.as_deref() {
         let cap_rank = jcode_provider_core::reasoning_effort_rank(cap).ok_or_else(|| {
             refuse(
