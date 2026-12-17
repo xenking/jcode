@@ -153,7 +153,7 @@ async fn governance_and_daemon_keys_stay_off_each_others_peer_alpns() {
         (
             governance,
             wire::blob::ALPN,
-            "federation needs the daemon role",
+            "governance key needs governance ALPN",
         ),
         (
             daemon,
