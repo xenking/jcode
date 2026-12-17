@@ -250,6 +250,19 @@ impl Agent {
         crate::provider_identity::model_label(self.provider.as_ref())
     }
 
+    /// Model serving the current turn, including a cached route-pin provider
+    /// after the pin scope restored the selected route but before the next turn.
+    pub(crate) fn transcript_model(&self) -> String {
+        let provider = if self.turn_failover.is_none()
+            && let Some(pin) = &self.pinned_provider
+        {
+            pin.provider.as_ref()
+        } else {
+            self.provider.as_ref()
+        };
+        crate::provider_identity::model_label(provider)
+    }
+
     pub(super) fn provider_key_for_new_session(&self) -> Option<String> {
         // This is only for newly created sessions. Saved route/account pins
         // remain untouched and must pass the inference capability guard.

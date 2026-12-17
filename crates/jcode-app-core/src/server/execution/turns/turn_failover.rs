@@ -253,9 +253,9 @@ impl Drop for TurnFailoverScope<'_> {
     }
 }
 
-fn capture_transcript_model(agent: &Agent) -> Option<String> {
+pub(super) fn capture_transcript_model(agent: &Agent) -> Option<String> {
     if crate::server::harness_listener::federation::governance::observes(agent.session_id()) {
-        Some(agent.provider_model())
+        Some(agent.transcript_model())
     } else {
         None
     }
