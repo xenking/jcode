@@ -72,6 +72,14 @@ fn a_capped_seat_is_no_prepaid_balance_pool() {
         openai_balances(&data).is_empty(),
         "a monthly cap remaining resets monthly and is not a prepaid balance pool"
     );
+    let readings = openai_readings(&data, CAPTURED_AT);
+    let month = readings
+        .iter()
+        .find(|reading| reading.window == Window::CALENDAR_MONTH)
+        .expect("the cap is a calendar-month credits reading");
+    assert_eq!(month.unit, Unit::Credits);
+    assert!((month.used - 1968.35).abs() < 1e-6);
+    assert_eq!(month.limit, Some(50000.0));
 }
 
 #[test]
