@@ -453,6 +453,37 @@ mod tests {
     }
 
     #[test]
+    fn chatgpt_stated_monthly_cap_remaining_beats_a_prepaid_balance() {
+        let json = serde_json::json!({
+            "plan_type": "business",
+            "credits": {"has_credits": true, "unlimited": false, "balance": "450.25"},
+            "spend_control": {
+                "reached": false,
+                "individual_limit": {"limit": "50000", "used": "1968.35"}
+            }
+        });
+        let credits = openai_credits(&json).expect("credits");
+        assert_eq!(credits.balance, Some(48031.65));
+        assert_eq!(
+            credits_line(&credits),
+            "48031.65 credits left \u{b7} 1968.35 of 50000 credits used"
+        );
+
+        // A cap with no spend stated falls back to the prepaid balance instead
+        // of inventing a remaining figure.
+        let json = serde_json::json!({
+            "credits": {"has_credits": true, "balance": "450.25"},
+            "spend_control": {
+                "reached": false,
+                "individual_limit": {"limit": "50000"}
+            }
+        });
+        let credits = openai_credits(&json).expect("credits");
+        assert_eq!((credits.used, credits.limit), (None, Some(50000.0)));
+        assert_eq!(credits.balance, Some(450.25));
+    }
+
+    #[test]
     fn chatgpt_business_seat_reports_its_monthly_credit_cap() {
         let json = fixture(include_str!("fixtures/chatgpt_business_spend_control.json"));
         let credits = openai_credits(&json).expect("credits");
