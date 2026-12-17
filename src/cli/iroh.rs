@@ -380,6 +380,10 @@ async fn serve_peer(
     serve_stream: impl Fn(SendStream, RecvStream) -> BoxFuture<'static, ()>,
 ) {
     let id = connection.remote_id();
+    crate::logging::info(&format!(
+        "iroh connection from {id} role={role} path={}",
+        selected_path(&connection)
+    ));
     let mut streams = JoinSet::new();
     loop {
         tokio::select! {
@@ -396,4 +400,13 @@ async fn serve_peer(
             }
         }
     }
+}
+
+fn selected_path(connection: &Connection) -> String {
+    connection
+        .paths()
+        .iter()
+        .find(|path| path.is_selected())
+        .map(|path| format!("{:?}", path.remote_addr()))
+        .unwrap_or_else(|| "none".into())
 }
