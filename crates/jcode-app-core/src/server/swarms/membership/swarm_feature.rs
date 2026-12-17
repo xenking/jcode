@@ -5,7 +5,6 @@ use std::{
 
 use tokio::sync::{RwLock, broadcast, mpsc};
 
-use super::ClientEnv;
 use crate::protocol::ServerEvent;
 use crate::server::{
     ChannelSubscriptions, SwarmEvent, SwarmEventType, SwarmState, broadcast_swarm_status,
@@ -14,10 +13,10 @@ use crate::server::{
 };
 
 #[cfg(test)]
-#[path = "actions_swarm_feature_tests.rs"]
+#[path = "swarm_feature_tests.rs"]
 mod tests;
 
-pub(super) struct SwarmFeature<'a> {
+pub(in crate::server) struct SwarmFeature<'a> {
     state: SwarmState,
     channels: &'a ChannelSubscriptions,
     channels_by_session: &'a ChannelSubscriptions,
@@ -27,23 +26,25 @@ pub(super) struct SwarmFeature<'a> {
 }
 
 impl<'a> SwarmFeature<'a> {
-    pub(super) fn from_env(env: &'a ClientEnv) -> Self {
+    pub(in crate::server) fn new(
+        state: SwarmState,
+        channels: &'a ChannelSubscriptions,
+        channels_by_session: &'a ChannelSubscriptions,
+        history: &'a Arc<RwLock<VecDeque<SwarmEvent>>>,
+        counter: &'a Arc<AtomicU64>,
+        events: &'a broadcast::Sender<SwarmEvent>,
+    ) -> Self {
         Self {
-            state: SwarmState {
-                members: env.swarm_members.clone(),
-                swarms_by_id: env.swarms_by_id.clone(),
-                coordinators: env.swarm_coordinators.clone(),
-                plans: env.swarm_plans.clone(),
-            },
-            channels: &env.channel_subscriptions,
-            channels_by_session: &env.channel_subscriptions_by_session,
-            history: &env.event_history,
-            counter: &env.event_counter,
-            events: &env.swarm_event_tx,
+            state,
+            channels,
+            channels_by_session,
+            history,
+            counter,
+            events,
         }
     }
 
-    pub(super) async fn apply(
+    pub(in crate::server) async fn apply(
         &self,
         request: u64,
         session: &str,

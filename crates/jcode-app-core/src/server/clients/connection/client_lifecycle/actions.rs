@@ -1,7 +1,8 @@
 #![cfg_attr(test, allow(clippy::items_after_test_module))]
 
 use super::super::{
-    SwarmEvent, SwarmMember, fanout_session_event, truncate_detail, update_member_status,
+    SwarmEvent, SwarmMember, SwarmState, fanout_session_event,
+    swarm_membership::feature::SwarmFeature, truncate_detail, update_member_status,
 };
 use super::*;
 use crate::agent::Agent;
@@ -18,9 +19,6 @@ use tokio::process::Command;
 use tokio::sync::{Mutex, RwLock, broadcast, mpsc};
 
 use super::super::SessionAgents;
-
-#[path = "actions_swarm_feature.rs"]
-mod swarm_feature;
 
 const INPUT_SHELL_MAX_OUTPUT_LEN: usize = 30_000;
 
@@ -361,15 +359,27 @@ pub(super) async fn handle_set_feature(
             }
         }
         FeatureToggle::Swarm => {
-            swarm_feature::SwarmFeature::from_env(env)
-                .apply(
-                    id,
-                    client_session_id,
-                    enabled,
-                    swarm_enabled,
-                    client_event_tx,
-                )
-                .await;
+            SwarmFeature::new(
+                SwarmState {
+                    members: env.swarm_members.clone(),
+                    swarms_by_id: env.swarms_by_id.clone(),
+                    plans: env.swarm_plans.clone(),
+                    coordinators: env.swarm_coordinators.clone(),
+                },
+                &env.channel_subscriptions,
+                &env.channel_subscriptions_by_session,
+                &env.event_history,
+                &env.event_counter,
+                &env.swarm_event_tx,
+            )
+            .apply(
+                id,
+                client_session_id,
+                enabled,
+                swarm_enabled,
+                client_event_tx,
+            )
+            .await;
         }
     }
 }
