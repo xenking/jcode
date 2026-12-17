@@ -10,24 +10,11 @@ use std::{
 
 use anyhow::{Context, Result, anyhow};
 use jcode_federation_types::{
-    Command, DaemonId, DirectMessage, OpId, Operation, Receipt, Refusal, RefusalKind, Reply,
-    Request,
+    Command, DirectMessage, OpId, Operation, Receipt, Refusal, RefusalKind, Reply, Request,
 };
-use tokio::{
-    sync::{mpsc, oneshot},
-    time::Instant,
-};
+use tokio::time::Instant;
 
-use super::{Link, Links, RemoteAddress};
-
-/// One request for the listener to carry to a peer daemon. The listener
-/// answers on `reply` with the peer's reply or a transport error.
-pub struct Outgoing {
-    pub peer: DaemonId,
-    pub request: Request,
-    pub reply_deadline: Instant,
-    pub reply: oneshot::Sender<Result<Reply>>,
-}
+use super::{Link, Links, RemoteAddress, request::Outbox};
 
 /// Total time a send keeps retrying one operation. Below the swarm tool's
 /// 150-second wait for a message request.
@@ -73,24 +60,25 @@ fn failed_send(op: OpId, missing_reply: bool, refusal: Option<Refusal>) -> anyho
 }
 
 #[derive(Clone)]
-struct Outbox {
-    sender: mpsc::UnboundedSender<Outgoing>,
+struct MessageSender {
+    outbox: Outbox,
     #[cfg(feature = "federation-blobs")]
     blobs: std::sync::Arc<super::blobs::BlobStore>,
 }
 
-static OUTBOX: Mutex<Option<Outbox>> = Mutex::new(None);
+static MESSAGE_SENDER: Mutex<Option<MessageSender>> = Mutex::new(None);
 
-pub(super) fn open_outbox(
+pub(super) fn register(
+    outbox: Outbox,
     #[cfg(feature = "federation-blobs")] blobs: std::sync::Arc<super::blobs::BlobStore>,
-) -> mpsc::UnboundedReceiver<Outgoing> {
-    let (sender, receiver) = mpsc::unbounded_channel();
-    *OUTBOX.lock().unwrap_or_else(PoisonError::into_inner) = Some(Outbox {
-        sender,
+) {
+    *MESSAGE_SENDER
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some(MessageSender {
+        outbox,
         #[cfg(feature = "federation-blobs")]
         blobs,
     });
-    receiver
 }
 
 /// The link `from_session` uses for `to_session`, if `to_session` is a
@@ -113,7 +101,7 @@ pub(in crate::server) async fn send_direct_message(
     text: String,
     tldr: Option<String>,
 ) -> Result<Receipt> {
-    let outbox = OUTBOX
+    let sender = MESSAGE_SENDER
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .clone()
@@ -126,7 +114,7 @@ pub(in crate::server) async fn send_direct_message(
     };
     #[cfg(feature = "federation-blobs")]
     let body = if message.text.contains("[#") {
-        let (blobs, peer) = (outbox.blobs.clone(), link.daemon);
+        let (blobs, peer) = (sender.blobs.clone(), link.daemon);
         tokio::task::spawn_blocking(move || super::blobs::dm::seal(&blobs, peer, message)).await??
     } else {
         Operation::DirectMessage(message)
@@ -154,12 +142,10 @@ pub(in crate::server) async fn send_direct_message(
         let sent = Instant::now();
         let wait = attempt_timeout.min(SEND_DEADLINE.saturating_sub(started.elapsed()));
         let deadline = sent + wait;
-        let outcome = tokio::time::timeout_at(
-            deadline,
-            outbox.request(link.daemon, request.clone(), deadline),
-        )
-        .await
-        .unwrap_or_else(|_| Err(anyhow!("no reply within {wait:?}")));
+        let outcome = sender
+            .outbox
+            .request(link.daemon, request.clone(), deadline)
+            .await;
         let (error, refusal) = match outcome {
             Ok(Reply::Receipt(receipt))
                 if receipt.op == command.op && receipt.payload == payload =>
@@ -214,28 +200,6 @@ pub(in crate::server) async fn send_direct_message(
             ],
         );
         tokio::time::sleep(RETRY_PAUSE).await;
-    }
-}
-
-impl Outbox {
-    async fn request(
-        &self,
-        peer: DaemonId,
-        request: Request,
-        reply_deadline: Instant,
-    ) -> Result<Reply> {
-        let (reply, answer) = oneshot::channel();
-        self.sender
-            .send(Outgoing {
-                peer,
-                request,
-                reply_deadline,
-                reply,
-            })
-            .map_err(|_| anyhow!("the iroh listener has stopped"))?;
-        answer
-            .await
-            .context("the iroh listener dropped the request")?
     }
 }
 

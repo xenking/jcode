@@ -11,6 +11,7 @@
 //! sent a request.
 
 pub mod blob;
+pub mod budget;
 mod ids;
 mod replay;
 
@@ -46,6 +47,7 @@ pub enum Request {
 pub enum Reply {
     Hello(Hello),
     Receipt(Receipt),
+    BudgetReceipt(budget::BudgetReceipt),
     /// Nothing was stored. The same command may be sent again later.
     Refused(Refusal),
     /// The storage operation failed without proving that the write did not land.
@@ -96,6 +98,7 @@ pub enum Operation {
     /// A separate operation so an F2 receiver cannot ignore required bytes
     /// and accept only the text as a complete direct message.
     AttachedDirectMessage(AttachedDirectMessage),
+    Budget(budget::BudgetOperation),
 }
 
 impl Operation {

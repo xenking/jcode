@@ -160,6 +160,23 @@ async fn text_only_composer_prompt_appends_journal_and_keeps_provider_cache() ->
 }
 
 #[tokio::test]
+async fn federation_budget_blocks_unfunded_title_inference() -> Result<()> {
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    let _real_sessions = crate::storage::RealSessionSemantics::pin();
+    let (mut agent, calls) = titled_agent("Should not be generated").await;
+    agent.append_user_context_message("fix the remaining API tests", Vec::new(), None)?;
+    let initial_title = agent.session.title().map(str::to_owned);
+    crate::server::harness_listener::federation::register_bound_session(
+        &crate::storage::jcode_dir()?,
+        agent.session.id(),
+    );
+    agent.refresh_session_title(None).await;
+    assert_eq!(*calls.lock().unwrap(), 0);
+    assert_eq!(agent.session.title(), initial_title.as_deref());
+    Ok(())
+}
+
+#[tokio::test]
 async fn first_turn_publishes_a_session_renamed_event() {
     let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     // Titles are only generated for real sessions, not for test-flagged ones.

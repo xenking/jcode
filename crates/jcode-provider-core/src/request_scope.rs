@@ -33,17 +33,41 @@ pub fn account_limit_fail_fast() -> bool {
     ACCOUNT_LIMITS_FAIL_FAST.try_with(|_| ()).is_ok()
 }
 
-/// The provider's side of a replay admission: before re-sending a request whose
-/// failed attempt already streamed output, it waits here for the request's owner.
+/// The provider's side of a replay admission. A funded executor requires a
+/// verdict even if the failed request returned no output.
 #[derive(Clone)]
-pub struct ReplayGate(Arc<Mutex<mpsc::UnboundedReceiver<bool>>>);
+pub struct ReplayGate {
+    verdicts: Arc<Mutex<mpsc::UnboundedReceiver<bool>>>,
+    every_attempt: bool,
+}
 
 /// The owner's side: one verdict per `RetryRollback` it receives.
 pub type ReplayVerdicts = mpsc::UnboundedSender<bool>;
 
 pub fn replay_gate() -> (ReplayGate, ReplayVerdicts) {
+    new_replay_gate(false)
+}
+
+pub fn replay_gate_for_every_attempt() -> (ReplayGate, ReplayVerdicts) {
+    new_replay_gate(true)
+}
+
+fn new_replay_gate(every_attempt: bool) -> (ReplayGate, ReplayVerdicts) {
     let (verdicts, gate) = mpsc::unbounded_channel();
-    (ReplayGate(Arc::new(Mutex::new(gate))), verdicts)
+    (
+        ReplayGate {
+            verdicts: Arc::new(Mutex::new(gate)),
+            every_attempt,
+        },
+        verdicts,
+    )
+}
+
+pub fn retry_requires_replay(saw_output: bool) -> bool {
+    saw_output
+        || REPLAY_GATE
+            .try_with(|gate| gate.every_attempt)
+            .is_ok_and(|required| required)
 }
 
 /// Run a provider request whose replays the owner admits through `gate`.
@@ -99,7 +123,7 @@ pub async fn roll_back_for_replay(
     let Ok(gate) = REPLAY_GATE.try_with(Clone::clone) else {
         return true;
     };
-    let mut verdicts = gate.0.lock().await;
+    let mut verdicts = gate.verdicts.lock().await;
     tokio::select! {
         biased;
         verdict = verdicts.recv() => verdict.unwrap_or(false),
@@ -110,6 +134,22 @@ pub async fn roll_back_for_replay(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn federation_budget_gates_retry_with_no_stream_output() {
+        let (funded, _) = replay_gate_for_every_attempt();
+        let (local, _) = replay_gate();
+        for (gate, expected) in [(None, false), (Some(local), false), (Some(funded), true)] {
+            let scope = with_replay_gate(gate, async { RequestScope::capture() }).await;
+            let starts_without_admission = tokio::spawn(scope.run(async {
+                assert!(retry_requires_replay(true));
+                !retry_requires_replay(false)
+            }))
+            .await
+            .unwrap();
+            assert_eq!(starts_without_admission, !expected);
+        }
+    }
 
     /// Spawn a provider stream task under `scope`, roll back once, and answer
     /// with `verdict` (`None` leaves the owner silent). Returns whether the

@@ -60,6 +60,7 @@ jcode-applet-types = { path = "../jcode-applet-types" }
 # `embeddings` feature to jcode-base rather than depending on jcode-embedding.
 jcode-harness-api = { path = "../jcode-harness-api" }
 jcode-federation-types = { path = "../jcode-federation-types" }
+rusqlite = { version = "0.41", features = ["bundled", "fallible_uint"] }
 blake3 = { version = "1.8", optional = true }
 pulldown-cmark = { version = "0.12", optional = true }
 jcode-sdk = { path = "../jcode-sdk" }
