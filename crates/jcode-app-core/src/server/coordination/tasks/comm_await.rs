@@ -1,3 +1,4 @@
+use super::ask_chain::{WAITING_ON_OWNER, owner_wait_detail};
 use super::await_members_state::{
     PersistedAwaitMembersState, all_pending_await_members_including_expired, ensure_pending_state,
     load_state, persist_final_response, request_key, save_state, stopped_member,
@@ -91,7 +92,7 @@ async fn awaited_member_snapshot(
         .into_iter()
         .zip(live)
         .map(|(session_id, (member, ambiguous, past_member_visible))| {
-            let (resolved_id, name, status, completion_report) = member
+            let (resolved_id, name, mut status, completion_report) = member
                 .or_else(|| {
                     if ambiguous || !past_member_visible {
                         return None;
@@ -106,6 +107,9 @@ async fn awaited_member_snapshot(
                         .map(|(id, name)| (id, name, "stopped".to_owned(), None))
                 })
                 .unwrap_or((session_id, None, "unknown".to_owned(), None));
+            if owner_wait_detail(&resolved_id, req_session_id).is_some() {
+                status = WAITING_ON_OWNER.into();
+            }
             let done = status != "unknown" && target_status.contains(&status);
             AwaitedMemberStatus {
                 session_id: resolved_id,
@@ -233,6 +237,18 @@ pub(super) fn timeout_summary(member_statuses: &[AwaitedMemberStatus]) -> String
         return "Timed out. No watched members are available.".to_string();
     }
     format!("Timed out. Still waiting on: {}", pending.join(", "))
+}
+
+fn owner_wait_summary(coordinator: &str, members: &[AwaitedMemberStatus]) -> Option<String> {
+    let waiting = members
+        .iter()
+        .filter(|member| member.status == WAITING_ON_OWNER)
+        .filter_map(|member| {
+            let detail = owner_wait_detail(&member.session_id, coordinator)?;
+            Some(format!("{}: {detail}", short_member_name(member)))
+        })
+        .collect::<Vec<_>>();
+    (!waiting.is_empty()).then(|| format!("Worker waiting on owner. {}", waiting.join(". ")))
 }
 
 fn completion_summary(member_statuses: &[AwaitedMemberStatus]) -> String {
@@ -498,6 +514,21 @@ pub(super) async fn spawn_or_resume_await_members(
                 return;
             }
 
+            if !latest.background
+                && let Some(summary) = owner_wait_summary(&req_session_id, &member_statuses)
+            {
+                drop(cache_wait.take());
+                finalize_await(
+                    &await_members_runtime,
+                    &state,
+                    false,
+                    member_statuses,
+                    summary,
+                )
+                .await;
+                return;
+            }
+
             // Blocking waits stop watching once every socket waiter has
             // disconnected. Background watchers have no socket waiter, so they
             // keep running until they resolve or hit the deadline, delivering
@@ -652,6 +683,7 @@ pub(super) async fn handle_comm_await_members(
             include_stopped_swarm_members(&mut snapshot, state);
         }
         let initial_statuses = snapshot.unwrap_or_default();
+        let owner_wait = owner_wait_summary(&req_session_id, &initial_statuses);
 
         if let Some(final_response) = persisted
             .as_ref()
@@ -705,6 +737,19 @@ pub(super) async fn handle_comm_await_members(
                 .send(ServerEvent::CommAwaitMembersResponse {
                     id,
                     completed: true,
+                    members: initial_statuses,
+                    summary,
+                    background_started: false,
+                });
+            return;
+        }
+
+        if !background && let Some(summary) = owner_wait {
+            let _ = ctx
+                .client_event_tx
+                .send(ServerEvent::CommAwaitMembersResponse {
+                    id,
+                    completed: false,
                     members: initial_statuses,
                     summary,
                     background_started: false,
@@ -801,10 +846,14 @@ pub(super) async fn handle_comm_await_members(
                 .await;
             }
 
-            let summary = format!(
+            let mut summary = format!(
                 "{}\n\nDependency ID: `{dependency_id}`. Set todo.waiting_on to [\"{dependency_id}\"] for work that must wait. It blocks only while this await is pending and releases on completion or timeout, including across reloads.",
                 background_started_summary(&initial_statuses, mode.as_deref(), wake)
             );
+            if let Some(owner_wait) = owner_wait {
+                summary.push_str("\n\n");
+                summary.push_str(&owner_wait);
+            }
             let _ = ctx
                 .client_event_tx
                 .send(ServerEvent::CommAwaitMembersResponse {

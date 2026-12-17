@@ -350,12 +350,17 @@ pub(super) async fn handle_comm_status(
         )
         .await;
 
+        let owner_wait = super::ask_chain::owner_wait_detail(&target_session, &req_session_id);
         AgentStatusSnapshot {
             session_id: member.session_id.clone(),
             friendly_name: member.friendly_name.clone(),
             swarm_id: member.swarm_id.clone(),
-            status: Some(member.status.clone()),
-            detail: member.detail.clone(),
+            status: Some(if owner_wait.is_some() {
+                super::ask_chain::WAITING_ON_OWNER.into()
+            } else {
+                member.status.clone()
+            }),
+            detail: owner_wait.or(member.detail.clone()),
             role: Some(member.role.clone()),
             is_headless: Some(member.is_headless),
             live_attachments: Some(member.event_txs.len()),

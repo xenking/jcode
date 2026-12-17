@@ -78,16 +78,13 @@ impl WorkerRuntime for RealRuntime {
             prepared.grant = None;
             prepared.profile = None;
             prepared.isolation = WorkerIsolation::Shared;
-            let command = format!("create_session:{}", seat.workspace);
-            crate::server::headless::create_headless_session(
+            let created = crate::server::headless::create_headless_session(
                 &self.handles.sessions,
                 &self.handles.session_id,
                 &self.handles.provider,
-                &command,
+                Some(std::path::Path::new(&seat.workspace)),
                 &self.handles.swarm_state.members,
                 &self.handles.swarm_state.swarms_by_id,
-                &self.handles.swarm_state.coordinators,
-                &self.handles.swarm_state.plans,
                 &self.handles.soft_interrupt_queues,
                 false,
                 Some(prepared),
@@ -98,6 +95,12 @@ impl WorkerRuntime for RealRuntime {
                 Some(session.to_string()),
             )
             .await?;
+            anyhow::ensure!(
+                created.session_id == session.as_str(),
+                "the executor created session {} instead of {}",
+                created.session_id,
+                session
+            );
             Ok::<_, anyhow::Error>(())
         })
     }

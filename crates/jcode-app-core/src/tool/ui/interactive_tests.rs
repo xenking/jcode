@@ -562,7 +562,7 @@ async fn a_saved_grant_does_not_create_a_checkpointed_owner_wait() {
         .expect("a saved grant must resolve without waiting for a client")
         .unwrap();
     assert_eq!(mcp_decision(&answer.response), ApprovalChoice::AllowOnce);
-    assert!(owned_pending(&session).is_empty());
+    assert!(pending_for(&session).is_empty());
     withdraw(&session);
 }
 
@@ -678,6 +678,36 @@ async fn an_ask_with_no_client_stays_pending_however_long_and_shows_when_one_att
     shown.response_tx.send(pick("B")).unwrap();
     let answer = waiter.await.unwrap().unwrap().answers.unwrap();
     assert_eq!(answer[0].selected, ["B"]);
+}
+
+#[tokio::test]
+async fn a_workers_open_ask_reaches_its_owner_even_with_a_worker_tab_attached() {
+    let worker = "attached-ask-worker";
+    let owner = "attached-ask-owner";
+    let (worker_tab, mut worker_rx) = client(worker, true);
+    let (owner_tab, mut owner_rx) = attach_desktop(owner);
+    let id = ask::open(chained(worker, "attached-worker-open", &[owner]), None)
+        .await
+        .unwrap();
+
+    assert_eq!(next(&mut owner_rx).await.request_id, id);
+    assert!(worker_rx.try_recv().is_err());
+    assert_eq!(owner_tab.pending_ask_ids(), [id.clone()]);
+    assert_eq!(ask::worker_question_ids(worker, owner), [id.clone()]);
+    assert_eq!(ask::pending_for(owner)[0].3, worker);
+    assert!(ask::pending_for("unrelated-ask-session").is_empty());
+    assert!(matches!(
+        worker_tab.answer(&id, serde_json::from_str(&pick("B")).unwrap()),
+        Err(AskAnswerRejection::NotPending)
+    ));
+    let wait = tokio::spawn(ask::wait(worker, "attached-worker-wait", id.clone()));
+    owner_tab
+        .answer(&id, serde_json::from_str(&pick("B")).unwrap())
+        .unwrap();
+    assert!(ask::worker_question_ids(worker, owner).is_empty());
+
+    let answer = wait.await.unwrap().unwrap();
+    assert_eq!(answer.response.answers.unwrap()[0].selected, ["B"]);
 }
 
 #[tokio::test]
@@ -893,7 +923,7 @@ async fn a_client_ask_is_shown_to_every_client_and_only_its_opener_path_changes_
 
     // Not the turn's question: chat text and the agent's ask tool leave it alone.
     assert!(!answer_with_text(session, "Go", Vec::new()));
-    assert!(owned_pending(session).is_empty());
+    assert!(pending_for(session).is_empty());
     assert!(withdraw_ask(session, &opened.request_id, "agent".into()).is_err());
     assert!(
         update(

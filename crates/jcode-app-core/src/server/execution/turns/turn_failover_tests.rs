@@ -24,7 +24,7 @@ use crate::provider::{EventStream, ModelRoute, Provider};
 use async_trait::async_trait;
 use std::sync::Mutex as StdMutex;
 
-struct OpusOnlyProvider;
+pub(super) struct OpusOnlyProvider;
 
 #[async_trait]
 impl Provider for OpusOnlyProvider {

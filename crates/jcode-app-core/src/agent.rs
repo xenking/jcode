@@ -426,7 +426,7 @@ struct RewindUndoSnapshot {
     visible_message_count: usize,
 }
 
-struct TurnFailover {
+pub(crate) struct TurnFailover {
     selected_provider: Arc<dyn Provider>,
     provider_key: Option<String>,
     route_api_method: Option<String>,
@@ -437,16 +437,15 @@ enum TurnProviderSession {
     Reset,
     Restore(Option<String>),
 }
-
 struct PinnedProvider {
     pin: jcode_session_types::routing::RoutingRoutePin,
     provider: Arc<dyn Provider>,
 }
-
 pub struct Agent {
     turn_ownership: turn_ownership::TurnOwnership,
     provider: Arc<dyn Provider>,
-    turn_failover: Option<TurnFailover>,
+    pub(crate) turn_failover: Option<TurnFailover>,
+    turn_serving_model: Option<String>,
     pinned_provider: Option<PinnedProvider>,
     registry: Registry,
     skills: Arc<SkillRegistry>,
@@ -633,6 +632,7 @@ impl Agent {
             turn_ownership: Default::default(),
             provider,
             turn_failover: None,
+            turn_serving_model: None,
             pinned_provider: None,
             registry,
             skills,
@@ -1677,6 +1677,7 @@ impl Agent {
                     tool_duration_ms: None,
                     token_usage: None,
                 };
+                self.record_inserted_transcript_message(&stored_message);
                 self.session
                     .insert_message(index + 1 + inserted + offset, stored_message);
                 self.tool_result_ids.insert(id.clone());
@@ -1686,7 +1687,6 @@ impl Agent {
         }
 
         self.tool_output_scan_index = self.session.message_count();
-
         if repaired > 0 {
             self.persist_session_best_effort("missing tool-output repair");
             self.cache_tracker.reset();

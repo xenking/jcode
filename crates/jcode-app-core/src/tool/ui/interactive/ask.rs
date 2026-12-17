@@ -329,6 +329,16 @@ pub(super) async fn register(
     let info = spawn_info(&requester).await;
     let worker = worker_name(&requester, info.label.as_deref());
     let chain = chain.unwrap_or(info.ancestors);
+    let coordinators = if kind.is_question() && opener.is_none() {
+        chain
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index == 0 || *index + 1 == chain.len())
+            .map(|(_, session)| session.clone())
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
     let generation = NEXT.fetch_add(1, Ordering::Relaxed);
     let request_id = match &opener {
         Some(opener) => client_ask_id(&requester, &opener.key),
@@ -427,6 +437,13 @@ pub(super) async fn register(
             previous.closed.cancel();
         }
         present(&mut state, &request_id);
+    }
+    for session_id in coordinators {
+        crate::bus::Bus::global().publish(crate::bus::BusEvent::SwarmOwnerAskOpened {
+            session_id,
+            worker_session_id: requester.clone(),
+            request_id: request_id.clone(),
+        });
     }
     let entry = Entry {
         request_id: request_id.clone(),
@@ -599,23 +616,42 @@ pub(crate) async fn wait(
     wait_for_answer(entry, receiver, requester, call, None, parks_turn).await
 }
 
-pub(crate) fn owned_pending(requester: &str) -> Vec<(String, AskKind, u64)> {
+pub(crate) fn pending_for(session_id: &str) -> Vec<(String, AskKind, u64, String)> {
     let state = state();
-    let mut asks: Vec<(String, AskKind, u64)> = by_generation(&state, |pending| {
-        pending.requester == requester && pending.opener.is_none()
+    let mut asks: Vec<_> = by_generation(&state, |pending| {
+        pending.opener.is_none()
+            && (pending.requester == session_id || worker_question_for(pending, session_id))
     })
     .into_iter()
     .map(|id| {
         let pending = &state.pending[&id];
-        (id, pending.kind, pending.revision)
+        (
+            id,
+            pending.kind,
+            pending.revision,
+            pending.requester.clone(),
+        )
     })
     .collect();
     for (id, deferred) in &state.deferred {
-        if deferred.requester == requester && deferred.remote {
-            asks.push((id.clone(), AskKind::Question, 0));
+        if deferred.requester == session_id && deferred.remote {
+            asks.push((id.clone(), AskKind::Question, 0, session_id.to_owned()));
         }
     }
     asks
+}
+
+fn worker_question_for(pending: &Pending, session_id: &str) -> bool {
+    pending.kind.is_question()
+        && pending.opener.is_none()
+        && pending.remote.is_none()
+        && pending.chain.iter().any(|ancestor| ancestor == session_id)
+}
+
+pub(crate) fn worker_question_ids(worker: &str, coordinator: &str) -> Vec<String> {
+    by_generation(&state(), |pending| {
+        pending.requester == worker && worker_question_for(pending, coordinator)
+    })
 }
 
 pub(crate) fn update(

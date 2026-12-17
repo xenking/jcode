@@ -3,7 +3,6 @@
 use super::spawn_workspace::resolve as resolve_spawn_working_dir;
 use super::{
     CoordinatorSpawnIdentity, ensure_spawn_coordinator_swarm, owns_worker,
-    prepare_visible_spawn_session, register_visible_spawned_member,
     resolve_coordinator_spawn_identity, resolve_stop_target_session, resolve_swarm_spawn_selection,
     spawn_admission_lock,
 };
@@ -11,7 +10,7 @@ use crate::agent::Agent;
 use crate::message::{Message, ToolDefinition};
 use crate::protocol::{NotificationType, ServerEvent};
 use crate::provider::{EventStream, Provider};
-use crate::server::{SwarmEventType, SwarmMember, VersionedPlan};
+use crate::server::{SwarmMember, VersionedPlan};
 use crate::tool::Registry;
 use anyhow::Result;
 use async_trait::async_trait;
@@ -323,10 +322,8 @@ async fn assert_headless_initial_status(has_initial_turn: bool, expected: &str) 
         &sessions,
         &Arc::new(RwLock::new(String::new())),
         &provider,
-        "create_session:",
+        None,
         &members,
-        &Arc::new(RwLock::new(HashMap::new())),
-        &Arc::new(RwLock::new(HashMap::new())),
         &Arc::new(RwLock::new(HashMap::new())),
         &Arc::new(RwLock::new(HashMap::new())),
         false,
@@ -339,13 +336,9 @@ async fn assert_headless_initial_status(has_initial_turn: bool, expected: &str) 
     )
     .await;
     crate::env::remove_var("JCODE_HOME");
-    let result: serde_json::Value = serde_json::from_str(&result.unwrap()).unwrap();
     let members = members.read().await;
-    let worker = &members[result["session_id"].as_str().unwrap()];
-    assert_eq!(
-        worker.status, expected,
-        "only a pending first turn makes a fresh worker running"
-    );
+    let worker = &members[&result.unwrap().session_id];
+    assert_eq!(worker.status, expected);
 }
 
 async fn assert_premium_worker_approval(model: &str, auto_lane: bool, speed: Option<SpeedMode>) {

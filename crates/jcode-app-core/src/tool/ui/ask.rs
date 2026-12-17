@@ -1,8 +1,8 @@
 //! `ask`: block the turn on the user answering 1-4 multiple-choice questions.
 //!
-//! The question goes through [`super::interactive::ask`]: it is shown on the
-//! nearest client up the session's spawn chain and stays pending, with no
-//! timeout and no assumed answer, until a client attaches and a person replies.
+//! The question goes through [`super::interactive::ask`]. Worker questions go
+//! to the swarm root, not the worker's tab. Questions stay pending until a
+//! person replies, with no timeout or assumed answer.
 use super::{Tool, ToolContext, ToolOutput};
 use crate::protocol::{AskKind, AskQuestion, AskRecord, validate_ask_questions};
 use anyhow::{Result, anyhow};
@@ -118,7 +118,7 @@ impl Tool for AskTool {
 
     fn description(&self) -> &str {
         "Ask for owner decisions, not researchable facts. Batch 1-4 questions and mark the recommended option \"(Recommended)\". Never assume a skipped answer. \
-         Blocks by default; open continues work and a reply wakes you. Use wait with the returned request_id to retrieve it. Worker cards can reach the spawner or swarm root. \
+         Blocks by default; open continues work and a reply wakes you. Use wait with the returned request_id to retrieve it. Worker cards appear in the swarm root, and list includes pending questions from your workers. \
          Form answers use bind IDs. Update can add approval context fields but cannot change approval identity, arguments or choices; use wait to read submitted values."
     }
 
@@ -233,8 +233,12 @@ impl Tool for AskTool {
                 ));
             }
             Action::List => {
-                let asks = super::interactive::owned_pending(&ctx.session_id).into_iter()
-                    .map(|(id, kind, revision)| json!({"request_id": id, "kind": kind, "revision": revision})).collect::<Vec<_>>();
+                let asks = super::interactive::pending_for(&ctx.session_id)
+                    .into_iter()
+                    .map(|(id, kind, revision, requester)| {
+                        json!({"request_id": id, "kind": kind, "revision": revision, "requester_session_id": requester})
+                    })
+                    .collect::<Vec<_>>();
                 return Ok(ToolOutput::new(json!({"pending":asks}).to_string()));
             }
             Action::Ask | Action::Open => {}

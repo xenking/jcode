@@ -43,7 +43,7 @@ pub async fn run() -> Result<()> {
         if let Some(cwd) = &args.cwd {
             std::env::set_current_dir(cwd)?;
         }
-        return dispatch::run_main(args).await;
+        return Box::pin(dispatch::run_main(args)).await;
     }
     startup_profile::init();
 
@@ -164,7 +164,7 @@ pub async fn run() -> Result<()> {
     let args = parse_and_prepare_args(args)?;
     spawn_background_update_check(&args);
 
-    if let Err(e) = dispatch::run_main(args).await {
+    if let Err(e) = Box::pin(dispatch::run_main(args)).await {
         report_main_error(&e);
         return Err(e);
     }

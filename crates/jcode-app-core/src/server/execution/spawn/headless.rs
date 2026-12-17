@@ -2,12 +2,13 @@ use crate::agent::Agent;
 use crate::protocol::ServerEvent;
 use crate::provider::Provider;
 use crate::server::{
-    SessionInterruptQueues, SwarmMember, VersionedPlan, broadcast_swarm_status,
-    register_background_tool_signal, register_session_interrupt_queue, swarm_id_for_session,
+    SessionInterruptQueues, SwarmMember, broadcast_swarm_status, register_background_tool_signal,
+    register_session_interrupt_queue, swarm_id_for_session,
 };
 use crate::tool::Registry;
 use anyhow::Result;
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::{Mutex, RwLock};
@@ -30,6 +31,17 @@ pub(super) enum HeadlessMemoryScope {
     IsolatedTest,
 }
 
+#[derive(serde::Serialize)]
+pub(super) struct CreatedHeadlessSession {
+    pub(super) session_id: String,
+    pub(super) working_dir: Option<PathBuf>,
+    pub(super) swarm_id: Option<String>,
+    friendly_name: String,
+    is_canary: bool,
+    #[serde(skip)]
+    pub(super) agent: Arc<Mutex<Agent>>,
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "headless session creation wires provider, global session, swarm state, interrupts, and MCP pool together"
@@ -38,11 +50,9 @@ pub(in crate::server) async fn create_headless_session(
     sessions: &SessionAgents,
     global_session_id: &Arc<RwLock<String>>,
     provider_template: &Arc<dyn Provider>,
-    command: &str,
+    working_dir: Option<&Path>,
     swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
     swarms_by_id: &Arc<RwLock<HashMap<String, HashSet<String>>>>,
-    swarm_coordinators: &Arc<RwLock<HashMap<String, String>>>,
-    _swarm_plans: &Arc<RwLock<HashMap<String, VersionedPlan>>>,
     soft_interrupt_queues: &SessionInterruptQueues,
     selfdev_requested: bool,
     prepared: Option<super::premium_spawn::PreparedSwarmWorker>,
@@ -51,21 +61,12 @@ pub(in crate::server) async fn create_headless_session(
     has_initial_turn: bool,
     memory_scope: HeadlessMemoryScope,
     session_id: Option<String>,
-) -> Result<String> {
+) -> Result<CreatedHeadlessSession> {
     let _runtime_activity = crate::runtime_activity::global().try_enter()?;
     let memory_enabled = crate::config::config().features.memory;
     let swarm_enabled = crate::config::config().features.swarm;
 
-    let working_dir = if let Some(path_str) = command.strip_prefix("create_session:") {
-        let path_str = path_str.trim();
-        if !path_str.is_empty() {
-            Some(std::path::PathBuf::from(path_str))
-        } else {
-            None
-        }
-    } else {
-        None
-    };
+    let working_dir = working_dir.map(Path::to_path_buf);
 
     let provider = prepared.as_ref().map_or_else(
         || provider_template.fork(),
@@ -100,6 +101,9 @@ pub(in crate::server) async fn create_headless_session(
         report_back_to_session_id.clone(),
         session_id,
     );
+    if selfdev_requested {
+        new_agent.set_canary("self-dev");
+    }
     let mut spawn_grant = None;
     let isolation = prepared
         .as_ref()
@@ -154,10 +158,6 @@ pub(in crate::server) async fn create_headless_session(
                 new_agent.set_agent_model_override(&target, Some(model))?;
             }
         }
-    }
-
-    if selfdev_requested {
-        new_agent.set_canary("self-dev");
     }
 
     {
@@ -249,9 +249,9 @@ pub(in crate::server) async fn create_headless_session(
                 working_dir: working_dir.clone(),
                 swarm_id: swarm_id.clone(),
                 swarm_enabled,
-                // A spawned worker owns a pending first turn already. Publishing
-                // ready here falsely completes coordinator awaits before launch.
-                status: if has_initial_turn { "running" } else { "ready" }.to_string(),
+                // Await must not see ready before launch or running before the
+                // server has claimed the first turn.
+                status: if has_initial_turn { "spawned" } else { "ready" }.to_string(),
                 detail: None,
                 task_label: None,
                 friendly_name: Some(friendly_name.clone()),
@@ -287,16 +287,6 @@ pub(in crate::server) async fn create_headless_session(
             .insert(client_session_id.clone());
     }
 
-    // Headless sessions never auto-claim coordinator; only TUI-connected sessions do.
-    let is_new_coordinator = false;
-    let _ = swarm_coordinators;
-    if is_new_coordinator {
-        let mut members = swarm_members.write().await;
-        if let Some(m) = members.get_mut(&client_session_id) {
-            m.role = "coordinator".to_string();
-        }
-    }
-
     if let Some(ref id) = swarm_id {
         broadcast_swarm_status(id, swarm_members, swarms_by_id).await;
     }
@@ -315,14 +305,14 @@ pub(in crate::server) async fn create_headless_session(
         ),
     );
 
-    Ok(serde_json::json!({
-        "session_id": client_session_id,
-        "working_dir": working_dir,
-        "swarm_id": swarm_id,
-        "friendly_name": friendly_name,
-        "is_canary": selfdev_requested,
+    Ok(CreatedHeadlessSession {
+        session_id: client_session_id,
+        working_dir,
+        swarm_id,
+        friendly_name,
+        is_canary: selfdev_requested,
+        agent,
     })
-    .to_string())
 }
 
 #[cfg(test)]

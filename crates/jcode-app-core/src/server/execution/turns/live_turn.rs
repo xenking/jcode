@@ -276,6 +276,7 @@ pub(super) async fn spawn_live_turn(
                         error: Some("stopped by user".into()),
                     });
                 }
+                agent.finish_force_stopped_transcript_turn();
                 let _ = event_tx.send(ServerEvent::TurnStopped {
                     reason: crate::protocol::TurnStopReason::Interrupted,
                     message: "Turn force stopped by user".into(),

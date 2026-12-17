@@ -275,6 +275,7 @@ pub(super) async fn handle_comm_list(
                             .map(|path| path.display().to_string())
                             .collect();
                         files.sort();
+                        let owner_wait = super::ask_chain::owner_wait_detail(sid, &req_session_id);
                         MemberStatic {
                             session_id: sid.clone(),
                             isolation: member
@@ -284,8 +285,12 @@ pub(super) async fn handle_comm_list(
                             working_dir: member.working_dir.clone(),
                             friendly_name: member.friendly_name.clone(),
                             files,
-                            status: member.status.clone(),
-                            detail: member.detail.clone(),
+                            status: if owner_wait.is_some() {
+                                super::ask_chain::WAITING_ON_OWNER.into()
+                            } else {
+                                member.status.clone()
+                            },
+                            detail: owner_wait.or_else(|| member.detail.clone()),
                             task_label: member.task_label.clone(),
                             role: member.role.clone(),
                             is_headless: member.is_headless,

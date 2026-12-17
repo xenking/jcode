@@ -21,6 +21,7 @@ pub(super) async fn remove_member_and_record_departure(
         }
     };
     if was_member {
+        crate::server::harness_listener::federation::governance::member_left(swarm_id, session_id);
         run_blocking_io(|| {
             remember_terminal_swarm_departure(swarm_id, session_id);
         });

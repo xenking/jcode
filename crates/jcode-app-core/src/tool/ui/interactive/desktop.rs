@@ -1,6 +1,6 @@
 //! Which attached Desktop can show a session's native UI: its own, or for a
 //! worker the one its ask cards reach.
-use super::{DesktopCapabilities, State, presentation_sessions, spawn_info, state, worker_name};
+use super::{DesktopCapabilities, State, spawn_info, state, worker_name};
 
 fn desktop_attached(
     state: &State,
@@ -34,7 +34,7 @@ pub(crate) async fn applet_homes(session_id: &str) -> Vec<AppletHome> {
     let info = spawn_info(session_id).await;
     let state = state();
     std::iter::once(session_id)
-        .chain(presentation_sessions(session_id, &info.ancestors).filter(|s| *s != session_id))
+        .chain(info.ancestors.last().map(String::as_str))
         .map(|shown_in| AppletHome {
             shown_in: shown_in.to_owned(),
             worker: (shown_in != session_id)

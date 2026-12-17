@@ -132,6 +132,19 @@ pub struct ActiveTurnGuard {
     control: Arc<Mutex<TurnControl>>,
 }
 
+static LAST_INTERRUPTION: LazyLock<Mutex<HashMap<String, TurnInterruptionReason>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Take the interruption reason recorded when the last turn guard of this
+/// session dropped. The turn lease keeps a second turn of the same session
+/// from starting between the guard drop and this call.
+pub(crate) fn take_interruption(session_id: &str) -> Option<TurnInterruptionReason> {
+    LAST_INTERRUPTION
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .remove(session_id)
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) enum StopIntent {
     #[default]
@@ -365,6 +378,20 @@ pub fn rename_active_turns(old_session_id: &str, new_session_id: &str) {
 
 impl Drop for ActiveTurnGuard {
     fn drop(&mut self) {
+        let reason = control_lock(&self.control).interruption_reason;
+        if crate::server::harness_listener::federation::governance::observes(&self.session_id) {
+            let mut last = LAST_INTERRUPTION
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            match reason {
+                Some(reason) => {
+                    last.insert(self.session_id.clone(), reason);
+                }
+                None => {
+                    last.remove(&self.session_id);
+                }
+            }
+        }
         let remaining = {
             let mut map = active_turns();
             // Remove by token across every session bucket: the turn may
