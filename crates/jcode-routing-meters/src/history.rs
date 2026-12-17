@@ -60,14 +60,7 @@ impl UsageHistory {
         let from = iso(now - WEEK_SECS);
         let to = iso(now);
         let placeholders = placeholders(3, families.len());
-        let sql = format!(
-            "SELECT COUNT(s.cost_micros), COALESCE(SUM(s.cost_micros), 0)
-             FROM requests r LEFT JOIN request_stats s USING(request_id)
-             WHERE julianday(r.at) >= julianday(?1)
-               AND julianday(r.at) <= julianday(?2)
-               AND lower(r.provider) IN ({placeholders})"
-        );
-        let mut stmt = db.prepare(&sql).ok()?;
+        let mut stmt = db.prepare(&forecast_sql(&placeholders)).ok()?;
         let mut params: Vec<String> = vec![from, to];
         params.extend(families);
         let (priced, micros): (i64, i64) = stmt
@@ -136,6 +129,30 @@ impl UsageHistory {
     }
 }
 
+// `at` is compared as raw text: the writer stores `chrono::Utc::now().to_rfc3339()`
+// (always `+00:00`, 0/3/6/9 fractional digits), which sorts chronologically and
+// against the whole-second bounds from `iso`. `provider` is matched with NOCASE
+// on its own column so `requests_provider_at(provider COLLATE NOCASE, at)` serves
+// both predicates; wrapping either column in a function forces a full scan.
+pub(crate) fn forecast_sql(placeholders: &str) -> String {
+    format!(
+        "SELECT COUNT(s.cost_micros), COALESCE(SUM(s.cost_micros), 0)
+         FROM requests r LEFT JOIN request_stats s USING(request_id)
+         WHERE r.provider COLLATE NOCASE IN ({placeholders})
+           AND r.at >= ?1 AND r.at <= ?2"
+    )
+}
+
+pub(crate) fn spend_sql(filter: &str, placeholders: &str) -> String {
+    format!(
+        "SELECT COUNT(*), COUNT(s.cost_micros), COALESCE(SUM(s.cost_micros), 0)
+         FROM requests r LEFT JOIN request_stats s USING(request_id)
+         WHERE r.provider COLLATE NOCASE IN ({placeholders})
+           AND r.at >= ?1 AND r.at <= ?2
+           {filter}"
+    )
+}
+
 fn iso(now: i64) -> String {
     DateTime::<Utc>::from_timestamp(now, 0)
         .unwrap_or(DateTime::<Utc>::UNIX_EPOCH)
@@ -148,7 +165,7 @@ fn parse_at(raw: &str) -> Option<i64> {
         .map(|at| at.timestamp())
 }
 
-fn placeholders(start: usize, count: usize) -> String {
+pub(crate) fn placeholders(start: usize, count: usize) -> String {
     (0..count)
         .map(|index| format!("?{}", start + index))
         .collect::<Vec<_>>()
@@ -187,15 +204,24 @@ pub(crate) fn provider_family(raw: &str) -> String {
     }
 }
 
-fn earliest_request(db: &Connection, families: &[String]) -> Option<i64> {
-    let placeholders = placeholders(1, families.len());
-    let sql = format!(
-        "SELECT at FROM requests WHERE lower(provider) IN ({placeholders}) ORDER BY julianday(at) LIMIT 1"
-    );
-    let raw: String = db
-        .query_row(&sql, params_from_iter(families.iter()), |row| row.get(0))
-        .ok()?;
-    parse_at(&raw)
+pub(crate) fn earliest_request(db: &Connection, families: &[String]) -> Option<i64> {
+    // One indexed MIN probe per family; a combined IN + ORDER BY would sort every row.
+    let mut earliest: Option<String> = None;
+    for family in families {
+        let raw: Option<String> = db
+            .query_row(
+                "SELECT MIN(at) FROM requests WHERE provider COLLATE NOCASE = ?1",
+                [family],
+                |row| row.get(0),
+            )
+            .ok()?;
+        if let Some(raw) = raw
+            && earliest.as_ref().is_none_or(|best| raw < *best)
+        {
+            earliest = Some(raw);
+        }
+    }
+    parse_at(&earliest?)
 }
 
 /// `(total requests, priced requests, cost micros)` attributed to `account`
@@ -215,15 +241,7 @@ fn account_spend(
     } else {
         "AND instr(r.api_method, '@') = 0"
     };
-    let sql = format!(
-        "SELECT COUNT(*), COUNT(s.cost_micros), COALESCE(SUM(s.cost_micros), 0)
-         FROM requests r LEFT JOIN request_stats s USING(request_id)
-         WHERE julianday(r.at) >= julianday(?1)
-           AND julianday(r.at) <= julianday(?2)
-           {filter}
-           AND lower(r.provider) IN ({placeholders})"
-    );
-    let mut stmt = db.prepare(&sql).ok()?;
+    let mut stmt = db.prepare(&spend_sql(filter, &placeholders)).ok()?;
     let mut params: Vec<String> = vec![iso(from), iso(to)];
     if let Some(label) = label {
         params.push(label.to_string());
