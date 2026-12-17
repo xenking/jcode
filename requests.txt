@@ -1,1 +1,1 @@
-b0a9a6b444d5f9f0a533767dcfdd6cc3a7e8f322 release
+b0a9a6b444d5f9f0a533767dcfdd6cc3a7e8f322 debug
