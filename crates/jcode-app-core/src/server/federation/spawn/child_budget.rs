@@ -12,6 +12,9 @@ use super::super::budget;
 use super::remote::Transport;
 use super::store::fresh_op;
 
+static CHILD_TRANSFERS: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+    std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
+
 pub(super) async fn reserve(
     home: &Path,
     transport: &dyn Transport,
@@ -21,6 +24,7 @@ pub(super) async fn reserve(
     executor: DaemonId,
     amount: Envelope,
 ) -> Result<Credit> {
+    let _serial = CHILD_TRANSFERS.lock().await;
     let (remaining, parent_executor) =
         budget::child_move_plan(home, parent, parent_credit, amount)?;
     let op = fresh_op();

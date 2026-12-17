@@ -122,6 +122,24 @@ impl Hosted {
                 "a remote spawn needs a non-zero budget",
             ));
         }
+        if let Some(SeatBody::Host(current)) = self.store.current_seat_logged(request.attempt.seat)
+        {
+            if current.coordinator_daemon != peer {
+                return Err(Refusal::new(
+                    SpawnRefusalKind::NotVisible,
+                    "this peer does not coordinate that seat",
+                ));
+            }
+            if request.attempt.generation < current.attempt.generation {
+                return Err(Refusal::new(
+                    SpawnRefusalKind::StaleAttempt,
+                    format!(
+                        "attempt {} was superseded by attempt {}",
+                        request.attempt.generation, current.attempt.generation
+                    ),
+                ));
+            }
+        }
         let workspace = enroll::workspace(
             &self.home,
             peer,
