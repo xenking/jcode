@@ -182,6 +182,20 @@ pub(super) struct LightweightControlContext<'a> {
 pub(super) mod side_question_control;
 use side_question_control::handle_side_question_control;
 
+/// Routing views read SQLite history and can take seconds under load; write the
+/// reply from a task so the connection keeps serving other requests.
+fn spawn_routing_write(
+    writer: Arc<Mutex<crate::transport::WriteHalf>>,
+    build: impl Future<Output = crate::protocol::ServerEvent> + Send + 'static,
+) {
+    crate::runtime_activity::spawn(async move {
+        let event = build.await;
+        if let Err(error) = write_direct_event(&writer, &event).await {
+            crate::logging::debug(&format!("routing view reply write failed: {error}"));
+        }
+    });
+}
+
 pub(super) async fn handle_lightweight_control_request(
     request: Request,
     writer: Arc<Mutex<crate::transport::WriteHalf>>,
@@ -217,17 +231,22 @@ pub(super) async fn handle_lightweight_control_request(
         return write_direct_event(&writer, &handle_side_question_control(request).await).await;
     }
     if let Request::RoutingView { id } = request {
-        return write_direct_event(&writer, &super::routing_view_request::reply(id).await).await;
+        spawn_routing_write(writer, super::routing_view_request::reply(id));
+        return Ok(());
     }
     if let Request::SetRoutingMultiplier {
         id,
-        ref account,
+        account,
         multiplier,
     } = request
     {
-        let event =
-            super::routing_view_request::apply_multiplier(id, account.clone(), multiplier).await;
-        return write_direct_event(&writer, &event).await;
+        return match super::routing_view_request::apply_multiplier(id, account, multiplier).await {
+            Ok(view) => {
+                spawn_routing_write(writer, view);
+                Ok(())
+            }
+            Err(error) => write_direct_event(&writer, &error).await,
+        };
     }
     if let Request::ListSkills { id, working_dir } = request {
         let event = super::skill_list_request::reply(id, working_dir).await;

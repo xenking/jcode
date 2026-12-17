@@ -1021,6 +1021,67 @@ fn stop_marker(session: &str) {
     drop(crate::turn_activity::global().stop(session).unwrap());
 }
 
+#[cfg(target_os = "macos")]
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn a_bound_computer_use_consent_uses_the_remote_approval_route() {
+    let _env = crate::storage::lock_test_env();
+    let _home = StopHome::new();
+    let session = crate::id::new_id("session");
+    crate::server::harness_listener::federation::register_bound_session(
+        &crate::storage::jcode_dir().unwrap(),
+        &session,
+    );
+    let error = present_ask(AskRequest {
+        kind: AskKind::ComputerUse,
+        ..request(&session, "computer-consent")
+    })
+    .await
+    .err()
+    .expect("a bound computer-use consent must leave the local path");
+    assert!(
+        matches!(&error, AskFailure::WithdrawnWithReason(reason) if reason.contains("federation approvals are not running")),
+        "{error:?}"
+    );
+    assert!(
+        !state()
+            .pending
+            .values()
+            .any(|pending| pending.requester == session),
+        "the bound consent must not leave a local pending card"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn an_unreadable_binding_rejects_bound_consent_routing() {
+    let _env = crate::storage::lock_test_env();
+    let _home = StopHome::new();
+    let session = crate::id::new_id("session");
+    let dir = crate::storage::jcode_dir().unwrap().join("federation");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("budgets.sqlite3"), b"not a sqlite database").unwrap();
+    let error = present_ask(AskRequest {
+        kind: AskKind::ComputerUse,
+        ..request(&session, "corrupt-consent")
+    })
+    .await
+    .err()
+    .expect("an unreadable binding must reject the ask");
+    assert!(
+        matches!(&error, AskFailure::WithdrawnWithReason(reason) if reason.contains("approval routing unavailable")),
+        "{error:?}"
+    );
+    assert!(
+        !state()
+            .pending
+            .values()
+            .any(|pending| pending.requester == session),
+        "the rejected consent must not leave a local pending card"
+    );
+}
+
 #[tokio::test]
 #[allow(clippy::await_holding_lock)]
 async fn a_workers_approval_is_never_shown_on_a_stopped_parent() {

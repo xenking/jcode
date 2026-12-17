@@ -87,19 +87,44 @@ fn validate_rights(rights: &mut SpawnRights, ancestry: usize, config: &AgentsCon
     Ok(())
 }
 
-pub(in crate::server) fn snapshot(member: &SwarmMember) -> Option<SpawnGrant> {
+/// Live grant state of `sessions`, read on one ledger connection. Blocking:
+/// call it before taking a lock that others wait on. A session that could not
+/// be read is left out, and `snapshot` falls back to its stored grant.
+pub(in crate::server) fn load_states(
+    sessions: impl IntoIterator<Item = String>,
+) -> HashMap<String, worker_budget::SpawnGrantState> {
+    let sessions: Vec<String> = sessions.into_iter().collect();
+    let loaded = match worker_budget::spawn_grant_states(sessions.iter().map(String::as_str)) {
+        Ok(loaded) => loaded,
+        Err(error) => {
+            crate::logging::warn(&format!("Could not load live spawn grants: {error}"));
+            return HashMap::new();
+        }
+    };
+    loaded
+        .into_iter()
+        .filter_map(|(session, state)| match state {
+            Ok(state) => Some((session, state)),
+            Err(error) => {
+                crate::logging::warn(&format!("Could not load live spawn grant: {error}"));
+                None
+            }
+        })
+        .collect()
+}
+
+pub(in crate::server) fn snapshot(
+    member: &SwarmMember,
+    states: &HashMap<String, worker_budget::SpawnGrantState>,
+) -> Option<SpawnGrant> {
     let clean_root =
         member.report_back_to_session_id.is_none() && member.runtime.spawn_grant.is_none();
     let mut grant = match &member.runtime.spawn_grant {
         Some(grant) => grant.clone(),
         None => SpawnGrant::default(),
     };
-    let (owner, limits) = match worker_budget::spawn_grant_state(&member.session_id) {
-        Ok(state) => state,
-        Err(error) => {
-            crate::logging::warn(&format!("Could not load live spawn grant: {error}"));
-            return member.runtime.spawn_grant.clone();
-        }
+    let Some((owner, limits)) = states.get(&member.session_id).cloned() else {
+        return member.runtime.spawn_grant.clone();
     };
     if let Some(edit) = owner {
         grant.spawn = Some(edit.rights);

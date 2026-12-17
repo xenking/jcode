@@ -86,6 +86,7 @@ fn open(path: &Path) -> Result<Connection> {
           cached_input INTEGER NOT NULL, uncached_input INTEGER NOT NULL, output INTEGER NOT NULL,
           miss_reason TEXT, missed_tokens INTEGER NOT NULL);
         CREATE INDEX IF NOT EXISTS requests_route ON requests(provider, model, api_method);
+        CREATE INDEX IF NOT EXISTS requests_provider_at ON requests(provider COLLATE NOCASE, at);
         CREATE TABLE IF NOT EXISTS unknown_attempts (
           session_id TEXT NOT NULL, at TEXT NOT NULL,
           provider TEXT NOT NULL, model TEXT NOT NULL, api_method TEXT NOT NULL,

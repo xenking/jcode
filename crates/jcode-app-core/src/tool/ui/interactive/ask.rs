@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::mcp::approvals::{self, Grant};
+use crate::server::harness_listener::federation as fed;
 use anyhow::{Result, ensure};
 use jcode_tool_core::McpApprovalRequest;
 use serde::{Deserialize, Serialize};
@@ -59,7 +60,51 @@ async fn prepare(
     mcp_scope: Option<Scope>,
     call: String,
     waiter: Option<Waiter>,
-) -> Result<impl Future<Output = Result<AnsweredAsk, AskFailure>> + use<>, AskFailure> {
+) -> Result<Pin<Box<dyn Future<Output = Result<AnsweredAsk, AskFailure>> + Send>>, AskFailure> {
+    if let Some(route) = fed::approval_route_for_ask(&request.requester, request.kind)? {
+        validate_card(request.kind, &request.questions, body.as_deref())
+            .map_err(|error| AskFailure::Invalid(error.to_string()))?;
+        let requester = request.requester.clone();
+        let call = call.clone();
+        if let Some(scope) = &mcp_scope
+            && scope.already_granted(&requester)
+        {
+            let questions = request.questions;
+            return Ok(Box::pin(std::future::ready(Ok(AnsweredAsk {
+                questions,
+                response: covered_reply(0, None),
+                by: "a saved grant".into(),
+            }))));
+        }
+        let parks_turn = request.parks_turn;
+        let questions = request.questions.clone();
+        let kind = request.kind;
+        let info = spawn_info(&requester).await;
+        let worker = worker_name(&requester, info.label.as_deref());
+        let chain = request.chain.unwrap_or(info.ancestors);
+        let (approval, mapped) =
+            fed::raise_remote_approval(route, kind, questions.clone(), body.clone())?;
+        let (entry, answer_rx) = register_remote(
+            requester.clone(),
+            call.clone(),
+            questions,
+            body,
+            kind,
+            worker,
+            chain,
+            mcp_scope,
+            waiter,
+            false,
+            approval,
+        )?;
+        let answer_rx = answer_rx.ok_or_else(|| {
+            AskFailure::Invalid("a blocking ask must register an answer receiver".into())
+        })?;
+        remote::spawn_remote_bridge(&entry.request_id, entry.generation, mapped);
+        return Ok(Box::pin(async move {
+            wait_for_answer(entry, answer_rx, &requester, &call, None, parks_turn).await
+        }));
+    }
     let (requester, attach_wait, parks_turn) = (
         request.requester.clone(),
         request.attach_wait,
@@ -79,10 +124,10 @@ async fn prepare(
         })?;
         (entry, receiver)
     };
-    Ok(async move {
+    Ok(Box::pin(async move {
         let parks_turn = parks_turn && entry.withdraw_on_drop;
         wait_for_answer(entry, answer_rx, &requester, &call, attach_wait, parks_turn).await
-    })
+    }))
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -100,6 +145,7 @@ pub(super) struct Deferred {
     generation: u64,
     answer: AnswerRx,
     observes_approval: bool,
+    pub(super) remote: bool,
 }
 
 impl Deferred {
@@ -109,6 +155,14 @@ impl Deferred {
             generation,
             answer,
             observes_approval: false,
+            remote: false,
+        }
+    }
+
+    pub(super) fn open_remote(requester: String, generation: u64, answer: AnswerRx) -> Self {
+        Self {
+            remote: true,
+            ..Self::open(requester, generation, answer)
         }
     }
 }
@@ -133,6 +187,38 @@ pub(crate) async fn open(
     request: AskRequest,
     body: Option<Box<View>>,
 ) -> Result<String, AskFailure> {
+    if let Some(route) = fed::approval_route_for_ask(&request.requester, request.kind)? {
+        validate_card(request.kind, &request.questions, body.as_deref())
+            .map_err(|error| AskFailure::Invalid(error.to_string()))?;
+        if !deferred_capacity(&state(), &request.requester) {
+            return Err(AskFailure::Invalid(
+                "wait on or withdraw an open ask before opening another (limit: 8)".into(),
+            ));
+        }
+        let questions = request.questions.clone();
+        let kind = request.kind;
+        let info = spawn_info(&request.requester).await;
+        let worker = worker_name(&request.requester, info.label.as_deref());
+        let chain = request.chain.unwrap_or(info.ancestors);
+        let (approval, mapped) =
+            fed::raise_remote_approval(route, kind, questions.clone(), body.clone())?;
+        let (entry, _) = register_remote(
+            request.requester.clone(),
+            request.call.clone(),
+            questions,
+            body,
+            kind,
+            worker,
+            chain,
+            None,
+            None,
+            true,
+            approval,
+        )?;
+        let request_id = entry.request_id.clone();
+        remote::spawn_remote_bridge(&request_id, entry.generation, mapped);
+        return Ok(request_id);
+    }
     Ok(register(request, body, true, None, None, None)
         .await?
         .0
@@ -263,6 +349,7 @@ pub(super) async fn register(
                     request_id,
                     generation,
                     withdraw_on_drop: false,
+                    remote: false,
                 },
                 None,
             ));
@@ -283,6 +370,7 @@ pub(super) async fn register(
                     request_id,
                     generation,
                     withdraw_on_drop: false,
+                    remote: false,
                 },
                 answer_rx,
             ));
@@ -326,6 +414,7 @@ pub(super) async fn register(
                 mcp_scope,
                 closed: CancellationToken::new(),
                 opener: opener.clone(),
+                remote: None,
             },
         );
         if let Some(waiter) = waiter {
@@ -344,12 +433,91 @@ pub(super) async fn register(
         generation,
         // A client ask outlives the request that opened it.
         withdraw_on_drop: !deferred && opener.is_none(),
+        remote: false,
     };
     Ok((entry, answer_rx))
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(super) fn register_remote(
+    requester: String,
+    call: String,
+    questions: Vec<AskQuestion>,
+    body: Option<Box<View>>,
+    kind: AskKind,
+    worker: String,
+    chain: Vec<String>,
+    mcp_scope: Option<Scope>,
+    waiter: Option<Waiter>,
+    deferred: bool,
+    approval: jcode_federation_types::approval::ApprovalId,
+) -> Result<(Entry, Option<AnswerRx>), AskFailure> {
+    let generation = NEXT.fetch_add(1, Ordering::Relaxed);
+    let request_id = if deferred {
+        format!("remote-deferred-{}", approval.0)
+    } else {
+        format!("remote-blocking-{}", approval.0)
+    };
+    let (answer_tx, answer_rx) = oneshot::channel();
+    let (returned, deferred_rx) = if deferred {
+        (None, Some(answer_rx))
+    } else {
+        (Some(answer_rx), None)
+    };
+    {
+        let mut state = state();
+        if let Some(rx) = deferred_rx {
+            state.deferred.insert(
+                request_id.clone(),
+                Deferred::open_remote(requester.clone(), generation, rx),
+            );
+        }
+        state.pending.insert(
+            request_id.clone(),
+            Pending {
+                generation,
+                request_id: request_id.clone(),
+                call,
+                requester: requester.clone(),
+                chain,
+                worker,
+                questions,
+                revision: 0,
+                body,
+                kind,
+                direct: None,
+                presented_to: None,
+                ever_presented: false,
+                shown_on: Vec::new(),
+                deferred,
+                answer: answer_tx,
+                context_reply: None,
+                mcp_scope,
+                closed: CancellationToken::new(),
+                opener: None,
+                remote: Some(remote::RemoteCard::hidden()),
+            },
+        );
+        if let Some(waiter) = waiter {
+            state.parked.insert(
+                request_id.clone(),
+                ParkedCard::bind(generation, requester, waiter),
+            );
+        }
+    }
+    Ok((
+        Entry {
+            request_id,
+            generation,
+            withdraw_on_drop: !deferred,
+            remote: true,
+        },
+        returned,
+    ))
+}
+
 pub(super) async fn wait_for_answer(
-    entry: Entry,
+    mut entry: Entry,
     answer_rx: AnswerRx,
     requester: &str,
     call: &str,
@@ -384,6 +552,9 @@ pub(super) async fn wait_for_answer(
         wait.await
     };
     complete(&mut state(), &entry.request_id, entry.generation);
+    if result.is_ok() || entry.remote {
+        entry.withdraw_on_drop = false;
+    }
     result
 }
 
@@ -418,6 +589,7 @@ pub(crate) async fn wait(
                     request_id,
                     generation: deferred.generation,
                     withdraw_on_drop: !deferred.observes_approval,
+                    remote: deferred.remote,
                 },
                 deferred.answer,
                 !deferred.observes_approval,
@@ -429,7 +601,7 @@ pub(crate) async fn wait(
 
 pub(crate) fn owned_pending(requester: &str) -> Vec<(String, AskKind, u64)> {
     let state = state();
-    by_generation(&state, |pending| {
+    let mut asks: Vec<(String, AskKind, u64)> = by_generation(&state, |pending| {
         pending.requester == requester && pending.opener.is_none()
     })
     .into_iter()
@@ -437,7 +609,13 @@ pub(crate) fn owned_pending(requester: &str) -> Vec<(String, AskKind, u64)> {
         let pending = &state.pending[&id];
         (id, pending.kind, pending.revision)
     })
-    .collect()
+    .collect();
+    for (id, deferred) in &state.deferred {
+        if deferred.requester == requester && deferred.remote {
+            asks.push((id.clone(), AskKind::Question, 0));
+        }
+    }
+    asks
 }
 
 pub(crate) fn update(
@@ -470,6 +648,17 @@ fn update_owned(
     client: bool,
 ) -> anyhow::Result<u64> {
     let mut state = state();
+    let remote_deferred = state
+        .deferred
+        .get(request_id)
+        .is_some_and(|deferred| deferred.requester == requester && deferred.remote);
+    let remote_pending = state
+        .pending
+        .get(request_id)
+        .is_some_and(|pending| pending.requester == requester && pending.remote.is_some());
+    if remote_deferred || remote_pending {
+        anyhow::bail!("a remote approval card cannot be updated; withdraw it and open a new card");
+    }
     let pending = state
         .pending
         .get(request_id)
@@ -501,6 +690,7 @@ fn update_owned(
                 generation,
                 answer,
                 observes_approval: true,
+                remote: false,
             },
         );
         let Some(pending) = state.pending.get_mut(request_id) else {
@@ -561,6 +751,21 @@ fn withdraw_owned(
     client: bool,
 ) -> anyhow::Result<()> {
     let mut state = state();
+    let remote_deferred = state
+        .deferred
+        .get(request_id)
+        .is_some_and(|deferred| deferred.requester == requester && deferred.remote);
+    let remote_pending = state
+        .pending
+        .get(request_id)
+        .is_some_and(|pending| pending.requester == requester && pending.remote.is_some());
+    if !client && (remote_deferred || remote_pending) {
+        state.deferred.remove(request_id);
+        remote::withdraw_request(request_id, &reason);
+        if !state.pending.contains_key(request_id) {
+            return Ok(());
+        }
+    }
     anyhow::ensure!(
         state.pending.get(request_id).is_some_and(
             |pending| pending.requester == requester && pending.opener.is_some() == client
@@ -711,6 +916,23 @@ impl Waiter {
 
 type Reply = Result<AnsweredAsk, AskFailure>;
 
+fn covered_reply(revision: u64, note: Option<&str>) -> AskResponse {
+    AskResponse {
+        revision: Some(revision),
+        answers: Some(vec![AskAnswer {
+            selected: vec![ApprovalChoice::AllowOnce.label().into()],
+            ..AskAnswer::default()
+        }]),
+        fields: note.map(|note| {
+            [(
+                "approval_note".into(),
+                serde_json::Value::String(note.into()),
+            )]
+            .into()
+        }),
+    }
+}
+
 pub(super) fn apply_saved_grant(
     state: &mut State,
     pending: &Pending,
@@ -752,6 +974,7 @@ pub(super) fn apply_saved_grant(
         let Some(other) = state.pending.remove(&id) else {
             continue;
         };
+        let remote_id = other.remote.is_some().then(|| other.request_id.clone());
         let resolved = covered_reply(other.revision, answer.approval_note());
         close_answer(
             state,
@@ -762,6 +985,9 @@ pub(super) fn apply_saved_grant(
             (by, Some(grant)),
             None,
         );
+        if let Some(request_id) = remote_id {
+            remote::withdraw_covered(&request_id);
+        }
     }
     (response, Some(grant))
 }
@@ -919,11 +1145,16 @@ pub(super) fn reattach(
     }
     parked.attached = true;
     parked.checkpointed = false;
+    let remote = state
+        .pending
+        .get(id)
+        .is_some_and(|pending| pending.remote.is_some());
     Ok(Some((
         Entry {
             request_id: id.clone(),
             generation: parked.generation,
             withdraw_on_drop: true,
+            remote,
         },
         receiver,
     )))

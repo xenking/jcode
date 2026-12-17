@@ -50,6 +50,14 @@ fn binding_for_seat(db: &Connection, seat: SeatId) -> Result<Binding> {
     .context("seat is not pre-linked for budget credit")
 }
 
+/// The seat and coordinator daemon a local session is bound to, if any.
+pub(super) fn session_binding(store: &Store, session: &str) -> Result<Option<(SeatId, DaemonId)>> {
+    if !store.exists()? {
+        return Ok(None);
+    }
+    Ok(binding_for_session(&store.connect()?, session)?.map(|b| (b.seat, b.root)))
+}
+
 pub(super) fn is_bound(store: &Store, session: &str) -> Result<bool> {
     if !store.exists()? {
         return Ok(false);

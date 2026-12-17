@@ -1056,11 +1056,9 @@ impl<'a> ActionCx<'a> {
                 );
             }
             Request::RoutingView { id } => {
-                let event = super::super::routing_view_request::reply(id).await;
-                send_client_event_best_effort(
-                    self.client_event_tx,
-                    event,
-                    "client_lifecycle: routing view",
+                super::super::routing_view_request::spawn_reply(
+                    super::super::routing_view_request::reply(id),
+                    self.client_event_tx.clone(),
                 );
             }
             Request::SetRoutingMultiplier {
@@ -1068,14 +1066,19 @@ impl<'a> ActionCx<'a> {
                 account,
                 multiplier,
             } => {
-                let event =
-                    super::super::routing_view_request::apply_multiplier(id, account, multiplier)
-                        .await;
-                send_client_event_best_effort(
-                    self.client_event_tx,
-                    event,
-                    "client_lifecycle: routing multiplier",
-                );
+                match super::super::routing_view_request::apply_multiplier(id, account, multiplier)
+                    .await
+                {
+                    Ok(view) => super::super::routing_view_request::spawn_reply(
+                        view,
+                        self.client_event_tx.clone(),
+                    ),
+                    Err(error) => send_client_event_best_effort(
+                        self.client_event_tx,
+                        error,
+                        "client_lifecycle: routing multiplier",
+                    ),
+                }
             }
             Request::ListSkills { id, working_dir } => {
                 let event = super::super::skill_list_request::reply(id, working_dir).await;
