@@ -136,6 +136,7 @@ pub(crate) fn set_remote_status(request_id: &str, status: Option<String>) -> boo
         return true;
     }
     remote.status = status;
+    pending.revision += 1;
     let shown = pending.shown_on.clone();
     let session = pending.presented_to.clone().unwrap_or_else(String::new);
     if shown.is_empty() {
