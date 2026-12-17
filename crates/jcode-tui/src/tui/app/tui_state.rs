@@ -1568,10 +1568,7 @@ impl crate::tui::TuiState for App {
 
     fn inline_swarm_members(&self) -> Vec<crate::protocol::SwarmMemberStatus> {
         let mut members = self.inline_swarm_members_unticked();
-        tui_state_inline_swarm::tick_stopwatches(
-            &mut members,
-            self.remote_swarm_members_received_at,
-        );
+        inline_swarm::tick_stopwatches(&mut members, self.remote_swarm_members_received_at);
         members
     }
 
