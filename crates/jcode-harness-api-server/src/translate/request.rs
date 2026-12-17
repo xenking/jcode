@@ -207,6 +207,16 @@ impl BridgeState {
                     "session_id must not be empty",
                 );
             }
+            if command == jcode_harness_api::RuntimeCommand::WorkerBudget
+                && (self.session_id.as_deref() != Some(session_id.as_str())
+                    || self.pending_attach_id.is_some())
+            {
+                return Self::error_reply(
+                    api_id,
+                    ErrorCode::UnknownSession,
+                    "worker_budget requires a confirmed attachment to the requested session",
+                );
+            }
             if command == jcode_harness_api::RuntimeCommand::FollowupPolicy
                 && !self.session_followup_policy_supported
             {

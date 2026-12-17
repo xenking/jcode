@@ -44,6 +44,9 @@ pub enum RuntimeCommand {
     SkillSuggestion,
     /// Read (no args) or replace (one JSON argument) the session's follow-up policy.
     FollowupPolicy,
+    /// Read the attached worker's meters, or add positive amounts with
+    /// `extend` followed by `tool_calls=N`, `runtime_secs=N` and/or `requests=N`.
+    WorkerBudget,
 }
 
 /// Structured runtime data plus a human-readable rendering. Data is command

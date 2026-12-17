@@ -131,6 +131,9 @@ impl From<QueuedPromptWire> for QueuedPrompt {
 /// on uploaded audio. Check it before sending `TranscribeAudio`.
 pub const TRANSCRIBE_CAPABILITY: &str = "transcribe_v1";
 
+/// `hello_ok` advertises this when the bridge answers `ListDraftSkills`.
+pub const DRAFT_SKILLS_CAPABILITY: &str = "draft_skills";
+
 /// Largest WAV the daemon accepts. Mirrors the voice crate's `MAX_AUDIO_BYTES`
 /// (five minutes of 16 kHz mono PCM16 is 9.6 MB). The base64 frame is a third
 /// larger, well inside the bridge's 64 MiB frame bound.
@@ -145,6 +148,13 @@ pub const MAX_TRANSCRIBE_WAV_BASE64_BYTES: usize = MAX_TRANSCRIBE_WAV_BYTES.div_
 pub enum ApiRequest {
     /// Discover routes for a new local conversation without creating it.
     ListDraftModels,
+    /// List the skills a new conversation in `working_dir` would offer,
+    /// without creating it. Replies with `DraftSkills`. Requires the
+    /// `draft_skills` capability.
+    ListDraftSkills {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        working_dir: Option<String>,
+    },
     /// List immediate project directories on the runtime machine before a session exists.
     ListProjectDirectories {
         directory: String,
@@ -711,6 +721,14 @@ pub enum ApiRequest {
     /// Read the routing configuration with live usage, for a settings page.
     /// Needs no attached session. Replies with `RoutingView`.
     GetRoutingView,
+    /// Set or clear one account's capacity multiplier override. `multiplier:
+    /// None` returns the account to its plan's multiplier. Needs no attached
+    /// session. Replies with `RoutingView` carrying the updated view.
+    SetRoutingMultiplier {
+        account: String,
+        #[serde(default)]
+        multiplier: Option<f64>,
+    },
     /// Read the runtime host's credential-free OAuth account usage snapshot.
     GetAccountUsage,
 

@@ -1020,3 +1020,67 @@ fn routing_view_request_is_lightweight_and_its_answer_roundtrips() -> Result<()>
     assert_eq!((id, view.mode.as_str()), (4, "shadow"));
     Ok(())
 }
+
+#[test]
+fn routing_multiplier_request_roundtrips_set_and_clear() -> Result<()> {
+    for (multiplier, wire) in [(Some(20.0), serde_json::json!(20.0)), (None, serde_json::Value::Null)] {
+        let json = serde_json::to_string(&Request::SetRoutingMultiplier {
+            id: 7,
+            account: "claude:team".into(),
+            multiplier,
+        })?;
+        let parsed: serde_json::Value = serde_json::from_str(&json)?;
+        assert_eq!(parsed["type"], "set_routing_multiplier");
+        assert_eq!(parsed["account"], "claude:team");
+        assert_eq!(parsed["multiplier"], wire);
+        let Request::SetRoutingMultiplier {
+            id,
+            account,
+            multiplier: back,
+        } = parse_request_json(&json)?
+        else {
+            return Err(anyhow!("expected SetRoutingMultiplier"));
+        };
+        assert_eq!((id, account.as_str(), back), (7, "claude:team", multiplier));
+    }
+    let omitted = parse_request_json(r#"{"type":"set_routing_multiplier","id":8,"account":"claude:team"}"#)?;
+    assert!(
+        omitted.is_lightweight_control_request(),
+        "a settings page sets the multiplier without attaching a session"
+    );
+    assert_eq!(omitted.id(), 8);
+    assert!(matches!(
+        omitted,
+        Request::SetRoutingMultiplier {
+            multiplier: None,
+            ..
+        }
+    ));
+    Ok(())
+}
+
+#[test]
+fn list_skills_request_is_lightweight_and_its_answer_roundtrips() -> Result<()> {
+    let request = parse_request_json(r#"{"type":"list_skills","id":5,"working_dir":"/work"}"#)?;
+    assert_eq!(request.id(), 5);
+    assert!(
+        request.is_lightweight_control_request(),
+        "a draft lists skills before any session exists"
+    );
+    let Request::ListSkills { working_dir, .. } = request else {
+        return Err(anyhow!("expected ListSkills"));
+    };
+    assert_eq!(working_dir.as_deref(), Some("/work"));
+
+    let event = ServerEvent::SkillList {
+        id: 5,
+        skills: vec![serde_json::json!({"name": "plan", "mode": true})],
+    };
+    let json = encode_event(&event);
+    assert!(json.contains("\"type\":\"skill_list\""));
+    let ServerEvent::SkillList { id, skills } = parse_event_json(json.trim())? else {
+        return Err(anyhow!("expected SkillList"));
+    };
+    assert_eq!((id, skills[0]["name"].as_str()), (5, Some("plan")));
+    Ok(())
+}

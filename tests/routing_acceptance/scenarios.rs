@@ -538,3 +538,106 @@ fn a_warm_session_stays_after_a_human_switch() {
     assert_eq!(line["account"], "opencode-go:second");
     assert_eq!(line["pending"], "opencode-go");
 }
+
+#[test]
+fn multiplier_override_roundtrips_over_the_socket_and_the_paired_bridge() {
+    use std::time::{Duration, Instant};
+
+    let rig = boot(Setup::mode("auto"), |_| {});
+    let mut client = rig.daemon.session();
+    let capacity = |event: &serde_json::Value, id: &str| -> serde_json::Value {
+        event["view"]["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|account| account["id"] == id)
+            .unwrap_or_else(|| panic!("account {id} in {event}"))["capacity"]
+            .clone()
+    };
+    client.send(json!({"type": "routing_view", "id": 30}));
+    let initial = client.until(|event| event["type"] == "routing_view" && event["id"] == 30);
+    let first = capacity(&initial, "opencode-go");
+    assert_eq!(first["multiplier"], 1.0);
+    assert_eq!(first["scale_source"], "plan default");
+    assert_eq!(first["use_or_lose"], false);
+
+    // Unix socket: the daemon persists the override where the config lives.
+    client.send(json!({
+        "type": "set_routing_multiplier", "id": 31,
+        "account": "opencode-go", "multiplier": 20.0,
+    }));
+    let set = client.until(|event| event["type"] == "routing_view" && event["id"] == 31);
+    let cap = capacity(&set, "opencode-go");
+    assert_eq!(cap["multiplier"], 20.0);
+    assert_eq!(cap["effective_scale"], 20.0);
+    let config = std::fs::read_to_string(rig.daemon.jcode_home().join("config.toml")).unwrap();
+    assert!(config.contains("multiplier = 20.0"), "{config}");
+
+    // The CLI subcommand reads and writes the same persisted override.
+    let status = rig.daemon.cli(&["routing", "status", "--json"]);
+    assert!(
+        status.status.success(),
+        "{}",
+        String::from_utf8_lossy(&status.stderr)
+    );
+    let status: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+    let account = status["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|account| account["id"] == "opencode-go")
+        .unwrap();
+    assert_eq!(account["multiplier"], 20.0);
+    let cleared = rig
+        .daemon
+        .cli(&["routing", "multiplier", "opencode-go", "auto"]);
+    assert!(
+        cleared.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cleared.stderr)
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut id = 40;
+    loop {
+        client.send(json!({"type": "routing_view", "id": id}));
+        let view = client.until(|event| event["type"] == "routing_view" && event["id"] == id);
+        if capacity(&view, "opencode-go")["multiplier"] == 1.0 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "daemon did not pick up the cleared override"
+        );
+        id += 1;
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let set_again = rig
+        .daemon
+        .cli(&["routing", "multiplier", "opencode-go", "20x"]);
+    assert!(
+        set_again.status.success(),
+        "{}",
+        String::from_utf8_lossy(&set_again.stderr)
+    );
+
+    // Paired transport: the harness API bridge round-trips set and clear.
+    let (_bridge, sdk) = rig.daemon.connect_sdk();
+    let view = sdk
+        .set_routing_multiplier("opencode-go:second", Some(5.0))
+        .unwrap();
+    let second = view
+        .accounts
+        .iter()
+        .find(|account| account.id == "opencode-go:second")
+        .unwrap();
+    assert_eq!(second.capacity.as_ref().unwrap().multiplier, 5.0);
+    let view = sdk
+        .set_routing_multiplier("opencode-go:second", None)
+        .unwrap();
+    let second = view
+        .accounts
+        .iter()
+        .find(|account| account.id == "opencode-go:second")
+        .unwrap();
+    assert_eq!(second.capacity.as_ref().unwrap().multiplier, 1.0);
+}

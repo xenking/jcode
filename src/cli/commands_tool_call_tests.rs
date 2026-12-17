@@ -31,4 +31,13 @@ fn run_turn_tool_call_detection_only_looks_at_new_messages() {
     with_tool.push(stored(vec![tool()]));
     assert!(todo_followup::run_turn_had_tool_calls(with_tool.get(2..)));
     assert!(todo_followup::run_turn_had_tool_calls(history.get(9..)));
+    // A turn whose only call was its `user_response` answer made no progress.
+    let answer = ContentBlock::ToolUse {
+        id: "a".into(),
+        name: "user_response".into(),
+        input: serde_json::json!({"content": "done"}),
+        thought_signature: None,
+    };
+    let answered = vec![stored(vec![answer])];
+    assert!(!todo_followup::run_turn_had_tool_calls(answered.get(0..)));
 }

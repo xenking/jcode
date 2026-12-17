@@ -149,7 +149,7 @@ pub(super) fn stored_plan_update(message: &StoredMessage) -> Option<&str> {
     }
 }
 
-pub(super) fn project_responses_plan_updates<'a>(
+pub(super) fn project_append_only_plan_updates<'a>(
     messages: &mut [Message],
     checkpoint: Option<&str>,
     active: impl Iterator<Item = &'a StoredMessage>,

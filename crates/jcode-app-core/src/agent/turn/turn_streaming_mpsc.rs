@@ -1928,32 +1928,8 @@ impl Agent {
                 }
             }
 
-            // If graceful shutdown was signaled during streaming and we have tool calls,
-            // we need to provide tool results for them (API requires tool_use -> tool_result)
-            // then exit cleanly
             if self.is_graceful_shutdown() {
-                logging::info(&format!(
-                    "Graceful shutdown - skipping {} tool call(s)",
-                    tool_calls.len()
-                ));
-                for tc in &tool_calls {
-                    self.add_message(
-                        Role::User,
-                        vec![ContentBlock::ToolResult {
-                            tool_use_id: tc.id.clone(),
-                            content: if turn_cancel_guard.interruption_reason()
-                                == Some(crate::turn_cancel_registry::TurnInterruptionReason::Reload)
-                            {
-                                "[Skipped - server reloading]"
-                            } else {
-                                "[Skipped - cancelled by the user]"
-                            }
-                            .to_string(),
-                            is_error: Some(true),
-                        }],
-                    );
-                }
-                self.session.save()?;
+                self.skip_tools_for_shutdown(&tool_calls, &turn_cancel_guard)?;
                 break;
             }
 
@@ -1994,11 +1970,15 @@ impl Agent {
                 generated_image_contexts: &mut generated_image_contexts,
                 consecutive_malformed_tool_rounds: &mut consecutive_malformed_tool_rounds,
             };
-            if matches!(
-                self.run_streamed_tool_round(round).await?,
-                ToolRoundEnd::TurnOver
-            ) {
-                return Ok(());
+            match self.run_streamed_tool_round(round).await? {
+                ToolRoundEnd::TurnOver => return Ok(()),
+                ToolRoundEnd::Answered => {
+                    if let Some(turn) = &mut cache_turn {
+                        turn.park_on_drop();
+                    }
+                    break;
+                }
+                ToolRoundEnd::NextRequest => {}
             }
             if self.yield_after_streamed_tools().await {
                 break;

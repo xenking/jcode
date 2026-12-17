@@ -1,6 +1,6 @@
 use super::{
-    CompactionManager, CompactionProjection, CompactionReplay, Message, Role,
-    format_compaction_plan, replay,
+    CompactionManager, CompactionProjection, CompactionReplay, CompactionReplayFormat, Message,
+    Role, format_compaction_plan, replay,
 };
 
 impl CompactionManager {
@@ -8,8 +8,9 @@ impl CompactionManager {
         &mut self,
         session: &mut crate::session::Session,
         supports_image_input: bool,
-        accepts_native: bool,
+        format: CompactionReplayFormat,
     ) -> CompactionReplay {
+        let accepts_native = format.accepts_native_summary();
         let (mut checkpoint_changed, warn_missing_native_summary) =
             self.prepare_checkpoint(session.provider_messages(), accepts_native);
         let (plan_changed, mut appended_plan_update) = self.refresh_plan(session);
@@ -27,7 +28,7 @@ impl CompactionManager {
             accepts_native,
             retained,
         );
-        self.project_session_plan(session, retained_len, accepts_native, &mut projection);
+        self.project_session_plan(session, retained_len, format, &mut projection);
         CompactionReplay {
             messages: projection.messages,
             checkpoint_changed,
@@ -60,7 +61,12 @@ impl CompactionManager {
             self.append_plan_update(session, message);
             projection.messages.push(message.clone());
         }
-        self.project_session_plan(session, retained_len, accepts_native, &mut projection);
+        let format = if accepts_native {
+            CompactionReplayFormat::OpenAiResponses
+        } else {
+            CompactionReplayFormat::PlainText
+        };
+        self.project_session_plan(session, retained_len, format, &mut projection);
         CompactionReplay {
             messages: projection.messages,
             checkpoint_changed,
@@ -86,15 +92,19 @@ impl CompactionManager {
         session: &crate::session::Session,
         all_messages: &[Message],
         supports_image_input: bool,
-        accepts_native: bool,
+        format: CompactionReplayFormat,
     ) -> CompactionProjection {
         let retained = replay::retained_checkpoint_messages(
             session.iter_messages_before(self.compacted_count),
         );
         let retained_len = retained.len();
-        let mut projection =
-            self.project_messages(all_messages, supports_image_input, accepts_native, retained);
-        self.project_session_plan(session, retained_len, accepts_native, &mut projection);
+        let mut projection = self.project_messages(
+            all_messages,
+            supports_image_input,
+            format.accepts_native_summary(),
+            retained,
+        );
+        self.project_session_plan(session, retained_len, format, &mut projection);
         projection
     }
 
@@ -102,13 +112,14 @@ impl CompactionManager {
         &self,
         session: &crate::session::Session,
         retained_len: usize,
-        openai_responses: bool,
+        format: CompactionReplayFormat,
         projection: &mut CompactionProjection,
     ) {
         let active = session.iter_messages_from(self.compacted_count);
-        // Responses requires the entire previous input at the same positions.
-        if openai_responses {
-            replay::project_responses_plan_updates(
+        // Responses reuses past input by position. Anthropic also binds signed
+        // thinking to all preceding input, even past a cache breakpoint.
+        if !matches!(format, CompactionReplayFormat::PlainText) {
+            replay::project_append_only_plan_updates(
                 &mut projection.messages,
                 self.plan_context.as_deref(),
                 active,

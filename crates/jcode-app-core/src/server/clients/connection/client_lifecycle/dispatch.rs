@@ -152,6 +152,8 @@ fn route_of(request: &Request) -> Route {
         | Request::RoutingGateAnswer { .. }
         | Request::RoutingIntent { .. }
         | Request::RoutingView { .. }
+        | Request::SetRoutingMultiplier { .. }
+        | Request::ListSkills { .. }
         | Request::RunSubagent { .. }
         | Request::SetAgentModel { .. }
         | Request::SetFeature { .. }

@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 
 use jcode_routing_policy::config::PaidMode;
 use jcode_routing_policy::state::{PaidEntry, parse_duration_secs};
-use jcode_routing_policy::{AccountId, Policy, Priority};
+use jcode_routing_policy::{AccountId, DeadlineKind, Policy, Priority, account_capacity};
 
 use super::RoutingService;
 use crate::protocol::RoutingIntentAction;
@@ -190,6 +190,7 @@ impl RoutingService {
         };
         let mut state = self.env.state();
         state.prune(now);
+        let snapshot = self.env.snapshot(&policy, now);
         if let Some(current) = current {
             let _ = writeln!(out, "this session: {}", self.named(current));
         }
@@ -245,6 +246,7 @@ impl RoutingService {
                 .collect()
         };
         for account in &policy.accounts {
+            let capacity = account_capacity(&snapshot, account, None, current, now);
             let marker = if current == Some(&account.id) {
                 "*"
             } else {
@@ -259,6 +261,35 @@ impl RoutingService {
             if let Some(until) = evicted.get(&account.id) {
                 let _ = write!(line, "  evicted for {}", span(minutes_left(*until, now)));
             }
+            let _ = write!(line, "  multiplier {}", number_text(capacity.multiplier));
+            let _ = write!(
+                line,
+                "  scale {} usd/% {}",
+                number_text(capacity.effective_scale),
+                capacity.scale_source.describe()
+            );
+            match capacity.room_units {
+                Some(room) => {
+                    let _ = write!(line, "  room {} units", number_text(room));
+                }
+                None => line.push_str("  room unknown"),
+            }
+            match (capacity.deadline, capacity.deadline_kind) {
+                (Some(at), kind) => {
+                    let kind = match kind {
+                        Some(DeadlineKind::Grant) => "grant",
+                        Some(DeadlineKind::Reset) => "reset",
+                        None => "deadline",
+                    };
+                    let _ = write!(line, "  deadline {kind} in {}", span(minutes_left(at, now)));
+                }
+                (None, _) => line.push_str("  deadline unknown"),
+            }
+            line.push_str(if capacity.use_or_lose {
+                "  use-or-lose yes"
+            } else {
+                "  use-or-lose no"
+            });
             let _ = writeln!(out, "{line}");
         }
         out.trim_end().to_string()
@@ -274,6 +305,19 @@ fn span(minutes: u32) -> String {
         (0, m) => format!("{m}m"),
         (h, 0) => format!("{h}h"),
         (h, m) => format!("{h}h {m}m"),
+    }
+}
+
+fn number_text(value: f64) -> String {
+    if !value.is_finite() {
+        return "?".into();
+    }
+    if (value - value.round()).abs() < 0.005 {
+        format!("{value:.0}")
+    } else if value.abs() < 10.0 {
+        format!("{value:.2}")
+    } else {
+        format!("{value:.1}")
     }
 }
 

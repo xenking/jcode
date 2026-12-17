@@ -74,12 +74,14 @@ pub fn effective(
             id: account.id.clone(),
             kind: Some(account.kind),
             priority: Some(PriorityConfig::Flat(position as u32)),
+            multiplier: account.multiplier,
             ..AccountConfig::default()
         };
         accounts.push(match listed(&account.id) {
             Some(entry) => AccountConfig {
                 kind: entry.kind.or(found.kind),
                 priority: entry.priority.or(found.priority),
+                multiplier: entry.multiplier.or(found.multiplier),
                 ..entry
             },
             None => found,
@@ -150,7 +152,26 @@ pub fn view(now: i64) -> RoutingView {
         |policy| crate::routing_meters::snapshot(policy, now),
         &CachedMeasure(now),
         &provider_keys(),
+        now,
     )
+}
+
+/// Set or clear one routed account's capacity multiplier override, persisted
+/// where the routing config lives (`[[routing.accounts]] multiplier`).
+/// `None` follows the saved plan's multiplier, else 1.
+pub fn set_multiplier(account: &str, multiplier: Option<f64>) -> anyhow::Result<()> {
+    let id = AccountId::parse(account)
+        .ok_or_else(|| anyhow::anyhow!("`{account}` is not an account id"))?;
+    if let Some(value) = multiplier {
+        anyhow::ensure!(
+            value.is_finite() && value > 0.0,
+            "multiplier must be a positive number"
+        );
+    }
+    if routing().account(id.as_str(), |_| Some(())).is_none() {
+        anyhow::bail!("`{id}` is not a routed account (saved logins the pool excludes are not)");
+    }
+    crate::config::Config::set_routing_account_multiplier(id.as_str(), multiplier)
 }
 
 #[cfg(test)]

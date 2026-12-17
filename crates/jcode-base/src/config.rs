@@ -272,6 +272,7 @@ const CONFIG_ENV_KEYS: &[&str] = &[
     "JCODE_MCP_TOOLS",
     "JCODE_MCP_TOOLS_TOKEN_THRESHOLD",
     "JCODE_CODEMODE",
+    "JCODE_USER_RESPONSE",
     "JCODE_RETRY_BACKOFF_CAP_SECS",
     "JCODE_SWARM_ENABLED",
     "JCODE_SWARM_EFFORT",
@@ -929,6 +930,10 @@ pub struct ToolConfig {
     /// JavaScript in an embedded QuickJS sandbox able to call every other
     /// tool (including MCP tools). Enabled by default.
     pub codemode: bool,
+    /// Offer the `user_response` tool to sessions with an attached Desktop.
+    /// Off by default. A change applies at session start or the next
+    /// compaction, never to a session's frozen tool list.
+    pub user_response: bool,
     /// Offer version-checked line anchors in direct file reads and searches.
     pub line_anchors: bool,
 }
@@ -945,6 +950,7 @@ impl Default for ToolConfig {
             mcp_tools: McpToolsMode::Auto,
             mcp_tools_token_threshold: 8_000,
             codemode: true,
+            user_response: false,
             line_anchors: false,
         }
     }

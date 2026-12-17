@@ -45,6 +45,15 @@ pub struct AccountState {
     pub availability: Availability,
     /// Reset grants not yet redeemed.
     pub grants: Vec<Grant>,
+    /// Measured scale in API-equivalent USD per percent: cost of served turns
+    /// divided by the percent the window moved.
+    pub measured_scale: Option<f64>,
+    /// Effective USD-per-percent scale the snapshot derived for this account.
+    /// `None` falls back to the plan default of $1 per 1x percent.
+    pub effective_scale: Option<f64>,
+    /// Where `effective_scale` came from: its own measurement, a calibrated
+    /// sibling's provider base, or the $1 plan default.
+    pub scale_source: ScaleSource,
 }
 
 /// Everything measured, gathered by the daemon before each decision. Accounts
@@ -60,7 +69,69 @@ pub struct Snapshot {
     /// Credit balances the providers state, per account. A balance is a pool
     /// of its own: it needs no capacity, only what remains.
     pub balances: BTreeMap<AccountId, Vec<Balance>>,
+    /// The owner's trailing 7-day spend across all accounts of the routed
+    /// provider, in absolute units per wall-clock second. `None` without
+    /// usable history: priority decides and no account is use-or-lose.
+    pub forecast_units_per_sec: Option<f64>,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeadlineKind {
+    Reset,
+    Grant,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum ScaleSource {
+    /// The base is the median measured USD-per-percent divided by plan
+    /// multiplier over the provider's calibrated accounts.
+    #[default]
+    PlanDefault,
+    Measured,
+    DerivedFrom(Vec<AccountId>),
+}
+
+impl ScaleSource {
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Measured => "measured".into(),
+            Self::PlanDefault => "plan default".into(),
+            Self::DerivedFrom(accounts) => format!(
+                "derived from {}",
+                accounts
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        }
+    }
+}
+
+/// How one account's percent windows stand against the use-or-lose rule.
+/// Units are absolute API-equivalent USD: a percent window's room is percent
+/// left times its effective USD-per-percent scale.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Capacity {
+    /// Configured or plan capacity multiplier (20x, 5x, ...).
+    pub multiplier: f64,
+    /// Own measured USD per percent, when history exists.
+    pub measured_scale: Option<f64>,
+    /// Effective USD per percent used for room and throughput.
+    pub effective_scale: f64,
+    pub scale_source: ScaleSource,
+    /// Room in the holding (longest) window, in units.
+    pub room_units: Option<f64>,
+    /// When the room stops being worth anything (unix seconds).
+    pub deadline: Option<i64>,
+    pub deadline_kind: Option<DeadlineKind>,
+    /// What demand and shorter windows let it absorb before the deadline.
+    pub absorb_units: Option<f64>,
+    pub use_or_lose: bool,
+}
+
+/// The current account stays use-or-lose until this share of absorb is left.
+const HYSTERESIS_SHARE: f64 = 0.7;
 
 /// An account chosen until a deadline (unix seconds).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -197,8 +268,9 @@ struct Standing<'p> {
     /// Highest relevant percent reading, for balancing within a priority.
     load: Option<f64>,
     resets_at: Option<i64>,
-    /// Every pool is behind its pace line, so its room would be lost at the
-    /// reset: the soonest such reset (or wasting grant expiry).
+    /// Non-percent pools (credits, ledger budgets) are behind their pace line
+    /// or a balance has a reset: the soonest such loss, kept for paid ordering
+    /// and legacy credit pools.
     lost_room: Option<i64>,
     /// It spends a balance that states no reset: after every pool that resets
     /// and, at equal priority, after every account that still has plan room.
@@ -207,8 +279,8 @@ struct Standing<'p> {
     pays_past_wall: bool,
     /// `λ`: what one unit of its quota is worth now.
     price: f64,
-    /// A reset grant that would lapse unused makes its room free.
-    free_grant: bool,
+    /// Absolute capacity and the use-or-lose rule.
+    capacity: Capacity,
     /// The grant that clears every limit the account reached, as its expiry
     /// and whether it would otherwise expire unused.
     redeemable: Option<(i64, bool)>,
@@ -238,6 +310,195 @@ impl Standing<'_> {
             _ => None,
         }
     }
+}
+
+/// Capacity of one account from its relevant readings and grants. Pure over
+/// measured values: forecast and calibrated scale come from the snapshot.
+fn capacity_of(
+    account: &Account,
+    state: Option<&AccountState>,
+    readings: &[&Reading],
+    grants: &[&Grant],
+    forecast: Option<f64>,
+    is_current: bool,
+    now: i64,
+) -> Capacity {
+    let measured_scale = state
+        .and_then(|state| state.measured_scale)
+        .filter(|scale| scale.is_finite() && *scale > 0.0);
+    let effective = state
+        .and_then(|state| {
+            state
+                .effective_scale
+                .filter(|scale| scale.is_finite() && *scale > 0.0)
+                .map(|scale| (scale, state.scale_source.clone()))
+        })
+        .or_else(|| measured_scale.map(|scale| (scale, ScaleSource::Measured)));
+    let (scale, scale_source) = match effective {
+        Some((scale, source)) => (scale, source),
+        None => (account.multiplier, ScaleSource::PlanDefault),
+    };
+    let percent: Vec<&Reading> = readings
+        .iter()
+        .copied()
+        .filter(|reading| reading.unit == Unit::Percent)
+        .collect();
+    if percent.is_empty() {
+        return Capacity {
+            multiplier: account.multiplier,
+            measured_scale,
+            effective_scale: scale,
+            scale_source,
+            room_units: None,
+            deadline: None,
+            deadline_kind: None,
+            absorb_units: None,
+            use_or_lose: false,
+        };
+    }
+    let longest = percent
+        .iter()
+        .map(|reading| reading.window.approx_secs())
+        .max()
+        .unwrap_or(0);
+    let holding: Vec<&Reading> = percent
+        .iter()
+        .copied()
+        .filter(|reading| reading.window.approx_secs() == longest)
+        .collect();
+    let room_units = holding
+        .iter()
+        .map(|reading| (100.0 - reading.used).clamp(0.0, 100.0) * scale)
+        .reduce(f64::min);
+    let deadline = holding
+        .iter()
+        .filter_map(|reading| {
+            let reset = reading
+                .resets_at
+                .filter(|at| *at > now)
+                .map(|at| (at, DeadlineKind::Reset));
+            let grant = grants
+                .iter()
+                .filter(|grant| grant.expires_at > now && grant.windows.contains(&reading.window))
+                .map(|grant| (grant.expires_at, DeadlineKind::Grant))
+                .min_by_key(|(at, _)| *at);
+            match (reset, grant) {
+                (Some(reset), Some(grant)) => Some(if grant.0 < reset.0 { grant } else { reset }),
+                (Some(one), None) | (None, Some(one)) => Some(one),
+                (None, None) => None,
+            }
+        })
+        .min_by_key(|(at, _)| *at);
+    let deadline_at = deadline.map(|(at, _)| at);
+    let deadline_kind = deadline.map(|(_, kind)| kind);
+    let deadline_secs = deadline.map(|(at, _)| (at - now).max(0) as f64);
+    // The shorter windows cap how much of the holding room can be spent in
+    // the time left before its deadline.
+    let throughput = if percent
+        .iter()
+        .all(|reading| reading.window.approx_secs() == longest)
+    {
+        f64::INFINITY
+    } else {
+        percent
+            .iter()
+            .filter(|reading| reading.window.approx_secs() < longest)
+            .map(|reading| {
+                let capacity = 100.0 * scale;
+                let room = (100.0 - reading.used).clamp(0.0, 100.0) * scale;
+                let Some(secs) = deadline_secs else {
+                    return room;
+                };
+                match reading.resets_at.filter(|at| *at > now) {
+                    Some(reset) => {
+                        let until_reset = (reset - now) as f64;
+                        if secs <= until_reset {
+                            room
+                        } else {
+                            let rest = secs - until_reset;
+                            let window = reading.window.approx_secs().max(1) as f64;
+                            let periods = (rest / window - 1e-9).ceil().max(0.0);
+                            room + capacity * periods
+                        }
+                    }
+                    None => room,
+                }
+            })
+            .reduce(f64::min)
+            .unwrap_or(f64::INFINITY)
+    };
+    let absorb_units = match (
+        forecast.filter(|rate| rate.is_finite() && *rate > 0.0),
+        deadline_secs,
+    ) {
+        (Some(forecast), Some(secs)) => Some((forecast * secs).min(throughput)),
+        _ => None,
+    };
+    let use_or_lose = match (absorb_units, room_units) {
+        (Some(absorb), Some(room)) => {
+            let threshold = if is_current {
+                absorb * HYSTERESIS_SHARE
+            } else {
+                absorb
+            };
+            room > 0.0 && room >= threshold
+        }
+        _ => false,
+    };
+    Capacity {
+        multiplier: account.multiplier,
+        measured_scale,
+        effective_scale: scale,
+        scale_source,
+        room_units,
+        deadline: deadline_at,
+        deadline_kind,
+        absorb_units,
+        use_or_lose,
+    }
+}
+
+/// Public capacity view of one account for routing status. Readings with no
+/// `model_class` count when `model_class` is `None`.
+pub fn account_capacity(
+    snapshot: &Snapshot,
+    account: &Account,
+    model_class: Option<&str>,
+    current: Option<&AccountId>,
+    now: i64,
+) -> Capacity {
+    let state = snapshot.accounts.get(&account.id);
+    let readings: Vec<&Reading> = state
+        .map(|state| {
+            state
+                .readings
+                .iter()
+                .filter(|reading| {
+                    reading.model_class.is_none() || reading.model_class.as_deref() == model_class
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let grants: Vec<&Grant> = state
+        .map(|state| {
+            state
+                .grants
+                .iter()
+                .filter(|grant| {
+                    grant.model_class.is_none() || grant.model_class.as_deref() == model_class
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    capacity_of(
+        account,
+        state,
+        &readings,
+        &grants,
+        snapshot.forecast_units_per_sec,
+        current == Some(&account.id),
+        now,
+    )
 }
 
 pub fn decide(
@@ -381,7 +642,7 @@ pub fn decide(
                 leave_warm(request, current, best)
             }
             _ => {
-                let reason = tier_label(best);
+                let reason = tier_label(best, now);
                 use_account(best, reason, None)
             }
         },
@@ -456,17 +717,23 @@ fn warm_options(request: Request<'_>, current: &Standing<'_>, target: &Standing<
     )
 }
 
-/// The order of choice: room that would be lost (soonest reset first), then
-/// priority for the request's class, then plan room before a balance that
-/// never resets, then the lowest `λ`, then the current
-/// account, then lighter load, then config order. Unknown load sorts after
-/// known load.
+/// The order of choice: use-or-lose accounts first by earliest deadline, then
+/// priority for the request's class. Without a use-or-lose account, priority
+/// leads, with the legacy non-percent losing-room ordering for credit pools
+/// and expiring balances, then plan room before a balance that never resets,
+/// then the lowest `λ`, then the current account, then lighter load, then
+/// config order. Unknown load sorts after known load.
 fn rank(a: &Standing<'_>, b: &Standing<'_>, request: Request<'_>) -> Ordering {
     let class = request.model_class;
     let is_current = |s: &Standing<'_>| request.current == Some(&s.account.id);
     let lost = |s: &Standing<'_>| s.lost_room.map_or((1, 0), |at| (0, at));
-    lost(a)
-        .cmp(&lost(b))
+    let urgency = match (a.capacity.use_or_lose, b.capacity.use_or_lose) {
+        (true, false) => Ordering::Less,
+        (false, true) => Ordering::Greater,
+        (true, true) => a.capacity.deadline.cmp(&b.capacity.deadline),
+        (false, false) => lost(a).cmp(&lost(b)),
+    };
+    urgency
         .then_with(|| {
             a.account
                 .priority
@@ -486,12 +753,46 @@ fn rank(a: &Standing<'_>, b: &Standing<'_>, request: Request<'_>) -> Ordering {
 }
 
 /// Why `standing` is the account to use, as a sentence about that account.
-fn tier_label(standing: &Standing<'_>) -> String {
+fn tier_label(standing: &Standing<'_>, now: i64) -> String {
     let id = &standing.account.id;
-    match standing.lost_room {
-        Some(_) if standing.free_grant => format!("a reset grant on {id} would expire unused"),
-        Some(_) => format!("{id} resets soon and its room would be lost"),
-        None => format!("{id} ranks first"),
+    if standing.capacity.use_or_lose {
+        let room = units_text(standing.capacity.room_units.unwrap_or(0.0));
+        let when = duration_text(
+            standing
+                .capacity
+                .deadline
+                .map_or(0, |deadline| deadline - now),
+        );
+        return match standing.capacity.deadline_kind {
+            Some(DeadlineKind::Grant) => {
+                format!("grant on {id} expires in {when}; {room} units would be lost")
+            }
+            _ => format!("{id}: {room} units would be lost at its reset in {when}"),
+        };
+    }
+    if standing.lost_room.is_some() {
+        return format!("{id} resets soon and its room would be lost");
+    }
+    format!("{id} ranks first")
+}
+
+fn units_text(value: f64) -> String {
+    if !value.is_finite() {
+        return "?".into();
+    }
+    if (value - value.round()).abs() < 0.05 {
+        format!("{value:.0}")
+    } else {
+        format!("{value:.1}")
+    }
+}
+
+fn duration_text(secs: i64) -> String {
+    let minutes = (secs.max(0) + 59) / 60;
+    match (minutes / 60, minutes % 60) {
+        (0, minutes) => format!("{minutes}m"),
+        (hours, 0) => format!("{hours}h"),
+        (hours, minutes) => format!("{hours}h {minutes}m"),
     }
 }
 
@@ -713,37 +1014,39 @@ fn stand<'p>(
 
     // Every pool the account spends from: its windows and credit grants as
     // the meter reports them, and ledger budgets on this account.
-    let mut pools: Vec<Pool> = readings
+    let reading_pool = |r: &Reading| -> Option<Pool> {
+        let budget = provider_budget(r).map(|b| b.limit);
+        let capacity = match r.unit {
+            Unit::Percent => 100.0,
+            _ => budget.or(r.limit)?,
+        };
+        Some(Pool {
+            used: r.used,
+            capacity,
+            resets_at: r.resets_at,
+            window: r.window,
+        })
+    };
+    let mut pools: Vec<Pool> = readings.iter().filter_map(|r| reading_pool(r)).collect();
+    let mut non_percent_pools: Vec<Pool> = readings
         .iter()
-        .filter_map(|r| {
-            let budget = provider_budget(r).map(|b| b.limit);
-            let capacity = match r.unit {
-                Unit::Percent => 100.0,
-                _ => budget.or(r.limit)?,
-            };
+        .filter(|r| r.unit != Unit::Percent)
+        .filter_map(|r| reading_pool(r))
+        .collect();
+    let ledger_pools: Vec<Pool> = budgets
+        .iter()
+        .filter(|b| b.meter == MeterSource::Ledger && b.scope == Scope::Account(account.id.clone()))
+        .filter_map(|b| {
             Some(Pool {
-                used: r.used,
-                capacity,
-                resets_at: r.resets_at,
-                window: r.window,
+                used: *snapshot.ledger.get(&b.name)?,
+                capacity: b.limit,
+                resets_at: snapshot.resets.get(&b.name).copied(),
+                window: b.window,
             })
         })
         .collect();
-    pools.extend(
-        budgets
-            .iter()
-            .filter(|b| {
-                b.meter == MeterSource::Ledger && b.scope == Scope::Account(account.id.clone())
-            })
-            .filter_map(|b| {
-                Some(Pool {
-                    used: *snapshot.ledger.get(&b.name)?,
-                    capacity: b.limit,
-                    resets_at: snapshot.resets.get(&b.name).copied(),
-                    window: b.window,
-                })
-            }),
-    );
+    pools.extend(ledger_pools.iter().copied());
+    non_percent_pools.extend(ledger_pools);
     let grants: Vec<(&Grant, bool)> = state
         .map(|state| {
             state
@@ -756,26 +1059,31 @@ fn stand<'p>(
                 .collect()
         })
         .unwrap_or_default();
-    let free_grant = grants
-        .iter()
-        .filter(|(_, wastes)| *wastes)
-        .map(|(grant, _)| grant.expires_at)
-        .min();
-    let behind = !pools.is_empty() && pools.iter().all(|pool| pool.behind_pace(now));
+    let grant_refs: Vec<&Grant> = grants.iter().map(|(grant, _)| *grant).collect();
+    let capacity = capacity_of(
+        account,
+        state,
+        &readings,
+        &grant_refs,
+        snapshot.forecast_units_per_sec,
+        request.current == Some(&account.id),
+        now,
+    );
+    let behind =
+        !non_percent_pools.is_empty() && non_percent_pools.iter().all(|pool| pool.behind_pace(now));
     let lost_room = if behind {
-        pools.iter().filter_map(|pool| pool.resets_at).min()
+        non_percent_pools
+            .iter()
+            .filter_map(|pool| pool.resets_at)
+            .min()
     } else {
         None
     };
     // What remains of a balance with a stated reset is lost at that reset.
-    let lost_room = [
-        lost_room,
-        free_grant,
-        balances.iter().filter_map(|b| b.resets_at).min(),
-    ]
-    .into_iter()
-    .flatten()
-    .min();
+    let lost_room = [lost_room, balances.iter().filter_map(|b| b.resets_at).min()]
+        .into_iter()
+        .flatten()
+        .min();
 
     let mut hits: Vec<(OnLimit, String)> = Vec::new();
     let mut reported_limit = None;
@@ -1001,7 +1309,7 @@ fn stand<'p>(
                 .iter()
                 .any(|r| r.unit == Unit::Percent && r.used >= ceiling.min(HARD_LIMIT_PCT)),
         price,
-        free_grant: free_grant.is_some(),
+        capacity,
         redeemable,
     }
 }

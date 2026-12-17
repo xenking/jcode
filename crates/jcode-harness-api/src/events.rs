@@ -20,6 +20,11 @@ pub enum ApiEvent {
         current: Option<String>,
         routes: Vec<ModelRouteInfo>,
     },
+    /// Reply to `ListDraftSkills`: one `/skills` listing entry per skill
+    /// (`name`, `description`, `icon`, `mode`, `path`, `source`, ...).
+    DraftSkills {
+        skills: Vec<serde_json::Value>,
+    },
     /// Handshake accepted. Sent in reply to `Hello`.
     HelloOk {
         version: u32,
