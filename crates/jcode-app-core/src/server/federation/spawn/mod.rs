@@ -9,6 +9,7 @@ mod lease;
 mod model;
 mod refusal;
 mod remote;
+mod report;
 mod stop_helpers;
 mod store;
 #[cfg(test)]

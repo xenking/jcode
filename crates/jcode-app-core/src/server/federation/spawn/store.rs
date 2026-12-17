@@ -130,6 +130,10 @@ impl Store {
              );
              CREATE TABLE IF NOT EXISTS current (
                 seat TEXT PRIMARY KEY, generation INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS child_ops (
+                peer TEXT NOT NULL, op TEXT NOT NULL, seat TEXT NOT NULL,
+                PRIMARY KEY(peer, op)
              );",
         )?;
         Ok(())
@@ -311,6 +315,28 @@ impl Store {
                 &SeatBody::Coordinator(seat),
             )?;
             Ok(true)
+        })
+    }
+
+    pub(super) fn child_seat(&self, peer: DaemonId, op: OpId) -> Result<Option<SeatId>> {
+        let db = self.connect()?;
+        let body: Option<String> = db
+            .query_row(
+                "SELECT seat FROM child_ops WHERE peer=?1 AND op=?2",
+                params![peer.to_string(), op.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        body.map(|seat| Ok(SeatId(seat.parse()?))).transpose()
+    }
+
+    pub(super) fn save_child_seat(&self, peer: DaemonId, op: OpId, seat: SeatId) -> Result<()> {
+        self.commit(|tx| {
+            tx.execute(
+                "INSERT OR IGNORE INTO child_ops(peer,op,seat) VALUES(?1,?2,?3)",
+                params![peer.to_string(), op.to_string(), seat.0.to_string()],
+            )?;
+            Ok(())
         })
     }
 

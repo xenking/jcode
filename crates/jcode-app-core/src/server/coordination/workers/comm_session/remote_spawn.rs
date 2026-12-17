@@ -24,8 +24,8 @@ fn envelope_from_grant(grant: Option<&SpawnGrant>) -> Envelope {
     Envelope {
         requests,
         tool_calls: limits.tool_calls.unwrap_or(requests),
-        runtime_quanta: limits.runtime_secs.unwrap_or(0),
-        currency_micros: limits.cost_usd_milli.unwrap_or(0).saturating_mul(1000),
+        runtime_quanta: 0,
+        currency_micros: 0,
     }
 }
 
@@ -45,13 +45,6 @@ pub(super) async fn spawn_remote_worker(
         {
             anyhow::bail!(
                 "Remote spawn supports only numeric limits; tools, exclude_tools, modes and profile need a local placement."
-            );
-        }
-        if grant.limits.runtime_secs.unwrap_or(0) != 0
-            || grant.limits.cost_usd_milli.unwrap_or(0) != 0
-        {
-            anyhow::bail!(
-                "Remote spawn enforces requests and tool_calls limits only; runtime_secs and cost_usd_milli are not available yet."
             );
         }
     }

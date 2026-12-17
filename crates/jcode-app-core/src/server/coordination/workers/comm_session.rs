@@ -1096,6 +1096,14 @@ pub(super) async fn handle_comm_spawn(
 
     let (result, approval_notes) = if let Some(placement) = placement {
         let admitted = async {
+            if let Some(requested) = &grant
+                && (requested.limits.runtime_secs.unwrap_or(0) != 0
+                    || requested.limits.cost_usd_milli.unwrap_or(0) != 0)
+            {
+                anyhow::bail!(
+                    "Remote spawn enforces requests and tool_calls limits only; runtime_secs and cost_usd_milli are not available yet."
+                );
+            }
             let agents_config = crate::config::config().agents.clone();
             let selection = SwarmSpawnSelection {
                 model: model.clone(),

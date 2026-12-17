@@ -134,6 +134,14 @@ impl Coordinator {
     }
 
     pub(crate) async fn spawn(&self, spec: SpawnSpec) -> Result<SpawnedRemote, SpawnFailure> {
+        self.spawn_at(spec, None).await
+    }
+
+    async fn spawn_at(
+        &self,
+        spec: SpawnSpec,
+        fixed_seat: Option<SeatId>,
+    ) -> Result<SpawnedRemote, SpawnFailure> {
         let _lifecycle = self.lifecycle.lock().await;
         if let Some(parent) = spec.parent {
             match self.store.current_seat_logged(parent) {
@@ -152,9 +160,45 @@ impl Coordinator {
                 "A remote spawn needs a budget: pass limits with requests (and optionally tool_calls, runtime_secs).",
             ));
         }
-        let seat = SeatId(fresh_op());
+        let seat = fixed_seat.unwrap_or_else(|| SeatId(fresh_op()));
         let attempt = AttemptId::new(seat, 1);
         let address = format!("{}@{}", sanitize(&spec.label), sanitize(&spec.host_label));
+        if let Some(SeatBody::Coordinator(existing)) = self.store.current_seat_logged(seat) {
+            match existing.state {
+                RemoteState::Committed => {
+                    let session = existing.executor.clone().ok_or_else(|| {
+                        SpawnFailure::new(
+                            SpawnRefusalKind::Unavailable,
+                            "committed seat has no session",
+                        )
+                    })?;
+                    return Ok(SpawnedRemote {
+                        seat,
+                        attempt: existing.attempt,
+                        address: existing.address,
+                        session,
+                        workspace: existing.workspace,
+                        model: existing.model,
+                    });
+                }
+                RemoteState::Prepared => {
+                    return self.drive_commit(&existing, &existing.address).await;
+                }
+                _ => {}
+            }
+        }
+        if self.seats_logged().is_some_and(|seats| {
+            seats.values().any(|other| {
+                other.attempt.seat != seat
+                    && other.address == address
+                    && !matches!(other.state, RemoteState::Stopped | RemoteState::Failed)
+            })
+        }) {
+            return Err(SpawnFailure::new(
+                SpawnRefusalKind::NotVisible,
+                format!("address {address} is already in use; choose a different label"),
+            ));
+        }
         let prepare = PrepareRequest {
             attempt,
             coordinator: spec.coordinator.clone(),
@@ -538,53 +582,7 @@ impl Coordinator {
         payload: jcode_federation_types::Digest,
         report: &WorkerReport,
     ) -> jcode_federation_types::spawn::SpawnReply {
-        use jcode_federation_types::spawn::{SpawnReceipt, SpawnRefusal};
-        if let Ok(Some(existing)) = self.store.receipt(peer, op) {
-            return if existing.payload == payload {
-                jcode_federation_types::spawn::SpawnReply::Receipt(existing)
-            } else {
-                jcode_federation_types::spawn::SpawnReply::Refused(SpawnRefusal::new(
-                    SpawnRefusalKind::OpConflict,
-                    "this operation ID was used with a different payload",
-                ))
-            };
-        }
-        let Some(mut seat) = self.load_coordinator_logged(report.attempt) else {
-            return jcode_federation_types::spawn::SpawnReply::Refused(SpawnRefusal::new(
-                SpawnRefusalKind::NotVisible,
-                "no such seat",
-            ));
-        };
-        if seat.peer != peer {
-            return jcode_federation_types::spawn::SpawnReply::Refused(SpawnRefusal::new(
-                SpawnRefusalKind::NotVisible,
-                "this peer does not host that seat",
-            ));
-        }
-        let receipt = SpawnReceipt {
-            op,
-            payload,
-            outcome: SpawnOutcome::Reported,
-        };
-        let saved = self.store.update_report(
-            report.attempt,
-            peer,
-            &report.status,
-            report.report.as_deref(),
-        );
-        match saved {
-            Ok(true) => {
-                self.commit_logged(|tx| {
-                    self.store.save_receipt(tx, peer, &receipt)?;
-                    Ok(())
-                });
-                jcode_federation_types::spawn::SpawnReply::Receipt(receipt)
-            }
-            _ => jcode_federation_types::spawn::SpawnReply::Refused(SpawnRefusal::new(
-                SpawnRefusalKind::Unavailable,
-                "could not store the worker report",
-            )),
-        }
+        super::report::handle_report(&self.store, peer, op, payload, report)
     }
 
     /// A remote seat asked its coordinator to start a child seat on a third
@@ -646,6 +644,16 @@ impl Coordinator {
             }
         }
         let host_label = self.host_label(child.placement.peer);
+        let child_seat = match self.store.child_seat(peer, op) {
+            Ok(Some(seat)) => seat,
+            _ => {
+                let seat = SeatId(fresh_op());
+                if let Err(error) = self.store.save_child_seat(peer, op, seat) {
+                    crate::logging::warn(&format!("federation spawn child op: {error:#}"));
+                }
+                seat
+            }
+        };
         let spec = SpawnSpec {
             coordinator: child.parent_session.clone(),
             parent: Some(parent.attempt.seat),
@@ -658,7 +666,7 @@ impl Coordinator {
             budget: child.budget,
             isolation: None,
         };
-        let outcome = match self.spawn(spec).await {
+        let outcome = match self.spawn_at(spec, Some(child_seat)).await {
             Ok(spawned) => SpawnOutcome::Child(ChildSpawned {
                 seat: spawned.seat,
                 attempt: spawned.attempt,
