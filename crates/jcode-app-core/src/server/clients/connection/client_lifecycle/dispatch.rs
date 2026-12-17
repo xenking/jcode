@@ -203,7 +203,6 @@ impl ClientConnection {
                     self.client_is_processing,
                     &self.stdin_responses,
                     self.stdin_attachment.as_ref(),
-                    &self.friendly_name,
                     &mut self.swarm_enabled,
                 );
                 cx.dispatch(request).await

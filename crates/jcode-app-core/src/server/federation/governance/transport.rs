@@ -73,12 +73,25 @@ where
 }
 
 pub(super) async fn read<T: DeserializeOwned>(source: &mut (impl AsyncRead + Unpin)) -> Result<T> {
+    let body = read_body(source)
+        .await?
+        .context("missing governance frame")?;
+    Ok(decode_frame(&body)?)
+}
+
+pub(super) async fn read_body(source: &mut (impl AsyncRead + Unpin)) -> Result<Option<Vec<u8>>> {
     timeout(FRAME_DEADLINE, async {
         let mut header = [0; 4];
-        source.read_exact(&mut header).await?;
+        let read = source.read(&mut header).await?;
+        if read == 0 {
+            return Ok(None);
+        }
+        if read < header.len() {
+            source.read_exact(&mut header[read..]).await?;
+        }
         let mut body = vec![0; frame_len(header)?];
         source.read_exact(&mut body).await?;
-        Ok(decode_frame(&body)?)
+        Ok(Some(body))
     })
     .await
     .context("governance frame read deadline")?

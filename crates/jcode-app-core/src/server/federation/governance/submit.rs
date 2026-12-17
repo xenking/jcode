@@ -3,11 +3,13 @@ use std::sync::Arc;
 use anyhow::{Result, anyhow};
 use jcode_federation_types::{
     DaemonId, MessageId, OpId, RefusalKind, Reply as InboxReply,
-    governance::{Command, Effect, Receipt, Refusal, SeatSelector, SubmitOutcome, payload_digest},
+    governance::{
+        Command, Effect, Receipt, Refusal, SeatSelector, SubmitOutcome, derived_id, payload_digest,
+    },
 };
 
 use super::super::inbox::Delivery;
-use super::{Governance, Principal, projection::seat_id, store::Claim};
+use super::{Governance, Principal, projection::seat_id, refused_submit, store::Claim};
 use crate::server::{live_turn::wake_input, update_member_status};
 
 const MAX_MESSAGE: usize = 64 * 1024;
@@ -21,6 +23,7 @@ impl Governance {
         seat: SeatSelector,
         command: Command,
     ) -> Result<SubmitOutcome> {
+        let refused = |reason| refused_submit(Some(op), reason);
         if let Command::Send { text } = &command
             && (text.trim().is_empty() || text.len() > MAX_MESSAGE)
         {
@@ -30,6 +33,7 @@ impl Governance {
         let service = &principal.service;
         let payload = payload_digest(&(seat, &command))?;
         let sender = DaemonId::from_bytes(*payload_digest(&("governance", service))?.as_bytes());
+        let stop_key = stop_key(service, op);
         let prior = self.store.claim(service, op)?;
         if let Some(claim) = &prior {
             if claim.payload != payload {
@@ -47,6 +51,15 @@ impl Governance {
                     },
                 }));
             }
+            if matches!(command, Command::Stop {})
+                && crate::turn_activity::governance_stop_committed(stop_key)?
+            {
+                return Ok(SubmitOutcome::Receipt(Receipt {
+                    op,
+                    seat,
+                    effect: Effect::StopAccepted,
+                }));
+            }
         }
 
         let members = Arc::clone(&self.swarm.members).read_owned().await;
@@ -62,14 +75,8 @@ impl Governance {
             });
         };
         let session = member.session_id.clone();
-        if matches!(command, Command::Send { .. })
-            && crate::turn_activity::session_is_stopped(&session)
-        {
-            return Ok(if prior.is_some() {
-                SubmitOutcome::Unknown { op }
-            } else {
-                refused(Refusal::NotVisible)
-            });
+        if matches!(command, Command::Send { .. }) && crate::turn_activity::stop_state(&session)? {
+            return Ok(refused(Refusal::SeatStopped));
         }
         if prior.is_none() {
             self.store.save_claim(
@@ -107,40 +114,37 @@ impl Governance {
                     _ => return Ok(SubmitOutcome::Unknown { op }),
                 }
             }
-            Command::Stop => {
-                if prior.is_some() && !crate::turn_activity::session_is_stopped(&session) {
-                    // The host may have resumed this seat after a successful
-                    // stop whose reply was lost. Do not fence a new turn.
-                    return Ok(SubmitOutcome::Unknown { op });
+            Command::Stop {} => {
+                let stop = crate::turn_activity::global().governance_stop(&session, stop_key)?;
+                if let Some(stop) = stop {
+                    crate::turn_cancel_registry::mark_interruption(
+                        &session,
+                        crate::turn_cancel_registry::TurnInterruptionReason::Cancel,
+                    );
+                    let cancelled = crate::turn_cancel_registry::force_stop(&session);
+                    let active = crate::server::swarm::cancel_active_turns(&session);
+                    if !cancelled && active == 0 {
+                        crate::logging::debug("governance stop fenced a seat with no active turn");
+                    }
+                    crate::server::reload_recovery::cancel(&session)?;
+                    crate::server::live_turn::deferred_wake::cancel_deferred_wakes(&session)?;
+                    drop(members);
+                    update_member_status(
+                        &session,
+                        "stopped",
+                        Some("Stopped by governance".into()),
+                        &self.swarm.members,
+                        &self.swarm.swarms_by_id,
+                        Some(&self.swarm.event_history),
+                        Some(&self.swarm.event_counter),
+                        Some(&self.swarm.event_tx),
+                    )
+                    .await;
+                    drop(stop);
                 }
-                let stop = crate::turn_activity::global().stop(&session)?;
-                crate::turn_cancel_registry::mark_interruption(
-                    &session,
-                    crate::turn_cancel_registry::TurnInterruptionReason::Cancel,
-                );
-                let cancelled = crate::turn_cancel_registry::force_stop(&session);
-                let active = crate::server::swarm::cancel_active_turns(&session);
-                if !cancelled && active == 0 {
-                    crate::logging::debug("governance stop fenced a seat with no active turn");
-                }
-                crate::server::reload_recovery::cancel(&session)?;
-                crate::server::live_turn::deferred_wake::cancel_deferred_wakes(&session)?;
-                drop(members);
-                drop(stop);
-                update_member_status(
-                    &session,
-                    "stopped",
-                    Some("Stopped by governance".into()),
-                    &self.swarm.members,
-                    &self.swarm.swarms_by_id,
-                    Some(&self.swarm.event_history),
-                    Some(&self.swarm.event_counter),
-                    Some(&self.swarm.event_tx),
-                )
-                .await;
                 Effect::StopAccepted
             }
-            Command::Start | Command::Restore => {
+            Command::Start {} | Command::Restore {} => {
                 return Err(anyhow!("unauthorized lifecycle command reached submit"));
             }
         };
@@ -157,6 +161,6 @@ impl Governance {
     }
 }
 
-fn refused(reason: Refusal) -> SubmitOutcome {
-    SubmitOutcome::Refused { reason }
+pub(super) fn stop_key(service: &jcode_federation_types::governance::MissionKey, op: OpId) -> OpId {
+    derived_id("governance-stop", &[&service.to_string(), &op.to_string()])
 }

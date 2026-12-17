@@ -27,6 +27,8 @@ The local daemon serves `<daemon-socket>.gov`, protected by a mode-0600 socket a
 
 On iroh, open a bidirectional stream per request. The authenticated endpoint determines the service. On the local socket, open one connection per request and send the credential as a JSON string frame before the request. Both entrances use a four-byte big-endian length and a JSON payload. The frame bound is 1 MiB.
 
+An unrecognized request type, field or command returns `unsupported` without applying an effect. A `submit` refusal echoes its operation ID when readable. Stop retrying that request when an older daemon refuses it as unsupported. The stream may take a different request unless the client has closed its write side. Malformed JSON or a frame larger than 1 MiB receives one `invalid_request` refusal, then that stream closes.
+
 | Request `type` | Fields | Reply |
 | --- | --- | --- |
 | `ensure_swarm` | `op`, `mission`, `spec: {}` | `ensured` with the stable `swarm` ID |
@@ -35,8 +37,8 @@ On iroh, open a bidirectional stream per request. The authenticated endpoint det
 | `subscribe` | `swarm`, `after` | `replay` stream with scoped seat changes, gaps and heartbeats |
 | `get_object` | `swarm`, `object` | Scoped refusal until blob transfer is integrated |
 
-Use a fresh 32-digit lowercase hex operation ID for each new mutation. Keep that ID and the same payload when retrying. Treat a disconnected or timed-out `submit` as unknown, even when you did not receive a receipt. `send` is idempotent and uses the daemon's durable DM inbox. `stop` fences new turns and asks the runtime to cancel active turns. Its receipt is not proof that all external effects have stopped. Until F4d, `start` and `restore` return `start_unavailable` and `restore_unavailable`. Until F3a integration, authorized `get_object` requests return `object_transfer_unavailable`.
+Use a fresh 32-digit lowercase hex operation ID for each new mutation. Keep that ID and the same payload when retrying. Treat a disconnected or timed-out `submit`, or an unrecognized outcome or effect, as unknown for that operation. An unrecognized refusal reason retains its original text and is still a refusal. `send` is idempotent and uses the daemon's durable DM inbox. Sending to an authorized stopped seat returns `seat_stopped`. `stop` fences new turns and asks the runtime to cancel active turns. Retrying a committed stop returns its receipt, even after the host resumes the seat. A receipt does not prove that all external effects have stopped. Until F4d, `start` and `restore` return `start_unavailable` and `restore_unavailable`. Until F3a integration, authorized `get_object` requests return `object_transfer_unavailable`.
 
 Snapshots and status changes carry a typed `SeatStatus`. Its JSON form is a string. Clients preserve an unrecognized status in `Unknown` with the original text.
 
-Persist the last applied event cursor and supply it as `after` when reconnecting. A heartbeat confirms liveness but does not advance the cursor. Use a read deadline longer than the two-second heartbeat interval. If the cursor has expired or the daemon restarted, the stream sends `gap`. Read a fresh snapshot and reopen from its cursor.
+Persist the last consumed event cursor and supply it as `after` when reconnecting. Skip an unrecognized replay item. If it carries a valid cursor later than the last consumed one, record that cursor just as for a known item. If it has no valid cursor, keep the last one. A heartbeat confirms liveness but does not advance the cursor. Use a read deadline longer than the two-second heartbeat interval. If the cursor has expired or the daemon restarted, the stream sends `gap`. Read a fresh snapshot and reopen from its cursor.

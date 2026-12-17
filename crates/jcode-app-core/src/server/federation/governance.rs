@@ -15,7 +15,7 @@ use std::{path::Path, sync::Arc};
 
 use anyhow::{Context, Result};
 use jcode_federation_types::{
-    Cursor,
+    Cursor, FrameError, OpId, decode_frame,
     governance::{
         Command, HEARTBEAT, Refusal, ReplayItem, Reply, Request, Snapshot, SubmitOutcome, SwarmId,
     },
@@ -118,7 +118,23 @@ impl Governance {
         mut recv: impl AsyncRead + Unpin,
         mut send: impl AsyncWrite + Unpin,
     ) -> Result<()> {
-        let request: Request = transport::read(&mut recv).await?;
+        let request = loop {
+            let body = match transport::read_body(&mut recv).await {
+                Ok(Some(body)) => body,
+                Ok(None) => return Ok(()),
+                Err(error) if error.is::<FrameError>() => {
+                    return transport::write(&mut send, &refused(Refusal::InvalidRequest)).await;
+                }
+                Err(error) => return Err(error),
+            };
+            if let Ok(request) = decode_frame::<Request>(&body) {
+                break request;
+            }
+            let Some(reply) = unsupported_request(&body) else {
+                return transport::write(&mut send, &refused(Refusal::InvalidRequest)).await;
+            };
+            transport::write(&mut send, &reply).await?;
+        };
         let Request::Subscribe { swarm, mut after } = request else {
             let op = match &request {
                 Request::Submit { op, .. } => Some(*op),
@@ -218,15 +234,13 @@ impl Governance {
             }
             Request::Submit { op, seat, command } => {
                 let outcome = match self.scope(&policy, &principal, seat.swarm)? {
-                    None => SubmitOutcome::Refused {
-                        reason: Refusal::NotVisible,
-                    },
-                    Some(_) if command == Command::Start => SubmitOutcome::Refused {
-                        reason: Refusal::StartUnavailable,
-                    },
-                    Some(_) if command == Command::Restore => SubmitOutcome::Refused {
-                        reason: Refusal::RestoreUnavailable,
-                    },
+                    None => refused_submit(Some(op), Refusal::NotVisible),
+                    Some(_) if matches!(command, Command::Start {}) => {
+                        refused_submit(Some(op), Refusal::StartUnavailable)
+                    }
+                    Some(_) if matches!(command, Command::Restore {}) => {
+                        refused_submit(Some(op), Refusal::RestoreUnavailable)
+                    }
                     Some(native) => {
                         match self.submit(&principal, native, op, seat, command).await {
                             Ok(outcome) => outcome,
@@ -299,11 +313,28 @@ fn refused(reason: Refusal) -> Reply {
 }
 
 fn refused_for(request: &Request, reason: Refusal) -> Reply {
-    if matches!(request, Request::Submit { .. }) {
+    if let Request::Submit { op, .. } = request {
         Reply::Submitted {
-            outcome: SubmitOutcome::Refused { reason },
+            outcome: refused_submit(Some(*op), reason),
         }
     } else {
         refused(reason)
+    }
+}
+
+fn refused_submit(op: Option<OpId>, reason: Refusal) -> SubmitOutcome {
+    SubmitOutcome::Refused { reason, op }
+}
+
+fn unsupported_request(body: &[u8]) -> Option<Reply> {
+    let envelope: serde_json::Value = serde_json::from_slice(body).ok()?;
+    match envelope.get("type")?.as_str()? {
+        "submit" => Some(Reply::Submitted {
+            outcome: refused_submit(
+                envelope.get("op").and_then(|op| op.as_str()?.parse().ok()),
+                Refusal::Unsupported,
+            ),
+        }),
+        _ => Some(refused(Refusal::Unsupported)),
     }
 }

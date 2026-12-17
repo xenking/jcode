@@ -1008,7 +1008,6 @@ pub(super) struct ActionCx<'a> {
     client_is_processing: bool,
     stdin_responses: &'a Arc<Mutex<HashMap<String, tokio::sync::oneshot::Sender<String>>>>,
     stdin_attachment: Option<&'a crate::tool::interactive::Attachment>,
-    friendly_name: &'a Option<String>,
     swarm_enabled: &'a mut bool,
 }
 
@@ -1025,7 +1024,6 @@ impl<'a> ActionCx<'a> {
         client_is_processing: bool,
         stdin_responses: &'a Arc<Mutex<HashMap<String, tokio::sync::oneshot::Sender<String>>>>,
         stdin_attachment: Option<&'a crate::tool::interactive::Attachment>,
-        friendly_name: &'a Option<String>,
         swarm_enabled: &'a mut bool,
     ) -> Self {
         Self {
@@ -1036,7 +1034,6 @@ impl<'a> ActionCx<'a> {
             client_is_processing,
             stdin_responses,
             stdin_attachment,
-            friendly_name,
             swarm_enabled,
         }
     }

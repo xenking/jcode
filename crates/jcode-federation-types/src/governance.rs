@@ -79,10 +79,10 @@ pub struct SeatSelector {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
-    Start,
-    Restore,
+    Start {},
+    Restore {},
     Send { text: String },
-    Stop,
+    Stop {},
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,11 +128,15 @@ pub enum SubmitOutcome {
     /// No effect was committed for this request.
     Refused {
         reason: Refusal,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        op: Option<OpId>,
     },
     /// An effect may have committed. Retry with this operation ID and payload.
     Unknown {
         op: OpId,
     },
+    #[serde(untagged)]
+    Unrecognized(FutureKind),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -151,18 +155,33 @@ pub enum Effect {
     /// Stop intent is durable and the runtime was asked to cancel. Not proof
     /// of process exit or of a tool's external effects ending.
     StopAccepted,
+    #[serde(untagged)]
+    Unrecognized(FutureKind),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Refusal {
-    NotVisible,
-    OpConflict,
-    InvalidCommand,
-    Unavailable,
-    StartUnavailable,
-    RestoreUnavailable,
-    ObjectTransferUnavailable,
+/// Common metadata retained when the receiver does not know a reply kind.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FutureKind {
+    pub kind: String,
+    #[serde(
+        default,
+        deserialize_with = "read_known_metadata",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cursor: Option<Cursor>,
+    #[serde(
+        default,
+        deserialize_with = "read_known_metadata",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub op: Option<OpId>,
+}
+
+fn read_known_metadata<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -179,16 +198,16 @@ pub struct Seat {
     pub status: SeatStatus,
 }
 
-macro_rules! seat_status {
-    ($($variant:ident = $text:literal),+ $(,)?) => {
+macro_rules! open_string_enum {
+    ($name:ident { $($variant:ident = $text:literal),+ $(,)? }) => {
         #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
         #[serde(from = "String", into = "String")]
-        pub enum SeatStatus {
+        pub enum $name {
             $($variant,)+
             Unknown(String),
         }
 
-        impl From<String> for SeatStatus {
+        impl From<String> for $name {
             fn from(value: String) -> Self {
                 match value.as_str() {
                     $($text => Self::$variant,)+
@@ -197,25 +216,32 @@ macro_rules! seat_status {
             }
         }
 
-        impl From<SeatStatus> for String {
-            fn from(value: SeatStatus) -> Self {
+        impl From<$name> for String {
+            fn from(value: $name) -> Self {
                 match value {
-                    $(SeatStatus::$variant => $text.to_owned(),)+
-                    SeatStatus::Unknown(value) => value,
+                    $($name::$variant => $text.to_owned(),)+
+                    $name::Unknown(value) => value,
                 }
             }
         }
     };
 }
 
-seat_status! {
+open_string_enum! { Refusal {
+    NotVisible = "not_visible", SeatStopped = "seat_stopped", OpConflict = "op_conflict",
+    InvalidCommand = "invalid_command", InvalidRequest = "invalid_request",
+    Unsupported = "unsupported", Unavailable = "unavailable", StartUnavailable = "start_unavailable",
+    RestoreUnavailable = "restore_unavailable", ObjectTransferUnavailable = "object_transfer_unavailable",
+} }
+
+open_string_enum! { SeatStatus {
     Spawned = "spawned", Ready = "ready", Running = "running", RunningStale = "running_stale",
     Completed = "completed", Done = "done", Failed = "failed", Stopped = "stopped",
     Crashed = "crashed", Queued = "queued", Blocked = "blocked", Pending = "pending",
     Todo = "todo", Cancelled = "cancelled", Idle = "idle", InProgress = "in_progress",
     Streaming = "streaming", Thinking = "thinking", Waiting = "waiting", Disconnected = "disconnected",
     Closed = "closed",
-}
+} }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -241,6 +267,8 @@ pub enum ReplayItem {
     },
     /// Liveness only. Does not advance the client's applied cursor.
     Heartbeat,
+    #[serde(untagged)]
+    Unrecognized(FutureKind),
 }
 
 /// Names a derived runtime key in a caller-chosen domain. Length-prefix each
@@ -266,6 +294,33 @@ pub fn payload_digest(value: &impl Serialize) -> Result<Digest, serde_json::Erro
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn governance_replies_decode_future_kinds_and_refusals() {
+        let refusal: Reply =
+            serde_json::from_str(r#"{"type":"refused","reason":"temporarily_suspended"}"#).unwrap();
+        assert_eq!(
+            refusal,
+            Reply::Refused {
+                reason: Refusal::Unknown("temporarily_suspended".into())
+            }
+        );
+        let replay: Reply = serde_json::from_str(
+            r#"{"type":"replay","item":{"kind":"seat_moved","cursor":42,"where":"elsewhere"}}"#,
+        )
+        .unwrap();
+        assert!(
+            matches!(replay, Reply::Replay { item: ReplayItem::Unrecognized(FutureKind { kind, cursor: Some(Cursor(42)), .. }) } if kind == "seat_moved")
+        );
+        let outcome: Reply = serde_json::from_str(r#"{"type":"submitted","outcome":{"kind":"enqueued","op":"07070707070707070707070707070707"}}"#).unwrap();
+        assert!(
+            matches!(outcome, Reply::Submitted { outcome: SubmitOutcome::Unrecognized(FutureKind { kind, op: Some(op), .. }) } if kind == "enqueued" && op == OpId::from_bytes([7; 16]))
+        );
+        let receipt: Reply = serde_json::from_str(r#"{"type":"submitted","outcome":{"kind":"receipt","op":"07070707070707070707070707070707","seat":{"swarm":"07070707070707070707070707070707","seat":"07070707070707070707070707070707"},"effect":{"kind":"parked"}}}"#).unwrap();
+        assert!(
+            matches!(receipt, Reply::Submitted { outcome: SubmitOutcome::Receipt(Receipt { effect: Effect::Unrecognized(FutureKind { kind, .. }), .. }) } if kind == "parked")
+        );
+    }
 
     #[test]
     fn governance_seat_status_round_trips_future_values() {

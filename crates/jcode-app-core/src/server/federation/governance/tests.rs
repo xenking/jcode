@@ -60,7 +60,7 @@ async fn stream(
     (client, server)
 }
 
-async fn reply(client: &mut DuplexStream) -> Reply {
+async fn reply(client: &mut (impl tokio::io::AsyncRead + Unpin)) -> Reply {
     tokio::time::timeout(Duration::from_secs(10), async {
         let mut header = [0; 4];
         client.read_exact(&mut header).await.unwrap();
@@ -70,6 +70,92 @@ async fn reply(client: &mut DuplexStream) -> Reply {
     })
     .await
     .unwrap()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn governance_socket_refuses_future_requests_without_closing_or_claiming_them() {
+    use serde_json::json;
+    use tokio::net::UnixStream;
+
+    let home = tempfile::tempdir().unwrap();
+    let gov = setup(home.path(), Arc::new(SessionManager::new()));
+    let swarm = ensured(&gov).await;
+    let socket = home.path().join("j.sock");
+    let path = local_socket_path(&socket);
+    let listener = tokio::spawn(gov.clone().listen_local(socket));
+    let connect = || async {
+        let mut client = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                match UnixStream::connect(&path).await {
+                    Ok(client) => break client,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        tokio::task::yield_now().await
+                    }
+                    Err(error) => panic!("local governance connect: {error}"),
+                }
+            }
+        })
+        .await
+        .unwrap();
+        client
+            .write_all(&encode_frame(&OpId::from_bytes([4; 16])).unwrap())
+            .await
+            .unwrap();
+        client
+    };
+    let mut client = connect().await;
+    for (frame, expected) in [
+        (
+            json!({"type":"future_request"}),
+            refused(Refusal::Unsupported),
+        ),
+        (
+            json!({"type":"inspect", "swarm":swarm, "future_field":true}),
+            refused(Refusal::Unsupported),
+        ),
+        (
+            json!({"type":"submit", "op":OP, "seat":{"swarm":swarm,"seat":OP}, "command":{"kind":"future_command"}}),
+            Reply::Submitted {
+                outcome: refused_submit(Some(OP), Refusal::Unsupported),
+            },
+        ),
+        (
+            json!({"type":"submit", "op":OP, "seat":{"swarm":swarm,"seat":OP}, "command":{"kind":"stop", "future_field":true}}),
+            Reply::Submitted {
+                outcome: refused_submit(Some(OP), Refusal::Unsupported),
+            },
+        ),
+    ] {
+        client
+            .write_all(&encode_frame(&frame).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(reply(&mut client).await, expected);
+    }
+    client
+        .write_all(&encode_frame(&Request::Inspect { swarm }).unwrap())
+        .await
+        .unwrap();
+    assert!(matches!(reply(&mut client).await, Reply::Snapshot(_)));
+    assert!(
+        gov.store
+            .claim(&"controller".parse().unwrap(), OP)
+            .unwrap()
+            .is_none()
+    );
+
+    for invalid in [
+        b"\0\0\0\x01{".to_vec(),
+        (1_048_577u32).to_be_bytes().to_vec(),
+    ] {
+        let mut client = connect().await;
+        client.write_all(&invalid).await.unwrap();
+        assert_eq!(reply(&mut client).await, refused(Refusal::InvalidRequest));
+        assert_eq!(client.read(&mut [0]).await.unwrap(), 0);
+    }
+    listener.abort();
+    assert!(listener.await.unwrap_err().is_cancelled());
 }
 
 async fn request(gov: &Arc<Governance>, credential: Credential, request: Request) -> Reply {
@@ -106,7 +192,7 @@ async fn another_mission_can_neither_discover_nor_control_a_swarm() {
             swarm,
             seat: SeatId(OP),
         },
-        command: Command::Start,
+        command: Command::Start {},
     };
     let get_object = Request::GetObject {
         swarm,
@@ -281,8 +367,9 @@ async fn owner_requests_are_not_part_of_the_governance_protocol() {
             .await
             .unwrap();
         client.write_all(payload.as_bytes()).await.unwrap();
-        assert!(server.await.unwrap().is_err());
-        assert_eq!(client.read(&mut [0]).await.unwrap(), 0);
+        assert_eq!(reply(&mut client).await, refused(Refusal::Unsupported));
+        client.shutdown().await.unwrap();
+        server.await.unwrap().unwrap();
     }
 }
 
@@ -381,7 +468,7 @@ async fn retry_returns_the_same_receipt_and_delivers_one_provider_turn() {
         .swarms_by_id
         .write()
         .await
-        .insert("native".into(), [session].into());
+        .insert("native".into(), [session.clone()].into());
     let swarm = ensured(&gov).await;
     let Reply::Snapshot(snapshot) = request(&gov, CLIENT, Request::Inspect { swarm }).await else {
         panic!("expected snapshot")
@@ -424,10 +511,26 @@ async fn retry_returns_the_same_receipt_and_delivers_one_provider_turn() {
     .await
     .expect("provider turn did not complete");
 
+    let stop_op = OpId::from_bytes([6; 16]);
+    // Simulate process loss after the durable claim, before the Stop fence.
+    gov.store
+        .save_claim(
+            &"controller".parse().unwrap(),
+            stop_op,
+            &store::Claim {
+                payload: jcode_federation_types::governance::payload_digest(&(
+                    seat,
+                    Command::Stop {},
+                ))
+                .unwrap(),
+                receipt: None,
+            },
+        )
+        .unwrap();
     let stop = Request::Submit {
-        op: OpId::from_bytes([6; 16]),
+        op: stop_op,
         seat,
-        command: Command::Stop,
+        command: Command::Stop {},
     };
     let stopped = request(&gov, CLIENT, stop.clone()).await;
     assert!(matches!(
@@ -443,4 +546,58 @@ async fn retry_returns_the_same_receipt_and_delivers_one_provider_turn() {
     assert_eq!(request(&gov, CLIENT, submission).await, first);
     drop(agent.lock().await);
     assert_eq!(provider.0.load(Ordering::SeqCst), 1);
+
+    let pending = Request::Submit {
+        op: OpId::from_bytes([10; 16]),
+        seat,
+        command: Command::Send {
+            text: "must not wake".into(),
+        },
+    };
+    assert_eq!(
+        request(&gov, CLIENT, pending.clone()).await,
+        refused_for(&pending, Refusal::SeatStopped)
+    );
+
+    let activity = crate::turn_activity::global();
+    activity.resume(&session).unwrap();
+    let op = OpId::from_bytes([11; 16]);
+    let service = "controller".parse().unwrap();
+    // The fence committed but its receipt did not. The owner resumes first.
+    gov.store
+        .save_claim(
+            &service,
+            op,
+            &store::Claim {
+                payload: jcode_federation_types::governance::payload_digest(&(
+                    seat,
+                    Command::Stop {},
+                ))
+                .unwrap(),
+                receipt: None,
+            },
+        )
+        .unwrap();
+    drop(
+        activity
+            .governance_stop(&session, submit::stop_key(&service, op))
+            .unwrap()
+            .unwrap(),
+    );
+    activity.resume(&session).unwrap();
+    let retry = Request::Submit {
+        op,
+        seat,
+        command: Command::Stop {},
+    };
+    let expected = Reply::Submitted {
+        outcome: SubmitOutcome::Receipt(Receipt {
+            op,
+            seat,
+            effect: jcode_federation_types::governance::Effect::StopAccepted,
+        }),
+    };
+    assert_eq!(request(&gov, CLIENT, retry.clone()).await, expected);
+    assert_eq!(request(&gov, CLIENT, retry).await, expected);
+    assert!(!crate::turn_activity::session_is_stopped(&session));
 }
