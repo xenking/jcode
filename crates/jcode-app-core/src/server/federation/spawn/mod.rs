@@ -364,6 +364,14 @@ pub(in crate::server) async fn spawn_remote(
     }
 }
 
+/// The label this daemon's peers file uses for `peer`, if any.
+pub(super) fn peer_label(home: &Path, peer: DaemonId) -> Option<String> {
+    peer_labels_from_peers(home)
+        .into_iter()
+        .find(|(known, _)| *known == peer)
+        .map(|(_, label)| label)
+}
+
 fn peer_labels_from_peers(home: &Path) -> Vec<(DaemonId, String)> {
     let Ok(text) = std::fs::read_to_string(home.join("iroh").join("peers")) else {
         return Vec::new();

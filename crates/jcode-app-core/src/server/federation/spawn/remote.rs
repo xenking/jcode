@@ -648,6 +648,9 @@ impl Coordinator {
         if let Some(label) = links.peer_label(peer) {
             return label;
         }
+        if let Some(label) = super::peer_label(&self.home, peer) {
+            return label;
+        }
         peer.to_string()[..8].to_string()
     }
 
@@ -979,9 +982,17 @@ impl Coordinator {
             } else if let Some(status) = &seat.reported_status {
                 status.clone()
             } else {
-                row.and_then(|row| row.execution.as_ref())
+                // Without an executor report the roster lifecycle alone cannot
+                // prove the worker finished; wait for the report that carries it.
+                let derived = row
+                    .and_then(|row| row.execution.as_ref())
                     .map(|execution| lifecycle_status(&execution.lifecycle))
-                    .unwrap_or_else(|| "running".to_string())
+                    .unwrap_or_else(|| "running".to_string());
+                if derived == "ready" || derived == "completed" {
+                    "running".to_string()
+                } else {
+                    derived
+                }
             };
             let done = status == "unreachable" || target_status.iter().any(|s| s == &status);
             let friendly = address.split('@').next().map(str::to_string);

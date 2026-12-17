@@ -122,11 +122,12 @@ async fn awaited_member_snapshot(
         target_status,
     );
     for member in remote {
-        if !statuses
-            .iter()
-            .any(|known| known.session_id == member.session_id)
+        match statuses
+            .iter_mut()
+            .find(|known| known.session_id == member.session_id)
         {
-            statuses.push(member);
+            Some(existing) => *existing = member,
+            None => statuses.push(member),
         }
     }
     Some(statuses)
