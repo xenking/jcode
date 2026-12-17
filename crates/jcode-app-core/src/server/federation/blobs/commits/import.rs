@@ -5,10 +5,14 @@ use std::{
     io::ErrorKind,
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    time::Duration,
 };
 
 use anyhow::{Context, Result, ensure};
-use jcode_federation_types::{GitOid, MessageId, blob::CommitRange};
+use jcode_federation_types::{
+    GitOid, MessageId,
+    blob::{CommitRange, MAX_PULL_TIME},
+};
 use tempfile::{NamedTempFile, TempDir, TempPath};
 
 use super::super::VerifiedBlob;
@@ -26,6 +30,7 @@ impl ImportTarget {
     pub(in crate::server) fn open(cwd: &Path, range: CommitRange) -> Result<Self> {
         let repo = Repository::open(cwd)?;
         repo.check_base(range)?;
+        reap_stale_quarantine(&repo)?;
         Ok(Self { repo, range })
     }
 
@@ -157,10 +162,44 @@ struct Quarantine {
     local_base_store: OsString,
 }
 
+const QUARANTINE_PREFIX: &str = "jcode-import-";
+
+/// Remove quarantine directories left by an import that died before its
+/// temporary directory could be dropped. A younger directory may belong to a
+/// running import, so only directories past the pull deadline plus a margin go.
+fn reap_stale_quarantine(repo: &Repository) -> Result<()> {
+    let stale_after = MAX_PULL_TIME + Duration::from_secs(60);
+    for entry in fs::read_dir(repo.objects())? {
+        let entry = entry?;
+        if !entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(QUARANTINE_PREFIX)
+            || !entry.file_type()?.is_dir()
+        {
+            continue;
+        }
+        if !entry
+            .metadata()?
+            .modified()?
+            .elapsed()
+            .is_ok_and(|age| age >= stale_after)
+        {
+            continue;
+        }
+        match fs::remove_dir_all(entry.path()) {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
+}
+
 impl Quarantine {
     fn new(repo: &Repository, range: CommitRange) -> Result<Self> {
         let objects = tempfile::Builder::new()
-            .prefix("jcode-import-")
+            .prefix(QUARANTINE_PREFIX)
             .tempdir_in(repo.objects())?;
         fs::create_dir(objects.path().join("pack"))?;
         let local_base_store = if range.base.is_some() {

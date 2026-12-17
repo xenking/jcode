@@ -6,7 +6,7 @@ use std::{
     path::PathBuf,
     process::{Command as Git, Stdio},
     sync::Mutex,
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use jcode_federation_types::{
@@ -643,4 +643,26 @@ async fn pack_index_bytes_cannot_exceed_the_registered_ceiling() {
     );
     assert!(detail.contains("Git pack and index"));
     pair.no_import(1, &before);
+}
+
+#[tokio::test]
+async fn stale_quarantine_is_reaped_and_a_fresh_one_stays() {
+    let pair = Pair::new();
+    let objects_dir = pair.receiver.join(".git/objects");
+    let stale = objects_dir.join("jcode-import-stale");
+    let fresh = objects_dir.join("jcode-import-fresh");
+    for dir in [&stale, &fresh] {
+        fs::create_dir_all(dir.join("pack")).unwrap();
+    }
+    let old = SystemTime::now() - Duration::from_secs(60 * 60);
+    File::open(&stale).unwrap().set_modified(old).unwrap();
+    assert!(matches!(
+        pair.receive(command(1, pair.offer(pair.range)), true).await,
+        Reply::Receipt(_)
+    ));
+    assert!(!stale.exists(), "stale quarantine must be reaped");
+    assert!(
+        fresh.exists(),
+        "fresh quarantine may belong to a running import"
+    );
 }
