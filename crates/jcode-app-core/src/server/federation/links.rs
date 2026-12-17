@@ -150,6 +150,30 @@ impl Links {
             .find(|link| link.daemon == daemon && link.remote == *from && link.local == *to)
     }
 
+    /// Local sessions paired with a session on `daemon`, as the owner-UI
+    /// targets for cards raised by that daemon's seats.
+    pub fn locals_for_daemon(&self, daemon: DaemonId) -> Vec<String> {
+        let mut locals: Vec<String> = self
+            .0
+            .iter()
+            .filter(|link| link.daemon == daemon)
+            .map(|link| link.local.as_str().to_owned())
+            .collect();
+        locals.sort();
+        locals.dedup();
+        locals
+    }
+
+    /// This machine's own name for a peer daemon, from its links.
+    pub fn name_for_daemon(&self, daemon: DaemonId) -> Option<String> {
+        self.0
+            .iter()
+            .filter(|link| link.daemon == daemon)
+            .map(|link| link.address.host())
+            .min()
+            .map(str::to_owned)
+    }
+
     pub fn link(path: &Path, link: Link) -> Result<()> {
         Self::edit(path, |links| links.insert(link))
     }

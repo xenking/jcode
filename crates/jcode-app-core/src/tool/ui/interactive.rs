@@ -12,13 +12,11 @@
 //! until it is answered or its waiter goes away. The entry records who asked and
 //! the spawn chain above them; the card is shown on the nearest client in
 //! `[asker, spawner, .., root]` and, when nobody is attached, stays pending until
-//! a client attaches to any of those sessions. There is no timeout and no
-//! assumed answer: nothing but a person's reply resolves an ask. A caller that
-//! cannot wait (an approval gate) bounds only the wait for a client to appear.
+//! a client attaches to any of those sessions. Nothing but a person's reply
+//! resolves an ask; a caller that cannot wait bounds only the wait for a client.
 //!
 //! A safe reload checkpoints the turn and transfers its original card to the
 //! replayed waiter, rather than transferring the waiter itself.
-
 use super::StdinInputRequest;
 use crate::protocol::{
     ApprovalChoice, AskAnswer, AskAnswerRejection, AskClosure, AskKind, AskOpener, AskQuestion,
@@ -48,21 +46,22 @@ pub(super) use ask::{mcp_decision, prepare_mcp_ask};
 
 #[path = "interactive/desktop.rs"]
 mod desktop;
+#[path = "interactive/remote.rs"]
+mod remote;
 pub(crate) use desktop::{applet_homes, has_user_response_client};
+#[cfg(test)]
+pub(crate) use remote::AskClosedNotice;
+#[cfg(test)]
+pub(crate) use remote::clear_remote_cards_for_test;
+pub(crate) use remote::{
+    client_label, open_remote, reconnect_restored_bridges, set_remote_status, withdraw_remote,
+};
 
 #[path = "interactive/reload.rs"]
 mod reload;
 pub(crate) use reload::{exec_with_open_cards, restore_open_cards};
 
 type ClientTx = UnboundedSender<StdinInputRequest>;
-
-/// Tells a client that an ask it was shown no longer takes its answer.
-#[cfg(test)]
-#[derive(Debug)]
-pub(crate) struct AskClosedNotice {
-    pub(crate) request_id: String,
-    pub(crate) closure: AskClosure,
-}
 
 type EventTx = UnboundedSender<ServerEvent>;
 
@@ -82,12 +81,7 @@ pub(crate) type AncestorLookup =
 
 /// How a card names a worker: its spawn label, else its generated name.
 pub(crate) fn worker_name(session_id: &str, label: Option<&str>) -> String {
-    label
-        .map(str::trim)
-        .filter(|label| !label.is_empty())
-        .or_else(|| crate::id::extract_session_name(session_id))
-        .unwrap_or(session_id)
-        .to_owned()
+    remote::worker_name(session_id, label)
 }
 
 #[derive(Default)]
@@ -164,6 +158,8 @@ struct Pending {
     /// did not. Only that path may update or withdraw it, and a message typed
     /// in the chat never answers it: it is not the turn's question.
     opener: Option<AskOpener>,
+    /// Set for a card whose answer lives on R (hidden locally on W).
+    remote: Option<remote::RemoteCard>,
 }
 
 impl Pending {
@@ -180,7 +176,8 @@ impl Pending {
     }
 
     fn validate_reply(&self, mut response: AskResponse) -> Result<AskResponse, AskAnswerRejection> {
-        if self.revision != response.revision.unwrap_or(0) {
+        remote::check_response_size(self.remote.is_some(), &response)?;
+        if self.remote.is_none() && self.revision != response.revision.unwrap_or(0) {
             return Err(AskAnswerRejection::RevisionChanged);
         }
         if response.is_declined() {
@@ -244,6 +241,9 @@ impl Pending {
     }
 
     fn questions_for(&self, session: &str) -> Vec<AskQuestion> {
+        if self.remote.is_some() {
+            return remote::questions(self);
+        }
         let mut questions = self.questions.clone();
         if session != self.requester && self.kind.is_question() {
             for question in &mut questions {
@@ -256,6 +256,9 @@ impl Pending {
     /// What a card shown on `session` names as its asker: the opening client,
     /// and the worker when it is shown away from the worker's own session.
     fn requester_label(&self, session: &str) -> Option<String> {
+        if let Some(remote) = &self.remote {
+            return Some(remote.label.clone());
+        }
         let away = session != self.requester;
         match &self.opener {
             Some(opener) if away => Some(format!("{} for {}", opener.client, self.worker)),
@@ -335,6 +338,9 @@ fn presentation_sessions<'a>(
 /// The nearest session up the chain with a client that may answer, and those
 /// clients.
 fn reachable(state: &State, pending: &Pending) -> Option<(String, Vec<Target>)> {
+    if pending.remote.is_some() {
+        return remote::reachable(state, pending);
+    }
     // A stopped session is not woken or asked on behalf of its descendants: the
     // stop marker outlives restarts, so a card never lands on it again.
     pending
@@ -639,34 +645,22 @@ fn settle_open_ask(state: &State, pending: &Pending, record: &crate::protocol::A
     }
 }
 
-fn covered_reply(revision: u64, note: Option<&str>) -> AskResponse {
-    AskResponse {
-        revision: Some(revision),
-        answers: Some(vec![AskAnswer {
-            selected: vec![ApprovalChoice::AllowOnce.label().into()],
-            ..AskAnswer::default()
-        }]),
-        fields: note.map(|note| {
-            [(
-                "approval_note".into(),
-                serde_json::Value::String(note.into()),
-            )]
-            .into()
-        }),
-    }
-}
-
 /// Removes the entry when the waiting call is dropped (cancelled turn, reload).
 struct Entry {
     request_id: String,
     generation: u64,
     withdraw_on_drop: bool,
+    /// The answer lives on R; the request ID carries the remote prefix.
+    remote: bool,
 }
 
 impl Drop for Entry {
     fn drop(&mut self) {
         if !self.withdraw_on_drop {
             return;
+        }
+        if self.remote {
+            remote::withdraw_deferred_on_drop(&self.request_id);
         }
         let mut state = state();
         if ask::detach(&mut state, &self.request_id, self.generation) {
@@ -769,7 +763,10 @@ pub(crate) async fn ask(request: AskRequest) -> Result<AskResponse, AskFailure> 
 #[cfg(target_os = "macos")]
 pub(super) async fn present_ask(
     request: AskRequest,
-) -> Result<impl Future<Output = Result<AskResponse, AskFailure>>, AskFailure> {
+) -> Result<Pin<Box<dyn Future<Output = Result<AskResponse, AskFailure>> + Send>>, AskFailure> {
+    if let Some(waiter) = remote::present_approval(&request).await? {
+        return Ok(waiter);
+    }
     let (entry, answer_rx) = ask::register(request, None, false, None, None, None).await?;
     if state()
         .pending
@@ -779,13 +776,13 @@ pub(super) async fn present_ask(
         return Err(AskFailure::NoClient);
     }
     let answer_rx = answer_rx.expect("blocking ask has a receiver");
-    Ok(async move {
+    Ok(Box::pin(async move {
         let _entry = entry;
         Ok(answer_rx
             .await
             .map_err(|_| AskFailure::Withdrawn)??
             .response)
-    })
+    }))
 }
 
 tokio::task_local! {
@@ -838,10 +835,11 @@ pub(crate) fn append_approval_note(output: &mut String, note: Option<&str>) {
 /// Withdraw everything `session_id` asked and forget its spawn chain. Called when
 /// the session stops, so no card outlives the call that asked it.
 pub(crate) fn withdraw(session_id: &str) {
-    let withdrawn: Vec<Pending> = {
+    let (withdrawn, remote): (Vec<Pending>, Vec<String>) = {
         let mut state = state();
         ask::withdraw_session(&mut state, session_id);
         state.spawn_chains.remove(session_id);
+        let mut remote = remote::take_remote_deferred(&mut state, session_id);
         state.deferred.retain(|_, ask| ask.requester != session_id);
         let ids = by_generation(&state, |pending| pending.requester == session_id);
         let withdrawn: Vec<Pending> = ids
@@ -849,11 +847,13 @@ pub(crate) fn withdraw(session_id: &str) {
             .filter_map(|id| state.pending.remove(id))
             .collect();
         for pending in &withdrawn {
+            if pending.remote.is_some() {
+                remote.push(pending.request_id.clone());
+            }
             announce_closed(&state, pending, &pending.withdrawal("session"), None);
         }
-        // Cards a descendant still has open on this session move on to the
-        // next reachable one. The stopped session is skipped, so they wait
-        // unshown rather than land on a session that must not wake.
+        // Cards a descendant still has open move to the next reachable
+        // session; a stopped session must not wake and is skipped.
         for id in by_generation(&state, |pending| {
             pending.presented_to.as_deref() == Some(session_id)
         }) {
@@ -862,11 +862,12 @@ pub(crate) fn withdraw(session_id: &str) {
             }
             present(&mut state, &id);
         }
-        withdrawn
+        (withdrawn, remote)
     };
     for pending in withdrawn {
         pending.closed.cancel();
     }
+    remote::withdraw_remote_cards(remote);
 }
 
 /// Record how to find the spawners of a session that runs without a client.
@@ -902,7 +903,7 @@ pub(crate) async fn has_reachable_client(session_id: &str) -> bool {
 
 /// What a pending ask is, for authority checks on a reply.
 pub(crate) fn kind_of(request_id: &str) -> Option<AskKind> {
-    state().pending.get(request_id).map(|pending| pending.kind)
+    remote::kind_of(&state(), request_id)
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -914,6 +915,7 @@ pub(crate) struct DesktopCapabilities {
 pub(crate) struct Attachment {
     session_id: String,
     id: u64,
+    owner_ui: bool,
     desktop: DesktopCapabilities,
 }
 
@@ -932,6 +934,7 @@ impl Attachment {
             .pending
             .get(request_id)
             .filter(|pending| pending.shown_on.contains(&self.id))
+            .filter(|pending| pending.remote.is_none() || self.owner_ui)
             .ok_or(AskAnswerRejection::NotPending)?;
         let response = pending.validate_reply(response)?;
         finish_answer(
@@ -984,8 +987,15 @@ impl Attachment {
             return Vec::new();
         };
         let mut ids = by_generation(&state, |pending| {
-            pending.presented_to.as_deref() == Some(self.session_id.as_str())
+            (pending.presented_to.as_deref() == Some(self.session_id.as_str())
+                || pending.remote.as_ref().is_some_and(|remote| {
+                    remote
+                        .sessions
+                        .iter()
+                        .any(|s| s == self.session_id.as_str())
+                }))
                 && client.can_answer(pending.kind)
+                && (pending.remote.is_none() || client.owner_ui)
         });
         ids.sort_unstable();
         ids
@@ -1054,6 +1064,21 @@ pub(crate) fn attach_connection(
         let Some(pending) = state.pending.get(&request_id) else {
             continue;
         };
+        if pending
+            .remote
+            .as_ref()
+            .is_some_and(|remote| remote.sessions.iter().any(|s| s == session_id))
+        {
+            if owner_ui && !crate::turn_activity::session_is_stopped(session_id) {
+                show(
+                    &mut state,
+                    &request_id,
+                    session_id,
+                    &(Some(id), sender.clone()),
+                );
+            }
+            continue;
+        }
         match pending.presented_to.as_deref() {
             Some(session) if session == session_id => {
                 if (owner_ui || !pending.kind.is_owner_approval())
@@ -1074,6 +1099,7 @@ pub(crate) fn attach_connection(
     Attachment {
         session_id: session_id.to_owned(),
         id,
+        owner_ui,
         desktop: DesktopCapabilities::default(),
     }
 }
@@ -1105,23 +1131,14 @@ impl Drop for Attachment {
 }
 
 /// Whether `session_id` has a question waiting for a person. A tool blocked on
-/// an answer is not work to background: the prompt is the turn's, and the
-/// native `ask` picker already swallows Alt+B while it is open.
+/// an answer is not work to background, and `ask` swallows Alt+B while open.
 pub(crate) fn has_pending(session_id: &str) -> bool {
-    state().pending.values().any(|pending| {
-        pending.requester == session_id || pending.presented_to.as_deref() == Some(session_id)
-    })
+    remote::has_pending(&state(), session_id)
 }
 
 /// The newest live client of `session_id`, for requests that are not asks.
 pub(crate) fn sender(session_id: &str) -> Option<ClientTx> {
-    state()
-        .clients
-        .get(session_id)?
-        .iter()
-        .rev()
-        .find(|client| client.live())
-        .map(|client| client.target.clone())
+    remote::sender(&state(), session_id)
 }
 
 /// A typed message answers the oldest question shown on `session_id` that a
@@ -1150,6 +1167,7 @@ pub(crate) fn answer_with_text(
             && !pending.questions.is_empty()
             && pending.revision == 0
             && pending.opener.is_none()
+            && pending.remote.is_none()
             && !state.deferred.contains_key(&pending.request_id)
     })
     .into_iter()
@@ -1172,23 +1190,6 @@ pub(crate) fn tell_session(session_id: &str, event: &ServerEvent) -> usize {
         .filter_map(|client| client.events.as_ref())
         .filter(|events| events.send(event.clone()).is_ok())
         .count()
-}
-
-/// How other clients name a client that answered, from the name it connected
-/// with (`jcode-desktop-remote/1.2.0`, `jcode-tui`, ...).
-pub(crate) fn client_label(client_name: Option<&str>) -> String {
-    let Some(name) = client_name.map(|name| name.split('/').next().unwrap_or(name)) else {
-        return "another client".to_owned();
-    };
-    match name {
-        "jcode-desktop-remote" | "jcode-desktop-paired" => {
-            "Jcode Desktop on a remote machine".to_owned()
-        }
-        name if name.starts_with("jcode-desktop") => "Jcode Desktop on the host machine".to_owned(),
-        "jcode-tui" => "the terminal".to_owned(),
-        "" => "another client".to_owned(),
-        name => format!("client {name}"),
-    }
 }
 
 #[cfg(test)]

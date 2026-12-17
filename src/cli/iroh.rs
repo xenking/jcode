@@ -68,6 +68,9 @@ pub(crate) enum Command {
     #[cfg(debug_assertions)]
     #[command(hide = true)]
     BudgetTest { input: String },
+    #[cfg(debug_assertions)]
+    #[command(hide = true)]
+    ApprovalTest { input: String },
     /// Enroll a scoped service for governance, never owner or daemon access.
     Governance(governance::EnrollArgs),
     /// Show what a peer can run and, with --model, what this machine resolves
@@ -80,6 +83,11 @@ pub(super) async fn run(command: Command) -> Result<()> {
         Command::BudgetTest { input } => println!(
             "{}",
             crate::server::harness_listener::federation::budget_test(&input)?
+        ),
+        #[cfg(debug_assertions)]
+        Command::ApprovalTest { input } => println!(
+            "{}",
+            crate::server::harness_listener::federation::approval_test(&input)?
         ),
         Command::Identity => {
             let identity = IrohIdentity::load_or_create(&crate::storage::jcode_dir()?)?;

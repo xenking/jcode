@@ -12,6 +12,7 @@
 //! State lives under `$JCODE_HOME/federation/`: `links`, `inbox/`,
 //! `observed/` and `boot`.
 
+mod approvals;
 #[cfg(feature = "federation-blobs")]
 pub mod blobs;
 mod budget;
@@ -35,6 +36,12 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+#[cfg(debug_assertions)]
+pub use approvals::fixture::approval_test;
+pub(crate) use approvals::{
+    raise_remote_approval, restored_remote_approval, route_for_ask as approval_route_for_ask,
+    withdraw_remote_approval,
+};
 #[cfg(debug_assertions)]
 pub use budget::budget_test;
 #[cfg(test)]
@@ -66,6 +73,7 @@ pub struct Federation {
     governance: Option<Arc<governance::Governance>>,
     inbox: Arc<Inbox<SessionWakes>>,
     budget: Arc<budget::Budget>,
+    approvals: Arc<approvals::Approvals>,
     observed: Observed,
     offers: Arc<offers::Offers>,
     outbox: Mutex<Option<mpsc::UnboundedReceiver<Outgoing>>>,
@@ -97,6 +105,7 @@ impl Federation {
         let (outbox, outgoing) = Outbox::channel();
         let budget = Arc::new(budget::Budget::start(home, outbox.clone())?);
         let offers = offers::Offers::start(Arc::clone(&handles.provider));
+        let approvals = approvals::Approvals::start(home, outbox.clone())?;
         let inbox = Arc::new(inbox.with_budget(Arc::clone(&budget)));
         roster::start(&roster, handles, stop_hosted, outbox.clone());
         tokio::spawn(settle_forever(Arc::clone(&inbox)));
@@ -113,6 +122,7 @@ impl Federation {
             governance,
             inbox,
             budget,
+            approvals,
             observed: Observed::new(dir.join("observed")),
             offers,
             outbox: Mutex::new(Some(outgoing)),
@@ -226,6 +236,11 @@ impl Federation {
                 self.budget.command(peer, command, action)
             });
         }
+        if let Some(action) = approvals::split(&command) {
+            return self.inbox.apply_budget(peer, command.op, || {
+                self.approvals.command(peer, command, action)
+            });
+        }
         self.inbox.command(peer, command)
     }
 
@@ -235,9 +250,22 @@ impl Federation {
             return message;
         }
         match self.budget.receipt(peer, op) {
-            Ok(Some(receipt)) => Reply::BudgetReceipt(receipt),
+            Ok(Some(receipt)) => return Reply::BudgetReceipt(receipt),
+            Ok(None) => {}
+            Err(error) => return budget::unavailable(error),
+        }
+        match self.approvals.receipt(peer, op) {
+            Ok(Some(receipt)) => Reply::ApprovalReceipt(receipt),
             Ok(None) => message,
-            Err(error) => budget::unavailable(error),
+            Err(error) => {
+                crate::logging::warn(&format!(
+                    "federation approval receipt unavailable: {error:#}"
+                ));
+                Reply::Refused(Refusal::new(
+                    RefusalKind::Unavailable,
+                    "the receiver could not read the receipt",
+                ))
+            }
         }
     }
 
