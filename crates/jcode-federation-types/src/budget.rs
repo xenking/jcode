@@ -1,10 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+pub use crate::SeatId;
 use crate::{OpId, Receipt};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct SeatId(pub OpId);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
