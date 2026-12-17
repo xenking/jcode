@@ -199,6 +199,12 @@ struct SeatFloor {
     /// state write was lost; they must be skipped from `scan`.
     #[serde(default)]
     pending_commit: u64,
+    /// Prefix of `pending_commit` that retention already evicted.
+    #[serde(default)]
+    pending_evicted: u64,
+    /// Session model observed at the previous sync, for turn attribution.
+    #[serde(default)]
+    observed_model: Option<String>,
 }
 
 /// Everything needed to continue folding the stored transcript from where
@@ -513,10 +519,11 @@ fn derive(
     session: &Session,
     start: &ScanState,
     filter_after: Option<i64>,
+    model: Option<&str>,
 ) -> (Vec<Candidate>, ScanState) {
     let messages: Vec<&StoredMessage> = session.iter_messages().collect();
     let replays = session.replay_events();
-    let model = session.model().map(str::to_owned);
+    let model = model.map(str::to_owned);
     let mut out = Vec::new();
     let mut fold = Fold::from_scan(start);
     let mut message_index = start.messages.min(messages.len());
@@ -682,9 +689,12 @@ impl Transcript {
                     // and the last durable position was already committed,
                     // including ones retention may have evicted since.
                     let committed = last - floor.emitted;
+                    let evicted_committed =
+                        floor.evicted.saturating_sub(floor.emitted).min(committed);
                     floor.emitted = last;
                     floor.next_position = floor.next_position.max(last.saturating_add(1));
                     floor.pending_commit = floor.pending_commit.saturating_add(committed);
+                    floor.pending_evicted = floor.pending_evicted.saturating_add(evicted_committed);
                 }
             }
         }
@@ -755,6 +765,8 @@ impl Transcript {
                         next_position: 1,
                         scan: ScanState::default(),
                         pending_commit: 0,
+                        pending_evicted: 0,
+                        observed_model: None,
                     },
                 );
                 journal.stamps.insert(seat, stamp);
@@ -832,6 +844,8 @@ impl Transcript {
                             usage: UsageFold::default(),
                         },
                         pending_commit: 0,
+                        pending_evicted: 0,
+                        observed_model: None,
                     }
                 }
             };
@@ -897,9 +911,35 @@ impl Transcript {
             let filter_after = floor
                 .filtered
                 .then_some(floor.activated_at.timestamp_micros());
-            let (candidates, new_scan) = derive(&session, &rebuild_start, filter_after);
+            let current_model = session.model().map(str::to_owned);
+            let attributed_model = match &floor.observed_model {
+                None => current_model.clone(),
+                Some(previous) if current_model.as_deref() == Some(previous.as_str()) => {
+                    current_model.clone()
+                }
+                Some(_) => None,
+            };
+            floor.observed_model = current_model;
+            let (candidates, new_scan) = derive(
+                &session,
+                &rebuild_start,
+                filter_after,
+                attributed_model.as_deref(),
+            );
+            let committed_sources = if rebuild_map.is_none() && floor.pending_commit > 0 {
+                Some(
+                    journal
+                        .entries
+                        .iter()
+                        .filter(|line| line.item.seat == seat)
+                        .map(|line| (line.source.clone(), line.item.position.0))
+                        .collect::<HashMap<_, _>>(),
+                )
+            } else {
+                None
+            };
             let previous_last_time = floor.scan.last_message_time;
-            let mut crash_skip = floor.pending_commit;
+            let mut pending_evicted = floor.pending_evicted;
             let mut ordinal = 0u64;
             let mut next_position = floor.next_position.max(1);
             let mut emitted = floor.emitted;
@@ -922,12 +962,20 @@ impl Transcript {
                         next_position = next_position.max(position.saturating_add(1));
                         continue;
                     }
-                } else if crash_skip > 0 {
-                    // This candidate was committed to the journal before the
-                    // state write was lost; retention may even have evicted
-                    // its line since.
-                    crash_skip -= 1;
-                    continue;
+                } else if let Some(sources) = &committed_sources {
+                    if let Some(position) = sources.get(&candidate.source) {
+                        // Committed before the state write was lost.
+                        emitted = emitted.max(*position);
+                        next_position = next_position.max(position.saturating_add(1));
+                        continue;
+                    }
+                    if pending_evicted > 0 {
+                        // Early part of that committed batch was already
+                        // evicted by retention; later candidates are checked
+                        // by source above.
+                        pending_evicted -= 1;
+                        continue;
+                    }
                 }
                 let position_value = next_position.max(emitted.saturating_add(1));
                 let position = Position(position_value);
@@ -955,6 +1003,7 @@ impl Transcript {
             floor.emitted = emitted;
             floor.scan = new_scan;
             floor.pending_commit = 0;
+            floor.pending_evicted = 0;
             journal.floors.insert(key, floor);
             if floor_changed || appended || rebuild {
                 // Keep the journal bounded independently of delivery.
