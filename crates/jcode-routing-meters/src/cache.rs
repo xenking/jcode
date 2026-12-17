@@ -13,27 +13,39 @@ use jcode_routing_policy::{Policy, Snapshot};
 
 #[derive(Debug)]
 struct Entry {
+    /// Unique per entry, so a build started before an invalidation never
+    /// writes into, or clears the mark of, the entry that replaced it.
+    id: u64,
     policy: Policy,
     built: Option<(Instant, Snapshot)>,
     building: bool,
 }
 
+#[derive(Debug, Default)]
+struct Entries {
+    next_id: u64,
+    list: Vec<Entry>,
+}
+
 #[derive(Debug)]
 pub struct SnapshotCache {
     ttl: Duration,
-    entries: Mutex<Vec<Entry>>,
+    entries: Mutex<Entries>,
 }
 
 enum Plan {
     Use(Snapshot),
-    Build,
+    Build(u64),
 }
 
 impl SnapshotCache {
     pub const fn new(ttl: Duration) -> Self {
         Self {
             ttl,
-            entries: Mutex::new(Vec::new()),
+            entries: Mutex::new(Entries {
+                next_id: 0,
+                list: Vec::new(),
+            }),
         }
     }
 
@@ -52,13 +64,10 @@ impl SnapshotCache {
     ) -> Snapshot {
         match self.plan(now, policy) {
             Plan::Use(snapshot) => snapshot,
-            Plan::Build => {
-                let guard = Building {
-                    cache: self,
-                    policy,
-                };
+            Plan::Build(id) => {
+                let guard = Building { cache: self, id };
                 let snapshot = build();
-                guard.finish(now, snapshot.clone());
+                guard.with_entry(|entry| entry.built = Some((now, snapshot.clone())));
                 snapshot
             }
         }
@@ -68,33 +77,40 @@ impl SnapshotCache {
         let mut entries = self.lock();
         let ttl = self.ttl;
         let fresh = |at: Instant| now.saturating_duration_since(at) < ttl;
-        if let Some(entry) = entries.iter_mut().find(|entry| &entry.policy == policy) {
+        if let Some(entry) = entries
+            .list
+            .iter_mut()
+            .find(|entry| &entry.policy == policy)
+        {
             match &entry.built {
                 Some((at, snapshot)) if fresh(*at) => return Plan::Use(snapshot.clone()),
                 Some((_, snapshot)) if entry.building => return Plan::Use(snapshot.clone()),
                 _ => {}
             }
             entry.building = true;
-            return Plan::Build;
+            return Plan::Build(entry.id);
         }
         // Policies change only with the config; drop the ones nobody asks for.
-        entries.retain(|entry| {
+        entries.list.retain(|entry| {
             entry.building || entry.built.as_ref().is_some_and(|(at, _)| fresh(*at))
         });
-        entries.push(Entry {
+        let id = entries.next_id;
+        entries.next_id += 1;
+        entries.list.push(Entry {
+            id,
             policy: policy.clone(),
             built: None,
             building: true,
         });
-        Plan::Build
+        Plan::Build(id)
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<Entry>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Entries> {
         self.entries.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn invalidate(&self) {
-        self.lock().clear();
+        self.lock().list.clear();
     }
 }
 
@@ -102,29 +118,20 @@ impl SnapshotCache {
 /// by the next caller instead of serving its old snapshot forever.
 struct Building<'a> {
     cache: &'a SnapshotCache,
-    policy: &'a Policy,
+    id: u64,
 }
 
 impl Building<'_> {
-    fn finish(self, at: Instant, snapshot: Snapshot) {
-        if let Some((mut entries, index)) = self.entry() {
-            entries[index].built = Some((at, snapshot));
+    fn with_entry(&self, change: impl FnOnce(&mut Entry)) {
+        let mut entries = self.cache.lock();
+        if let Some(entry) = entries.list.iter_mut().find(|entry| entry.id == self.id) {
+            change(entry);
         }
-    }
-
-    fn entry(&self) -> Option<(std::sync::MutexGuard<'_, Vec<Entry>>, usize)> {
-        let entries = self.cache.lock();
-        let index = entries
-            .iter()
-            .position(|entry| &entry.policy == self.policy)?;
-        Some((entries, index))
     }
 }
 
 impl Drop for Building<'_> {
     fn drop(&mut self) {
-        if let Some((mut entries, index)) = self.entry() {
-            entries[index].building = false;
-        }
+        self.with_entry(|entry| entry.building = false);
     }
 }
