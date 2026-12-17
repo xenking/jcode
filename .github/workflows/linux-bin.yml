@@ -1,0 +1,106 @@
+name: Linux test binary
+
+# Builds a Linux x86_64 jcode binary for an exact commit of this repository and
+# uploads it as an artifact, so live tests on Linux hosts do not need a cross
+# build on a developer machine. A request is a line in `requests.txt` on this
+# branch: "<40-hex sha> <release|debug>". This branch holds nothing else and is
+# never merged.
+on:
+  push:
+    branches: [ci/linux-bin]
+
+permissions:
+  contents: read
+
+env:
+  # The repository's rustc wrapper is a local developer tool.
+  CARGO_BUILD_RUSTC_WRAPPER: ""
+  CARGO_TERM_COLOR: always
+  # Some dependencies ship their own rust-toolchain.toml. Pin the job's toolchain.
+  RUSTUP_TOOLCHAIN: stable
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: plan
+        run: |
+          set -euo pipefail
+          python3 - >> "$GITHUB_OUTPUT" <<'EOF'
+          import json, re
+          rows = []
+          for line in open("requests.txt"):
+              line = line.strip()
+              if not line or line.startswith("#"):
+                  continue
+              sha, profile = line.split()
+              assert re.fullmatch(r"[0-9a-f]{40}", sha), sha
+              assert profile in ("release", "debug"), profile
+              rows.append({"sha": sha, "profile": profile})
+          assert 1 <= len(rows) <= 6, len(rows)
+          print("matrix=" + json.dumps({"include": rows}))
+          EOF
+
+  build:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      SHA: ${{ matrix.sha }}
+      PROFILE: ${{ matrix.profile }}
+    steps:
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          df -h /
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.sha }}
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rust-src
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-bin-${{ matrix.profile }}
+      - name: Install linker
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mold
+      - name: Build
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-fuse-ld=mold
+        run: |
+          set -euo pipefail
+          [[ $(git rev-parse HEAD) == "$SHA" ]]
+          flags=(--locked --target x86_64-unknown-linux-gnu -p jcode --bin jcode
+                 --no-default-features --features iroh,linux-compat-vendored-openssl)
+          if [[ $PROFILE == release ]]; then flags+=(--release); fi
+          cargo build "${flags[@]}"
+      - name: Smoke test and checksum
+        run: |
+          set -euo pipefail
+          mkdir dist
+          cp "target/x86_64-unknown-linux-gnu/$PROFILE/jcode" dist/jcode
+          cd dist
+          ./jcode --no-update --no-selfdev --version | tee version.txt
+          grep -F -- "${SHA:0:9}" version.txt
+          ldd --version | head -1 > glibc.txt
+          sha256sum jcode > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jcode-linux-${{ matrix.sha }}-${{ matrix.profile }}
+          path: dist/
+          retention-days: 3
+          if-no-files-found: error
