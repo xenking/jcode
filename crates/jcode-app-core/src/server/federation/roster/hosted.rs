@@ -182,30 +182,45 @@ impl Roster {
         })
     }
 
-    pub(super) fn confirm_host_stop(&self, binding: &SeatBinding, op: OpId) -> anyhow::Result<()> {
+    pub(super) fn record_local_completion(&self, sessions: &[String]) -> anyhow::Result<()> {
         self.seats.access(|seats| {
-            let Some(seat) = seats.get_mut(&binding.seat) else {
-                return Ok(());
-            };
-            let Phase::Execute(state) = &mut seat.phase else {
-                return Ok(());
-            };
-            if seat.binding.wire != *binding || state.pending() != Some(op) {
-                return Ok(());
+            let mut failed = Vec::new();
+            for seat in seats.values_mut() {
+                let Phase::Execute(state) = &mut seat.phase else {
+                    continue;
+                };
+                if !sessions
+                    .iter()
+                    .any(|session| session == seat.binding.wire.executor.as_str())
+                {
+                    continue;
+                }
+                let op = state
+                    .pending()
+                    .unwrap_or_else(|| OpId::from_bytes(uuid::Uuid::new_v4().into_bytes()));
+                let mut next = Hosted {
+                    pending: None,
+                    ..state.record.clone()
+                };
+                if !next.phase(SeatLifecycle::Stopped {
+                    proof: StopProof { op },
+                }) {
+                    continue;
+                }
+                match SeatRecord::Execute(next.clone()).save(&self.dir, &seat.binding) {
+                    Ok(()) => {
+                        if state.needs_sample {
+                            state.recent.clear();
+                        }
+                        state.commit(next);
+                        state.needs_sample = false;
+                    }
+                    Err(error) => {
+                        failed.push(format!("seat {}: {error:#}", seat.binding.wire.seat.0))
+                    }
+                }
             }
-            let mut next = Hosted {
-                pending: None,
-                ..state.record.clone()
-            };
-            next.phase(SeatLifecycle::Stopped {
-                proof: StopProof { op },
-            });
-            SeatRecord::Execute(next.clone()).save(&self.dir, &seat.binding)?;
-            if state.needs_sample {
-                state.recent.clear();
-            }
-            state.commit(next);
-            state.needs_sample = false;
+            anyhow::ensure!(failed.is_empty(), "{}", failed.join("; "));
             Ok(())
         })
     }

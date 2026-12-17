@@ -22,6 +22,20 @@ use crate::{
 
 static ACTIVE: Mutex<Weak<Roster>> = Mutex::new(Weak::new());
 
+pub(in crate::server) async fn publish_local_stop(stopped: Vec<String>) {
+    if stopped.is_empty() {
+        return;
+    }
+    let Some(roster) = active() else {
+        return;
+    };
+    match tokio::task::spawn_blocking(move || roster.record_local_completion(&stopped)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => crate::logging::warn(&format!("federation local stop proof: {error:#}")),
+        Err(error) => crate::logging::warn(&format!("federation local stop proof writer: {error}")),
+    }
+}
+
 pub(in crate::server) fn rows_for(session: &str) -> Vec<RosterRow> {
     match active().and_then(|roster| roster.rows(Instant::now()).remove(session)) {
         Some(rows) => rows,

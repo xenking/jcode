@@ -18,7 +18,7 @@ pub(super) async fn stop_local_tree(
     swarm_event_tx: &broadcast::Sender<SwarmEvent>,
     soft_interrupt_queues: &SessionInterruptQueues,
     await_members_runtime: &crate::server::await_members_state::AwaitMembersRuntime,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Vec<String>> {
     let mut durable_stops = Vec::new();
     let stop = async {
         let activity = crate::turn_activity::global();
@@ -167,21 +167,21 @@ pub(super) async fn stop_local_tree(
     };
     let result = stop.await;
     if result.is_err() {
-        for session in durable_stops {
+        for session in &durable_stops {
             jcode_base::request_usage::finish_worker(
-                &session,
+                session,
                 jcode_base::request_usage::TerminalState::Stopped,
                 None,
             );
         }
     }
-    result
+    result.map(|()| durable_stops)
 }
 
 pub(in crate::server) async fn stop_federated_seat(
     handles: &crate::server::ServerHandles,
     target: &str,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Vec<String>> {
     stop_local_tree(
         target.to_owned(),
         "Stopped through the federation roster".to_owned(),

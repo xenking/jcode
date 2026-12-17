@@ -297,7 +297,9 @@ fn executor_retries_return_same_proof_and_do_not_advance_cursor() {
         pending.execution.unwrap().lifecycle,
         RosterLifecycle::Running
     );
-    worker.confirm_host_stop(&binding(), op).unwrap();
+    worker
+        .record_local_completion(&["session_worker".into()])
+        .unwrap();
     let proof = worker.hosted_event(ROOT, &binding()).unwrap().unwrap();
     drop(worker);
     let worker = open(dir.path(), Role::Execute);
@@ -313,6 +315,40 @@ fn executor_retries_return_same_proof_and_do_not_advance_cursor() {
             proof: StopProof { op }
         }
     );
+}
+
+#[test]
+fn local_subtree_completion_proves_bound_executor_stop_without_an_inbound_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let worker = open(dir.path(), Role::Execute);
+    worker
+        .note_hosted_phase(SEAT, SeatLifecycle::Running)
+        .unwrap();
+    worker
+        .record_local_completion(&["session_ancestor".into()])
+        .unwrap();
+    assert_eq!(
+        worker
+            .hosted_event(ROOT, &binding())
+            .unwrap()
+            .unwrap()
+            .lifecycle,
+        SeatLifecycle::Running
+    );
+    worker
+        .record_local_completion(&["session_ancestor".into(), "session_worker".into()])
+        .unwrap();
+    let stopped = worker.hosted_event(ROOT, &binding()).unwrap().unwrap();
+    assert!(matches!(stopped.lifecycle, SeatLifecycle::Stopped { .. }));
+    assert_eq!(stopped.cursor, Cursor(2));
+    let root_dir = tempfile::tempdir().unwrap();
+    let root = open(root_dir.path(), Role::Observe);
+    receive(&root, 1, SeatLifecycle::Running);
+    assert!(!receive(&root, 2, stopped.lifecycle));
+    assert!(matches!(
+        root_row(&root).execution.unwrap().lifecycle,
+        RosterLifecycle::Stopped { .. }
+    ));
 }
 
 #[test]

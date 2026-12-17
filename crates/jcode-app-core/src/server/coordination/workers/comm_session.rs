@@ -1187,7 +1187,7 @@ pub(super) async fn handle_comm_stop(
     swarm_event_tx: &broadcast::Sender<SwarmEvent>,
     soft_interrupt_queues: &SessionInterruptQueues,
     await_members_runtime: &super::await_members_state::AwaitMembersRuntime,
-) {
+) -> Vec<String> {
     // Stopping is authorized per-target by ownership (the requester is the
     // target's spawner or a transitive ancestor) rather than by the swarm-level
     // coordinator slot, so that any parent can stop agents in its own subtree.
@@ -1205,7 +1205,7 @@ pub(super) async fn handle_comm_stop(
             message: "Not in a swarm.".to_string(),
             retry_after_secs: None,
         });
-        return;
+        return Vec::new();
     };
 
     let Some(target_session) = stop_cleanup::resolve_or_report_stop(
@@ -1218,7 +1218,7 @@ pub(super) async fn handle_comm_stop(
     )
     .await
     else {
-        return;
+        return Vec::new();
     };
 
     let stop_allowed = {
@@ -1240,7 +1240,7 @@ pub(super) async fn handle_comm_stop(
             ),
             retry_after_secs: None,
         });
-        return;
+        return Vec::new();
     }
 
     if target_session == req_session_id {
@@ -1249,9 +1249,9 @@ pub(super) async fn handle_comm_stop(
             message: "Cannot stop swarm session: A turn cannot stop itself".to_owned(),
             retry_after_secs: None,
         }));
-        return;
+        return Vec::new();
     }
-    let response = match stop_tree::stop_local_tree(
+    let result = stop_tree::stop_local_tree(
         target_session,
         format!("Stopped by coordinator {req_session_id}"),
         sessions,
@@ -1268,16 +1268,20 @@ pub(super) async fn handle_comm_stop(
         soft_interrupt_queues,
         await_members_runtime,
     )
-    .await
-    {
-        Ok(()) => ServerEvent::Done { id },
-        Err(error) => ServerEvent::Error {
-            id,
-            message: format!("Cannot stop swarm session: {error:#}"),
-            retry_after_secs: None,
-        },
+    .await;
+    let (response, stopped) = match result {
+        Ok(stopped) => (ServerEvent::Done { id }, stopped),
+        Err(error) => (
+            ServerEvent::Error {
+                id,
+                message: format!("Cannot stop swarm session: {error:#}"),
+                retry_after_secs: None,
+            },
+            Vec::new(),
+        ),
     };
     let _ = client_event_tx.send(response);
+    stopped
 }
 
 #[path = "comm_session/stop_cleanup.rs"]

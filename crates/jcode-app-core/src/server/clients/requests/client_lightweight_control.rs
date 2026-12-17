@@ -900,7 +900,7 @@ pub(super) async fn handle_lightweight_control_request(
                 drop(client_event_tx.send(event));
                 return Ok(());
             }
-            handle_comm_stop(
+            let stopped = handle_comm_stop(
                 id,
                 req_session_id,
                 target_session,
@@ -921,6 +921,7 @@ pub(super) async fn handle_lightweight_control_request(
                 await_members_runtime,
             )
             .await;
+            crate::server::harness_listener::federation::roster::publish_local_stop(stopped).await;
         }
         Request::CommWorkerControl {
             id,

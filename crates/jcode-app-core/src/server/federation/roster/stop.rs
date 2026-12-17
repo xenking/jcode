@@ -15,7 +15,7 @@ use super::{Phase, Roster, SeatRecord, StopIntent, matching_mut};
 use crate::server::ServerHandles;
 
 pub(in crate::server) type HostedStop =
-    fn(&ServerHandles, String) -> futures::future::BoxFuture<'static, Result<()>>;
+    fn(&ServerHandles, String) -> futures::future::BoxFuture<'static, Result<Vec<String>>>;
 
 pub(in crate::server) enum StopAcceptance {
     Pending { host: String },
@@ -226,8 +226,8 @@ async fn execute_stop(
     request: &StopSeat,
     stop_hosted: HostedStop,
 ) -> Result<()> {
-    stop_hosted(handles, request.binding.executor.as_str().to_owned()).await?;
-    roster.confirm_host_stop(&request.binding, request.op)
+    let stopped = stop_hosted(handles, request.binding.executor.as_str().to_owned()).await?;
+    roster.record_local_completion(&stopped)
 }
 
 async fn send_stop(roster: &Roster, peer: DaemonId, request: &StopSeat) -> Result<()> {
