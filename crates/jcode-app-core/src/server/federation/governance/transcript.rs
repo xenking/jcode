@@ -243,6 +243,7 @@ struct ObservedSeat {
     active: bool,
     transcript: Weak<Transcript>,
     turn: Option<TurnWriter>,
+    attempts: u64,
 }
 
 struct Observed {
@@ -338,6 +339,7 @@ pub(super) fn observe_seats(
                         active: true,
                         transcript: std::sync::Arc::downgrade(transcript),
                         turn: None,
+                        attempts: 0,
                     },
                 );
                 OBSERVED_ACTIVE.fetch_add(1, Ordering::AcqRel);
@@ -478,7 +480,7 @@ pub(crate) fn turn_finished(session: &Session, outcome: TurnOutcome, model: Opti
     if OBSERVED_ACTIVE.load(Ordering::Acquire) == 0 {
         return;
     }
-    let (transcript, swarm, seat, turn) = {
+    let (transcript, swarm, seat, turn, attempt_id) = {
         let mut guard = observed_lock();
         let Some(entry) = guard.seats.get_mut(session.id()) else {
             return;
@@ -493,13 +495,16 @@ pub(crate) fn turn_finished(session: &Session, outcome: TurnOutcome, model: Opti
         if !entry.active && turn.is_some() {
             OBSERVED_ACTIVE.fetch_sub(1, Ordering::AcqRel);
         }
-        (transcript, entry.swarm, entry.seat, turn)
+        let attempt_id = if turn.is_none() {
+            entry.attempts = entry.attempts.wrapping_add(1);
+            Some(entry.attempts)
+        } else {
+            None
+        };
+        (transcript, entry.swarm, entry.seat, turn, attempt_id)
     };
     let turn = turn.unwrap_or_else(|| TurnWriter {
-        message_id: session
-            .last_message()
-            .map(|message| message.id.clone())
-            .unwrap_or_else(|| "empty".to_owned()),
+        message_id: format!("attempt-{}", attempt_id.unwrap_or(0)),
         usage: UsageAccum::default(),
         suppress_usage: true,
         seen: HashSet::new(),
