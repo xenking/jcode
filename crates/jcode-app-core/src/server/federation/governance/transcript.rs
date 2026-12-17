@@ -37,6 +37,9 @@ use crate::{
 pub(super) const MAX_TEXT_BYTES: usize = 16 * 1024;
 /// Retained journal items per swarm. Older positions become a gap.
 const MAX_RETAINED_ITEMS: usize = 4096;
+/// Rewrite the journal file after this many retention trims, so reaching the
+/// cap does not serialize the whole retained range on every appended record.
+const REWRITE_BATCH: usize = 256;
 /// Most transcript items written to one connection before yielding.
 pub(super) const DELIVERY_BATCH: usize = 64;
 
@@ -192,6 +195,7 @@ struct SwarmJournal {
     floors: BTreeMap<String, SeatFloor>,
     entries: Vec<JournalLine>,
     loaded: bool,
+    rewrite_pending: usize,
 }
 
 #[derive(Clone, Default)]
@@ -763,6 +767,7 @@ impl Transcript {
         }
         if trim(&mut journal.entries, &mut journal.floors) {
             rewrite(&path, &journal.entries)?;
+            journal.rewrite_pending = 0;
             crate::storage::write_json_secret_cache(&state_path, &journal.floors)?;
         }
         journal.loaded = true;
@@ -859,7 +864,11 @@ impl Transcript {
         journal.entries.extend(new_lines);
         journal.floors.insert(key, floor);
         if trim(&mut journal.entries, &mut journal.floors) {
-            rewrite(&path, &journal.entries)?;
+            journal.rewrite_pending = journal.rewrite_pending.saturating_add(1);
+            if journal.rewrite_pending >= REWRITE_BATCH {
+                rewrite(&path, &journal.entries)?;
+                journal.rewrite_pending = 0;
+            }
         }
         crate::storage::write_json_secret_cache(&self.state_path(swarm), &journal.floors)?;
         if self.notify.send(()).is_err() {
