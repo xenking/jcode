@@ -3,6 +3,8 @@
 
 use super::*;
 
+static RESTORED_BRIDGES: std::sync::Mutex<Vec<(String, u64)>> = std::sync::Mutex::new(Vec::new());
+
 /// Tells a client that an ask it was shown no longer takes its answer.
 #[cfg(test)]
 #[derive(Debug)]
@@ -335,6 +337,32 @@ pub(super) fn spawn_remote_bridge(
             ),
         );
     });
+}
+
+/// Remember a restored remote card until federation startup has opened its
+/// approvals instance.
+pub(super) fn queue_restored_bridge(request_id: String, generation: u64) {
+    RESTORED_BRIDGES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push((request_id, generation));
+}
+
+/// Hook up bridges for restored remote cards after federation initialization.
+pub(crate) fn reconnect_restored_bridges() {
+    let pending = std::mem::take(
+        &mut *RESTORED_BRIDGES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    );
+    for (request_id, generation) in pending {
+        match crate::server::harness_listener::federation::restored_remote_approval(&request_id) {
+            Some(mapped) => spawn_remote_bridge(&request_id, generation, mapped),
+            None => crate::logging::warn(&format!(
+                "restored remote approval {request_id} has no federation bridge"
+            )),
+        }
+    }
 }
 
 pub(super) fn complete_remote_pending(

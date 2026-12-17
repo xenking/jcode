@@ -188,15 +188,7 @@ pub(crate) fn restore_open_cards(reload_id: &str) -> Result<()> {
             },
         );
         if remote_card {
-            match crate::server::harness_listener::federation::restored_remote_approval(&request_id)
-            {
-                Some(mapped) => {
-                    super::remote::spawn_remote_bridge(&request_id, generation, mapped);
-                }
-                None => crate::logging::warn(&format!(
-                    "restored remote approval {request_id} has no federation bridge"
-                )),
-            }
+            super::remote::queue_restored_bridge(request_id, generation);
         }
     }
     crate::wake_store::remove(&path)

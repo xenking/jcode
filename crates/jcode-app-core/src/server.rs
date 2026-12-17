@@ -1083,6 +1083,7 @@ impl Server {
 
         self.spawn_gateway(runtime.clone()).await;
         self.spawn_harness_listener(&runtime).await;
+        crate::tool::interactive::reconnect_restored_bridges();
 
         // Startup recovery can be expensive in multi-session reloads. Run it
         // only after the replacement daemon is already accepting reconnects.

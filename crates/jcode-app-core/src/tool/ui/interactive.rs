@@ -53,7 +53,9 @@ pub(crate) use desktop::{applet_homes, has_user_response_client};
 pub(crate) use remote::AskClosedNotice;
 #[cfg(test)]
 pub(crate) use remote::clear_remote_cards_for_test;
-pub(crate) use remote::{client_label, open_remote, set_remote_status, withdraw_remote};
+pub(crate) use remote::{
+    client_label, open_remote, reconnect_restored_bridges, set_remote_status, withdraw_remote,
+};
 
 #[path = "interactive/reload.rs"]
 mod reload;
