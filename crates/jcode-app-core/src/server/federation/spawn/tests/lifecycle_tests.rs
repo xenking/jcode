@@ -115,6 +115,7 @@ async fn recover_serializes_with_a_concurrent_stop_so_it_cannot_overwrite_it() {
 }
 
 #[tokio::test]
+#[allow(clippy::await_holding_lock)]
 async fn spawning_for_a_stopped_owner_is_refused_before_any_state_is_written() {
     let (_temp, home_r, home_w) = peer_env();
     let _env = crate::storage::lock_test_env();

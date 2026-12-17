@@ -795,6 +795,40 @@ async fn remote_placement_rejects_an_unenforced_context_token_limit() {
 }
 
 #[tokio::test]
+async fn remote_placement_rejects_a_context_token_limit_inherited_from_the_spawner() {
+    let provider: Arc<dyn Provider> = Arc::new(MockProvider);
+    let spawner = "session_remote_inherited_limit";
+    let (mut parent, _receiver) = member(spawner, Some("swarm"), "agent");
+    parent.runtime.spawn_grant = Some(jcode_session_types::SpawnGrant {
+        spawn: Some(jcode_session_types::SpawnRights {
+            depth: 1,
+            max_agents: 2,
+            profiles: vec![],
+            models: vec![],
+        }),
+        limits: jcode_session_types::SpawnLimits {
+            requests: Some(5),
+            context_tokens: Some(1_000),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let members = Arc::new(RwLock::new(HashMap::from([(spawner.to_string(), parent)])));
+    let error = super::admit_remote_placement(
+        spawner,
+        &members,
+        &provider,
+        Some("gpt-5.6-foreign".into()),
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect_err("a cap the executor cannot enforce must not be dropped silently");
+    assert!(error.to_string().contains("context_tokens"), "{error:#}");
+}
+
+#[tokio::test]
 async fn federation_budget_allows_unbound_spawn_in_a_home_with_a_store() {
     let _env = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();

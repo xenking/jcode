@@ -902,12 +902,8 @@ async fn admit_remote_placement(
             "Remote spawn enforces requests and tool_calls limits only; runtime_secs and cost_usd_milli are not available yet."
         );
     }
-    if let Some(requested) = &grant
-        && requested.limits.context_tokens.unwrap_or(0) != 0
-    {
-        anyhow::bail!(
-            "Remote spawn enforces requests and tool_calls limits only; context_tokens is not available yet."
-        );
+    if let Some(requested) = &grant {
+        refuse_unenforced_remote_caps(&requested.limits)?;
     }
     let agents_config = crate::config::config().agents.clone();
     let provider = provider_template.fork();
@@ -929,7 +925,26 @@ async fn admit_remote_placement(
         &remote_seats,
     )
     .await?;
+    // Admission inherits caps from the spawner's grant and the nesting policy.
+    // `runtime_secs` is not checked here: admission always fills it from the
+    // worker default, so it says nothing about what the caller asked for.
+    if let Some(effective) = &grant {
+        refuse_unenforced_remote_caps(&effective.limits)?;
+    }
     Ok((grant, effective_model))
+}
+
+fn refuse_unenforced_remote_caps(limits: &jcode_session_types::SpawnLimits) -> anyhow::Result<()> {
+    let cap = if limits.context_tokens.unwrap_or(0) != 0 {
+        "context_tokens"
+    } else if limits.cost_usd_milli.unwrap_or(0) != 0 {
+        "cost_usd_milli"
+    } else {
+        return Ok(());
+    };
+    anyhow::bail!(
+        "Remote spawn enforces requests and tool_calls limits only; {cap} is not available yet."
+    )
 }
 
 #[allow(clippy::too_many_arguments)]

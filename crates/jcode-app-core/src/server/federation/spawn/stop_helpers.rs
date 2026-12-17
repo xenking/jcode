@@ -100,11 +100,11 @@ pub(super) fn remote_members(
     } else {
         let mut out = Vec::new();
         for target in requested {
-            let explicit = target
-                .parse::<OpId>()
-                .ok()
-                .and_then(|op| seats.get(&SeatId(op)))
-                .filter(|seat| seat.coordinator.as_str() == coordinator);
+            let explicit = match target.parse::<OpId>() {
+                Ok(op) => seats.get(&SeatId(op)),
+                Err(_) => None,
+            }
+            .filter(|seat| seat.coordinator.as_str() == coordinator);
             if let Some(seat) = explicit {
                 if !out
                     .iter()
@@ -137,13 +137,11 @@ pub(super) fn remote_members(
                 .copied()
                 .filter(|seat| seat.address == target.as_str())
                 .max_by_key(|seat| (live(seat), seat.attempt.generation))
-            {
-                if !out
+                && !out
                     .iter()
                     .any(|known: &&CoordinatorSeat| known.attempt.seat == seat.attempt.seat)
-                {
-                    out.push(seat);
-                }
+            {
+                out.push(seat);
             }
         }
         out
