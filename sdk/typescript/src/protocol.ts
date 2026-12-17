@@ -145,6 +145,27 @@ export interface RoutingAccountView {
   egress?: string;
   on_limit: "switch" | "ask" | "block";
   windows?: RoutingWindowView[];
+  /** Absolute capacity the router ranks by. Absent on hosts that predate it. */
+  capacity?: RoutingCapacityView;
+}
+
+/** One unit is one API-equivalent USD. */
+export interface RoutingCapacityView {
+  /** Configured or plan multiplier, `20` for a Max 20x plan. */
+  multiplier: number;
+  /** This account's measured USD per percent. */
+  measured_scale?: number;
+  /** USD per percent the router uses for room and throughput. */
+  effective_scale: number;
+  /** `measured`, `derived from <accounts>` or `plan default`. */
+  scale_source: string;
+  room_units?: number;
+  /** Unix seconds the room stops being worth anything. */
+  deadline?: number;
+  deadline_kind?: "reset" | "grant";
+  absorb_units?: number;
+  /** Room is at least what can be spent before the deadline. */
+  use_or_lose?: boolean;
 }
 
 export interface RoutingBudgetView {
@@ -942,6 +963,8 @@ export type ApiRequest =
   | { req: "routing_gate_answer"; session_id: string; gate_id: string; choice: RoutingGateChoice }
   | { req: "routing_intent"; session_id: string; action: RoutingIntentAction | RoutePinAction }
   | { req: "get_routing_view" }
+  /** Set or clear (`multiplier` absent) one account's capacity multiplier. Answers `routing_view`. */
+  | { req: "set_routing_multiplier"; account: string; multiplier?: number }
   | { req: "get_account_usage" }
   | { req: "get_usage_stats"; query: UsageStatsQuery }
   /** `wav` is base64 mono PCM16, at most 10 MiB decoded; needs `transcribe_v1`. */
@@ -1391,6 +1414,8 @@ export type ApiEvent =
       auth_method?: string;
       /** OAuth account the daemon's account router selected. */
       account_label?: string;
+      /** Masked email of the OAuth account serving the session. */
+      account_masked_email?: string;
     }
   /**
    * Where a model switch stands. A switch asked for mid-turn is answered with
@@ -1414,6 +1439,8 @@ export type ApiEvent =
       auth_method?: string;
       /** OAuth account the daemon's account router selected. */
       account_label?: string;
+      /** Masked email of the OAuth account serving the session. */
+      account_masked_email?: string;
       routes: ModelRouteInfo[];
       speed_mode?: SpeedMode;
       speed_options?: SpeedOption[];
@@ -1711,6 +1738,7 @@ export const KNOWN_REQUEST_KINDS = [
   "routing_gate_answer",
   "routing_intent",
   "get_routing_view",
+  "set_routing_multiplier",
   "get_account_usage",
   "get_usage_stats",
   "transcribe_audio",
