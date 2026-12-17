@@ -1,24 +1,45 @@
 use super::*;
 
+/// Shared server state the stop-tree walk reads and clears.
+#[derive(Clone, Copy)]
+pub(super) struct StopTreeHandles<'a> {
+    pub(super) sessions: &'a SessionAgents,
+    pub(super) client_connections: &'a RwLock<HashMap<String, ClientConnectionInfo>>,
+    pub(super) swarm_members: &'a Arc<RwLock<HashMap<String, SwarmMember>>>,
+    pub(super) swarms_by_id: &'a Arc<RwLock<HashMap<String, HashSet<String>>>>,
+    pub(super) swarm_coordinators: &'a Arc<RwLock<HashMap<String, String>>>,
+    pub(super) swarm_plans: &'a Arc<RwLock<HashMap<String, VersionedPlan>>>,
+    pub(super) channel_subscriptions: &'a ChannelSubscriptions,
+    pub(super) channel_subscriptions_by_session: &'a ChannelSubscriptions,
+    pub(super) event_history: &'a Arc<RwLock<std::collections::VecDeque<SwarmEvent>>>,
+    pub(super) event_counter: &'a Arc<std::sync::atomic::AtomicU64>,
+    pub(super) swarm_event_tx: &'a broadcast::Sender<SwarmEvent>,
+    pub(super) soft_interrupt_queues: &'a SessionInterruptQueues,
+    pub(super) await_members_runtime: &'a crate::server::await_members_state::AwaitMembersRuntime,
+}
+
 /// Stop a locally authorized subtree. Callers establish authority before
 /// entering this path and must not acknowledge completion on an error.
 pub(super) async fn stop_local_tree(
     target_session: String,
     reason: String,
-    sessions: &SessionAgents,
-    client_connections: &RwLock<HashMap<String, ClientConnectionInfo>>,
-    swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
-    swarms_by_id: &Arc<RwLock<HashMap<String, HashSet<String>>>>,
-    swarm_coordinators: &Arc<RwLock<HashMap<String, String>>>,
-    swarm_plans: &Arc<RwLock<HashMap<String, VersionedPlan>>>,
-    channel_subscriptions: &ChannelSubscriptions,
-    channel_subscriptions_by_session: &ChannelSubscriptions,
-    event_history: &Arc<RwLock<std::collections::VecDeque<SwarmEvent>>>,
-    event_counter: &Arc<std::sync::atomic::AtomicU64>,
-    swarm_event_tx: &broadcast::Sender<SwarmEvent>,
-    soft_interrupt_queues: &SessionInterruptQueues,
-    await_members_runtime: &crate::server::await_members_state::AwaitMembersRuntime,
+    handles: &StopTreeHandles<'_>,
 ) -> anyhow::Result<Vec<String>> {
+    let StopTreeHandles {
+        sessions,
+        client_connections,
+        swarm_members,
+        swarms_by_id,
+        swarm_coordinators,
+        swarm_plans,
+        channel_subscriptions,
+        channel_subscriptions_by_session,
+        event_history,
+        event_counter,
+        swarm_event_tx,
+        soft_interrupt_queues,
+        await_members_runtime,
+    } = *handles;
     let mut durable_stops = Vec::new();
     let stop = async {
         let activity = crate::turn_activity::global();
@@ -185,19 +206,21 @@ pub(in crate::server) async fn stop_federated_seat(
     stop_local_tree(
         target.to_owned(),
         "Stopped through the federation roster".to_owned(),
-        &handles.sessions,
-        &handles.client_connections,
-        &handles.swarm_state.members,
-        &handles.swarm_state.swarms_by_id,
-        &handles.swarm_state.coordinators,
-        &handles.swarm_state.plans,
-        &handles.channel_subscriptions,
-        &handles.channel_subscriptions_by_session,
-        &handles.event_history,
-        &handles.event_counter,
-        &handles.swarm_event_tx,
-        &handles.soft_interrupt_queues,
-        &handles.await_members_runtime,
+        &StopTreeHandles {
+            sessions: &handles.sessions,
+            client_connections: &handles.client_connections,
+            swarm_members: &handles.swarm_state.members,
+            swarms_by_id: &handles.swarm_state.swarms_by_id,
+            swarm_coordinators: &handles.swarm_state.coordinators,
+            swarm_plans: &handles.swarm_state.plans,
+            channel_subscriptions: &handles.channel_subscriptions,
+            channel_subscriptions_by_session: &handles.channel_subscriptions_by_session,
+            event_history: &handles.event_history,
+            event_counter: &handles.event_counter,
+            swarm_event_tx: &handles.swarm_event_tx,
+            soft_interrupt_queues: &handles.soft_interrupt_queues,
+            await_members_runtime: &handles.await_members_runtime,
+        },
     )
     .await
 }
