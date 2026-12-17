@@ -284,7 +284,8 @@ pub fn derived_id(domain: &str, parts: &[&str]) -> OpId {
         bytes.extend_from_slice(part.as_bytes());
     }
     let digest = Digest::of(&bytes);
-    let id: [u8; 16] = digest.as_bytes()[..16].try_into().unwrap_or_default();
+    let mut id = [0u8; 16];
+    id.copy_from_slice(&digest.as_bytes()[..16]);
     OpId::from_bytes(id)
 }
 
