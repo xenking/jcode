@@ -97,7 +97,7 @@ impl Agent {
         record: jcode_session_types::AskRecord,
     ) -> anyhow::Result<()> {
         self.session.add_client_ask_record(record);
-        self.note_session_message_added();
+        self.note_context_message_added();
         self.session.save()
     }
 
@@ -179,7 +179,20 @@ impl Agent {
     }
 
     fn note_session_message_added(&self) {
-        crate::server::harness_listener::federation::governance::message_stored(&self.session);
+        self.note_message_added(true);
+    }
+
+    /// A client-opened ask record is stored into the context without a turn.
+    fn note_context_message_added(&self) {
+        self.note_message_added(false);
+    }
+
+    fn note_message_added(&self, turn_message: bool) {
+        if turn_message {
+            crate::server::harness_listener::federation::governance::message_stored(&self.session);
+        } else {
+            crate::server::harness_listener::federation::governance::context_stored(&self.session);
+        }
         let message = self.session.last_message();
         if let Some(message) = message.filter(|message| message.role == Role::Assistant) {
             self.turn_ownership.append_tool_call_snapshot(

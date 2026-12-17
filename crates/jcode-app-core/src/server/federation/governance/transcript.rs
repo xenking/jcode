@@ -395,6 +395,16 @@ pub(crate) fn observes(session_id: &str) -> bool {
 /// Emit the record(s) of a message the agent has just stored for a turn.
 /// Non-observed sessions return after one registry lookup.
 pub(crate) fn message_stored(session: &Session) {
+    stored(session, true);
+}
+
+/// A context-only record (a client-opened ask answered while idle) is stored
+/// without a turn: emit its record but never open or feed a turn writer.
+pub(crate) fn context_stored(session: &Session) {
+    stored(session, false);
+}
+
+fn stored(session: &Session, turn_message: bool) {
     if OBSERVED_ACTIVE.load(Ordering::Acquire) == 0 {
         return;
     }
@@ -420,7 +430,8 @@ pub(crate) fn message_stored(session: &Session) {
     } else {
         None
     };
-    let starts_turn = message.role == Role::User
+    let starts_turn = turn_message
+        && message.role == Role::User
         && !message
             .content
             .iter()
@@ -439,6 +450,9 @@ pub(crate) fn message_stored(session: &Session) {
                 return;
             }
         }
+    }
+    if !turn_message {
+        return;
     }
     let mut guard = observed_lock();
     let Some(entry) = guard.seats.get_mut(session.id()) else {

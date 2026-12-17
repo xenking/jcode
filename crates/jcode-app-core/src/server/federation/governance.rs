@@ -12,6 +12,8 @@ mod transcript_emission_tests;
 #[cfg(test)]
 mod transcript_failover_tests;
 #[cfg(test)]
+mod transcript_response_tests;
+#[cfg(test)]
 mod transcript_tests;
 mod transport;
 
@@ -41,7 +43,8 @@ use projection::{BindingFloors, Epoch};
 use store::Store;
 use transcript::{DELIVERY_BATCH, Transcript};
 pub(crate) use transcript::{
-    TurnOutcome, member_joined, member_left, message_stored, observes, turn_finished,
+    TurnOutcome, context_stored, member_joined, member_left, message_stored, observes,
+    turn_finished,
 };
 
 pub struct Governance {
