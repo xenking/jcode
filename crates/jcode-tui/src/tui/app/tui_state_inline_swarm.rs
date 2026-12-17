@@ -1,22 +1,5 @@
 use super::*;
 
-pub(super) fn tick_stopwatches(
-    members: &mut [crate::protocol::SwarmMemberStatus],
-    received_at: Option<std::time::Instant>,
-) {
-    let Some(received_at) = received_at else {
-        return;
-    };
-    let since = received_at.elapsed().as_secs();
-    for member in members {
-        if jcode_tui_render::swarm_gallery::is_active_status(&member.status)
-            && let Some(elapsed) = member.runtime.elapsed_secs.as_mut()
-        {
-            *elapsed = elapsed.saturating_add(since);
-        }
-    }
-}
-
 impl App {
     pub(super) fn inline_swarm_members_unticked(&self) -> Vec<crate::protocol::SwarmMemberStatus> {
         if self.debug_force_inline_gallery {

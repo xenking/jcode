@@ -1568,7 +1568,18 @@ impl crate::tui::TuiState for App {
 
     fn inline_swarm_members(&self) -> Vec<crate::protocol::SwarmMemberStatus> {
         let mut members = self.inline_swarm_members_unticked();
-        inline_swarm::tick_stopwatches(&mut members, self.remote_swarm_members_received_at);
+        // Server snapshots only arrive on state changes, so advance active
+        // workers' stopwatches locally to make them tick every second.
+        if let Some(received_at) = self.remote_swarm_members_received_at {
+            let since = received_at.elapsed().as_secs();
+            for member in &mut members {
+                if jcode_tui_render::swarm_gallery::is_active_status(&member.status)
+                    && let Some(elapsed) = member.runtime.elapsed_secs.as_mut()
+                {
+                    *elapsed = elapsed.saturating_add(since);
+                }
+            }
+        }
         members
     }
 
