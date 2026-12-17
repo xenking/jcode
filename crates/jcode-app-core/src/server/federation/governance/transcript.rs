@@ -596,6 +596,9 @@ fn message_candidates(
                 ));
             }
             if has_results {
+                if let Some(candidate) = shown_user_response_candidate(session, &message.id) {
+                    out.push(candidate);
+                }
                 return out;
             }
             if message.display_role == Some(StoredDisplayRole::InterruptionNotice) {
@@ -627,6 +630,30 @@ fn message_candidates(
         }
     }
     out
+}
+
+/// A turn that answered through a lone shown `user_response` has no closing
+/// assistant text. Emit the Markdown the user saw as the assistant message,
+/// once the receipt message is stored.
+fn shown_user_response_candidate(
+    session: &Session,
+    receipt_id: &str,
+) -> Option<(String, TranscriptContent)> {
+    let messages = session.iter_messages();
+    let messages = messages.as_slice();
+    let answer = jcode_session_types::assistant_text::shown_user_response(messages)?;
+    let index = messages
+        .iter()
+        .rposition(|message| message.role == Role::Assistant)?;
+    let assistant = messages.get(index)?;
+    if messages.get(index + 1)?.id != receipt_id {
+        return None;
+    }
+    let (text, truncated) = cap_text(answer);
+    Some((
+        format!("m:{}:text", assistant.id),
+        TranscriptContent::Message { text, truncated },
+    ))
 }
 
 fn tool_name(session: &Session, tool_use_id: &str) -> Option<String> {

@@ -22,7 +22,7 @@ use super::tests::CLIENT;
 use super::*;
 use crate::{
     agent::Agent,
-    message::{Message, StreamEvent, ToolDefinition},
+    message::{ContentBlock, Message, Role, StreamEvent, ToolDefinition},
     protocol::ServerEvent,
     provider::{EventStream, Provider},
     server::{SwarmMember, session_manager::SessionManager},
@@ -1177,4 +1177,64 @@ async fn two_governance_instances_keep_separate_observed_seats() {
     );
     drop(agent_a);
     drop(agent_b);
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn shown_user_response_answer_is_emitted_as_message() {
+    let _lock = crate::storage::lock_test_env();
+    let provider = Scripted::new(vec![text_turn("unused", 1, 1)]);
+    let mut h = harness(provider).await;
+    let (mut reader, task) = subscribe(&h.gov, &h.session, h.swarm).await;
+    {
+        let mut agent = h.agent.lock().await;
+        agent.add_message(
+            Role::User,
+            vec![ContentBlock::Text {
+                text: "question".into(),
+                cache_control: None,
+            }],
+        );
+        agent.add_message(
+            Role::Assistant,
+            vec![ContentBlock::ToolUse {
+                id: "call-1".into(),
+                name: "user_response".into(),
+                input: serde_json::json!({"content": "# Answer\n\n**Markdown**"}),
+                thought_signature: None,
+            }],
+        );
+        agent.add_message(
+            Role::User,
+            vec![ContentBlock::ToolResult {
+                tool_use_id: "call-1".into(),
+                content: "Shown to the user.".into(),
+                is_error: Some(false),
+            }],
+        );
+    }
+    let prompt = next_transcript(&mut reader).await;
+    let call = next_transcript(&mut reader).await;
+    let message = next_transcript(&mut reader).await;
+    let extra = optional_transcript(&mut reader, Duration::from_millis(300)).await;
+    task.abort();
+    assert!(
+        matches!(&prompt, ReplayItem::TranscriptPrompt { text, .. } if text == "question"),
+        "{prompt:?}"
+    );
+    assert!(
+        matches!(
+            &call,
+            ReplayItem::TranscriptToolCall { name, output, .. }
+                if name == "user_response" && output == "Shown to the user."
+        ),
+        "{call:?}"
+    );
+    assert!(
+        matches!(&message, ReplayItem::TranscriptMessage { text, .. }
+            if text == "# Answer\n\n**Markdown**"),
+        "{message:?}"
+    );
+    assert!(extra.is_none(), "unexpected item {extra:?}");
+    drop(h.agent);
 }
