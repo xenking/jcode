@@ -63,7 +63,11 @@ pub(crate) fn pinned_todo_band_lines(
             width as usize,
         ));
     }
-    (lines, more)
+    let roster =
+        crate::tui::swarm_roster::lines(app.federated_roster_rows(), width, viewport_height);
+    let added = roster.len();
+    lines.splice(..0, roster);
+    (lines, more.map(|index| index + added))
 }
 
 fn project_pinned_todo_card<R>(

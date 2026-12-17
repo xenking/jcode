@@ -122,7 +122,7 @@ pub(in crate::server) async fn send_direct_message(
     }
 }
 
-async fn request(peer: DaemonId, request: Request) -> Result<Reply> {
+pub(super) async fn request(peer: DaemonId, request: Request) -> Result<Reply> {
     let outbox = OUTBOX
         .lock()
         .unwrap_or_else(PoisonError::into_inner)

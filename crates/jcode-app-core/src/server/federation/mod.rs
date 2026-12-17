@@ -16,6 +16,7 @@ mod inbox;
 mod links;
 mod observed;
 mod presentation;
+pub mod roster;
 mod send;
 #[cfg(test)]
 mod tests;
@@ -46,6 +47,7 @@ const SETTLE_EVERY: Duration = Duration::from_secs(1);
 
 pub struct Federation {
     hello: Hello,
+    roster: Arc<roster::Roster>,
     inbox: Arc<Inbox<SessionWakes>>,
     observed: Observed,
     outbox: Mutex<Option<mpsc::UnboundedReceiver<Outgoing>>>,
@@ -56,19 +58,25 @@ impl Federation {
     /// start routing outgoing remote messages to the returned handle.
     pub(in crate::server) fn open(
         home: &Path,
-        sessions: crate::server::SessionAgents,
+        handles: &crate::server::ServerHandles,
         swarm: crate::server::live_turn::LiveTurnSwarmContext,
     ) -> Result<Arc<Self>> {
         let dir = home.join("federation");
         let boot = next_boot(&dir.join("boot"))?;
+        let roster = roster::Roster::new(dir.clone());
         let inbox = Arc::new(Inbox::open(
             dir.join("inbox"),
             dir.join("links"),
-            SessionWakes { sessions, swarm },
+            SessionWakes {
+                sessions: Arc::clone(&handles.sessions),
+                swarm,
+            },
         )?);
+        roster::start(&roster, handles);
         tokio::spawn(settle_forever(Arc::clone(&inbox)));
         Ok(Arc::new(Self {
             hello: Hello::new(boot),
+            roster,
             inbox,
             observed: Observed::new(dir.join("observed")),
             outbox: Mutex::new(Some(send::open_outbox())),
@@ -79,6 +87,10 @@ impl Federation {
         self.hello.clone()
     }
 
+    pub fn roster(&self) -> &roster::Roster {
+        &self.roster
+    }
+
     /// Answer one request from an authenticated `daemon` peer. `Subscribe` is
     /// a stream, served through [`Self::events_after`].
     pub fn handle(&self, peer: DaemonId, request: Request) -> Reply {
@@ -86,6 +98,7 @@ impl Federation {
             Request::Hello(_) => Reply::Hello(self.hello()),
             Request::Command(command) => self.inbox.command(peer, command),
             Request::GetReceipt { op } => self.inbox.receipt(peer, op),
+            Request::Roster(request) => self.roster.handle(peer, request),
             Request::Subscribe { .. } => Reply::Refused(Refusal::new(
                 RefusalKind::Unsupported,
                 "subscribe opens an event stream",

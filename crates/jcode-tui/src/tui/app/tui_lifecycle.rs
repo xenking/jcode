@@ -233,9 +233,7 @@ impl App {
         mut session: Session,
     ) -> Self {
         let skills = Arc::new(SkillRegistry::default());
-        // Remote and replay clients never connect MCP servers locally (the
-        // server owns them), so skip parsing ~/.claude.json and friends on the
-        // first-frame path.
+        // Remote and replay clients leave MCP server setup to the daemon.
         let mcp_manager = Arc::new(RwLock::new(McpManager::with_config(
             crate::mcp::McpConfig::default(),
         )));
@@ -508,6 +506,7 @@ impl App {
             remote_sessions: Vec::new(),
             remote_side_pane_images: Vec::new(),
             side_pane_images_signature_cache: std::cell::Cell::new(None),
+            federated_roster: None,
             remote_swarm_members: Vec::new(),
             remote_swarm_members_received_at: None,
             swarm_notifications: Default::default(),
@@ -1057,6 +1056,7 @@ impl App {
             remote_sessions: Vec::new(),
             remote_side_pane_images: Vec::new(),
             side_pane_images_signature_cache: std::cell::Cell::new(None),
+            federated_roster: None,
             remote_swarm_members: Vec::new(),
             remote_swarm_members_received_at: None,
             swarm_notifications: Default::default(),

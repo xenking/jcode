@@ -44,6 +44,7 @@ impl std::fmt::Debug for ProviderOAuthEmail {
 mod routing;
 pub use routing::*;
 mod prompt_preview;
+pub mod swarm_roster;
 pub use prompt_preview::*;
 mod screen;
 pub use screen::*;

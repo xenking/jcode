@@ -33,7 +33,7 @@ impl Server {
             &handles.swarm_event_tx,
         );
         let federation = match crate::storage::jcode_dir()
-            .and_then(|home| Federation::open(&home, Arc::clone(&handles.sessions), swarm))
+            .and_then(|home| Federation::open(&home, handles, swarm))
         {
             Ok(federation) => federation,
             Err(error) => {

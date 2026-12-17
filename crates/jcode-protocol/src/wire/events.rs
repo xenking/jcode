@@ -2,7 +2,7 @@
 
 use super::*;
 
-/// Server event sent to client
+#[rustfmt::skip] // Keep compact legacy variants in the wire enum's size budget.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[expect(
@@ -359,8 +359,8 @@ pub enum ServerEvent {
     /// Upstream provider info (e.g., which provider OpenRouter routed to)
     UpstreamProvider { provider: String },
 
-    /// Swarm status update (subagent/session lifecycle info)
     SwarmStatus { members: Vec<SwarmMemberStatus> },
+    FederatedRoster(crate::swarm_roster::RosterSnapshot),
 
     /// Full swarm plan snapshot for synchronization and UI rendering.
     SwarmPlan {

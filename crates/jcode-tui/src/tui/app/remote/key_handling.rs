@@ -26,6 +26,7 @@ mod speed_commands;
 use speed_commands::{apply_remote_speed_direction, request_remote_service_tier};
 
 mod account_picker;
+mod roster;
 
 pub(in crate::tui::app) async fn handle_remote_key(
     app: &mut App,
@@ -1164,21 +1165,11 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
             return Ok(());
         }
 
+        if roster::stop(app, remote, trimmed).await? {
+            return Ok(());
+        }
         if trimmed == "/swarm" || trimmed == "/swarm status" {
-            let default_enabled = crate::config::config().features.swarm;
-            app.push_display_message(DisplayMessage::system(format!(
-                "Swarm feature: {} (config default: {})",
-                if app.swarm_enabled {
-                    "enabled"
-                } else {
-                    "disabled"
-                },
-                if default_enabled {
-                    "enabled"
-                } else {
-                    "disabled"
-                }
-            )));
+            roster::feature_status(app);
             return Ok(());
         }
 
@@ -1214,7 +1205,7 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
 
         if trimmed.starts_with("/swarm ") {
             app.push_display_message(DisplayMessage::error(
-                "Usage: /swarm [on|off|status]".to_string(),
+                "Usage: /swarm [on|off|status|stop <address>]".to_string(),
             ));
             return Ok(());
         }

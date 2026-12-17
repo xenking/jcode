@@ -1,6 +1,36 @@
 use super::*;
 
 impl App {
+    pub(super) fn has_inline_swarm_descendants(&self) -> bool {
+        if self.debug_force_inline_gallery {
+            return !self.remote_swarm_members.is_empty();
+        }
+        if !self.swarm_enabled {
+            return false;
+        }
+        let self_id = if self.is_remote {
+            self.remote_session_id.as_deref()
+        } else {
+            Some(self.session.id())
+        };
+        self_id.is_some_and(|id| {
+            super::swarm_subtree::has_inline_swarm_descendants(&self.remote_swarm_members, id)
+        })
+    }
+
+    pub(super) fn attached_roster_rows(&self) -> &[crate::protocol::swarm_roster::RosterRow] {
+        self.federated_roster
+            .as_ref()
+            .filter(|snapshot| {
+                if self.is_remote {
+                    self.remote_session_id.as_deref() == Some(snapshot.session_id.as_str())
+                } else {
+                    self.session.id() == snapshot.session_id
+                }
+            })
+            .map_or(&[], |snapshot| snapshot.rows.as_slice())
+    }
+
     pub(super) fn inline_swarm_members_unticked(&self) -> Vec<crate::protocol::SwarmMemberStatus> {
         if self.debug_force_inline_gallery {
             return self.remote_swarm_members.clone();

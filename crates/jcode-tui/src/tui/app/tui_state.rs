@@ -1555,24 +1555,11 @@ impl crate::tui::TuiState for App {
     }
 
     fn has_inline_swarm_members(&self) -> bool {
-        if self.debug_force_inline_gallery {
-            return !self.remote_swarm_members.is_empty();
-        }
-        if !self.swarm_enabled {
-            return false;
-        }
-        let self_id = if self.is_remote {
-            self.remote_session_id.as_deref()
-        } else {
-            Some(self.session.id())
-        };
-        self_id.is_some_and(|id| has_inline_swarm_descendants(&self.remote_swarm_members, id))
+        self.has_inline_swarm_descendants()
     }
 
     fn inline_swarm_members(&self) -> Vec<crate::protocol::SwarmMemberStatus> {
         let mut members = self.inline_swarm_members_unticked();
-        // Server snapshots only arrive on state changes, so advance active
-        // workers' stopwatches locally to make them tick every second.
         if let Some(received_at) = self.remote_swarm_members_received_at {
             let since = received_at.elapsed().as_secs();
             for member in &mut members {
@@ -1584,6 +1571,10 @@ impl crate::tui::TuiState for App {
             }
         }
         members
+    }
+
+    fn federated_roster_rows(&self) -> &[crate::protocol::swarm_roster::RosterRow] {
+        self.attached_roster_rows()
     }
 
     fn swarm_panel_selected(&self) -> usize {
@@ -1872,7 +1863,6 @@ impl App {}
 
 #[path = "tui_state/swarm_launch.rs"]
 mod swarm_launch;
-use super::swarm_subtree::has_inline_swarm_descendants;
 #[allow(unused_imports)]
 pub(crate) use swarm_launch::*;
 
