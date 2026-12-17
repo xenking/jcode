@@ -1418,6 +1418,13 @@ pub enum ServerEvent {
     #[serde(rename = "routing_view")]
     RoutingView { id: u64, view: RoutingView },
 
+    /// Answer to `Request::ListSkills`: one `/skills` listing entry per skill.
+    #[serde(rename = "skill_list")]
+    SkillList {
+        id: u64,
+        skills: Vec<serde_json::Value>,
+    },
+
     /// Answer to `desktop_state_get` / `desktop_state_subscribe`.
     #[serde(rename = "desktop_state")]
     DesktopState {

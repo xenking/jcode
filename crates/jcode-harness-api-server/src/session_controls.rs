@@ -514,3 +514,79 @@ async fn routing_multiplier_roundtrips_over_the_daemon_socket() {
     }
     daemon.await.unwrap();
 }
+
+/// One-shot read of the skills a new session in `working_dir` would offer.
+/// Needs no session, so a draft lists the runtime machine's own skills.
+pub(super) async fn daemon_draft_skills(
+    socket: &std::path::Path,
+    working_dir: Option<String>,
+) -> ApiEvent {
+    let query = async {
+        let mut stream = Stream::connect(socket).await?;
+        let mut request = serde_json::json!({"type": "list_skills", "id": 1});
+        if let Some(dir) = working_dir {
+            request["working_dir"] = Value::String(dir);
+        }
+        write_json_line(&mut stream, &request).await?;
+        let mut reader = BufReader::new(stream);
+        let mut line = String::new();
+        while read_frame(&mut reader, &mut line).await? != 0 {
+            let reply: Value = serde_json::from_str(&line)?;
+            if reply["id"] != 1 {
+                continue;
+            }
+            match reply["type"].as_str() {
+                Some("skill_list") => {
+                    return Ok(ApiEvent::DraftSkills {
+                        skills: serde_json::from_value(reply["skills"].clone())?,
+                    });
+                }
+                Some("error") => anyhow::bail!(
+                    "{}",
+                    reply["message"]
+                        .as_str()
+                        .unwrap_or("skill list unavailable")
+                ),
+                _ => {}
+            }
+        }
+        anyhow::bail!("daemon closed before returning the skill list")
+    };
+    match tokio::time::timeout(std::time::Duration::from_secs(4), query).await {
+        Ok(Ok(event)) => event,
+        Ok(Err(error)) => ApiEvent::Error {
+            code: ErrorCode::Internal,
+            message: error.to_string(),
+        },
+        Err(_) => ApiEvent::Error {
+            code: ErrorCode::Internal,
+            message: "Draft skill list timed out".into(),
+        },
+    }
+}
+#[cfg(all(test, unix))]
+#[tokio::test]
+async fn draft_skills_relays_the_folder_and_the_daemon_listing() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("daemon.sock");
+    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    let daemon = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut line = String::new();
+        read_frame(&mut BufReader::new(&mut stream), &mut line)
+            .await
+            .unwrap();
+        let request: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(request["type"], "list_skills");
+        assert_eq!(request["working_dir"], "/work/project");
+        let reply = serde_json::json!({"type": "skill_list", "id": 1,
+            "skills": [{"name": "work-review", "description": "Review", "mode": false}]});
+        write_json_line(&mut stream, &reply).await.unwrap();
+    });
+    let event = daemon_draft_skills(&socket, Some("/work/project".into())).await;
+    daemon.await.unwrap();
+    let ApiEvent::DraftSkills { skills } = event else {
+        panic!("expected draft skills, got {event:?}")
+    };
+    assert_eq!(skills[0]["name"], "work-review");
+}

@@ -361,6 +361,10 @@ pub(super) async fn handle_lightweight_control_request(
             super::routing_view_request::apply_multiplier(id, account.clone(), multiplier).await;
         return write_direct_event(&writer, &event).await;
     }
+    if let Request::ListSkills { id, working_dir } = request {
+        let event = super::skill_list_request::reply(id, working_dir).await;
+        return write_direct_event(&writer, &event).await;
+    }
     if let Request::UpgradeRuntime { id, ref candidate } = request {
         return super::runtime_upgrade::handle(id, candidate, &writer, sessions).await;
     }

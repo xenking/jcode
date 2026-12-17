@@ -1147,6 +1147,14 @@ impl<'a> ActionCx<'a> {
                     "client_lifecycle: routing multiplier",
                 );
             }
+            Request::ListSkills { id, working_dir } => {
+                let event = super::super::skill_list_request::reply(id, working_dir).await;
+                send_client_event_best_effort(
+                    self.client_event_tx,
+                    event,
+                    "client_lifecycle: skill list",
+                );
+            }
             request @ (Request::ListSideQuestions { .. }
             | Request::GetSideQuestionHistory { .. }
             | Request::PromoteSideQuestion { .. }) => {

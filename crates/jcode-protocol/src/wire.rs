@@ -927,6 +927,15 @@ pub enum Request {
         multiplier: Option<f64>,
     },
 
+    /// List the skills a new session in `working_dir` would offer, before it
+    /// exists. Answered with `skill_list`. Needs no attached session.
+    #[serde(rename = "list_skills")]
+    ListSkills {
+        id: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        working_dir: Option<String>,
+    },
+
     /// Read one Desktop state space. First frame of a dedicated connection that
     /// then serves only `desktop_state_*` requests; advertised by
     /// [`crate::DESKTOP_STATE_CAPABILITY`].

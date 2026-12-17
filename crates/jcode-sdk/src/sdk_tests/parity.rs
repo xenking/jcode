@@ -92,6 +92,7 @@ const CAPABILITIES: &[Capability] = &[
     cap("respond_to_permission", "respondToPermission"),
     cap("list_models", "listModels"),
     cap("list_draft_models", "listDraftModels"),
+    cap("list_draft_skills", "listDraftSkills"),
     cap("transcribe_audio", "transcribeAudio"),
     cap("get_runtime_info", "getRuntimeInfo"),
     cap("runtime_command", "runtimeCommand"),
@@ -287,6 +288,7 @@ const TS_ONLY: &[(&str, &str)] = &[("close", "Rust closes through Drop")];
 /// `every_impl_file_is_scanned` enforces that registration.
 const RUST_SOURCE_FILES: &[&str] = &[
     "client.rs",
+    "client/drafts.rs",
     "client/file_previews.rs",
     "client/global_session_workers.rs",
     "client/queued_prompts.rs",

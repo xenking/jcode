@@ -843,6 +843,7 @@ export interface BackgroundTaskOutput {
 
 export type ApiRequest =
   | { req: "list_draft_models" }
+  | { req: "list_draft_skills"; working_dir?: string }
   | { req: "watch_background_tasks"; session_id: string; task_id?: string }
   | { req: "cancel_background_task"; session_id: string; task_id: string }
   | { req: "hello"; min_version: number; max_version: number; client: string; supports_user_response?: boolean; supports_applets?: boolean; supports_inline_html?: boolean; supports_tool_output_delta?: boolean }
@@ -1161,6 +1162,7 @@ export type ShakeToolsResult =
 
 export type ApiEvent =
   | { ev: "draft_models"; current: string | null; routes: ModelRouteInfo[] }
+  | { ev: "draft_skills"; skills: unknown[] }
   | { ev: "hello_ok"; version: number; server: string; capabilities?: string[]; runtime_identity?: { pid: number; binary_path: string; git_hash: string; version_label?: string; reload_id?: string; generation: number } }
   | { ev: "ok" }
   | { ev: "runtime_command_result"; session_id: string; command: RuntimeCommand; data: unknown; message: string }
@@ -1540,6 +1542,7 @@ export type ServerFrame = { v: number; reply_to?: number } & UnknownApiEvent;
 export const KNOWN_EVENT_KINDS = [
   "runtime_command_result",
   "draft_models",
+  "draft_skills",
   "hello_ok",
   "ok",
   "error",
@@ -1662,6 +1665,7 @@ export const KNOWN_REQUEST_KINDS = [
   "runtime_command",
   "hello",
   "list_draft_models",
+  "list_draft_skills",
   "watch_background_tasks",
   "cancel_background_task",
   "list_project_directories",
