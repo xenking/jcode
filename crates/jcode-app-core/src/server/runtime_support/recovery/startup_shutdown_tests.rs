@@ -145,6 +145,70 @@ async fn cold_start_after_an_external_kill_resumes_recorded_turns() -> Result<()
     Ok(())
 }
 
+/// `jcode server reload` waits 30s for the handoff and then reads the reload
+/// marker one last time. A reload whose drain outlasts that wait must still
+/// mark the next start as a reload; if the read deletes the marker the start
+/// looks cold and cancels every turn the reload recorded.
+#[tokio::test]
+#[allow(
+    clippy::await_holding_lock,
+    reason = "test intentionally serializes process-wide JCODE_HOME/env state across async recovery assertions"
+)]
+async fn a_reload_marker_older_than_a_short_reader_still_resumes_recorded_turns() -> Result<()> {
+    let _storage_guard = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new()?;
+    let _env = configure_test_env(&temp);
+    let provider = Arc::new(StreamingMockProvider::default());
+    provider.queue_response(vec![
+        StreamEvent::TextDelta("resumed after the slow reload".to_string()),
+        StreamEvent::MessageEnd { stop_reason: None },
+    ]);
+    let reload_id = "reload-with-a-long-drain";
+    let worker = leave_running_worker_behind(reload_id)?;
+    crate::server::write_reload_state(
+        reload_id,
+        "test",
+        crate::server::ReloadPhase::Starting,
+        None,
+    );
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(crate::server::reload_marker_path())?
+        .set_modified(std::time::SystemTime::now() - Duration::from_secs(40))?;
+    assert!(
+        crate::server::recent_reload_state(Duration::from_secs(30)).is_none(),
+        "a 30s reader must not treat a 40s old marker as recent"
+    );
+
+    let server = Server::new(provider);
+    server.recover_headless_sessions_on_startup().await;
+    timeout(Duration::from_secs(5), async {
+        loop {
+            let agent = server.handles.sessions.get(&worker).await;
+            if let Some(agent) = agent
+                && agent.lock().await.iter_messages().any(|message| {
+                    message.role == Role::Assistant
+                        && message
+                            .content_preview()
+                            .contains("resumed after the slow reload")
+                })
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("a turn recorded by a slow reload must continue after the exec");
+    assert_ne!(
+        reload_recovery::peek_for_session(&worker)?
+            .expect("record")
+            .status,
+        ReloadRecoveryStatus::Cancelled
+    );
+    Ok(())
+}
+
 #[tokio::test]
 #[allow(
     clippy::await_holding_lock,

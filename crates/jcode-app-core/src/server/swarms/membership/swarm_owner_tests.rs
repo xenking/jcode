@@ -1159,3 +1159,33 @@ async fn update_member_status_notifies_owner_when_worker_crashes_mid_task() {
         "owner should be notified of the crash, got {owner_events:?}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn status_broadcast_reads_the_grant_ledger_outside_the_members_lock() {
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let ledger = jcode_base::storage::jcode_dir()
+        .unwrap()
+        .join(jcode_base::worker_budget::LEDGER_FILENAME);
+    let db = rusqlite::Connection::open(ledger).unwrap();
+    db.execute_batch("CREATE TABLE worker_budgets (session TEXT PRIMARY KEY, state TEXT NOT NULL)")
+        .unwrap();
+    db.execute_batch("BEGIN EXCLUSIVE").unwrap();
+
+    let sid = "ledger_outside_lock";
+    let (worker, mut rx) = swarm_member(sid, "agent", true);
+    let members = Arc::new(RwLock::new(HashMap::from([(sid.to_string(), worker)])));
+    let broadcast = tokio::spawn({
+        let members = Arc::clone(&members);
+        async move { broadcast_swarm_status_now(vec![sid.into()], &members).await }
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let free = members.try_read().is_ok();
+    db.execute_batch("COMMIT").unwrap();
+    broadcast.await.unwrap();
+
+    assert!(free, "a ledger read must not hold the swarm members lock");
+    assert!(matches!(
+        rx.try_recv().unwrap(),
+        ServerEvent::SwarmStatus { .. }
+    ));
+}
