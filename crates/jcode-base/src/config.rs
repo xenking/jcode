@@ -9,14 +9,14 @@ pub use jcode_config_types::{
     ColorEdit, CompactionConfig, CompactionMode, CrossProviderFailoverMode, CustomWebSearchConfig,
     CustomWebSearchMethod, DEFAULT_UPDATE_BRANCH, DEFAULT_UPDATE_REPO, DiagramDisplayMode,
     DiagramPanePosition, DiffDisplayMode, DisplayConfig, DisplayPreference, FeatureConfig,
-    GatewayConfig, HookCommands, HooksConfig, IrohConfig, KeybindingsConfig, LabelledApiKeyConfig,
-    LatexRenderingMode, LaunchHotkeyEntry, LaunchHotkeysConfig, MarkdownSpacingMode, MenubarConfig,
-    ModelPromptConfig, ModelPromptMode, NamedProviderAuth, NamedProviderConfig,
-    NamedProviderModelConfig, NamedProviderType, NativeScrollbarConfig, NotificationsConfig,
-    PowerConfig, ProviderConfig, ReasoningDisplayMode, ResumeOpenElsewhere, ResumeTimeMode,
-    SafetyConfig, SessionConfig, SessionPickerResumeAction, SkillSuggestionsConfig, SwarmSpawnMode,
-    TerminalConfig, TodoHeaderMode, UpdateChannel, WebSearchConfig, WebSearchEngine,
-    WorkerModelSlot,
+    GatewayConfig, HookCommands, HooksConfig, IrohConfig, IrohRelayUrl, IrohRelays,
+    KeybindingsConfig, LabelledApiKeyConfig, LatexRenderingMode, LaunchHotkeyEntry,
+    LaunchHotkeysConfig, MarkdownSpacingMode, MenubarConfig, ModelPromptConfig, ModelPromptMode,
+    NamedProviderAuth, NamedProviderConfig, NamedProviderModelConfig, NamedProviderType,
+    NativeScrollbarConfig, NotificationsConfig, PowerConfig, ProviderConfig, ReasoningDisplayMode,
+    ResumeOpenElsewhere, ResumeTimeMode, SafetyConfig, SessionConfig, SessionPickerResumeAction,
+    SkillSuggestionsConfig, SwarmSpawnMode, TerminalConfig, TodoHeaderMode, UpdateChannel,
+    WebSearchConfig, WebSearchEngine, WorkerModelSlot,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
