@@ -15,7 +15,6 @@ use super::*;
 
 const W_DAEMON: DaemonId = DaemonId::from_bytes([0x11; 32]);
 const R_DAEMON: DaemonId = DaemonId::from_bytes([0x22; 32]);
-const OWNER_SESSION: &str = "session_f4c_owner";
 
 fn seat(byte: u8) -> SeatId {
     SeatId(OpId::from_bytes([byte; 16]))
@@ -61,6 +60,7 @@ type Slot = Arc<SyncMutex<Option<Arc<Approvals>>>>;
 
 struct World {
     temp: tempfile::TempDir,
+    owner: String,
     r_home: PathBuf,
     w_home: PathBuf,
     r_slot: Slot,
@@ -77,10 +77,14 @@ impl World {
         let w_home = temp.path().join("w");
         std::fs::create_dir_all(&r_home).unwrap();
         std::fs::create_dir_all(&w_home).unwrap();
+        let owner = format!(
+            "session_f4c_{}",
+            &uuid::Uuid::new_v4().simple().to_string()[..12]
+        );
         Links::link(
             &r_home.join("federation").join("links"),
             Link {
-                local: OWNER_SESSION.parse().unwrap(),
+                local: owner.parse().unwrap(),
                 address: "seat@w".parse().unwrap(),
                 daemon: W_DAEMON,
                 remote: "session_seat".parse().unwrap(),
@@ -137,6 +141,7 @@ impl World {
         *w_slot.lock().unwrap() = Some(w);
         Self {
             temp,
+            owner,
             r_home,
             w_home,
             r_slot,
@@ -224,13 +229,15 @@ impl Drop for World {
     }
 }
 
-fn owner_client() -> (
+fn owner_client(
+    world: &World,
+) -> (
     crate::tool::interactive::Attachment,
     mpsc::UnboundedReceiver<crate::tool::StdinInputRequest>,
 ) {
     let (tx, rx) = mpsc::unbounded_channel();
     (
-        crate::tool::interactive::attach_client(OWNER_SESSION, tx, true),
+        crate::tool::interactive::attach_client(&world.owner, tx, true),
         rx,
     )
 }
@@ -290,7 +297,7 @@ fn file_lines(path: &Path) -> usize {
 #[tokio::test]
 async fn an_answer_from_a_peer_principal_is_refused_for_every_class() {
     let world = World::new().await;
-    let (_owner, mut cards) = owner_client();
+    let (_owner, mut cards) = owner_client(&world);
     let classes = [
         (ApprovalClass::Question, crate::protocol::AskKind::Question),
         (
@@ -498,13 +505,13 @@ async fn r_restarted_with_a_pending_card_shows_it_and_accepts_the_answer() {
         serde_json::json!({"append": {"path": effect, "text": "ran\n"}}),
         None,
     );
-    let (old_owner, mut old_cards) = owner_client();
+    let (old_owner, mut old_cards) = owner_client(&world);
     let card = next_card(&mut old_cards).await;
     assert!(questions_of(&card)[0].question.contains("seat"));
     drop(old_owner);
     drop(old_cards);
     world.restart_r().await;
-    let (_owner, mut cards) = owner_client();
+    let (_owner, mut cards) = owner_client(&world);
     let card = next_card(&mut cards).await;
     let text = &questions_of(&card)[0].question;
     assert!(
@@ -552,7 +559,7 @@ async fn w_restarted_while_parked_runs_nothing_and_resumes_once_on_the_answer() 
         serde_json::json!({"append": {"path": effect, "text": "ran\n"}}),
         None,
     );
-    let (_owner, mut cards) = owner_client();
+    let (_owner, mut cards) = owner_client(&world);
     let card = next_card(&mut cards).await;
     world.restart_w().await;
     assert_eq!(file_lines(&effect), 0);
@@ -582,7 +589,7 @@ async fn a_timed_out_card_leaves_w_a_typed_refusal_and_no_effect() {
         serde_json::json!({"append": {"path": effect, "text": "ran\n"}}),
         Some(300),
     );
-    let (_owner, mut cards) = owner_client();
+    let (_owner, mut cards) = owner_client(&world);
     let card = next_card(&mut cards).await;
     assert!(questions_of(&card)[0].question.contains("Too slow?"));
     wait_true(|| request_row(&world.w_home, approval).0 == "decided").await;
@@ -613,7 +620,7 @@ async fn a_withdrawn_card_leaves_w_a_typed_refusal_and_no_effect() {
         serde_json::json!({"append": {"path": effect, "text": "ran\n"}}),
         None,
     );
-    let (_owner, mut cards) = owner_client();
+    let (_owner, mut cards) = owner_client(&world);
     let card = next_card(&mut cards).await;
     assert!(
         questions_of(&card)[0]
@@ -636,7 +643,7 @@ async fn w_receives_a_typed_withdrawal_from_r() {
     let seat = seat(120);
     world.add_seat(seat);
     let raised = world.raise(seat, "Withdraw me?", None);
-    let (_owner, mut cards) = owner_client();
+    let (_owner, mut cards) = owner_client(&world);
     let card = next_card(&mut cards).await;
     assert!(questions_of(&card)[0].question.contains("Withdraw me?"));
     assert!(
@@ -660,7 +667,7 @@ async fn a_bound_sessions_ask_card_names_origin_host_and_seat_on_r() {
     let seat = seat(130);
     world.add_seat(seat);
     budget::register_binding_for_test(&world.w_home, seat, R_DAEMON, "session_bound").unwrap();
-    let (_owner, mut cards) = owner_client();
+    let (_owner, mut cards) = owner_client(&world);
     let raised = world.raise(seat, "Bound card?", None);
     let card = next_card(&mut cards).await;
     let text = &questions_of(&card)[0].question;
@@ -680,7 +687,7 @@ async fn a_report_from_the_executor_records_an_owner_readable_outcome() {
     let seat = seat(140);
     world.add_seat(seat);
     let raised = world.raise(seat, "Report?", None);
-    let (_owner, mut cards) = owner_client();
+    let (_owner, mut cards) = owner_client(&world);
     let _card = next_card(&mut cards).await;
     let report = ApprovalReport {
         approval: raised.approval,
