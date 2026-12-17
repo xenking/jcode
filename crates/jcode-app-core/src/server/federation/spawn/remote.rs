@@ -9,28 +9,25 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use futures::future::BoxFuture;
 use jcode_federation_types::{
     DaemonId, OpId, RefusalKind, Reply, Request, SeatId, SessionKey,
     budget::{Credit, Envelope},
     roster::SeatBinding,
     spawn::{
-        AttemptId, ChildSpawn, ChildSpawned, CommitRequest, Committed, LeaseAnswer, LeaseChallenge,
-        Placement, PrepareRequest, Prepared, SpawnCommand, SpawnOperation, SpawnOutcome,
-        SpawnReceipt, SpawnRefusal, SpawnRefusalKind, SpawnReply, StopReport, StopRequest,
-        WorkerReport,
+        AttemptId, CommitRequest, Committed, LeaseAnswer, LeaseChallenge, Placement,
+        PrepareRequest, Prepared, SpawnCommand, SpawnOperation, SpawnOutcome, SpawnRefusalKind,
+        SpawnReply, StopReport, StopRequest, WorkerReport,
     },
 };
 
 use super::super::budget;
 use super::super::request::Outbox;
 use super::super::roster::Roster;
-use super::stop_helpers::{descendants, find_target, format_time, sanitize};
+use super::stop_helpers::{find_target, format_time, sanitize};
 use super::store::{CoordinatorSeat, HostProof, RemoteState, SeatBody, Store, fresh_op};
 use crate::protocol::swarm_roster::RosterRow;
-
-mod nested;
 
 pub(crate) trait Transport: Send + Sync {
     fn request(&self, peer: DaemonId, request: Request) -> BoxFuture<'_, Result<Reply>>;
@@ -55,7 +52,6 @@ impl Transport for OutboxTransport {
 #[derive(Debug, Clone)]
 pub(crate) struct SpawnSpec {
     pub coordinator: SessionKey,
-    pub parent: Option<SeatId>,
     pub placement: Placement,
     pub host_label: String,
     pub label: String,
@@ -138,66 +134,20 @@ impl Coordinator {
     }
 
     pub(crate) async fn spawn(&self, spec: SpawnSpec) -> Result<SpawnedRemote, SpawnFailure> {
-        self.spawn_at(spec, None).await
+        self.spawn_at(spec).await
     }
 
-    async fn spawn_at(
-        &self,
-        spec: SpawnSpec,
-        fixed_seat: Option<SeatId>,
-    ) -> Result<SpawnedRemote, SpawnFailure> {
+    async fn spawn_at(&self, spec: SpawnSpec) -> Result<SpawnedRemote, SpawnFailure> {
         let _lifecycle = self.lifecycle.lock().await;
-        if let Some(parent) = spec.parent {
-            match self.store.current_seat_logged(parent) {
-                Some(SeatBody::Coordinator(seat)) if seat.state == RemoteState::Committed => {
-                    if seat.peer == spec.placement.peer {
-                        return Err(SpawnFailure::new(
-                            SpawnRefusalKind::Unsupported,
-                            "a nested child must run on a daemon other than the parent's host",
-                        ));
-                    }
-                }
-                _ => {
-                    return Err(SpawnFailure::new(
-                        SpawnRefusalKind::NotVisible,
-                        "the parent seat is not running",
-                    ));
-                }
-            }
-        }
         if spec.budget == Envelope::ZERO {
             return Err(SpawnFailure::new(
                 SpawnRefusalKind::BudgetRequired,
                 "A remote spawn needs a budget: pass limits with requests (and optionally tool_calls, runtime_secs).",
             ));
         }
-        let seat = fixed_seat.unwrap_or_else(|| SeatId(fresh_op()));
+        let seat = SeatId(fresh_op());
         let attempt = AttemptId::new(seat, 1);
         let address = format!("{}@{}", sanitize(&spec.label), sanitize(&spec.host_label));
-        if let Some(SeatBody::Coordinator(existing)) = self.store.current_seat_logged(seat) {
-            match existing.state {
-                RemoteState::Committed => {
-                    let session = existing.executor.clone().ok_or_else(|| {
-                        SpawnFailure::new(
-                            SpawnRefusalKind::Unavailable,
-                            "committed seat has no session",
-                        )
-                    })?;
-                    return Ok(SpawnedRemote {
-                        seat,
-                        attempt: existing.attempt,
-                        address: existing.address,
-                        session,
-                        workspace: existing.workspace,
-                        model: existing.model,
-                    });
-                }
-                RemoteState::Prepared => {
-                    return self.drive_commit(&existing, &existing.address).await;
-                }
-                _ => {}
-            }
-        }
         if self.seats_logged().is_some_and(|seats| {
             seats.values().any(|other| {
                 other.attempt.seat != seat
@@ -219,49 +169,16 @@ impl Coordinator {
             budget: spec.budget,
             label: Some(spec.label.clone()),
         };
-        let mut moved_from = None;
-        let credit = if let Some(parent) = spec.parent {
-            let parent_credit = match self.store.current_seat_logged(parent) {
-                Some(SeatBody::Coordinator(seat)) => seat.credit,
-                _ => None,
-            };
-            match parent_credit {
-                Some(parent_credit) => {
-                    let credit = super::child_budget::reserve(
-                        &self.home,
-                        self.transport.as_ref(),
-                        parent,
-                        parent_credit,
-                        seat,
-                        spec.placement.peer,
-                        spec.budget,
+        let parent = coordinator_seat(&spec.coordinator);
+        let credit =
+            budget::spawn_reserve(&self.home, parent, seat, spec.placement.peer, spec.budget)
+                .map_err(|error| {
+                    crate::logging::warn(&format!("federation spawn budget reserve: {error:#}"));
+                    SpawnFailure::new(
+                        SpawnRefusalKind::BudgetRequired,
+                        format!("The budget for this remote spawn was refused: {error:#}"),
                     )
-                    .await;
-                    if credit.is_ok() {
-                        moved_from = Some(parent_credit);
-                    }
-                    credit
-                }
-                None => Err(anyhow!("the parent seat has no credit to move to a child")),
-            }
-        } else {
-            let parent = coordinator_seat(&spec.coordinator);
-            budget::spawn_reserve(
-                &self.home,
-                parent,
-                true,
-                seat,
-                spec.placement.peer,
-                spec.budget,
-            )
-        }
-        .map_err(|error| {
-            crate::logging::warn(&format!("federation spawn budget reserve: {error:#}"));
-            SpawnFailure::new(
-                SpawnRefusalKind::BudgetRequired,
-                format!("The budget for this remote spawn was refused: {error:#}"),
-            )
-        })?;
+                })?;
         let record = CoordinatorSeat {
             attempt,
             coordinator: spec.coordinator.clone(),
@@ -271,7 +188,6 @@ impl Coordinator {
             workspace: String::new(),
             model: String::new(),
             executor: None,
-            parent: spec.parent,
             state: RemoteState::Preparing,
             prepare_op: fresh_op(),
             commit_op: fresh_op(),
@@ -279,7 +195,6 @@ impl Coordinator {
             reported_status: None,
             report: None,
             credit: Some(credit.id),
-            parent_credit: moved_from,
             credit_sent: false,
             proof: Vec::new(),
             isolation: spec.isolation.clone(),
@@ -334,13 +249,6 @@ impl Coordinator {
         record: &CoordinatorSeat,
         address: &str,
     ) -> Result<SpawnedRemote, SpawnFailure> {
-        let message =
-            record
-                .parent
-                .and_then(|parent| match self.store.current_seat_logged(parent) {
-                    Some(SeatBody::Coordinator(parent)) => Some((parent.peer, parent.address)),
-                    _ => None,
-                });
         let command = SpawnCommand {
             op: record.commit_op,
             body: SpawnOperation::Commit(CommitRequest {
@@ -349,9 +257,6 @@ impl Coordinator {
                 label: record.label.clone(),
                 address: address.to_string(),
                 coordinator_address: self.coordinator_address(),
-                message_daemon: message.as_ref().map(|(daemon, _)| *daemon),
-                message_address: message.map(|(_, address)| address),
-                spawn_depth: Some(if record.parent.is_none() { 1 } else { 0 }),
             }),
         };
         match self.send_command(record.peer, command).await {
@@ -399,8 +304,7 @@ impl Coordinator {
         })?;
         // R's link for both directions: outbound coordinator -> worker and
         // inbound worker -> coordinator use the same line.
-        if record.parent.is_none()
-            && let Ok(local) = record.coordinator.as_str().parse::<SessionKey>()
+        if let Ok(local) = record.coordinator.as_str().parse::<SessionKey>()
             && let Ok(remote) = address.parse::<super::super::RemoteAddress>()
         {
             let link = super::super::Link {
@@ -468,21 +372,6 @@ impl Coordinator {
         {
             if let Err(error) = budget::spawn_release_credit(&self.home, credit) {
                 crate::logging::warn(&format!("federation spawn credit release: {error:#}"));
-                return;
-            }
-            if let (Some(parent_credit), Some(parent)) = (record.parent_credit, record.parent)
-                && let Some(SeatBody::Coordinator(parent_seat)) =
-                    self.store.current_seat_logged(parent)
-                && let Err(error) = budget::spawn_restore_parent_credit(
-                    &self.home,
-                    parent_credit,
-                    credit,
-                    parent_seat.peer,
-                )
-            {
-                crate::logging::warn(&format!(
-                    "federation spawn parent credit restore: {error:#}"
-                ));
             }
         }
     }
@@ -609,129 +498,43 @@ impl Coordinator {
         }
     }
 
-    /// A remote seat asked its coordinator to start a child seat on a third
-    /// daemon. The coordinator owns the child and its stop subtree.
-    pub(crate) async fn handle_child(
+    /// Store a hosted worker's report on its owner seat, deduplicated by
+    /// operation ID, and wake the owner once per terminal report.
+    pub(crate) async fn handle_report(
         &self,
         peer: DaemonId,
         op: OpId,
         payload: jcode_federation_types::Digest,
-        child: &ChildSpawn,
-    ) -> jcode_federation_types::spawn::SpawnReply {
-        use jcode_federation_types::spawn::{SpawnReceipt, SpawnRefusal};
-        if let Ok(Some(existing)) = self.store.receipt(peer, op) {
-            return if existing.payload == payload {
-                jcode_federation_types::spawn::SpawnReply::Receipt(existing)
-            } else {
-                jcode_federation_types::spawn::SpawnReply::Refused(SpawnRefusal::new(
-                    SpawnRefusalKind::OpConflict,
-                    "this operation ID was used with a different payload",
-                ))
-            };
+        report: &WorkerReport,
+    ) -> SpawnReply {
+        if let Some(reply) = super::report::existing_reply(&self.store, peer, op, payload) {
+            return reply;
         }
-        let parent = match self
-            .store
-            .load_seat_logged(child.parent.seat, child.parent.generation)
-        {
-            Some(SeatBody::Coordinator(seat))
-                if seat.peer == peer && seat.state == RemoteState::Committed =>
-            {
-                seat
-            }
-            _ => {
-                return jcode_federation_types::spawn::SpawnReply::Refused(SpawnRefusal::new(
-                    SpawnRefusalKind::NotVisible,
-                    "the parent seat is not running on this peer",
-                ));
-            }
+        let previous = match super::report::load_seat(&self.store, peer, report) {
+            Ok(seat) => seat,
+            Err(reply) => return *reply,
         };
-        if let Some(limit) = child.max_children {
-            let active = self
-                .store
-                .all_seats()
-                .map(|seats| {
-                    seats
-                        .into_iter()
-                        .filter(|body| {
-                            matches!(body, SeatBody::Coordinator(seat)
-                                if seat.parent == Some(parent.attempt.seat)
-                                    && !matches!(seat.state, RemoteState::Stopped | RemoteState::Failed))
-                        })
-                        .count()
-                })
-                .unwrap_or(usize::MAX);
-            if active >= usize::from(limit) {
-                return jcode_federation_types::spawn::SpawnReply::Refused(SpawnRefusal::new(
-                    SpawnRefusalKind::NotVisible,
-                    "the parent's spawn authority allows no more children",
-                ));
-            }
+        if let Err(reply) = super::report::store_update(&self.store, peer, report) {
+            return *reply;
         }
-        let host_label = self.host_label(child.placement.peer);
-        let child_seat = match self.store.child_seat(peer, op) {
-            Ok(Some(seat)) => seat,
-            _ => {
-                let seat = SeatId(fresh_op());
-                if let Err(error) = self.store.save_child_seat(peer, op, seat) {
-                    crate::logging::warn(&format!("federation spawn child op: {error:#}"));
-                }
-                seat
-            }
+        let receipt = match super::report::save_receipt(&self.store, peer, op, payload) {
+            Ok(receipt) => receipt,
+            Err(reply) => return *reply,
         };
-        let spec = SpawnSpec {
-            coordinator: child.parent_session.clone(),
-            parent: Some(parent.attempt.seat),
-            placement: child.placement.clone(),
-            host_label,
-            label: child.label.clone(),
-            prompt: child.prompt.clone(),
-            model: child.model.clone(),
-            effort: child.effort.clone(),
-            budget: child.budget,
-            isolation: None,
-        };
-        let outcome = match self.spawn_at(spec, Some(child_seat)).await {
-            Ok(spawned) => SpawnOutcome::Child(ChildSpawned {
-                seat: spawned.seat,
-                attempt: spawned.attempt,
-                address: spawned.address,
-                session: spawned.session,
-                workspace: spawned.workspace,
-            }),
-            Err(failure) => {
-                return jcode_federation_types::spawn::SpawnReply::Refused(SpawnRefusal {
-                    kind: failure.kind,
-                    detail: failure.detail,
-                    choices: failure.choices,
-                });
-            }
-        };
-        let receipt = SpawnReceipt {
-            op,
-            payload,
-            outcome,
-        };
-        self.commit_logged(|tx| {
-            self.store.save_receipt(tx, peer, &receipt)?;
-            Ok(())
-        });
-        jcode_federation_types::spawn::SpawnReply::Receipt(receipt)
+        let mut updated = self
+            .load_coordinator_logged(report.attempt)
+            .unwrap_or(previous.clone());
+        if super::report::should_wake(&previous, report) {
+            super::report::publish_wake(&updated, &report.status, report.report.as_deref());
+            updated.wake_sent = true;
+            self.save_logged(&updated);
+        }
+        SpawnReply::Receipt(receipt)
     }
 
-    fn host_label(&self, peer: DaemonId) -> String {
-        let links = super::load_links(&self.home);
-        if let Some(label) = links.peer_label(peer) {
-            return label;
-        }
-        if let Some(label) = super::peer_label(&self.home, peer) {
-            return label;
-        }
-        peer.to_string()[..8].to_string()
-    }
-
-    /// Stop the target seat and every descendant seat in one transaction,
-    /// then ask every host for proof. Returns None when the target is not a
-    /// remote spawn seat (the roster handles ordinary seats).
+    /// Stop a remote seat in one transaction, then ask its host for proof.
+    /// Returns None when the target is not a remote spawn seat owned by the
+    /// requester (the roster handles ordinary seats).
     pub(crate) async fn stop_subtree(
         &self,
         requester: &str,
@@ -750,19 +553,11 @@ impl Coordinator {
     ) -> Option<StopOutcome> {
         let seats = self.seats_logged()?;
         let target_seat = find_target(&seats, target)?;
-        let mut root = target_seat;
-        while let Some(parent) = seats.get(&root).and_then(|seat| seat.parent) {
-            if !seats.contains_key(&parent) {
-                break;
-            }
-            root = parent;
-        }
-        let root_owns = seats.get(&root)?.coordinator.as_str() == requester;
         let target_owns = seats.get(&target_seat)?.coordinator.as_str() == requester;
-        if !root_owns && !target_owns {
+        if !target_owns {
             return None;
         }
-        let subtree = descendants(&seats, target_seat);
+        let subtree = vec![target_seat];
         let mut next_seats: BTreeMap<SeatId, CoordinatorSeat> = BTreeMap::new();
         let mut pending = Vec::new();
         for seat_id in &subtree {
@@ -1158,8 +953,7 @@ impl Coordinator {
             Some(seats) => seats,
             None => return,
         };
-        let subtree = descendants(&seats, seat.attempt.seat);
-        for id in subtree {
+        for id in [seat.attempt.seat] {
             let Some(current) = seats.get(&id) else {
                 continue;
             };
@@ -1185,6 +979,35 @@ impl Coordinator {
                 && let SpawnOutcome::Stopped(report) = receipt.outcome
             {
                 self.record_proof(current, &report);
+            }
+        }
+    }
+
+    /// Stop every remote seat whose local owner session is in `sessions`.
+    pub(crate) async fn stop_owned_by_sessions(
+        &self,
+        sessions: &std::collections::HashSet<String>,
+        now_ms: u64,
+    ) {
+        let Ok(seats) = self.coordinator_seats() else {
+            return;
+        };
+        for seat in seats.values() {
+            if !sessions.contains(seat.coordinator.as_str()) {
+                continue;
+            }
+            if matches!(seat.state, RemoteState::Stopped | RemoteState::Failed) {
+                continue;
+            }
+            if let Some(outcome) = self
+                .stop_subtree(seat.coordinator.as_str(), &seat.address, now_ms)
+                .await
+                && !outcome.stopped
+            {
+                crate::logging::debug(&format!(
+                    "federation spawn stop for stopped owner {}: {}",
+                    seat.coordinator, outcome.message
+                ));
             }
         }
     }

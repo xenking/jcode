@@ -63,16 +63,6 @@ pub enum BudgetOperation {
         credit: Credit,
         request: Option<OpId>,
     },
-    ReduceCredit {
-        credit: CreditId,
-        amount: Envelope,
-    },
-    /// Add an unspent child reservation back to its parent credit after a
-    /// nested spawn fails before the child was funded.
-    RestoreCredit {
-        credit: CreditId,
-        amount: Envelope,
-    },
     UsageCheckpoint {
         credit: CreditId,
         usage: UsageCheckpoint,

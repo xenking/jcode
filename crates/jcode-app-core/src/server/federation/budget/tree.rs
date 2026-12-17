@@ -35,8 +35,6 @@ struct Allocation {
     credit: Credit,
     usage: UsageCheckpoint,
     sealed: bool,
-    #[serde(default)]
-    restored: bool,
 }
 
 impl Allocation {
@@ -164,73 +162,6 @@ impl BudgetTree {
         Ok(())
     }
 
-    /// Extend a seat and every ancestor by `amount` for a nested child grant.
-    pub(super) fn extend_chain(&mut self, id: SeatId, amount: Envelope) -> Result<()> {
-        let chain: Vec<SeatId> = self.path(id).collect();
-        for seat in chain {
-            self.extend_envelope(seat, amount)?;
-        }
-        Ok(())
-    }
-
-    /// Move part of a parent seat's credit to a nested child. Ancestor
-    /// envelopes and caps stay unchanged; the parent keeps the remainder.
-    pub(super) fn plan_move_to_child(
-        &self,
-        parent_credit: CreditId,
-        parent: SeatId,
-        amount: Envelope,
-    ) -> Result<(Envelope, DaemonId)> {
-        ensure!(amount != Envelope::ZERO, "empty child budget");
-        let allocation = self
-            .allocations
-            .get(&parent_credit)
-            .context("unknown parent credit")?;
-        ensure!(
-            allocation.credit.seat == parent,
-            "parent credit belongs to another seat"
-        );
-        ensure!(!allocation.sealed, "parent credit is already sealed");
-        let remaining = allocation
-            .credit
-            .amount
-            .checked_sub(amount)
-            .context("child budget exceeds the parent's credit")?;
-        ensure!(
-            remaining.contains(allocation.usage.debited),
-            "child budget exceeds the parent's unspent credit"
-        );
-        Ok((remaining, self.executor(parent)?))
-    }
-
-    pub(super) fn move_credit_to_child(
-        &mut self,
-        parent_credit: CreditId,
-        child_credit: CreditId,
-        child: SeatId,
-        parent: SeatId,
-        executor: DaemonId,
-        amount: Envelope,
-    ) -> Result<(Credit, Envelope, DaemonId)> {
-        let (remaining, parent_executor) =
-            self.plan_move_to_child(parent_credit, parent, amount)?;
-        let Entry::Vacant(entry) = self.seats.entry(child) else {
-            anyhow::bail!("seat already exists");
-        };
-        entry.insert(Seat {
-            parent: Some(parent),
-            executor,
-            envelope: amount,
-            cap: amount,
-            pending: None,
-        });
-        if let Some(allocation) = self.allocations.get_mut(&parent_credit) {
-            allocation.credit.amount = remaining;
-        }
-        let credit = self.reserve(child_credit, child, parent, amount, None)?;
-        Ok((credit, remaining, parent_executor))
-    }
-
     /// A coordinator seat created for a remote spawn. An existing seat gains
     /// the extra envelope (and its cap follows when it was not lowered).
     pub(super) fn ensure_root_seat(
@@ -259,44 +190,6 @@ impl BudgetTree {
         );
         allocation.sealed = true;
         Ok(())
-    }
-
-    /// Undo the parent-credit reduction for a child that failed before any
-    /// work was funded. The child allocation must already be sealed unused.
-    pub(super) fn restore_parent_credit(
-        &mut self,
-        parent_credit: CreditId,
-        child_credit: CreditId,
-    ) -> Result<bool> {
-        let Some(child) = self.allocations.get(&child_credit) else {
-            return Ok(false);
-        };
-        if child.restored {
-            return Ok(false);
-        }
-        ensure!(child.sealed, "release the child credit before restoring it");
-        ensure!(
-            child.usage.debited == Envelope::ZERO
-                && super::amount::in_flight(child.usage) == Some(Envelope::ZERO),
-            "child credit was already used"
-        );
-        let amount = child.credit.amount;
-        let parent = self
-            .allocations
-            .get_mut(&parent_credit)
-            .context("parent credit is missing")?;
-        ensure!(!parent.sealed, "parent credit is already sealed");
-        parent.credit.amount = add(parent.credit.amount, amount)?;
-        if let Some(child) = self.allocations.get_mut(&child_credit) {
-            child.restored = true;
-        }
-        Ok(true)
-    }
-
-    pub(super) fn credit_amount(&self, id: CreditId) -> Option<Envelope> {
-        self.allocations
-            .get(&id)
-            .map(|allocation| allocation.credit.amount)
     }
 
     pub(super) fn request(
@@ -358,7 +251,6 @@ impl BudgetTree {
                 credit,
                 usage: UsageCheckpoint::default(),
                 sealed: false,
-                restored: false,
             },
         );
         self.seats

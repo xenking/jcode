@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use jcode_federation_types::{OpId, SeatId};
 
@@ -71,21 +71,6 @@ pub(super) fn sanitize(text: &str) -> String {
     }
 }
 
-pub(super) fn descendants(seats: &BTreeMap<SeatId, CoordinatorSeat>, root: SeatId) -> Vec<SeatId> {
-    let mut out = vec![root];
-    let mut index = 0;
-    while index < out.len() {
-        let current = out[index];
-        index += 1;
-        for seat in seats.values() {
-            if seat.parent == Some(current) && !out.contains(&seat.attempt.seat) {
-                out.push(seat.attempt.seat);
-            }
-        }
-    }
-    out
-}
-
 pub(super) fn remote_members(
     seats: &BTreeMap<SeatId, CoordinatorSeat>,
     coordinator: &str,
@@ -93,22 +78,12 @@ pub(super) fn remote_members(
     target_status: &[String],
     rows: &[crate::protocol::swarm_roster::RosterRow],
 ) -> Vec<crate::protocol::AwaitedMemberStatus> {
-    let roots: Vec<SeatId> = seats
+    let owned: Vec<&CoordinatorSeat> = seats
         .values()
         .filter(|seat| seat.coordinator.as_str() == coordinator)
-        .map(|seat| seat.attempt.seat)
         .collect();
-    let mut included = BTreeSet::new();
-    for root in roots {
-        for id in descendants(seats, root) {
-            included.insert(id);
-        }
-    }
     let mut out = Vec::new();
-    for id in included {
-        let Some(seat) = seats.get(&id) else {
-            continue;
-        };
+    for seat in owned {
         if !matches!(
             seat.state,
             RemoteState::Committed

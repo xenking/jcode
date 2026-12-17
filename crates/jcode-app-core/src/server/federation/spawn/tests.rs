@@ -6,13 +6,11 @@ use std::{
 };
 
 use jcode_federation_types::{
-    DaemonId, MessageId, OpId, Operation, Receipt, Refusal, RefusalKind, Reply, Request, SeatId,
-    SessionKey,
-    budget::{BudgetOperation, BudgetReceipt, BudgetResult, Envelope},
+    DaemonId, OpId, Refusal, RefusalKind, Reply, Request, SeatId, SessionKey,
+    budget::Envelope,
     spawn::{
-        AttemptId, ChildSpawned, CommitRequest, LeaseChallenge, Placement, PrepareRequest,
-        SpawnCommand, SpawnOperation, SpawnOutcome, SpawnReceipt, SpawnRefusalKind, SpawnReply,
-        StopReport, StopRequest, WorkerReport,
+        AttemptId, CommitRequest, LeaseChallenge, Placement, PrepareRequest, SpawnCommand,
+        SpawnOperation, SpawnOutcome, SpawnRefusalKind, StopRequest,
     },
 };
 
@@ -31,7 +29,6 @@ const W2: DaemonId = DaemonId::from_bytes([3; 32]);
 
 #[derive(Default)]
 struct FakeRuntime {
-    spawn_depths: Mutex<Vec<Option<u8>>>,
     created: Mutex<Vec<String>>,
     stopped: Mutex<Vec<String>>,
     starts: Mutex<Vec<String>>,
@@ -53,7 +50,7 @@ impl WorkerRuntime for FakeRuntime {
         session: &SessionKey,
         _prompt: &str,
     ) -> anyhow::Result<()> {
-        self.spawn_depths.lock().unwrap().push(seat.spawn_depth);
+        let _ = seat;
         let mut created = self.created.lock().unwrap();
         if !created.iter().any(|known| known == session.as_str()) {
             created.push(session.to_string());
@@ -142,23 +139,6 @@ impl Transport for Loopback {
                     RefusalKind::Unsupported,
                     "no lease in loopback",
                 ))),
-                Request::Command(command) => match &command.body {
-                    Operation::Budget(BudgetOperation::ReduceCredit { .. }) => {
-                        let payload = command.body.digest()?;
-                        Ok(Reply::BudgetReceipt(BudgetReceipt {
-                            receipt: Receipt {
-                                op: command.op,
-                                payload,
-                                message: MessageId::derive(peer, command.op),
-                            },
-                            result: BudgetResult::GrantChanged,
-                        }))
-                    }
-                    _ => Ok(Reply::Refused(Refusal::new(
-                        RefusalKind::Unsupported,
-                        "unsupported",
-                    ))),
-                },
                 _ => Ok(Reply::Refused(Refusal::new(
                     RefusalKind::Unsupported,
                     "unsupported",
@@ -215,9 +195,6 @@ fn commit_cmd(op: u8, seat: SeatId, generation: u64) -> SpawnCommand {
             label: Some("fox".into()),
             address: "fox@w".into(),
             coordinator_address: "coordinator@11111111".into(),
-            message_daemon: None,
-            message_address: None,
-            spawn_depth: None,
         }),
     }
 }
@@ -248,7 +225,6 @@ fn coordinator(
 fn spec(coordinator: &str, label: &str, peer: DaemonId, budget: Envelope) -> SpawnSpec {
     SpawnSpec {
         coordinator: key(coordinator),
-        parent: None,
         placement: Placement {
             peer,
             workspace: None,
@@ -373,7 +349,7 @@ fn new_attempt_does_not_inherit_the_fence_of_the_old_one() {
 }
 
 #[test]
-fn commit_applies_its_spawn_depth_before_creating_the_worker_session() {
+fn hosted_seat_asks_to_spawn_and_gets_typed_refusal_with_no_state_written() {
     let (_temp, _home_r, home_w) = peer_env();
     let runtime = Arc::new(FakeRuntime::default());
     let host = hosted(&home_w, Arc::clone(&runtime));
@@ -382,91 +358,38 @@ fn commit_applies_its_spawn_depth_before_creating_the_worker_session() {
         host.handle(R, prepare_cmd(1, seat, 1)),
         jcode_federation_types::spawn::SpawnReply::Receipt(_)
     ));
-    let mut commit = commit_cmd(2, seat, 1);
-    if let SpawnOperation::Commit(request) = &mut commit.body {
-        request.spawn_depth = Some(0);
-    }
     assert!(matches!(
-        host.handle(R, commit),
+        host.handle(R, commit_cmd(2, seat, 1)),
         jcode_federation_types::spawn::SpawnReply::Receipt(_)
     ));
-    assert_eq!(*runtime.spawn_depths.lock().unwrap(), vec![Some(0)]);
-}
+    let worker = runtime.created.lock().unwrap()[0].clone();
+    let seats_before = Store::new(&home_w).all_seats().unwrap().len();
+    let gates_before = host.gate_seats();
 
-#[tokio::test]
-async fn stop_of_parent_reaches_child_and_local_grandchild_with_proof_naming_each() {
-    let (_temp, home_r, home_w) = peer_env();
-    let runtime_w = Arc::new(FakeRuntime {
-        grandchild: true,
-        ..FakeRuntime::default()
-    });
-    let runtime_w2 = Arc::new(FakeRuntime::default());
-    let host_w = hosted(&home_w, Arc::clone(&runtime_w));
-    let home_w2 = home_r.join("../w2");
-    std::fs::create_dir_all(home_w2.join("federation")).unwrap();
-    let store2 = Store::new(&home_w2);
-    store2.initialize().unwrap();
-    enroll::enroll(&home_w2, R, &[]).unwrap();
-    let host_w2 = Arc::new(Hosted::new(
-        home_w2.clone(),
-        Arc::clone(&runtime_w2) as Arc<dyn WorkerRuntime>,
-    ));
-    let mut hosts = HashMap::new();
-    hosts.insert(W, host_w);
-    hosts.insert(W2, host_w2);
-    let (coord, _transport) = coordinator(&home_r, hosts);
-    let budget = Envelope {
-        requests: 5,
-        ..Envelope::ZERO
-    };
-    let parent = coord
-        .spawn(spec("session_root", "parent", W, budget))
-        .await
-        .unwrap();
-    let mut child_spec = spec(
-        "session_parent",
-        "child",
-        W2,
-        Envelope {
-            requests: 2,
-            ..Envelope::ZERO
-        },
-    );
-    child_spec.parent = Some(parent.seat);
-    child_spec.host_label = "w2".into();
-    let child = coord.spawn(child_spec).await.unwrap();
-    let outcome = coord
-        .stop_subtree("session_root", &parent.address, 1_000)
-        .await
-        .expect("parent is a remote seat");
-    assert!(outcome.stopped, "{}", outcome.message);
+    let refusal =
+        super::hosted_spawn_refusal_at(&host, &worker).expect("a hosted seat must be refused");
+    assert_eq!(refusal.kind, SpawnRefusalKind::Nested);
     assert!(
-        outcome.message.starts_with("Stopped (best effort)"),
+        refusal.detail.contains("ask your coordinator to spawn"),
         "{}",
-        outcome.message
-    );
-    assert!(outcome.message.contains("parent@w"), "{}", outcome.message);
-    assert!(outcome.message.contains("child@w2"), "{}", outcome.message);
-    assert!(
-        outcome.message.contains(parent.session.as_str()),
-        "{}",
-        outcome.message
+        refusal.detail
     );
     assert!(
-        outcome.message.contains("session_grandchild"),
+        refusal.detail.contains("session_root"),
         "{}",
-        outcome.message
+        refusal.detail
+    );
+
+    assert_eq!(Store::new(&home_w).all_seats().unwrap().len(), seats_before);
+    assert_eq!(host.gate_seats(), gates_before);
+    assert!(
+        !home_w.join("federation").join("budgets.sqlite3").exists(),
+        "no budget record is written for a refused spawn"
     );
     assert!(
-        outcome.message.contains(child.session.as_str()),
-        "{}",
-        outcome.message
+        super::hosted_spawn_refusal_at(&host, "session_local_root").is_none(),
+        "ordinary local sessions are not affected"
     );
-    let seats = coord.coordinator_seats().unwrap();
-    for seat in seats.values() {
-        assert_eq!(seat.state, RemoteState::Stopped);
-        assert!(!seat.proof.is_empty(), "each host returned proof");
-    }
 }
 
 #[tokio::test]
@@ -893,7 +816,6 @@ async fn restart_of_a_stuck_preparing_seat_fails_it_and_releases_its_credit() {
     let credit = super::super::budget::spawn_reserve(
         &home_r,
         SeatId(OpId::from_bytes([0x66; 16])),
-        true,
         seat,
         W,
         Envelope {
@@ -911,7 +833,6 @@ async fn restart_of_a_stuck_preparing_seat_fails_it_and_releases_its_credit() {
         workspace: String::new(),
         model: String::new(),
         executor: None,
-        parent: None,
         state: RemoteState::Preparing,
         prepare_op: OpId::from_bytes([0x11; 16]),
         commit_op: OpId::from_bytes([0x12; 16]),
@@ -919,7 +840,6 @@ async fn restart_of_a_stuck_preparing_seat_fails_it_and_releases_its_credit() {
         reported_status: None,
         report: None,
         credit: Some(credit.id),
-        parent_credit: None,
         credit_sent: false,
         proof: Vec::new(),
         isolation: None,
@@ -971,7 +891,6 @@ async fn placement_without_the_iroh_transport_is_refused_with_one_sentence() {
             ..Envelope::ZERO
         },
         None,
-        None,
     )
     .await
     .unwrap_err();
@@ -998,7 +917,6 @@ async fn remote_spawn_refuses_worktree_isolation() {
             ..Envelope::ZERO
         },
         Some(jcode_session_types::WorkerIsolation::Worktree),
-        None,
     )
     .await
     .unwrap_err();
@@ -1007,9 +925,6 @@ async fn remote_spawn_refuses_worktree_isolation() {
         "{error}"
     );
 }
-
-#[path = "tests/nested_tests.rs"]
-mod nested_tests;
 
 #[allow(dead_code)]
 fn _keep_imports_used(_: &StopOutcome, _: &Placement, _: &RosterRow, _: &str) {

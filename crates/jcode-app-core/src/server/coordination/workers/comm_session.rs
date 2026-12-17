@@ -1013,6 +1013,16 @@ pub(super) async fn handle_comm_spawn(
     swarm_mutation_runtime: &SwarmMutationRuntime,
     client_connections: &ClientConnections,
 ) {
+    if let Some(refusal) =
+        crate::server::harness_listener::federation::spawn::hosted_spawn_refusal(&req_session_id)
+    {
+        let _ = client_event_tx.send(ServerEvent::Error {
+            id,
+            message: refusal.detail,
+            retry_after_secs: None,
+        });
+        return;
+    }
     // Hold this swarm's admission through member registration so concurrent
     // recursive requests cannot all pass the population check against stale
     // state. Unrelated swarms retain independent spawn throughput.
@@ -1134,29 +1144,22 @@ pub(super) async fn handle_comm_spawn(
         }
         .await;
         match admitted {
-            Ok(grant) => {
-                let max_children = grant
-                    .as_ref()
-                    .and_then(|grant| grant.spawn.as_ref())
-                    .map(|rights| rights.max_agents);
-                (
-                    remote_spawn::spawn_remote_worker(
-                        &req_session_id,
-                        remote_spawn::RemoteSpawn {
-                            placement,
-                            label: label.clone().unwrap_or_else(|| "worker".to_string()),
-                            prompt: initial_message.clone(),
-                            model: model.clone(),
-                            effort: effort.clone(),
-                            grant: grant.clone(),
-                            isolation,
-                            max_children,
-                        },
-                    )
-                    .await,
-                    Vec::new(),
+            Ok(grant) => (
+                remote_spawn::spawn_remote_worker(
+                    &req_session_id,
+                    remote_spawn::RemoteSpawn {
+                        placement,
+                        label: label.clone().unwrap_or_else(|| "worker".to_string()),
+                        prompt: initial_message.clone(),
+                        model: model.clone(),
+                        effort: effort.clone(),
+                        grant: grant.clone(),
+                        isolation,
+                    },
                 )
-            }
+                .await,
+                Vec::new(),
+            ),
             Err(error) => (Err(error), Vec::new()),
         }
     } else {

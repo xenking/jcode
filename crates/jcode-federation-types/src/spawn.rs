@@ -61,7 +61,6 @@ pub enum SpawnOperation {
     Commit(CommitRequest),
     Stop(StopRequest),
     Report(WorkerReport),
-    Child(ChildSpawn),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -98,15 +97,6 @@ pub struct CommitRequest {
     pub address: String,
     /// How W names the coordinator, for example `coordinator@1a2b3c4d`.
     pub coordinator_address: String,
-    /// Where the worker sends direct messages when that is not the control
-    /// coordinator (a nested child's parent worker on another daemon).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub message_daemon: Option<crate::DaemonId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub message_address: Option<String>,
-    /// Nested spawn depth this worker may delegate (0 disables spawning).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub spawn_depth: Option<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -160,34 +150,6 @@ pub struct WorkerReport {
     pub report: Option<String>,
 }
 
-/// A remote seat asking its coordinator to start a child seat on a third
-/// daemon. The coordinator owns the child seat and the stop subtree.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChildSpawn {
-    pub parent: AttemptId,
-    pub parent_session: SessionKey,
-    pub placement: Placement,
-    pub label: String,
-    pub prompt: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effort: Option<String>,
-    pub budget: Envelope,
-    /// Remaining child allowance the parent's grant permits.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_children: Option<u16>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChildSpawned {
-    pub seat: SeatId,
-    pub attempt: AttemptId,
-    pub address: String,
-    pub session: SessionKey,
-    pub workspace: String,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SpawnReply {
     Receipt(SpawnReceipt),
@@ -208,7 +170,6 @@ pub enum SpawnOutcome {
     Committed(Committed),
     Stopped(StopReport),
     Reported,
-    Child(ChildSpawned),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -246,6 +207,7 @@ pub enum SpawnRefusalKind {
     Unsupported,
     Unavailable,
     NotVisible,
+    Nested,
 }
 
 impl SpawnRefusalKind {
@@ -260,6 +222,7 @@ impl SpawnRefusalKind {
             Self::Unsupported => "unsupported",
             Self::Unavailable => "unavailable",
             Self::NotVisible => "not_visible",
+            Self::Nested => "nested",
         }
     }
 }

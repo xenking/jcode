@@ -95,9 +95,9 @@ impl Hosted {
             SpawnOperation::Prepare(request) => self.prepare(peer, command.op, payload, request),
             SpawnOperation::Commit(request) => self.commit(peer, command.op, payload, request),
             SpawnOperation::Stop(request) => self.stop(peer, command.op, payload, request),
-            SpawnOperation::Report(_) | SpawnOperation::Child(_) => Err(Refusal::new(
+            SpawnOperation::Report(_) => Err(Refusal::new(
                 SpawnRefusalKind::Unsupported,
-                "this daemon hosts workers; the coordinator handles reports and child spawns",
+                "this daemon hosts workers; the coordinator handles reports",
             )),
         };
         match result {
@@ -201,9 +201,6 @@ impl Hosted {
             stop_op: None,
             stop_sessions: Vec::new(),
             effort: request.effort.clone(),
-            message_daemon: None,
-            message_address: None,
-            spawn_depth: None,
             initial_prompt: None,
         };
         self.store
@@ -289,10 +286,8 @@ impl Hosted {
                 "the executor could not name the worker session",
             )
         })?;
-        let mut session_seat = seat.clone();
-        session_seat.spawn_depth = request.spawn_depth;
         self.runtime
-            .bind_budget(&session_seat, &session, peer)
+            .bind_budget(&seat, &session, peer)
             .map_err(|error| {
                 crate::logging::warn(&format!("federation spawn budget bind: {error:#}"));
                 Refusal::new(
@@ -301,7 +296,7 @@ impl Hosted {
                 )
             })?;
         self.runtime
-            .ensure_session(&session_seat, &session, &request.prompt)
+            .ensure_session(&seat, &session, &request.prompt)
             .map_err(|error| {
                 crate::logging::warn(&format!("federation spawn session: {error:#}"));
                 Refusal::new(
@@ -315,9 +310,6 @@ impl Hosted {
         next.commit_op = Some(op);
         next.coordinator_daemon = peer;
         next.coordinator_address = request.coordinator_address.clone();
-        next.message_daemon = request.message_daemon;
-        next.message_address = request.message_address.clone();
-        next.spawn_depth = request.spawn_depth;
         next.initial_prompt = Some(request.prompt.clone());
         next.address = request.address.clone();
         let Some(committed) = committed_outcome(&next) else {
@@ -784,6 +776,14 @@ impl Hosted {
                 _ => None,
             })
             .collect()
+    }
+
+    #[cfg(test)]
+    pub(super) fn gate_seats(&self) -> Vec<SeatId> {
+        let gates = self.gates.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut seats: Vec<SeatId> = gates.keys().copied().collect();
+        seats.sort();
+        seats
     }
 
     fn commit_logged(&self, change: impl FnOnce(&rusqlite::Transaction<'_>) -> anyhow::Result<()>) {

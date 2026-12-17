@@ -12,7 +12,7 @@ mod tree;
 
 use std::path::Path;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use jcode_federation_types::{
     Command, DaemonId, MessageId, OpId, Operation, Receipt, Refusal, RefusalKind, Reply,
     budget::{BudgetOperation, BudgetReceipt, BudgetResult, Credit, CreditId, Envelope, SeatId},
@@ -103,14 +103,6 @@ fn apply_action(
         BudgetOperation::Credit { credit, request } => {
             ensure!(credit.id.0 == op, "credit ID does not match its operation");
             journal::accept(db, peer, credit, request)?;
-            BudgetResult::GrantChanged
-        }
-        BudgetOperation::ReduceCredit { credit, amount } => {
-            journal::reduce(db, peer, credit, amount)?;
-            BudgetResult::GrantChanged
-        }
-        BudgetOperation::RestoreCredit { credit, amount } => {
-            journal::restore(db, peer, credit, amount)?;
             BudgetResult::GrantChanged
         }
         BudgetOperation::RequestBudget { seat, amount } => {
@@ -223,13 +215,12 @@ pub(crate) fn register_seat_for_test(
     })
 }
 
-/// Production entrance for a remote spawn on R: reserve the child allocation
-/// against its parent chain in one transaction. No credit is sent until the
+/// Production entrance for a remote spawn on R: reserve the worker allocation
+/// under its coordinator seat in one transaction. No credit is sent until the
 /// commit succeeds and W has bound the seat to its session.
 pub(super) fn spawn_reserve(
     home: &Path,
     parent: SeatId,
-    parent_is_root: bool,
     child: SeatId,
     executor: DaemonId,
     amount: Envelope,
@@ -240,11 +231,7 @@ pub(super) fn spawn_reserve(
     }
     store.commit(|db| {
         let mut tree = store::tree(db)?;
-        if parent_is_root {
-            tree.ensure_root_seat(parent, DaemonId::from_bytes([0; 32]), amount)?;
-        } else {
-            tree.extend_chain(parent, amount)?;
-        }
+        tree.ensure_root_seat(parent, DaemonId::from_bytes([0; 32]), amount)?;
         tree.add_seat(child, Some(parent), executor, amount)?;
         let op = outbox::fresh_id();
         let credit = tree.reserve(CreditId(op), child, parent, amount, None)?;
@@ -269,50 +256,6 @@ pub(super) fn spawn_send_credit(home: &Path, credit: Credit, executor: DaemonId)
     })
 }
 
-/// Plan a nested child's budget transfer from the parent's existing credit.
-/// The caller must get this reduction acknowledged by the parent's executor
-/// before calling [`apply_child_move`] and funding the child.
-pub(super) fn child_move_plan(
-    home: &Path,
-    parent: SeatId,
-    parent_credit: CreditId,
-    amount: Envelope,
-) -> Result<(Envelope, DaemonId)> {
-    let store = Store::new(home);
-    if !store.exists()? {
-        store.initialize()?;
-    }
-    let tree = store::tree(&store.connect()?)?;
-    tree.plan_move_to_child(parent_credit, parent, amount)
-}
-
-/// Apply an acknowledged nested child budget transfer. Ancestor envelopes
-/// and caps do not grow; the parent's credit keeps the remainder.
-pub(super) fn apply_child_move(
-    home: &Path,
-    parent: SeatId,
-    parent_credit: CreditId,
-    child: SeatId,
-    executor: DaemonId,
-    amount: Envelope,
-) -> Result<Credit> {
-    let store = Store::new(home);
-    store.commit(|db| {
-        let mut tree = store::tree(db)?;
-        let op = outbox::fresh_id();
-        let (credit, _, _) = tree.move_credit_to_child(
-            parent_credit,
-            CreditId(op),
-            child,
-            parent,
-            executor,
-            amount,
-        )?;
-        store::save_tree(db, &tree)?;
-        Ok(credit)
-    })
-}
-
 pub(super) fn spawn_release_credit(home: &Path, credit: CreditId) -> Result<()> {
     let store = Store::new(home);
     if !store.exists()? {
@@ -323,41 +266,6 @@ pub(super) fn spawn_release_credit(home: &Path, credit: CreditId) -> Result<()> 
         tree.seal_unused(credit)?;
         store::save_tree(db, &tree)?;
         Ok(())
-    })
-}
-
-/// Give a failed nested child's reserved amount back to its parent credit on
-/// both daemons. The tree marker makes repeats idempotent and the outbox job
-/// retries delivery to the parent's executor.
-pub(super) fn spawn_restore_parent_credit(
-    home: &Path,
-    parent_credit: CreditId,
-    child_credit: CreditId,
-    executor: DaemonId,
-) -> Result<()> {
-    let store = Store::new(home);
-    if !store.exists()? {
-        return Ok(());
-    }
-    store.commit(|db| {
-        let mut tree = store::tree(db)?;
-        if !tree.restore_parent_credit(parent_credit, child_credit)? {
-            return Ok(());
-        }
-        let amount = tree
-            .credit_amount(child_credit)
-            .context("restored child credit is missing")?;
-        outbox::enqueue(
-            db,
-            &format!("spawn-restore:{}", child_credit.0),
-            executor,
-            outbox::fresh_id(),
-            BudgetOperation::RestoreCredit {
-                credit: parent_credit,
-                amount,
-            },
-        )?;
-        store::save_tree(db, &tree)
     })
 }
 

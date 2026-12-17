@@ -47,7 +47,6 @@ pub(super) struct CoordinatorSeat {
     pub workspace: String,
     pub model: String,
     pub executor: Option<SessionKey>,
-    pub parent: Option<SeatId>,
     pub state: RemoteState,
     pub prepare_op: OpId,
     pub commit_op: OpId,
@@ -55,8 +54,6 @@ pub(super) struct CoordinatorSeat {
     pub reported_status: Option<String>,
     pub report: Option<String>,
     pub credit: Option<CreditId>,
-    #[serde(default)]
-    pub parent_credit: Option<CreditId>,
     pub credit_sent: bool,
     pub proof: Vec<HostProof>,
     pub isolation: Option<String>,
@@ -97,12 +94,6 @@ pub(super) struct HostSeat {
     pub stop_sessions: Vec<SessionKey>,
     pub effort: Option<String>,
     #[serde(default)]
-    pub message_daemon: Option<DaemonId>,
-    #[serde(default)]
-    pub message_address: Option<String>,
-    #[serde(default)]
-    pub spawn_depth: Option<u8>,
-    #[serde(default)]
     pub initial_prompt: Option<String>,
 }
 
@@ -137,10 +128,6 @@ impl Store {
              );
              CREATE TABLE IF NOT EXISTS current (
                 seat TEXT PRIMARY KEY, generation INTEGER NOT NULL
-             );
-             CREATE TABLE IF NOT EXISTS child_ops (
-                peer TEXT NOT NULL, op TEXT NOT NULL, seat TEXT NOT NULL,
-                PRIMARY KEY(peer, op)
              );",
         )?;
         Ok(())
@@ -289,26 +276,6 @@ impl Store {
             if crate::turn_activity::session_is_stopped(seat.coordinator.as_str()) {
                 return Ok(None);
             }
-            if let Some(parent) = seat.parent {
-                let parent_current: Option<String> = tx
-                    .query_row(
-                        "SELECT body FROM seats WHERE seat=?1 AND generation=(SELECT generation FROM current WHERE seat=?1)",
-                        [parent.0.to_string()],
-                        |row| row.get(0),
-                    )
-                    .optional()?;
-                let Some(body) = parent_current else {
-                    return Ok(None);
-                };
-                let Ok(SeatBody::Coordinator(parent_seat)) =
-                    serde_json::from_str::<SeatBody>(&body)
-                else {
-                    return Ok(None);
-                };
-                if parent_seat.state != RemoteState::Committed {
-                    return Ok(None);
-                }
-            }
             seat.last_lease_ms = Some(now_ms);
             self.save_seat(
                 tx,
@@ -351,28 +318,6 @@ impl Store {
                 &SeatBody::Coordinator(seat),
             )?;
             Ok(true)
-        })
-    }
-
-    pub(super) fn child_seat(&self, peer: DaemonId, op: OpId) -> Result<Option<SeatId>> {
-        let db = self.connect()?;
-        let body: Option<String> = db
-            .query_row(
-                "SELECT seat FROM child_ops WHERE peer=?1 AND op=?2",
-                params![peer.to_string(), op.to_string()],
-                |row| row.get(0),
-            )
-            .optional()?;
-        body.map(|seat| Ok(SeatId(seat.parse()?))).transpose()
-    }
-
-    pub(super) fn save_child_seat(&self, peer: DaemonId, op: OpId, seat: SeatId) -> Result<()> {
-        self.commit(|tx| {
-            tx.execute(
-                "INSERT OR IGNORE INTO child_ops(peer,op,seat) VALUES(?1,?2,?3)",
-                params![peer.to_string(), op.to_string(), seat.0.to_string()],
-            )?;
-            Ok(())
         })
     }
 

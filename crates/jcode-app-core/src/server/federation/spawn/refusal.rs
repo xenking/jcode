@@ -1,10 +1,10 @@
 use jcode_federation_types::spawn::{SpawnRefusal, SpawnRefusalKind};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Refusal {
-    pub kind: SpawnRefusalKind,
-    pub detail: String,
-    pub choices: Vec<String>,
+pub(crate) struct Refusal {
+    pub(crate) kind: SpawnRefusalKind,
+    pub(crate) detail: String,
+    pub(crate) choices: Vec<String>,
 }
 
 impl Refusal {

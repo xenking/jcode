@@ -1,7 +1,6 @@
 //! The daemon side of remote spawn: lifecycle, routing and the public entry
 //! points the rest of the server calls.
 
-mod child_budget;
 mod enroll;
 mod hosted;
 mod hosted_runtime;
@@ -27,8 +26,8 @@ use jcode_federation_types::{
     DaemonId, Refusal, RefusalKind, Reply, Request, SeatId, SessionKey,
     budget::Envelope,
     spawn::{
-        AttemptId, ChildSpawn, LeaseChallenge, Placement, SpawnCommand, SpawnOperation,
-        SpawnRefusalKind, SpawnReply, WorkerReport,
+        AttemptId, LeaseChallenge, Placement, SpawnCommand, SpawnOperation, SpawnRefusalKind,
+        SpawnReply, WorkerReport,
     },
 };
 use jcode_session_types::WorkerIsolation;
@@ -244,6 +243,25 @@ pub(in crate::server) fn is_hosted_seat_session(session: &str) -> bool {
         .is_some()
 }
 
+/// The typed refusal for a seat hosted for a remote coordinator that asks to
+/// spawn. A hosted seat has no spawn authority: its coordinator owns the
+/// spawn decision and the child seat.
+pub(in crate::server) fn hosted_spawn_refusal(session: &str) -> Option<refusal::Refusal> {
+    let spawn = active()?;
+    hosted_spawn_refusal_at(&spawn.hosted, session)
+}
+
+pub(super) fn hosted_spawn_refusal_at(hosted: &Hosted, session: &str) -> Option<refusal::Refusal> {
+    let seat = hosted.host_for_session(session)?;
+    Some(refusal::Refusal::new(
+        SpawnRefusalKind::Nested,
+        format!(
+            "This worker is a seat hosted for remote coordinator {}. A hosted seat cannot spawn; ask your coordinator to spawn the worker instead.",
+            seat.coordinator
+        ),
+    ))
+}
+
 pub(in crate::server) fn handle(peer: DaemonId, command: SpawnCommand) -> SpawnReply {
     let Some(spawn) = active() else {
         return SpawnReply::Refused(wire::spawn::SpawnRefusal::new(
@@ -255,31 +273,7 @@ pub(in crate::server) fn handle(peer: DaemonId, command: SpawnCommand) -> SpawnR
         SpawnOperation::Prepare(_) | SpawnOperation::Commit(_) => {
             spawn.hosted.handle(peer, command)
         }
-        SpawnOperation::Stop(request) => {
-            let reply = spawn.hosted.handle(peer, command.clone());
-            if !matches!(
-                &reply,
-                SpawnReply::Refused(refusal) if refusal.kind == SpawnRefusalKind::NotVisible
-            ) {
-                return reply;
-            }
-            let payload = match command.digest() {
-                Ok(payload) => payload,
-                Err(error) => {
-                    return SpawnReply::Refused(wire::spawn::SpawnRefusal::new(
-                        SpawnRefusalKind::Unsupported,
-                        error.to_string(),
-                    ));
-                }
-            };
-            let request = request.clone();
-            let op = command.op;
-            tokio::runtime::Handle::current().block_on(
-                spawn
-                    .coordinator
-                    .handle_relayed_stop(peer, op, payload, &request),
-            )
-        }
+        SpawnOperation::Stop(_) => spawn.hosted.handle(peer, command),
         SpawnOperation::Report(report) => {
             let payload = match command.digest() {
                 Ok(payload) => payload,
@@ -294,21 +288,6 @@ pub(in crate::server) fn handle(peer: DaemonId, command: SpawnCommand) -> SpawnR
             let op = command.op;
             tokio::runtime::Handle::current()
                 .block_on(spawn.coordinator.handle_report(peer, op, payload, &report))
-        }
-        SpawnOperation::Child(child) => {
-            let payload = match command.digest() {
-                Ok(payload) => payload,
-                Err(error) => {
-                    return SpawnReply::Refused(wire::spawn::SpawnRefusal::new(
-                        SpawnRefusalKind::Unsupported,
-                        error.to_string(),
-                    ));
-                }
-            };
-            let op = command.op;
-            let child = child.clone();
-            tokio::runtime::Handle::current()
-                .block_on(spawn.coordinator.handle_child(peer, op, payload, &child))
         }
     }
 }
@@ -361,7 +340,6 @@ pub(in crate::server) async fn spawn_remote(
     effort: Option<String>,
     budget: Envelope,
     isolation: Option<WorkerIsolation>,
-    max_children: Option<u16>,
 ) -> Result<String> {
     if let Some(isolation) = isolation
         && isolation != WorkerIsolation::Shared
@@ -380,67 +358,10 @@ pub(in crate::server) async fn spawn_remote(
             "A remote spawn needs a budget: pass limits with requests (and optionally tool_calls, runtime_secs)."
         );
     }
-    if let Some(host) = spawn.hosted.host_for_session(requester) {
-        // A remote worker spawning a child: its coordinator reserves and owns
-        // the child seat and the stop subtree.
-        let (peer, host_label) = resolve_peer(&spawn.home, peer_label)?;
-        let parent_session: SessionKey = requester.parse().context("invalid requester session")?;
-        let command = SpawnCommand {
-            op: store::fresh_op(),
-            body: SpawnOperation::Child(ChildSpawn {
-                parent: host.attempt,
-                parent_session: parent_session.clone(),
-                placement: Placement { peer, workspace },
-                label: label.to_owned(),
-                prompt: prompt.to_owned(),
-                model: model.clone(),
-                effort: effort.clone(),
-                budget,
-                max_children,
-            }),
-        };
-        let reply = spawn
-            .transport
-            .request(host.coordinator_daemon, Request::Spawn(command))
-            .await
-            .context("the coordinator did not answer the child spawn")?;
-        return match reply {
-            Reply::Spawn(SpawnReply::Receipt(receipt)) => match receipt.outcome {
-                wire::spawn::SpawnOutcome::Child(child) => {
-                    write_spawn_link(
-                        &spawn.home,
-                        &parent_session,
-                        &child.address,
-                        peer,
-                        &child.session,
-                    );
-                    if let Err(error) = spawn.coordinator.remember_nested_child(
-                        &parent_session,
-                        host.coordinator_daemon,
-                        &host_label,
-                        label,
-                        prompt,
-                        model,
-                        effort,
-                        budget,
-                        &child,
-                    ) {
-                        crate::logging::warn(&format!("federation spawn nested proxy: {error:#}"));
-                    }
-                    Ok(child.address)
-                }
-                other => Err(anyhow!("unexpected child spawn reply: {other:?}")),
-            },
-            Reply::Spawn(SpawnReply::Refused(refusal)) => Err(anyhow!("{}", refusal.detail)),
-            Reply::Refused(refusal) => Err(anyhow!("{}", refusal.detail)),
-            other => Err(anyhow!("unexpected child spawn reply: {other:?}")),
-        };
-    }
     let (peer, host_label) = resolve_peer(&spawn.home, peer_label)?;
     let coordinator: SessionKey = requester.parse().context("invalid requester session")?;
     let spec = SpawnSpec {
         coordinator,
-        parent: None,
         placement: Placement { peer, workspace },
         host_label,
         label: label.to_owned(),
@@ -579,16 +500,7 @@ pub(in crate::server) fn await_remote(
 
 pub(in crate::server) fn attempt_for_dm(local: &str, address: &str) -> Option<AttemptId> {
     let spawn = active()?;
-    if let Some(attempt) = spawn.coordinator.attempt_for_link(local, address) {
-        return Some(attempt);
-    }
-    let host = spawn.hosted.host_for_session(local)?;
-    let link = match address.parse::<RemoteAddress>() {
-        Ok(address) => load_links(&spawn.home).outbound(local, &address).cloned(),
-        Err(_) => None,
-    };
-    let same_coordinator = link.is_some_and(|link| link.daemon == host.coordinator_daemon);
-    same_coordinator.then_some(host.attempt)
+    spawn.coordinator.attempt_for_link(local, address)
 }
 
 pub(in crate::server) fn check_dm_attempt(
@@ -620,11 +532,7 @@ pub(in crate::server) fn check_dm_attempt(
 pub(in crate::server) fn worker_parent_link(from_session: &str) -> Option<(Link, AttemptId)> {
     let spawn = active()?;
     let host = spawn.hosted.host_for_session(from_session)?;
-    let message_address = host
-        .message_address
-        .as_deref()
-        .unwrap_or(&host.coordinator_address);
-    let address: RemoteAddress = match message_address.parse() {
+    let address: RemoteAddress = match host.coordinator_address.parse() {
         Ok(address) => address,
         Err(error) => {
             crate::logging::warn(&format!("federation spawn coordinator address: {error}"));
@@ -642,7 +550,7 @@ pub(in crate::server) fn worker_parent_link(from_session: &str) -> Option<(Link,
         Link {
             local,
             address,
-            daemon: host.message_daemon.unwrap_or(host.coordinator_daemon),
+            daemon: host.coordinator_daemon,
             remote: host.coordinator,
         },
         host.attempt,
@@ -660,38 +568,6 @@ pub(in crate::server) fn remote_spawn_info(
         _ => WorkerIsolation::Shared,
     };
     Some((isolation, Some(seat.workspace)))
-}
-
-/// Pair a local parent session with a nested child on another daemon.
-pub(super) fn write_spawn_link(
-    home: &Path,
-    local: &SessionKey,
-    address: &str,
-    daemon: DaemonId,
-    remote: &SessionKey,
-) {
-    let (Ok(address), Ok(local)) = (
-        address.parse::<RemoteAddress>(),
-        local.as_str().parse::<SessionKey>(),
-    ) else {
-        return;
-    };
-    let link = Link {
-        local,
-        address,
-        daemon,
-        remote: remote.clone(),
-    };
-    let path = home.join("federation").join("links");
-    let existing = load_links(home);
-    if existing.outbound(link.local.as_str(), &link.address) != Some(&link) {
-        if let Err(error) = Links::unlink(&path, &link.local, &link.address) {
-            crate::logging::debug(&format!("federation spawn link replace: {error:#}"));
-        }
-        if let Err(error) = Links::link(&path, link) {
-            crate::logging::warn(&format!("federation spawn link write: {error:#}"));
-        }
-    }
 }
 
 /// Replace or append one binding line in `$JCODE_HOME/federation/roster-seats`.

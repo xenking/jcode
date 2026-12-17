@@ -74,16 +74,8 @@ impl WorkerRuntime for RealRuntime {
                 seat.effort.as_deref().unwrap_or("low"),
                 SpeedMode::Standard,
             )?;
-            let depth = seat.spawn_depth.unwrap_or(1);
-            prepared.grant = (depth > 0).then(|| jcode_session_types::SpawnGrant {
-                spawn: Some(jcode_session_types::SpawnRights {
-                    depth,
-                    max_agents: 4,
-                    profiles: Vec::new(),
-                    models: Vec::new(),
-                }),
-                ..Default::default()
-            });
+            // A hosted seat cannot spawn; its coordinator owns every spawn.
+            prepared.grant = None;
             prepared.profile = None;
             prepared.isolation = WorkerIsolation::Shared;
             let command = format!("create_session:{}", seat.workspace);
@@ -139,20 +131,16 @@ impl WorkerRuntime for RealRuntime {
             seat.coordinator_address
         );
         write_roster_line(&self.home, &seat.attempt.seat.0.to_string(), line);
-        // W's own link so the worker can address its coordinator. A nested
-        // child's messaging partner is its parent worker on another daemon.
-        let message_address = seat
-            .message_address
-            .as_deref()
-            .unwrap_or(&seat.coordinator_address);
+        // W's own link so the worker can address its coordinator.
         if let (Ok(local), Ok(address)) = (
             session.as_str().parse::<SessionKey>(),
-            message_address.parse::<super::super::RemoteAddress>(),
+            seat.coordinator_address
+                .parse::<super::super::RemoteAddress>(),
         ) {
             let link = super::super::Link {
                 local,
                 address,
-                daemon: seat.message_daemon.unwrap_or(seat.coordinator_daemon),
+                daemon: seat.coordinator_daemon,
                 remote: seat.coordinator.clone(),
             };
             let path = self.home.join("federation").join("links");

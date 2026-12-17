@@ -28,35 +28,6 @@ fn units(n: u64) -> Envelope {
     }
 }
 
-#[test]
-fn child_budget_moves_from_parent_credit_without_growing_ancestors() {
-    let mut tree = BudgetTree::default();
-    tree.add_seat(ROOT, None, W, units(5)).unwrap();
-    tree.add_seat(PARENT, Some(ROOT), W, units(5)).unwrap();
-    tree.reserve(credit(1), PARENT, ROOT, units(5), None)
-        .unwrap();
-    let child = SeatId(OpId::from_bytes([9; 16]));
-    let (moved, remaining, executor) = tree
-        .move_credit_to_child(credit(1), credit(2), child, PARENT, W, units(2))
-        .unwrap();
-    assert_eq!(moved.amount, units(2));
-    assert_eq!(remaining, units(3));
-    assert_eq!(executor, W);
-    assert_eq!(tree.balance(ROOT).unwrap().children, units(5));
-    assert_eq!(tree.balance(PARENT).unwrap().unused, units(0));
-    let other = SeatId(OpId::from_bytes([10; 16]));
-    assert!(
-        tree.move_credit_to_child(credit(1), credit(3), other, PARENT, W, units(4))
-            .is_err(),
-        "a child cannot take more than the parent's remaining credit"
-    );
-    assert!(
-        tree.reserve(credit(4), PARENT, ROOT, units(3), None)
-            .is_err(),
-        "the ancestor cap did not grow"
-    );
-}
-
 fn credit(n: u128) -> CreditId {
     CreditId(OpId::from_bytes(n.to_be_bytes()))
 }
