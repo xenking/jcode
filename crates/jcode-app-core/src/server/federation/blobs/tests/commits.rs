@@ -18,7 +18,10 @@ use jcode_federation_types::{
 use super::super::super::{
     Link, Links,
     blobs::commits as transfer,
+    budget::Budget,
     inbox::{Delivery, Inbox, Progress, Wakes},
+    register_bound_session,
+    request::Outbox,
 };
 use super::*;
 
@@ -138,10 +141,15 @@ impl Pair {
         }
     }
 
-    async fn receive(&self, command: Command, allow_pull: bool) -> Reply {
+    async fn receive_on(
+        &self,
+        inbox: &Arc<Inbox<WakesTo>>,
+        command: Command,
+        allow_pull: bool,
+    ) -> Reply {
         let (attempt, _response) = AttachmentAttempt::open(Duration::from_secs(30));
         dm::receive(
-            self.inbox.clone(),
+            inbox.clone(),
             self.store.clone(),
             SOURCE,
             command,
@@ -161,6 +169,10 @@ impl Pair {
             },
         )
         .await
+    }
+
+    async fn receive(&self, command: Command, allow_pull: bool) -> Reply {
+        self.receive_on(&self.inbox, command, allow_pull).await
     }
 
     async fn pull(&self, offer: AttachmentOffer) -> Result<VerifiedBlob> {
@@ -295,6 +307,201 @@ fn pack(repo: &Path, revisions: &[GitOid], walk: bool) -> Vec<u8> {
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success());
     out.stdout
+}
+
+fn budget_bound(pair: &Pair) -> (Arc<Inbox<WakesTo>>, Arc<Budget>, rusqlite::Connection) {
+    register_bound_session(pair.root.path(), "session_receiver");
+    let db =
+        rusqlite::Connection::open(pair.root.path().join("federation/budgets.sqlite3")).unwrap();
+    db.execute(
+        "UPDATE bindings SET root=?1 WHERE session='session_receiver'",
+        [SOURCE.to_string()],
+    )
+    .unwrap();
+    let (outbox, _outgoing) = Outbox::channel();
+    let budget = Arc::new(Budget::start(pair.root.path(), outbox).unwrap());
+    let inbox = Arc::new(
+        Inbox::open(
+            pair.root.path().join("inbox"),
+            pair.root.path().join("links"),
+            WakesTo {
+                cwd: pair.receiver.clone(),
+                deliveries: pair.delivered.clone(),
+            },
+        )
+        .unwrap()
+        .with_budget(budget.clone()),
+    );
+    (inbox, budget, db)
+}
+
+fn grant_credit(
+    inbox: &Inbox<WakesTo>,
+    budget: &Budget,
+    db: &rusqlite::Connection,
+    op: OpId,
+) -> Reply {
+    use jcode_federation_types::budget::{BudgetOperation, Credit, CreditId, Envelope, SeatId};
+    let seat: String = db
+        .query_row(
+            "SELECT seat FROM bindings WHERE session='session_receiver'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let action = BudgetOperation::Credit {
+        credit: Credit {
+            id: CreditId(op),
+            seat: SeatId(seat.parse().unwrap()),
+            amount: Envelope {
+                requests: 1,
+                tool_calls: 1,
+                ..Envelope::ZERO
+            },
+        },
+        request: None,
+    };
+    inbox.apply_budget(SOURCE, op, || {
+        budget.command(
+            SOURCE,
+            Command {
+                op,
+                body: Operation::Budget(action),
+                pull_timeout_ms: None,
+            },
+            action,
+        )
+    })
+}
+
+fn budget_totals(db: &rusqlite::Connection) -> (String, String, u64) {
+    db.query_row(
+        "SELECT amount, usage, (SELECT COUNT(*) FROM debits) FROM credits",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn repeated_op_with_another_commit_range_is_op_conflict_without_a_second_import() {
+    let pair = Pair::new();
+    let original = command(1, pair.offer(pair.range));
+    fs::write(pair.sender.join("second"), "another result\n").unwrap();
+    git(&pair.sender, &["add", "second"]);
+    git(&pair.sender, &["commit", "-m", "another"]);
+    let other_range = transfer::resolve(&pair.sender, "HEAD", Some("HEAD~1")).unwrap();
+    let changed = command(1, pair.offer(other_range));
+    assert_ne!(
+        original.body.digest().unwrap(),
+        changed.body.digest().unwrap()
+    );
+    let mut altered = pack(&pair.sender, &[pair.range.head], true);
+    *altered.last_mut().unwrap() ^= 0x01;
+    let altered = command(1, pair.raw_offer(&altered));
+    assert_ne!(
+        original.body.digest().unwrap(),
+        altered.body.digest().unwrap()
+    );
+
+    let first = pair.receive(original.clone(), true).await;
+    assert!(matches!(first, Reply::Receipt(_)), "{first:?}");
+    let before_objects = objects(&pair.receiver);
+    let before_refs = review_refs(&pair.receiver);
+    let reopened = Arc::new(
+        Inbox::open(
+            pair.root.path().join("inbox"),
+            pair.root.path().join("links"),
+            WakesTo {
+                cwd: pair.receiver.clone(),
+                deliveries: pair.delivered.clone(),
+            },
+        )
+        .unwrap(),
+    );
+    let conflict = pair.receive_on(&reopened, changed, false).await;
+    assert_eq!(
+        refused(conflict, RefusalKind::OpConflict),
+        "this operation ID was used with a different payload"
+    );
+    assert_eq!(pair.receive_on(&reopened, original, false).await, first);
+    assert_eq!(objects(&pair.receiver), before_objects);
+    assert_eq!(review_refs(&pair.receiver), before_refs);
+    assert_eq!(
+        git(&pair.receiver, &["rev-parse", &review_name(1)]),
+        format!("{}\n", pair.range.head).into_bytes()
+    );
+    assert_eq!(pair.delivered.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn commit_range_to_a_budget_bound_seat_is_free_and_needs_no_credit() {
+    let pair = Pair::new();
+    let (inbox, budget, db) = budget_bound(&pair);
+    let credit = grant_credit(&inbox, &budget, &db, op_id(2));
+    assert!(matches!(credit, Reply::BudgetReceipt(_)), "{credit:?}");
+    let before = budget_totals(&db);
+    let command = command(1, pair.offer(pair.range));
+    let reply = pair.receive_on(&inbox, command, true).await;
+    assert!(matches!(reply, Reply::Receipt(_)), "{reply:?}");
+    assert_eq!(
+        git(&pair.receiver, &["rev-parse", &review_name(1)]),
+        format!("{}\n", pair.range.head).into_bytes()
+    );
+    let delivered = pair.delivered.lock().unwrap();
+    assert_eq!(delivered.len(), 1);
+    assert!(delivered[0].input.message.ends_with(&format!(
+        "[Attached commits: {}, head {}, base {}, 1 commits]",
+        review_name(1),
+        pair.range.head,
+        pair.range.base.unwrap()
+    )));
+    assert_eq!(budget_totals(&db), before);
+    assert!(budget.receipt(SOURCE, op_id(1)).unwrap().is_none());
+}
+
+#[tokio::test]
+async fn budget_bound_commit_refusal_before_inbox_write_leaves_no_ref_or_charge() {
+    let pair = Pair::new();
+    let (inbox, budget, db) = budget_bound(&pair);
+    let credit = grant_credit(&inbox, &budget, &db, op_id(2));
+    assert!(matches!(credit, Reply::BudgetReceipt(_)), "{credit:?}");
+    let before_totals = budget_totals(&db);
+    let offer = pair.offer(pair.range);
+    let stage = pair.pull(offer.clone()).await.unwrap();
+    let registration = pair
+        .store
+        .reserve_registration(std::slice::from_ref(&offer))
+        .unwrap()
+        .unwrap();
+    let before = objects(&pair.receiver);
+    let checks = Cell::new(0);
+    let result = dm::commit_verified(
+        &inbox,
+        SOURCE,
+        command(1, offer.clone()),
+        registration,
+        vec![stage],
+        Some(transfer::ImportTarget::open(&pair.receiver, pair.range).unwrap()),
+        || {
+            let count = checks.replace(checks.get() + 1);
+            (count > 0).then(attempt::expired)
+        },
+    );
+    refused(result, RefusalKind::AttachmentDeadlineExceeded);
+    pair.no_import(1, &before);
+    refused(inbox.receipt(SOURCE, op_id(1)), RefusalKind::UnknownOp);
+    assert_eq!(budget_totals(&db), before_totals);
+    let used = pair
+        .root
+        .path()
+        .join("blobs/registered/session_receiver/previous");
+    fs::create_dir_all(&used).unwrap();
+    File::create(used.join("existing.bin"))
+        .unwrap()
+        .set_len(registered::BYTE_CEILING - 4096)
+        .unwrap();
+    assert!(pair.store.reserve_registration(&[offer]).unwrap().is_some());
 }
 
 #[tokio::test]
