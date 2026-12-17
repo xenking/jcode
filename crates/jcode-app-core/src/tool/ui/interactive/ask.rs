@@ -627,9 +627,14 @@ fn update_owned(
     client: bool,
 ) -> anyhow::Result<u64> {
     let mut state = state();
-    if state.deferred.get(request_id).is_some_and(|deferred| {
+    let remote_deferred = state.deferred.get(request_id).is_some_and(|deferred| {
         deferred.requester == requester && request_id.starts_with("remote-deferred-")
-    }) {
+    });
+    let remote_pending = state
+        .pending
+        .get(request_id)
+        .is_some_and(|pending| pending.requester == requester && pending.remote.is_some());
+    if remote_deferred || remote_pending {
         anyhow::bail!("a remote approval card cannot be updated; withdraw it and open a new card");
     }
     let pending = state

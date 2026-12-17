@@ -139,24 +139,47 @@ pub(super) async fn deliver_batch(approvals: &Approvals) -> Result<()> {
         due(&store.connect()?, store::now_ms())
     })
     .await??;
-    // Per approval, an earlier job must be accepted before a later one for the
-    // same approval is attempted (request before withdraw or decision).
-    let mut outcomes = Vec::with_capacity(pending.len());
-    let mut blocked: std::collections::HashSet<String> = std::collections::HashSet::new();
+    // A job waits for earlier jobs of the same approval (request before
+    // withdraw or decision), while unrelated approvals deliver concurrently so
+    // one offline peer does not stall the rest of the outbox.
+    let mut groups: std::collections::BTreeMap<String, Vec<(String, DaemonId, OpId, Command)>> =
+        std::collections::BTreeMap::new();
     for (job, peer, op, command) in pending {
-        let approval = match job.split_once(':') {
+        let key = match job.split_once(':') {
             Some((_, approval)) => approval.to_owned(),
-            None => String::new(),
+            None => job.clone(),
         };
-        if !approval.is_empty() && blocked.contains(&approval) {
-            continue;
-        }
-        let outcome = deliver(&approvals.outbox, peer, command).await;
-        if !matches!(outcome, Ok(Delivery::Accepted)) && !approval.is_empty() {
-            blocked.insert(approval);
-        }
-        outcomes.push((peer, op, outcome));
+        groups
+            .entry(key)
+            .or_default()
+            .push((job, peer, op, command));
     }
+    let outcomes: Vec<(DaemonId, OpId, Result<Delivery>)> =
+        futures::future::join_all(groups.into_values().map(|group| async {
+            let mut results = Vec::new();
+            let mut waiting = false;
+            for (_job, peer, op, command) in group {
+                if waiting {
+                    results.push((
+                        peer,
+                        op,
+                        Err(anyhow::anyhow!(
+                            "an earlier job for this approval is not accepted yet"
+                        )),
+                    ));
+                    continue;
+                }
+                let outcome = deliver(&approvals.outbox, peer, command).await;
+                let accepted = matches!(&outcome, Ok(Delivery::Accepted));
+                results.push((peer, op, outcome));
+                waiting = !accepted;
+            }
+            results
+        }))
+        .await
+        .into_iter()
+        .flatten()
+        .collect();
     if outcomes.is_empty() {
         return Ok(());
     }
