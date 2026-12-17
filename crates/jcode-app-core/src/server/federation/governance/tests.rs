@@ -963,6 +963,7 @@ async fn governance_stop_reports_executor_proof_to_a_roster_binding() {
         before.execution.unwrap().lifecycle,
         RosterLifecycle::Running
     );
+    let active = crate::turn_activity::global().admit_turn(&session).unwrap();
 
     let stopped = request(
         &gov,
@@ -987,6 +988,26 @@ async fn governance_stop_reports_executor_proof_to_a_roster_binding() {
         panic!("expected a snapshot")
     };
     assert_eq!(snapshot.seats[0].status, SeatStatus::Stopped);
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let waiting = roster::rows_for(&session).remove(0);
+    assert_eq!(
+        waiting.execution.unwrap().lifecycle,
+        RosterLifecycle::Running
+    );
+    drop(active);
+    let mut after = None;
+    for _ in 0..100 {
+        let row = roster::rows_for(&session).remove(0);
+        if matches!(
+            row.execution.as_ref().map(|execution| &execution.lifecycle),
+            Some(RosterLifecycle::Stopped { .. })
+        ) {
+            after = Some(row);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let after = after.expect("roster proof was not published after termination");
     let event = roster.hosted_event(root, &binding).unwrap().unwrap();
     let SeatLifecycle::Stopped {
         proof: StopProof { op },
@@ -994,7 +1015,6 @@ async fn governance_stop_reports_executor_proof_to_a_roster_binding() {
     else {
         panic!("expected executor proof: {:?}", event.lifecycle)
     };
-    let after = roster::rows_for(&session).remove(0);
     assert_eq!(after.stop, None);
     assert_eq!(
         after.execution.unwrap().lifecycle,
