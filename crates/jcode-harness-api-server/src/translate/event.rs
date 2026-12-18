@@ -184,7 +184,8 @@ impl BridgeState {
                             self.model_catalog_loaded = false;
                         }
                         if self.session_id.as_deref() != Some(&session_id) {
-                            if self.session_id.is_some() {
+                            if self.session_id.is_some() && !self.turn_fence.scoped_to(&session_id)
+                            {
                                 self.turn_fence = Default::default();
                                 self.observed_turn_active = false;
                                 self.activity_version += 1;
