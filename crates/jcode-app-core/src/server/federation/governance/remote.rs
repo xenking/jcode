@@ -11,7 +11,7 @@ use std::{
 
 use jcode_federation_types::{
     Cursor, OpId,
-    governance::{RemoteLink, RemoteSeat, RemoteStop, Seat, SeatId, SeatStatus},
+    governance::{RemoteLink, RemoteSeat, RemoteStop, Seat, SeatId, SeatStatus, SwarmId},
 };
 use tokio::sync::broadcast;
 
@@ -37,6 +37,8 @@ pub(super) struct RemoteEntry {
     pub(super) session: String,
     pub(super) seat: SeatId,
     pub(super) kind: RemoteEntryKind,
+    /// Set for a departure emitted because a coordinator left this swarm.
+    pub(super) swarm: Option<SwarmId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,6 +53,7 @@ struct State {
     present: HashMap<SeatId, Present>,
     entries: VecDeque<RemoteEntry>,
     evicted_through: Option<Cursor>,
+    visible: HashMap<SwarmId, HashSet<SeatId>>,
 }
 
 pub(super) struct RemoteWindow {
@@ -127,25 +130,71 @@ impl RemoteSeats {
         }
         changes.sort_by_key(|(seat, _, _)| *seat);
         for (seat, kind, session) in changes {
-            let id = counter.fetch_add(1, Ordering::SeqCst);
-            let cursor = epoch.cursor(id);
-            state.entries.push_back(RemoteEntry {
-                cursor,
-                session,
-                seat,
-                kind,
-            });
-            if state.entries.len() > MAX_ENTRIES
-                && let Some(evicted) = state.entries.pop_front()
-            {
-                state.evicted_through = Some(
-                    state
-                        .evicted_through
-                        .map_or(evicted.cursor, |prior| prior.max(evicted.cursor)),
-                );
-            }
+            push_entry(
+                &mut state,
+                RemoteEntry {
+                    cursor: epoch.cursor(counter.fetch_add(1, Ordering::SeqCst)),
+                    session,
+                    seat,
+                    kind,
+                    swarm: None,
+                },
+            );
         }
         state.present = current;
+        drop(state);
+        if self.wake.send(()).is_err() {
+            crate::logging::debug("governance remote seat change had no listeners");
+        }
+    }
+
+    /// Record seats that stopped being visible to `swarm` because their
+    /// coordinator session left its membership set. Roster rows can remain
+    /// after a coordinator disables the swarm feature, so replay must emit
+    /// the departure even though those rows are still in `present`.
+    pub(super) fn sync_visibility(
+        &self,
+        swarm: SwarmId,
+        sessions: &HashSet<String>,
+        epoch: Epoch,
+        counter: &AtomicU64,
+    ) {
+        let mut state = self.lock();
+        let current: HashSet<SeatId> = state
+            .present
+            .iter()
+            .filter(|(_, present)| sessions.contains(&present.session))
+            .map(|(seat, _)| *seat)
+            .collect();
+        let previous = state.visible.get(&swarm).cloned().unwrap_or_default();
+        if previous == current {
+            return;
+        }
+        let mut departed: Vec<(SeatId, String)> = previous
+            .difference(&current)
+            .map(|seat| {
+                let session = state
+                    .present
+                    .get(seat)
+                    .map(|present| present.session.clone())
+                    .unwrap_or_default();
+                (*seat, session)
+            })
+            .collect();
+        departed.sort_by_key(|(seat, _)| *seat);
+        for (seat, session) in departed {
+            push_entry(
+                &mut state,
+                RemoteEntry {
+                    cursor: epoch.cursor(counter.fetch_add(1, Ordering::SeqCst)),
+                    session,
+                    seat,
+                    kind: RemoteEntryKind::Left,
+                    swarm: Some(swarm),
+                },
+            );
+        }
+        state.visible.insert(swarm, current);
         drop(state);
         if self.wake.send(()).is_err() {
             crate::logging::debug("governance remote seat change had no listeners");
@@ -185,17 +234,30 @@ impl RemoteSeats {
             })
     }
 
-    pub(super) fn window(&self, sessions: &HashSet<String>) -> RemoteWindow {
+    pub(super) fn window(&self, swarm: SwarmId, sessions: &HashSet<String>) -> RemoteWindow {
         let state = self.lock();
         RemoteWindow {
             entries: state
                 .entries
                 .iter()
-                .filter(|entry| sessions.contains(&entry.session))
+                .filter(|entry| sessions.contains(&entry.session) || entry.swarm == Some(swarm))
                 .cloned()
                 .collect(),
             floor: state.evicted_through,
         }
+    }
+}
+
+fn push_entry(state: &mut State, entry: RemoteEntry) {
+    state.entries.push_back(entry);
+    if state.entries.len() > MAX_ENTRIES
+        && let Some(evicted) = state.entries.pop_front()
+    {
+        state.evicted_through = Some(
+            state
+                .evicted_through
+                .map_or(evicted.cursor, |prior| prior.max(evicted.cursor)),
+        );
     }
 }
 

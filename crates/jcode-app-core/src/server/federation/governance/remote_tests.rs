@@ -764,6 +764,141 @@ async fn observe_binding_with_tools_projects_into_a_governance_seat() {
     );
 }
 
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn remote_departure_reaches_stream_when_coordinator_leaves_swarm() {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let fixture = fixture(home.path(), SeatLifecycle::Running).await;
+    let (snapshot, seat) = inspect_remote(&fixture).await;
+    assert_eq!(seat.id, fixture.remote_seat);
+    let (mut live, task) = stream(
+        &fixture.gov,
+        CLIENT,
+        &Request::Subscribe {
+            swarm: fixture.swarm,
+            after: snapshot.cursor,
+            transcript: Vec::new(),
+        },
+    )
+    .await;
+    assert_eq!(
+        reply(&mut live).await,
+        Reply::Replay {
+            item: ReplayItem::Heartbeat
+        }
+    );
+    {
+        let mut swarms = fixture.gov.swarm.swarms_by_id.write().await;
+        swarms.get_mut("native").unwrap().remove(COORD);
+    }
+    let item = tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            match reply(&mut live).await {
+                Reply::Replay {
+                    item: ReplayItem::Heartbeat,
+                } => continue,
+                Reply::Replay { item } => break item,
+                other => panic!("unexpected reply: {other:?}"),
+            }
+        }
+    })
+    .await
+    .expect("departure item");
+    match item {
+        ReplayItem::SeatLeft { cursor, seat } => {
+            assert_eq!(seat, fixture.remote_seat);
+            assert!(cursor > snapshot.cursor);
+        }
+        other => panic!("expected seat_left, got {other:?}"),
+    }
+    let Reply::Snapshot(after) = request(
+        &fixture.gov,
+        CLIENT,
+        Request::Inspect {
+            swarm: fixture.swarm,
+        },
+    )
+    .await
+    else {
+        panic!("expected snapshot")
+    };
+    assert!(
+        after
+            .seats
+            .iter()
+            .all(|seat| seat.id != fixture.remote_seat)
+    );
+    live.shutdown().await.unwrap();
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn remote_submit_rechecks_claim_under_gate_for_concurrent_payload() {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let fixture = fixture(home.path(), SeatLifecycle::Running).await;
+    let (_, seat) = inspect_remote(&fixture).await;
+    let service: MissionKey = "controller".parse().unwrap();
+    let selector = SeatSelector {
+        swarm: fixture.swarm,
+        seat: seat.id,
+    };
+    let first = Command::Send {
+        text: "first payload".into(),
+    };
+    let second = Command::Send {
+        text: "second payload".into(),
+    };
+    let op = OpId::from_bytes([0x72; 16]);
+    let first_payload = payload_digest(&(selector, &first)).unwrap();
+    fixture
+        .gov
+        .store
+        .save_claim(
+            &service,
+            op,
+            &super::store::Claim {
+                payload: first_payload,
+                receipt: None,
+            },
+        )
+        .unwrap();
+    let second_payload = payload_digest(&(selector, &second)).unwrap();
+    let outcome = fixture
+        .gov
+        .submit_remote(
+            &service,
+            Some("native"),
+            op,
+            selector,
+            second,
+            second_payload,
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome,
+        SubmitOutcome::Refused {
+            reason: Refusal::OpConflict,
+            op: Some(op)
+        }
+    );
+    assert_eq!(
+        fixture
+            .gov
+            .store
+            .claim(&service, op)
+            .unwrap()
+            .unwrap()
+            .payload,
+        first_payload
+    );
+}
+
 #[derive(Default)]
 struct CountWakes {
     wakes: Arc<AtomicU64>,

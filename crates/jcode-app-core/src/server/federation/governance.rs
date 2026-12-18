@@ -412,12 +412,14 @@ impl Governance {
             Some(native) => self.sessions_for(native).await,
             None => HashSet::new(),
         };
+        self.remote
+            .sync_visibility(swarm, &sessions, self.epoch, &self.swarm.event_counter);
         let (cursor, remote_now) = if native.is_some() {
             // Hold the native history read across the remote snapshot so a
             // concurrent roster change cannot be allocated behind the cursor
             // this snapshot returns.
             let history = self.swarm.event_history.read().await;
-            let remote = self.remote.window(&sessions);
+            let remote = self.remote.window(swarm, &sessions);
             let latest = self.epoch.latest(&history).max(
                 remote
                     .entries
@@ -477,11 +479,13 @@ impl Governance {
             Some(native) => self.sessions_for(native).await,
             None => HashSet::new(),
         };
+        self.remote
+            .sync_visibility(swarm, &sessions, self.epoch, &self.swarm.event_counter);
         // Hold the native history read while capturing the remote window. A
         // native event id allocated after this point cannot overtake a remote
         // entry appended after the window, so the cursor never skips it.
         let history = self.swarm.event_history.read().await;
-        let remote = self.remote.window(&sessions);
+        let remote = self.remote.window(swarm, &sessions);
         let remote_seats: Vec<SeatId> = self
             .remote
             .snapshot(&sessions)

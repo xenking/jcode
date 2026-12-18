@@ -193,7 +193,7 @@ impl Governance {
     /// the federation stop a coordinator's `swarm stop` uses and reports
     /// whether host proof is already in hand.
     #[allow(clippy::too_many_arguments)]
-    async fn submit_remote(
+    pub(super) async fn submit_remote(
         &self,
         service: &MissionKey,
         native: Option<&str>,
@@ -204,6 +204,21 @@ impl Governance {
         had_prior: bool,
     ) -> Result<SubmitOutcome> {
         let _write = self.writes.lock().await;
+        // `submit` checked the claim before it released this gate. Recheck
+        // here so concurrent submits reusing an operation ID cannot both
+        // treat it as absent or overwrite another payload's claim.
+        let had_prior = match self.store.claim(service, op)? {
+            Some(claim) => {
+                if claim.payload != payload {
+                    return Ok(refused_submit(Some(op), Refusal::OpConflict));
+                }
+                if let Some(receipt) = claim.receipt {
+                    return Ok(SubmitOutcome::Receipt(receipt));
+                }
+                true
+            }
+            None => had_prior,
+        };
         let refuse = |reason: Refusal, prior: bool| {
             if prior {
                 SubmitOutcome::Unknown { op }
