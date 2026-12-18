@@ -359,7 +359,7 @@ impl ClientConnection {
                 result = &mut stop => break result,
                 done = self.processing_done_rx.recv() => {
                     if let Some(done) = done {
-                        let _completion = reconcile_processing_completions(
+                        let completion = reconcile_processing_completions(
                             Some(done),
                             &mut self.processing_done_rx,
                             &mut ProcessingState {
@@ -379,6 +379,11 @@ impl ClientConnection {
                             },
                         )
                         .await;
+                        if let Some(success) = completion
+                            && self.client_session_id != session_id
+                        {
+                            dispatch_queued_prompt!(self, !success);
+                        }
                     }
                 }
             }
