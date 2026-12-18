@@ -105,6 +105,8 @@ pub(crate) struct HostSeat {
     pub tools: Option<Vec<String>>,
     #[serde(default)]
     pub runtime_secs: Option<u64>,
+    #[serde(default)]
+    pub runtime_stopped: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

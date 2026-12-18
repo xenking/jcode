@@ -150,6 +150,9 @@ impl Spawn {
                                     }
                                 });
                             }
+                        }
+                        for seat in spawn.hosted.reportable_seats() {
+                            let attempt = seat.attempt;
                             if let Some(session) = &seat.session {
                                 let current = {
                                     let members = spawn.handles.swarm_state.members.read().await;

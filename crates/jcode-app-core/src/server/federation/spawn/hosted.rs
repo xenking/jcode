@@ -216,6 +216,7 @@ impl Hosted {
             api_method: request.placement.api_method.clone(),
             tools: Some(request.placement.tools.clone()),
             runtime_secs: request.runtime_secs,
+            runtime_stopped: false,
         };
         self.store
             .commit(|tx| {
@@ -660,6 +661,7 @@ impl Hosted {
             let mut stopping = seat;
             stopping.state = HostState::Stopping;
             stopping.stop_op = Some(op);
+            stopping.runtime_stopped = true;
             self.commit_logged(|tx| {
                 self.store.save_seat(
                     tx,
@@ -868,6 +870,33 @@ impl Hosted {
             .into_iter()
             .filter_map(|seat| match seat {
                 SeatBody::Host(host) if host.state == HostState::Committed => Some(host),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Seats whose member status still has to reach R: committed seats and
+    /// stopped seats whose final report may still be unacknowledged.
+    pub(crate) fn reportable_seats(&self) -> Vec<HostSeat> {
+        let seats = match self.store.all_seats() {
+            Ok(seats) => seats,
+            Err(error) => {
+                crate::logging::warn(&format!("federation spawn seats: {error:#}"));
+                return Vec::new();
+            }
+        };
+        seats
+            .into_iter()
+            .filter_map(|seat| match seat {
+                SeatBody::Host(host)
+                    if (host.state == HostState::Committed
+                        || (host.state == HostState::Stopped && host.runtime_stopped))
+                        && self.current_generation(host.attempt.seat)
+                            == Some(host.attempt.generation)
+                        && host.session.is_some() =>
+                {
+                    Some(host)
+                }
                 _ => None,
             })
             .collect()

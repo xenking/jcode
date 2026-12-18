@@ -258,6 +258,10 @@ async fn seat_whose_runtime_secs_ends_stops_taking_turns_on_w_and_r_sees_it() {
         host.committed_seats().is_empty(),
         "the stopped seat takes no more turns"
     );
+    let reportable = host.reportable_seats();
+    assert_eq!(reportable.len(), 1);
+    assert_eq!(reportable[0].state, HostState::Stopped);
+    assert_eq!(reportable[0].session.as_ref(), Some(&session));
     let report = WorkerReport {
         attempt: spawned.attempt,
         status: "stopped".into(),
