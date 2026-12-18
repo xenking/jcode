@@ -622,6 +622,7 @@ pub(crate) fn start_loops(home: &Path, handles: crate::server::ServerHandles) {
                             content,
                             &request.id,
                             true,
+                            false,
                         )
                         .await
                         {
@@ -693,6 +694,7 @@ async fn reconcile_worker(home: &Path, handles: &crate::server::ServerHandles) {
                 content,
                 &format!("{}-decision", request.id),
                 false,
+                true,
             )
             .await;
             let stopped = crate::turn_activity::session_is_stopped(&row.session)

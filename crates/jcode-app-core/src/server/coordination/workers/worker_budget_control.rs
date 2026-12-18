@@ -577,6 +577,7 @@ pub(in crate::server) async fn wake_budget_target(
     content: String,
     id: &str,
     urgent: bool,
+    driven: bool,
 ) -> bool {
     let swarm = LiveTurnSwarmContext::new(
         &handles.swarm_state.members,
@@ -585,6 +586,23 @@ pub(in crate::server) async fn wake_budget_target(
         &handles.event_counter,
         &handles.swarm_event_tx,
     );
+    if driven {
+        return match crate::server::live_turn::accept_driven_wake(
+            target,
+            &content,
+            &handles.sessions,
+            swarm,
+            Some(id.to_owned()),
+        )
+        .await
+        {
+            Ok(delivered) => delivered,
+            Err(error) => {
+                crate::logging::warn(&format!("Could not deliver budget wake {id}: {error:#}"));
+                false
+            }
+        };
+    }
     let delivery = Delivery::new(
         &handles.sessions,
         swarm,
