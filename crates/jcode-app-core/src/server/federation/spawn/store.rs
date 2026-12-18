@@ -140,6 +140,7 @@ impl Store {
                 seat TEXT PRIMARY KEY, generation INTEGER NOT NULL
              );",
         )?;
+        migrate_legacy_prepare(&db)?;
         Ok(())
     }
 
@@ -472,6 +473,63 @@ pub(super) fn check_repeat(
 
 pub(super) fn fresh_op() -> OpId {
     OpId::from_bytes(uuid::Uuid::new_v4().into_bytes())
+}
+
+/// Older builds stored prepare requests without a resolved placement. Give
+/// those durable records a legacy placeholder so historical seats still load,
+/// while any re-driven prepare is refused by W's confirmation as stale.
+fn migrate_legacy_prepare(db: &Connection) -> Result<()> {
+    let rows: Vec<(String, i64, String)> = {
+        let mut statement =
+            db.prepare("SELECT seat, generation, body FROM seats WHERE role = 'coordinator'")?;
+        let mapped = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        mapped.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    for (seat, generation, body) in rows {
+        let mut value: serde_json::Value = match serde_json::from_str(&body) {
+            Ok(value) => value,
+            Err(error) => {
+                crate::logging::warn(&format!(
+                    "federation spawn legacy seat {seat} body: {error}"
+                ));
+                continue;
+            }
+        };
+        let Some(prepare) = value
+            .get_mut("Coordinator")
+            .and_then(|body| body.get_mut("prepare"))
+            .and_then(serde_json::Value::as_object_mut)
+        else {
+            continue;
+        };
+        if prepare.contains_key("placement") {
+            continue;
+        }
+        prepare.insert(
+            "placement".to_owned(),
+            serde_json::json!({
+                "offer_revision": "0000000000000000000000000000000000000000000000000000000000000000",
+                "manifest_digest": "0000000000000000000000000000000000000000000000000000000000000000",
+                "route_id": "00000000000000000000000000000000",
+                "route": "legacy:unknown",
+                "api_method": "legacy",
+                "tools": [],
+                "dropped_optional_tools": []
+            }),
+        );
+        let body = serde_json::to_string(&value)?;
+        db.execute(
+            "UPDATE seats SET body = ?3 WHERE seat = ?1 AND generation = ?2",
+            params![seat, generation, body],
+        )?;
+    }
+    Ok(())
 }
 
 #[allow(dead_code)]

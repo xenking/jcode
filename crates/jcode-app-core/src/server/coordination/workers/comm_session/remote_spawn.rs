@@ -61,10 +61,27 @@ impl RemoteAdmission for GrantAdmission {
             )
             .await
             .map_err(admission_failure)?;
-            Ok(AdmittedRemote {
-                runtime_secs: grant.as_ref().and_then(|grant| grant.limits.runtime_secs),
-            })
+            Ok(admitted_from_grant(grant.as_ref()))
         })
+    }
+}
+
+pub(super) fn admitted_from_grant(grant: Option<&SpawnGrant>) -> AdmittedRemote {
+    let Some(grant) = grant else {
+        return AdmittedRemote {
+            runtime_secs: None,
+            budget: None,
+        };
+    };
+    let requests = u64::from(grant.limits.requests.unwrap_or(0));
+    AdmittedRemote {
+        runtime_secs: grant.limits.runtime_secs,
+        budget: Some(Envelope {
+            requests,
+            tool_calls: grant.limits.tool_calls.unwrap_or(requests),
+            runtime_quanta: 0,
+            currency_micros: 0,
+        }),
     }
 }
 

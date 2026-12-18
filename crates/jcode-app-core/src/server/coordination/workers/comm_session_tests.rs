@@ -859,6 +859,55 @@ async fn remote_admission_carries_the_default_or_explicit_runtime_cap() {
 }
 
 #[tokio::test]
+async fn remote_admission_budget_uses_effective_request_and_tool_caps() {
+    let spawner = "session_remote_effective_budget";
+    let (mut parent, _receiver) = member(spawner, Some("swarm"), "agent");
+    parent.runtime.spawn_grant = Some(jcode_session_types::SpawnGrant {
+        spawn: Some(jcode_session_types::SpawnRights {
+            depth: 1,
+            max_agents: 2,
+            profiles: vec![],
+            models: vec![],
+        }),
+        limits: jcode_session_types::SpawnLimits {
+            requests: Some(20),
+            tool_calls: Some(2),
+            runtime_secs: Some(600),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let members = Arc::new(RwLock::new(HashMap::from([(spawner.to_string(), parent)])));
+    let placement = test_placement("fake-model");
+    let requested = jcode_session_types::SpawnGrant {
+        limits: jcode_session_types::SpawnLimits {
+            requests: Some(20),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let grant = super::remote_spawn::admit_remote_grant(
+        spawner,
+        &members,
+        Some(requested),
+        None,
+        &placement,
+    )
+    .await
+    .unwrap();
+    let admitted = super::remote_spawn::admitted_from_grant(grant.as_ref());
+    let budget = admitted
+        .budget
+        .expect("admission carries the effective envelope");
+    assert_eq!(budget.requests, 20);
+    assert_eq!(
+        budget.tool_calls, 2,
+        "the inherited tool-call ceiling is what reaches W"
+    );
+    assert_eq!(admitted.runtime_secs, Some(600));
+}
+
+#[tokio::test]
 async fn federation_budget_allows_unbound_spawn_in_a_home_with_a_store() {
     let _env = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();

@@ -4,6 +4,7 @@
 use futures::future::BoxFuture;
 use jcode_federation_types::{
     DaemonId, RefusalKind, Reply, Request,
+    budget::Envelope,
     offers::{OfferTable, PlacementCause, PlacementRefusal, ResolvedPlacement},
     spawn::SpawnRefusalKind,
 };
@@ -19,6 +20,9 @@ use crate::config::AgentsConfig;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct AdmittedRemote {
     pub runtime_secs: Option<u64>,
+    /// The effective budget R admits and sends; absent falls back to the
+    /// caller's requested envelope (tests and legacy admissions).
+    pub budget: Option<Envelope>,
 }
 
 /// The admission half of a remote spawn, called after R resolves the placement

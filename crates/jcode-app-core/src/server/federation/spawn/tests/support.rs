@@ -55,6 +55,7 @@ impl RemoteAdmission for OpenAdmission {
         Box::pin(async move {
             Ok(AdmittedRemote {
                 runtime_secs: self.runtime_secs,
+                budget: None,
             })
         })
     }

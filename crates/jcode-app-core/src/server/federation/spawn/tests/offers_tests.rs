@@ -356,9 +356,100 @@ async fn explicit_runtime_secs_reaches_the_prepare_grant() {
     assert!(runtime.created.lock().unwrap().len() == 1);
 }
 
+#[tokio::test]
+async fn coordinator_reserves_and_sends_the_admitted_effective_budget() {
+    let (_temp, home_r, home_w) = peer_env();
+    let runtime = Arc::new(FakeRuntime::default());
+    let host = hosted(&home_w, Arc::clone(&runtime));
+    let (coord, _transport) = coordinator(&home_r, HashMap::from([(W, host)]));
+    let mut spec = spec("session_root", "fox", W, budget(20));
+    spec.admission = Arc::new(FixedBudgetAdmission);
+    coord.spawn(spec).await.expect("the seat spawns");
+    let seats = coord.coordinator_seats().unwrap();
+    let seat = seats.values().next().expect("one seat");
+    assert_eq!(seat.prepare.budget.requests, 3);
+    assert_eq!(seat.prepare.budget.tool_calls, 4);
+}
+
+#[test]
+fn legacy_prepare_record_without_placement_loads_after_migration() {
+    let (_temp, home_r, _home_w) = peer_env();
+    let store = Store::new(&home_r);
+    store.initialize().unwrap();
+    let seat = record_with(
+        SeatId(OpId::from_bytes([0x44; 16])),
+        RemoteState::Committed,
+        Some(key("session_legacy")),
+    );
+    let mut body = serde_json::to_value(SeatBody::Coordinator(seat.clone())).unwrap();
+    let prepare = body
+        .get_mut("Coordinator")
+        .and_then(|body| body.get_mut("prepare"))
+        .and_then(serde_json::Value::as_object_mut)
+        .expect("stored prepare");
+    prepare.remove("placement");
+    prepare.insert("model".into(), serde_json::json!("fake-model"));
+    prepare.insert("effort".into(), serde_json::Value::Null);
+    prepare.insert("model_policy".into(), serde_json::Value::Null);
+    let db = rusqlite::Connection::open(home_r.join("federation").join("spawn.sqlite3")).unwrap();
+    db.execute(
+        "INSERT INTO seats(seat, generation, role, body) VALUES(?1, ?2, 'coordinator', ?3)",
+        rusqlite::params![
+            seat.attempt.seat.0.to_string(),
+            seat.attempt.generation as i64,
+            serde_json::to_string(&body).unwrap()
+        ],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO current(seat, generation) VALUES(?1, ?2)",
+        rusqlite::params![
+            seat.attempt.seat.0.to_string(),
+            seat.attempt.generation as i64
+        ],
+    )
+    .unwrap();
+    drop(db);
+    let reopened = Store::new(&home_r);
+    reopened.initialize().unwrap();
+    let loaded = reopened.all_seats().unwrap();
+    assert_eq!(loaded.len(), 1);
+    let SeatBody::Coordinator(loaded) = loaded.into_iter().next().unwrap() else {
+        panic!("expected a coordinator seat");
+    };
+    assert_eq!(loaded.prepare.budget, seat.prepare.budget);
+    assert_eq!(loaded.prepare.placement.route.to_string(), "legacy:unknown");
+    assert_eq!(loaded.prepare.placement.api_method, "legacy");
+    let updated = reopened
+        .update_lease(seat.attempt, W, 123)
+        .unwrap()
+        .expect("a legacy committed seat can renew its lease");
+    assert_eq!(updated.last_lease_ms, Some(123));
+}
+
 #[derive(Default)]
 struct RecordingAdmission {
     seen: Mutex<Vec<ResolvedPlacement>>,
+}
+
+struct FixedBudgetAdmission;
+
+impl RemoteAdmission for FixedBudgetAdmission {
+    fn admit<'a>(
+        &'a self,
+        _placement: &'a ResolvedPlacement,
+    ) -> BoxFuture<'a, Result<AdmittedRemote, SpawnFailure>> {
+        Box::pin(async move {
+            Ok(AdmittedRemote {
+                runtime_secs: None,
+                budget: Some(Envelope {
+                    requests: 3,
+                    tool_calls: 4,
+                    ..Envelope::ZERO
+                }),
+            })
+        })
+    }
 }
 
 impl RemoteAdmission for RecordingAdmission {
@@ -370,6 +461,7 @@ impl RemoteAdmission for RecordingAdmission {
             self.seen.lock().unwrap().push(placement.clone());
             Ok(AdmittedRemote {
                 runtime_secs: Some(7),
+                budget: None,
             })
         })
     }

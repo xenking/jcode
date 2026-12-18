@@ -161,12 +161,6 @@ impl Coordinator {
                 "the coordinator session is stopped",
             ));
         }
-        if spec.budget == Envelope::ZERO {
-            return Err(SpawnFailure::new(
-                SpawnRefusalKind::BudgetRequired,
-                "A remote spawn needs a budget: pass limits with requests (and optionally tool_calls, runtime_secs).",
-            ));
-        }
         let seat = SeatId(fresh_op());
         let attempt = AttemptId::new(seat, 1);
         let address = format!("{}@{}", sanitize(&spec.label), sanitize(&spec.host_label));
@@ -192,25 +186,31 @@ impl Coordinator {
         )
         .await?;
         let admitted = spec.admission.admit(&resolved).await?;
+        let budget = admitted.budget.unwrap_or(spec.budget);
+        if budget == Envelope::ZERO {
+            return Err(SpawnFailure::new(
+                SpawnRefusalKind::BudgetRequired,
+                "A remote spawn needs a budget: pass limits with requests (and optionally tool_calls, runtime_secs).",
+            ));
+        }
         let prepare = PrepareRequest {
             attempt,
             coordinator: spec.coordinator.clone(),
             placement: Box::new(resolved),
             workspace: spec.placement.workspace.clone(),
-            budget: spec.budget,
+            budget,
             label: Some(spec.label.clone()),
             runtime_secs: admitted.runtime_secs,
         };
         let parent = coordinator_seat(&spec.coordinator);
-        let credit =
-            budget::spawn_reserve(&self.home, parent, seat, spec.placement.peer, spec.budget)
-                .map_err(|error| {
-                    crate::logging::warn(&format!("federation spawn budget reserve: {error:#}"));
-                    SpawnFailure::new(
-                        SpawnRefusalKind::BudgetRequired,
-                        format!("The budget for this remote spawn was refused: {error:#}"),
-                    )
-                })?;
+        let credit = budget::spawn_reserve(&self.home, parent, seat, spec.placement.peer, budget)
+            .map_err(|error| {
+            crate::logging::warn(&format!("federation spawn budget reserve: {error:#}"));
+            SpawnFailure::new(
+                SpawnRefusalKind::BudgetRequired,
+                format!("The budget for this remote spawn was refused: {error:#}"),
+            )
+        })?;
         let record = CoordinatorSeat {
             attempt,
             coordinator: spec.coordinator.clone(),
