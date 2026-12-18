@@ -365,7 +365,7 @@ impl ClientConnection {
                 result = &mut stop => break result,
                 done = self.processing_done_rx.recv() => {
                     if let Some(done) = done {
-                        drop(reconcile_processing_completions(
+                        let _completion = reconcile_processing_completions(
                             Some(done),
                             &mut self.processing_done_rx,
                             &mut ProcessingState {
@@ -384,7 +384,7 @@ impl ClientConnection {
                                 event_tx: &self.env.swarm_event_tx,
                             },
                         )
-                        .await);
+                        .await;
                     }
                 }
             }
