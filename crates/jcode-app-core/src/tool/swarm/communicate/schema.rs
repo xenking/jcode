@@ -88,7 +88,7 @@ pub(super) fn parameters() -> Value {
             "message": {
                 "type": "string",
                 "description": if cfg!(feature = "federation-blobs") {
-                    "Body; accepts [#img_…]. To explicitly share a file with a linked name@machine, add [#file:relative/path] from this session's working directory. With no target, workers DM their parent; coordinators broadcast."
+                    "Body; accepts [#img_…], [#file:rel/path]. No target: workers DM their parent, coordinators broadcast."
                 } else {
                     "Body; accepts [#img_…]. With no target, workers DM their parent; coordinators broadcast."
                 }
