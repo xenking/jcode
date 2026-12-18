@@ -190,10 +190,10 @@ impl Coordinator {
             resolved.tools = tools;
         }
         let budget = admitted.budget.unwrap_or(spec.budget);
-        if budget == Envelope::ZERO {
+        if budget.requests == 0 {
             return Err(SpawnFailure::new(
                 SpawnRefusalKind::BudgetRequired,
-                "A remote spawn needs a budget: pass limits with requests (and optionally tool_calls, runtime_secs).",
+                super::REMOTE_BUDGET_REQUIRED,
             ));
         }
         let prepare = PrepareRequest {

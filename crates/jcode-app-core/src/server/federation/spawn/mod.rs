@@ -48,6 +48,8 @@ pub use enroll::{enroll, unenroll};
 pub(crate) use placement::{AdmittedRemote, RemoteAdmission};
 pub(crate) use remote::SpawnFailure;
 
+pub(in crate::server) const REMOTE_BUDGET_REQUIRED: &str = "A remote spawn needs a budget with requests above zero: pass limits with requests (and optionally tool_calls, runtime_secs).";
+
 static ACTIVE: Mutex<Weak<Spawn>> = Mutex::new(Weak::new());
 
 pub(crate) struct Spawn {
@@ -403,10 +405,8 @@ pub(in crate::server) async fn spawn_remote(
             "Remote spawn needs an iroh-enabled build with [iroh] enabled = true; this daemon has no federation transport."
         );
     };
-    if budget == Envelope::ZERO {
-        anyhow::bail!(
-            "A remote spawn needs a budget: pass limits with requests (and optionally tool_calls, runtime_secs)."
-        );
+    if budget.requests == 0 {
+        anyhow::bail!(REMOTE_BUDGET_REQUIRED);
     }
     let (peer, host_label) = resolve_peer(&spawn.home, peer_label)?;
     let coordinator: SessionKey = requester.parse().context("invalid requester session")?;

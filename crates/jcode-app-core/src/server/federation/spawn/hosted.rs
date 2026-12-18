@@ -126,10 +126,10 @@ impl Hosted {
         request: &PrepareRequest,
     ) -> Result<SpawnOutcome, Refusal> {
         enroll::require_enrolled(&self.home, peer)?;
-        if request.budget == jcode_federation_types::budget::Envelope::ZERO {
+        if request.budget.requests == 0 {
             return Err(Refusal::new(
                 SpawnRefusalKind::BudgetRequired,
-                "a remote spawn needs a non-zero budget",
+                super::REMOTE_BUDGET_REQUIRED,
             ));
         }
         if let Some(SeatBody::Host(current)) = self.store.current_seat_logged(request.attempt.seat)
