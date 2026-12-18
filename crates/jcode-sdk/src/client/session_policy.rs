@@ -27,4 +27,26 @@ impl JcodeClient {
         })
         .map(drop)
     }
+
+    /// Close a session. The reply arrives after its running turn and queue are released.
+    pub fn close_session(&self, session_id: &str) -> Result<(String, u32)> {
+        if !self.supports(jcode_harness_api::SESSION_CLOSE_CAPABILITY) {
+            return Err(Error::new(
+                ErrorKind::InvalidOption,
+                "Harness does not support session_close",
+            ));
+        }
+        match self
+            .request_ok(ApiRequest::CloseSession {
+                session_id: session_id.to_string(),
+            })?
+            .event
+        {
+            ApiEvent::SessionClosed {
+                session_id,
+                dropped_queued_prompts,
+            } => Ok((session_id, dropped_queued_prompts)),
+            other => Err(unexpected("session_closed", &other)),
+        }
+    }
 }

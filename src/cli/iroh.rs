@@ -26,9 +26,12 @@ mod governance;
 mod offers;
 mod peers;
 mod policy;
+mod proxy;
 use peers::{PeerAllowlist, PeerRole};
 use policy::Policy;
 
+#[cfg(all(test, unix))]
+mod proxy_tests;
 #[cfg(all(test, unix))]
 mod tests;
 
@@ -74,6 +77,17 @@ pub(crate) enum Command {
     Unenroll { endpoint_id: EndpointId },
     /// Connect to a daemon by ticket or endpoint ID and check its Harness API
     Ping { target: String },
+    /// Serve a remote daemon's Harness API on a loopback WebSocket
+    Proxy {
+        /// Remote daemon ticket or endpoint ID
+        target: String,
+        /// Loopback listen address, for example 127.0.0.1:45789
+        #[arg(long)]
+        listen: String,
+        /// Where to write the local bearer token (mode 0600)
+        #[arg(long = "token-file")]
+        token_file: Option<PathBuf>,
+    },
     #[cfg(debug_assertions)]
     #[command(hide = true)]
     BudgetTest { input: String },
@@ -201,6 +215,11 @@ pub(super) async fn run(command: Command) -> Result<()> {
             .await??;
             println!("pong");
         }
+        Command::Proxy {
+            target,
+            listen,
+            token_file,
+        } => proxy::run(target, listen, token_file).await?,
         Command::Governance(args) => governance::enroll(args)?,
         Command::Offers(args) => offers::run(args).await?,
     }

@@ -45,6 +45,7 @@ fn route_of(request: &Request) -> Route {
         | Request::Message { .. }
         | Request::SoftInterrupt { .. } => Route::Turn,
         Request::Clear { .. }
+        | Request::CloseSession { .. }
         | Request::DesktopStateGet { .. }
         | Request::DesktopStatePut { .. }
         | Request::DesktopStateSubscribe { .. }

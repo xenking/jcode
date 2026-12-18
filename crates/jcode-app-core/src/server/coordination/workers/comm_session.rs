@@ -997,7 +997,7 @@ pub(super) async fn handle_comm_stop(
 mod stop_cleanup;
 
 #[path = "comm_session/stop_tree.rs"]
-mod stop_tree;
+pub(in crate::server) mod stop_tree;
 pub(in crate::server) use stop_tree::stop_federated_seat;
 
 #[path = "../../swarms/supervision/swarm_stop_target.rs"]

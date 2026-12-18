@@ -15,6 +15,9 @@ impl TurnFence {
     pub(super) fn scoped(&self) -> bool {
         self.generation.is_some()
     }
+    pub(super) fn scoped_to(&self, session_id: &str) -> bool {
+        self.session_id.as_deref() == Some(session_id)
+    }
     pub(super) fn active(&self) -> bool {
         self.active.is_some()
     }

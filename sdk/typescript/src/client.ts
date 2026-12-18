@@ -686,6 +686,18 @@ export class JcodeClient extends EventEmitter {
     this.toolCallbacks.sessions.delete(sessionId);
   }
 
+  /** Close a session. The reply arrives after its running turn and queue are released. */
+  async closeSession(sessionId: string): Promise<{ session_id: string; dropped_queued_prompts: number }> {
+    if (!this.supports("session_close")) {
+      throw new HarnessError("unsupported", "This harness does not support session_close.");
+    }
+    const frame = await this.expectReply(
+      { req: "close_session", session_id: sessionId },
+      "session_closed",
+    );
+    return { session_id: frame.session_id, dropped_queued_prompts: frame.dropped_queued_prompts };
+  }
+
   /**
    * Send a user message.
    *

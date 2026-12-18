@@ -1,23 +1,17 @@
 use super::*;
 mod account_usage;
+mod defaults;
 mod mcp;
 mod request_debug;
 mod session_tools;
 pub use account_usage::{AccountUsageSnapshot, AccountUsageWindow};
+use defaults::{default_true, is_false};
 pub use mcp::{SessionMcpServer, SessionMcpSetting, SessionMcpTransport};
 #[cfg(test)]
 mod account_usage_tests;
 
 /// Self-reported process image and exec generation, never a channel selection.
 pub type DaemonIdentity = jcode_selfdev_types::ServingIdentity;
-/// Preserve unconditional behavior for older clients that omit a boolean.
-fn default_true() -> bool {
-    true
-}
-
-fn is_false(value: &bool) -> bool {
-    !*value
-}
 pub use session_tools::{SessionToolConfig, SessionToolDefinition};
 mod queued_prompt;
 pub use queued_prompt::{
@@ -89,6 +83,10 @@ pub enum Request {
     /// Abort the current turn of the attached session, without waiting for it.
     #[serde(rename = "force_stop_turn")]
     ForceStopTurn { id: u64, session_id: String },
+
+    /// Close a session: stop its turn, drop queued prompts, and release it from memory.
+    #[serde(rename = "close_session")]
+    CloseSession { id: u64, session_id: String },
 
     /// Move the currently executing tool to background
     #[serde(rename = "background_tool")]

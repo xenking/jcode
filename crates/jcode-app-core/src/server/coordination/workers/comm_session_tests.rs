@@ -1019,8 +1019,7 @@ async fn remote_spawn_refusal_through_tool_entry(
     let pool = Arc::new(crate::mcp::SharedMcpPool::new(Default::default()));
     let queues = Arc::new(RwLock::new(HashMap::new()));
     let clients = Arc::new(RwLock::new(HashMap::new()));
-    let channel_subscriptions: Arc<RwLock<HashMap<String, HashMap<String, HashSet<String>>>>> =
-        Arc::new(RwLock::new(HashMap::new()));
+    let channel_subscriptions: super::ChannelSubscriptions = Arc::new(RwLock::new(HashMap::new()));
     let mutation = crate::server::SwarmMutationRuntime::default();
     let (client_event_tx, mut client_event_rx) = mpsc::unbounded_channel();
     super::handle_comm_spawn(

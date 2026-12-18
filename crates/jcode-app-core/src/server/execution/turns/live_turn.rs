@@ -110,7 +110,26 @@ pub(super) async fn idle_live_agent(
 ) -> Option<OwnedMutexGuard<Agent>> {
     let agent = super::worker_revive::live_or_revived_agent(session_id, sessions).await?;
     let agent = lock_idle_agent(session_id, agent).await?;
-    drivable_agent(session_id, agent, swarm_members).await
+    drivable_agent(session_id, agent, swarm_members, false).await
+}
+
+/// Reserve the idle agent for a wake the session asked for itself: the result
+/// of its own background `await_members`. Unlike [`idle_live_agent`] it does
+/// not need a client attachment, and it restores the session from disk when
+/// nothing holds it. A coordinator started by an automation (review-hub)
+/// detaches as soon as its first prompt is delivered; without this, its await
+/// result sat in a soft-interrupt queue until someone typed into it.
+pub(super) async fn requested_wake_agent(
+    session_id: &str,
+    sessions: &SessionAgents,
+    swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
+) -> Option<OwnedMutexGuard<Agent>> {
+    if crate::turn_activity::session_is_stopped(session_id) {
+        return None;
+    }
+    let agent = super::worker_revive::live_or_revived_requested_agent(session_id, sessions).await?;
+    let agent = lock_idle_agent(session_id, agent).await?;
+    drivable_agent(session_id, agent, swarm_members, true).await
 }
 
 /// Keep `agent` only if this server may run a turn for it.
@@ -118,6 +137,7 @@ async fn drivable_agent(
     session_id: &str,
     agent: OwnedMutexGuard<Agent>,
     swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
+    requested: bool,
 ) -> Option<OwnedMutexGuard<Agent>> {
     // Headless workers never have a client attachment by design, and members
     // restored from disk after a server restart carry a closed placeholder
@@ -133,7 +153,7 @@ async fn drivable_agent(
             })
             .unwrap_or(false)
     };
-    if !can_drive && !agent.restored_from_idle_unload {
+    if !can_drive && !agent.restored_from_idle_unload && !requested {
         return None;
     }
     // A session that moved to another machine (or a stale copy) cannot run
@@ -483,7 +503,8 @@ pub(super) async fn queue_wake_with_follow_up(
                 super::worker_revive::live_or_revived_agent(&session_id, &sessions).await
             {
                 let Some(agent) =
-                    drivable_agent(&session_id, agent.lock_owned().await, &swarm.members).await
+                    drivable_agent(&session_id, agent.lock_owned().await, &swarm.members, false)
+                        .await
                 else {
                     return;
                 };

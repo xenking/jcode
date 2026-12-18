@@ -47,6 +47,7 @@ const CAPABILITIES: &[Capability] = &[
     cap("promote_side_question", "promoteSideQuestion"),
     cap("transfer_session", "transferSession"),
     cap("detach_session", "detachSession"),
+    cap("close_session", "closeSession"),
     cap("send_message", "sendMessage"),
     cap(
         "send_message_with_attachments",

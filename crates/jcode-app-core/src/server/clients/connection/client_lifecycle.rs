@@ -336,6 +336,28 @@ pub(super) async fn handle_client_with_peer(
 
             match decode_request(&line) {
                 Ok(request) => {
+                    let request = match request {
+                        Request::CloseSession { id, session_id } => {
+                            let event =
+                                match session_requests::close_session_unattached(&env, &session_id)
+                                    .await
+                                {
+                                    Ok(dropped_queued_prompts) => ServerEvent::SessionClosed {
+                                        id,
+                                        session_id,
+                                        dropped_queued_prompts,
+                                    },
+                                    Err(error) => ServerEvent::Error {
+                                        id,
+                                        message: error.to_string(),
+                                        retry_after_secs: None,
+                                    },
+                                };
+                            write_direct_event(&writer, &event).await?;
+                            continue;
+                        }
+                        request => request,
+                    };
                     if let Request::GetUsageStats { id, query } = request {
                         return write_direct_event(
                             &writer,
