@@ -284,26 +284,32 @@ impl ClientConnection {
             }
             Request::CloseSession { id, session_id } => {
                 match self.close_session(&session_id).await {
-                    Ok(dropped_queued_prompts) => send_client_event_best_effort(
-                        &self.client_event_tx,
-                        ServerEvent::SessionClosed {
-                            id,
-                            session_id,
-                            dropped_queued_prompts,
-                        },
-                        "client_lifecycle: SessionClosed",
-                    ),
-                    Err(error) => send_client_event_best_effort(
-                        &self.client_event_tx,
-                        ServerEvent::Error {
-                            id,
-                            message: error.to_string(),
-                            retry_after_secs: None,
-                        },
-                        "client_lifecycle: Error",
-                    ),
+                    Ok(Some(dropped_queued_prompts)) => {
+                        send_client_event_best_effort(
+                            &self.client_event_tx,
+                            ServerEvent::SessionClosed {
+                                id,
+                                session_id,
+                                dropped_queued_prompts,
+                            },
+                            "client_lifecycle: SessionClosed",
+                        );
+                        return Ok(Outcome::SkipEpilogue);
+                    }
+                    Ok(None) => return Ok(Outcome::Close),
+                    Err(error) => {
+                        send_client_event_best_effort(
+                            &self.client_event_tx,
+                            ServerEvent::Error {
+                                id,
+                                message: error.to_string(),
+                                retry_after_secs: None,
+                            },
+                            "client_lifecycle: Error",
+                        );
+                        return Ok(Outcome::SkipEpilogue);
+                    }
                 }
-                return Ok(Outcome::SkipEpilogue);
             }
             other => unreachable!("request {other:?} is not a session request"),
         }
@@ -312,7 +318,7 @@ impl ClientConnection {
 
     /// Stop a session through the shared stop path, release it from memory,
     /// and detach this connection so a later attach reopens it from disk.
-    async fn close_session(&mut self, session_id: &str) -> anyhow::Result<u32> {
+    async fn close_session(&mut self, session_id: &str) -> anyhow::Result<Option<u32>> {
         validate_close_target(&self.env, session_id).await?;
         let dropped = queued_user_prompt_count(&self.env, session_id).await;
         let sessions = Arc::clone(&self.env.sessions);
@@ -457,9 +463,14 @@ impl ClientConnection {
         }
         let detached =
             detach_other_connections(&self.env, session_id, &self.client_connection_id).await;
-        wait_for_detached_connections(&self.env, &detached).await;
+        let superseded = wait_for_detached_connections(
+            &self.env,
+            &detached,
+            Some((&self.client_connection_id, &self.client_session_id)),
+        )
+        .await;
         release_close_fence(session_id);
-        Ok(dropped.min(u32::MAX as usize) as u32)
+        Ok((!superseded).then(|| dropped.min(u32::MAX as usize) as u32))
     }
 }
 
@@ -555,23 +566,50 @@ async fn detach_other_connections(
     stale_connections
 }
 
-async fn wait_for_detached_connections(env: &super::ClientEnv, connection_ids: &[String]) {
+async fn wait_for_detached_connections(
+    env: &super::ClientEnv,
+    connection_ids: &[String],
+    self_identity: Option<(&str, &str)>,
+) -> bool {
     if connection_ids.is_empty() {
-        return;
+        return self_connection_detached(env, self_identity).await;
     }
     loop {
-        let remaining = {
+        let (remaining, superseded) = {
             let connections = env.client_connections.read().await;
-            connection_ids
+            let remaining = connection_ids
                 .iter()
                 .filter(|connection_id| connections.contains_key(*connection_id))
-                .count()
+                .count();
+            let superseded = self_identity.is_some_and(|(connection_id, session_id)| {
+                connections
+                    .get(connection_id)
+                    .is_some_and(|info| info.session_id != session_id)
+            });
+            (remaining, superseded)
         };
+        if superseded {
+            return true;
+        }
         if remaining == 0 {
-            return;
+            return false;
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
+}
+
+async fn self_connection_detached(
+    env: &super::ClientEnv,
+    self_identity: Option<(&str, &str)>,
+) -> bool {
+    let Some((connection_id, session_id)) = self_identity else {
+        return false;
+    };
+    env.client_connections
+        .read()
+        .await
+        .get(connection_id)
+        .is_some_and(|info| info.session_id != session_id)
 }
 
 /// Close a session on a connection that has not subscribed to a session yet.
@@ -604,7 +642,7 @@ pub(super) async fn close_session_unattached(
     .await?;
     finalize_closed_session(env, session_id).await;
     let detached = detach_other_connections(env, session_id, "").await;
-    wait_for_detached_connections(env, &detached).await;
+    wait_for_detached_connections(env, &detached, None).await;
     release_close_fence(session_id);
     Ok(dropped.min(u32::MAX as usize) as u32)
 }
