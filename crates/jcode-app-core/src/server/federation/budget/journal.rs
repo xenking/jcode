@@ -15,19 +15,23 @@ struct Binding {
     seat: SeatId,
     root: DaemonId,
     pending: Option<OpId>,
+    denied: Option<String>,
 }
 
-type BindingRow = (String, String, Option<String>);
+type BindingRow = (String, String, Option<String>, Option<String>);
 
 fn binding(db: &Connection, query: &str, value: &str) -> Result<Option<Binding>> {
     let row: Option<BindingRow> = db
-        .query_row(query, [value], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .query_row(query, [value], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })
         .optional()?;
-    row.map(|(seat, root, pending)| {
+    row.map(|(seat, root, pending, denied)| {
         Ok(Binding {
             seat: SeatId(seat.parse()?),
             root: root.parse()?,
             pending: pending.map(|id| id.parse()).transpose()?,
+            denied,
         })
     })
     .transpose()
@@ -36,7 +40,7 @@ fn binding(db: &Connection, query: &str, value: &str) -> Result<Option<Binding>>
 fn binding_for_session(db: &Connection, session: &str) -> Result<Option<Binding>> {
     binding(
         db,
-        "SELECT seat,root,pending FROM bindings WHERE session=?1",
+        "SELECT seat,root,pending,denied FROM bindings WHERE session=?1",
         session,
     )
 }
@@ -44,7 +48,7 @@ fn binding_for_session(db: &Connection, session: &str) -> Result<Option<Binding>
 fn binding_for_seat(db: &Connection, seat: SeatId) -> Result<Binding> {
     binding(
         db,
-        "SELECT seat,root,pending FROM bindings WHERE seat=?1",
+        "SELECT seat,root,pending,denied FROM bindings WHERE seat=?1",
         &seat.0.to_string(),
     )?
     .context("seat is not pre-linked for budget credit")
@@ -70,6 +74,7 @@ pub(super) fn accept(
     root: DaemonId,
     credit: Credit,
     request: Option<OpId>,
+    home: &std::path::Path,
 ) -> Result<()> {
     let binding = binding_for_seat(db, credit.seat)?;
     ensure!(
@@ -84,6 +89,19 @@ pub(super) fn accept(
         request.is_none() || request == binding.pending,
         "credit does not match the pending extension"
     );
+    if request.is_some() {
+        let session: String = db.query_row(
+            "SELECT session FROM bindings WHERE seat=?1",
+            [credit.seat.0.to_string()],
+            |row| row.get(0),
+        )?;
+        ensure!(
+            !crate::server::harness_listener::federation::spawn::hosted_seat_stopped(
+                home, &session
+            ),
+            "the seat stopped before the extension credit arrived"
+        );
+    }
     db.execute(
         "INSERT INTO credits(id,seat,amount,usage) VALUES(?1,?2,?3,?4)",
         params![
@@ -95,11 +113,30 @@ pub(super) fn accept(
     )?;
     if request.is_some() {
         db.execute(
-            "UPDATE bindings SET pending=NULL WHERE seat=?1",
+            "UPDATE bindings SET pending=NULL,denied=NULL WHERE seat=?1",
             [credit.seat.0.to_string()],
         )?;
     }
     Ok(())
+}
+
+pub(super) fn deny(
+    db: &Connection,
+    root: DaemonId,
+    seat: SeatId,
+    request: OpId,
+    reason: &str,
+) -> Result<()> {
+    let binding = binding_for_seat(db, seat)?;
+    ensure!(
+        binding.root == root,
+        "peer is not the coordinator for this seat"
+    );
+    ensure!(
+        binding.pending.is_none() || binding.pending == Some(request),
+        "denial does not match the pending extension"
+    );
+    super::extensions::mark_denied_from_peer(db, seat, request, reason)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -109,10 +146,31 @@ pub(super) struct DebitId(i64);
 pub(super) enum Admission {
     Unbound,
     Parked,
+    Denied(String),
     Debited(DebitId),
 }
 
+#[cfg(test)]
 pub(super) fn admit(store: &Store, session: &str, amount: Envelope) -> Result<Admission> {
+    let mut waiting = None;
+    admit_waiting(store, session, amount, &mut waiting)
+}
+
+pub(super) fn admit_effect(
+    store: &Store,
+    session: &str,
+    amount: Envelope,
+    waiting: &mut Option<OpId>,
+) -> Result<Admission> {
+    admit_waiting(store, session, amount, waiting)
+}
+
+fn admit_waiting(
+    store: &Store,
+    session: &str,
+    amount: Envelope,
+    waiting: &mut Option<OpId>,
+) -> Result<Admission> {
     ensure!(amount != Envelope::ZERO, "cannot journal an empty debit");
     let mut db = store.connect()?;
     if binding_for_session(&db, session)?.is_none() {
@@ -146,11 +204,21 @@ pub(super) fn admit(store: &Store, session: &str, amount: Envelope) -> Result<Ad
             save_usage(db, binding.root, id, usage, false)?;
             return Ok(Admission::Debited(DebitId(debit)));
         }
+        let seat = binding.seat;
+        if let Some(request) = *waiting
+            && let Some(reason) = super::extensions::denial_reason(db, seat, request)?
+        {
+            return Ok(Admission::Denied(reason));
+        }
         if binding.pending.is_none() {
+            if let Some(reason) = binding.denied {
+                return Ok(Admission::Denied(reason));
+            }
             let op = outbox::fresh_id();
-            let seat = binding.seat;
+            let meter = super::extensions::hosted_meter_snapshot(db, seat, session)?;
+            *waiting = Some(op);
             db.execute(
-                "UPDATE bindings SET pending=?2 WHERE seat=?1",
+                "UPDATE bindings SET pending=?2,denied=NULL WHERE seat=?1",
                 params![seat.0.to_string(), op.to_string()],
             )?;
             outbox::enqueue(
@@ -158,8 +226,24 @@ pub(super) fn admit(store: &Store, session: &str, amount: Envelope) -> Result<Ad
                 &format!("request:{op}"),
                 binding.root,
                 op,
-                BudgetOperation::RequestBudget { seat, amount },
+                BudgetOperation::RequestBudget {
+                    seat,
+                    amount,
+                    meter: Some(meter),
+                },
             )?;
+            super::extensions::record_auto_park(
+                db,
+                store.home(),
+                seat,
+                session,
+                op,
+                amount,
+                &meter,
+            )?;
+            super::extensions::set_runtime_paused(session, true);
+        } else if *waiting != binding.pending {
+            *waiting = binding.pending;
         }
         Ok(Admission::Parked)
     })

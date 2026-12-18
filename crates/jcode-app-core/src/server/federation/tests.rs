@@ -275,7 +275,7 @@ async fn a_budget_bound_seat_can_wake_with_a_file_without_debiting_the_pull() {
                 OWL,
                 Command {
                     op,
-                    body: Operation::Budget(action),
+                    body: Operation::Budget(action.clone()),
                     pull_timeout_ms: None,
                 },
                 action,

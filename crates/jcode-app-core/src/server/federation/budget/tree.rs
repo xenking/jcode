@@ -121,6 +121,30 @@ impl BudgetTree {
         self.seats.get(&id).context("unknown budget seat")
     }
 
+    pub(super) fn contains(&self, id: SeatId) -> bool {
+        self.seats.contains_key(&id)
+    }
+
+    /// Keep a coordinator's root seat bounded by the coordinator's own
+    /// envelope. Its cap follows a legitimate change in that envelope; a cap
+    /// the owner lowered below it is never raised back.
+    pub(super) fn check_parent_cap(&mut self, id: SeatId, envelope: Envelope) -> Result<()> {
+        let seat = self.seats.get_mut(&id).context("unknown budget seat")?;
+        if seat.cap == seat.envelope {
+            seat.envelope = envelope;
+            seat.cap = envelope;
+        }
+        Ok(())
+    }
+
+    pub(super) fn refresh_parent_cap(&mut self, seat: SeatId, envelope: Envelope) -> Result<()> {
+        let parent = self
+            .seat(seat)?
+            .parent
+            .context("a seat without a parent cannot be granted credit")?;
+        self.check_parent_cap(parent, envelope)
+    }
+
     pub(super) fn executor(&self, id: SeatId) -> Result<DaemonId> {
         Ok(self.seat(id)?.executor)
     }
@@ -162,20 +186,6 @@ impl BudgetTree {
         Ok(())
     }
 
-    /// A coordinator seat created for a remote spawn. An existing seat gains
-    /// the extra envelope (and its cap follows when it was not lowered).
-    pub(super) fn ensure_root_seat(
-        &mut self,
-        id: SeatId,
-        executor: DaemonId,
-        amount: Envelope,
-    ) -> Result<()> {
-        if self.seats.contains_key(&id) {
-            return self.extend_envelope(id, amount);
-        }
-        self.add_seat(id, None, executor, amount)
-    }
-
     /// Release a reservation that was never sent to its executor: sealing
     /// with zero debits removes its exposure from every ancestor.
     pub(super) fn seal_unused(&mut self, id: CreditId) -> Result<()> {
@@ -206,6 +216,66 @@ impl BudgetTree {
         // grant is accepted, but cannot replace the pending parent's decision.
         ensure!(seat.pending.is_none(), "extension already pending");
         seat.pending = Some(Extension { id, amount });
+        Ok(())
+    }
+
+    /// Grant the pending extension with exactly `amount`, subject to every
+    /// ancestor's cap. A grant below the requested amount narrows the pending
+    /// extension; a grant above it funds more than the blocked effect, which
+    /// this tree has always allowed. The pending extension is consumed.
+    pub(super) fn grant_pending(
+        &mut self,
+        id: CreditId,
+        seat: SeatId,
+        request: OpId,
+        amount: Envelope,
+    ) -> Result<Credit> {
+        let (parent, requested) = {
+            let current = self.seat(seat)?;
+            let pending = current.pending.context("no extension pending")?;
+            ensure!(pending.id == request, "extension request changed");
+            ensure!(amount != Envelope::ZERO, "empty extension grant");
+            (
+                current
+                    .parent
+                    .context("a seat without a parent cannot be granted credit")?,
+                pending.amount,
+            )
+        };
+        let narrowed = !amount.contains(requested);
+        let old = {
+            let current = self.seat(seat)?;
+            (current.envelope, current.cap)
+        };
+        // The grant is a transfer from the parent: the seat's own authorized
+        // envelope grows by exactly the granted amount before the hold is
+        // checked against every ancestor, including this seat itself.
+        self.extend_envelope(seat, amount)?;
+        if narrowed
+            && let Some(seat) = self.seats.get_mut(&seat)
+            && let Some(pending) = seat.pending.as_mut()
+        {
+            pending.amount = amount;
+        }
+        let granted = self.reserve(id, seat, parent, amount, Some(request));
+        if granted.is_err()
+            && let Some(seat) = self.seats.get_mut(&seat)
+        {
+            seat.envelope = old.0;
+            seat.cap = old.1;
+            if narrowed && let Some(pending) = seat.pending.as_mut() {
+                pending.amount = requested;
+            }
+        }
+        granted
+    }
+
+    /// Refuse the pending extension, freeing the seat for a later request.
+    pub(super) fn deny(&mut self, seat: SeatId, request: OpId) -> Result<()> {
+        let current = self.seats.get_mut(&seat).context("unknown budget seat")?;
+        let pending = current.pending.context("no extension pending")?;
+        ensure!(pending.id == request, "extension request changed");
+        current.pending = None;
         Ok(())
     }
 

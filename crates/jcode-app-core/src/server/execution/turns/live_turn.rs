@@ -433,6 +433,23 @@ pub(super) async fn accept_live_wake(
     run_or_defer_wake(session_id, input, sessions, swarm, delivery_id).await
 }
 
+/// A server-driven wake that may restore an unloaded session without a client
+/// attachment, like a session's own await result. Used for a hosted worker's
+/// budget decision after its daemon restarted and the live member is gone.
+pub(in crate::server) async fn accept_driven_wake(
+    session_id: &str,
+    message: &str,
+    sessions: &SessionAgents,
+    swarm: LiveTurnSwarmContext,
+    delivery_id: Option<String>,
+) -> anyhow::Result<bool> {
+    let mut input = wake_input(message, None);
+    input.display_role = Some(crate::session::StoredDisplayRole::AutomaticWake(
+        jcode_session_types::WakeKind::AwaitResolved.into(),
+    ));
+    run_or_defer_wake(session_id, input, sessions, swarm, delivery_id).await
+}
+
 /// A wake that could not start its own turn because the target's turn is
 /// running or closing, and so waits in the target's soft-interrupt queue.
 pub(super) struct QueuedWake {
@@ -462,6 +479,15 @@ pub(super) async fn queue_wake_with_follow_up(
         urgent,
         delivery_id,
     } = wake;
+    if let Some(queue) = queues.read().await.get(session_id).cloned()
+        && queue.lock().is_ok_and(|pending| {
+            pending
+                .iter()
+                .any(|message| message.client_id.as_deref() == Some(delivery_id.as_str()))
+        })
+    {
+        return true;
+    }
     let queued = super::session_control::steering_message(
         input.message.clone(),
         Vec::new(),

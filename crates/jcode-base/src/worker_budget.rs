@@ -52,6 +52,9 @@ struct Budget {
     denial: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     request_denial: Option<String>,
+    /// A hosted federation request is pending; the runtime clock waits.
+    #[serde(default)]
+    runtime_paused: bool,
 }
 
 /// Time a worker spent working, as opposed to time that merely passed.
@@ -164,7 +167,8 @@ fn open(create: bool) -> Result<Option<Connection>> {
 
 fn initialize(db: &Connection) -> Result<()> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS worker_budgets (session TEXT PRIMARY KEY, state TEXT NOT NULL);
-                      CREATE TABLE IF NOT EXISTS worker_budget_audit (sequence INTEGER PRIMARY KEY, session TEXT NOT NULL, request TEXT NOT NULL, decision TEXT, created_at INTEGER NOT NULL);")?;
+                      CREATE TABLE IF NOT EXISTS worker_budget_audit (sequence INTEGER PRIMARY KEY, session TEXT NOT NULL, request TEXT NOT NULL, decision TEXT, created_at INTEGER NOT NULL);
+                      CREATE TABLE IF NOT EXISTS worker_budget_grants (session TEXT NOT NULL, grant_key TEXT NOT NULL, PRIMARY KEY (session, grant_key));")?;
     Ok(())
 }
 
@@ -231,6 +235,7 @@ fn register(
         runtime_only: false,
         denial: None,
         request_denial: None,
+        runtime_paused: false,
     };
     db.execute(
         "INSERT OR IGNORE INTO worker_budgets(session, state) VALUES (?1, ?2)",
@@ -254,6 +259,48 @@ pub fn effective_limits(worker: &str) -> Result<Option<SpawnLimits>> {
     Ok(load(&db, worker)?.map(|budget| budget.limits))
 }
 
+/// Apply a coordinator's runtime extension once per grant key. A replay of the
+/// same answer, or a daemon restart between receiving and applying it, finds
+/// the saved key and changes nothing.
+pub fn apply_runtime_extension_once(session: &str, key: &str, extra_secs: u64) -> Result<bool> {
+    let Some(mut db) = open(false)? else {
+        return Ok(false);
+    };
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS worker_budget_grants (session TEXT NOT NULL, grant_key TEXT NOT NULL, PRIMARY KEY (session, grant_key));",
+    )?;
+    let now = Utc::now().timestamp();
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let inserted = tx.execute(
+        "INSERT OR IGNORE INTO worker_budget_grants(session, grant_key) VALUES (?1, ?2)",
+        params![session, key],
+    )?;
+    if inserted == 0 {
+        return Ok(false);
+    }
+    if let Some(mut budget) = load(&tx, session)? {
+        budget.settle(now);
+        if extra_secs != 0
+            && let Some(limit) = budget.limits.runtime_secs
+        {
+            let [_, (_, used, _)] = budget.measurements(now);
+            budget.limits.runtime_secs = Some(
+                limit
+                    .max(used)
+                    .checked_add(extra_secs)
+                    .context("invalid extension for the runtime limit")?,
+            );
+        }
+        budget.discard_obsolete_hits();
+        budget.usage.warned = false;
+        budget.denial = None;
+        budget.request_denial = None;
+        store(&tx, session, &budget)?;
+    }
+    tx.commit()?;
+    Ok(true)
+}
+
 /// A worker's runtime measure at one moment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RuntimeUse {
@@ -267,16 +314,42 @@ pub struct RuntimeUse {
 }
 
 impl Budget {
+    fn counting(&self) -> bool {
+        self.pending.is_none() && !self.runtime_paused
+    }
+
     fn runtime_use(&self, now: i64) -> RuntimeUse {
         RuntimeUse {
             used_secs: self
                 .active_secs(now)
                 .saturating_add(self.usage.delegated.runtime_secs),
             limit_secs: self.limits.runtime_secs,
-            paused: self.pending.is_some(),
+            paused: !self.counting(),
             running: self.clock_at(now).running,
         }
     }
+}
+
+/// Pause or resume the runtime clock for a hosted worker whose extension
+/// request is pending. The time spent waiting for the coordinator does not
+/// count against its runtime limit.
+pub fn set_runtime_paused(session: &str, paused: bool) -> Result<()> {
+    let Some(mut db) = open(false)? else {
+        return Ok(());
+    };
+    let now = Utc::now().timestamp();
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let Some(mut budget) = load(&tx, session)? else {
+        return Ok(());
+    };
+    if budget.runtime_paused == paused {
+        return Ok(());
+    }
+    budget.settle(now);
+    budget.runtime_paused = paused;
+    store(&tx, session, &budget)?;
+    tx.commit()?;
+    Ok(())
 }
 
 /// Give a session that predates the ledger a native runtime meter. It starts
@@ -351,7 +424,7 @@ fn update_clock_in(
         return Ok(None);
     };
     let mut clock = budget.clock_at(now_ms.div_euclid(1000));
-    clock.accrue(now_ms, budget.pending.is_none());
+    clock.accrue(now_ms, budget.counting());
     change(&mut clock);
     budget.clock = Some(clock);
     let changed = budget.record_hits(now_ms.div_euclid(1000));
@@ -425,7 +498,7 @@ impl Budget {
                 end.saturating_sub(self.started_at).max(0).unsigned_abs() * 1000,
             )
         });
-        clock.accrue(now_ms, self.pending.is_none());
+        clock.accrue(now_ms, self.counting());
         clock
     }
 

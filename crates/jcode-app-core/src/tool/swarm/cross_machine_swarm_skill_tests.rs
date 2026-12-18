@@ -172,6 +172,29 @@ fn cross_machine_swarm_skill_describes_remote_tool_grants() {
 }
 
 #[test]
+fn cross_machine_swarm_skill_lets_a_hosted_worker_request_more_budget() {
+    let skill = builtin_skill();
+    assert!(
+        !skill
+            .content
+            .contains("no extension action for a hosted seat"),
+        "the skill must not say a hosted worker cannot ask for more"
+    );
+    assert!(
+        skill.content.contains("action=\"request_budget\""),
+        "the skill shows the hosted request_budget action"
+    );
+    assert!(
+        skill.content.contains("`name@machine`"),
+        "the skill says the coordinator sees the worker address"
+    );
+    assert!(
+        skill.content.contains("grant_budget") && skill.content.contains("deny_budget"),
+        "the skill names the coordinator's answer actions"
+    );
+}
+
+#[test]
 fn cross_machine_swarm_skill_names_exist_in_the_swarm_schema() {
     let skill = builtin_skill();
     assert_eq!(skill.name, "cross-machine-swarm");

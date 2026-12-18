@@ -5,14 +5,15 @@
 mod admin;
 mod amount;
 mod effect;
+mod extensions;
 mod journal;
 mod outbox;
 mod store;
 mod tree;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use jcode_federation_types::{
     Command, DaemonId, MessageId, OpId, Operation, Receipt, Refusal, RefusalKind, Reply,
     budget::{BudgetOperation, BudgetReceipt, BudgetResult, Credit, CreditId, Envelope, SeatId},
@@ -25,22 +26,38 @@ use store::Store;
 #[cfg(debug_assertions)]
 pub use admin::budget_test;
 pub(crate) use effect::{Effect, Permit, has_binding};
+pub(crate) use extensions::{decide_remote, start_loops, submit_worker_request};
 
-pub(super) struct Budget(Store);
+pub(super) struct Budget {
+    store: Store,
+    home: PathBuf,
+}
 
 impl Budget {
+    #[cfg(test)]
+    fn from_store(store: Store) -> Self {
+        let home = store.home().to_path_buf();
+        Self { store, home }
+    }
+
     pub(super) fn start(home: &Path, requests: Outbox) -> Result<Self> {
         let store = Store::new(home);
+        if store.exists()? {
+            store.ensure_extensions()?;
+        }
         store.recover_once(|| journal::recover(&store))?;
         tokio::spawn(outbox::deliver_forever(store.clone(), requests));
-        Ok(Self(store))
+        Ok(Self {
+            store,
+            home: home.to_path_buf(),
+        })
     }
 
     pub(super) fn receipt(&self, peer: DaemonId, op: OpId) -> Result<Option<BudgetReceipt>> {
-        if !self.0.exists()? {
+        if !self.store.exists()? {
             return Ok(None);
         }
-        store::receipt(&self.0.connect()?, peer, op)
+        store::receipt(&self.store.connect()?, peer, op)
     }
 
     pub(super) fn command(
@@ -67,10 +84,22 @@ impl Budget {
     }
 
     fn apply(&self, peer: DaemonId, command: Command, action: BudgetOperation) -> Result<Reply> {
-        ensure!(self.0.exists()?, "no federation budget configured");
+        ensure!(self.store.exists()?, "no federation budget configured");
         let op = command.op;
         let payload = command.body.digest()?;
-        self.0.commit(|db| {
+        let metadata = match &action {
+            BudgetOperation::RequestBudget { seat, .. }
+            | BudgetOperation::ExtensionRequest { seat, .. } => {
+                crate::server::harness_listener::federation::spawn::coordinator_budget_metadata(
+                    &self.home, *seat, peer,
+                )
+            }
+            _ => None,
+        };
+        if matches!(&action, BudgetOperation::ExtensionRequest { .. }) && metadata.is_none() {
+            anyhow::bail!("no such hosted seat for this coordinator");
+        }
+        self.store.commit(|db| {
             if let Some(existing) = store::receipt(db, peer, op)? {
                 return Ok(if existing.receipt.payload == payload {
                     Reply::BudgetReceipt(existing)
@@ -78,7 +107,7 @@ impl Budget {
                     op_conflict()
                 });
             }
-            let result = apply_action(db, peer, op, action)?;
+            let result = apply_action(db, peer, op, action, metadata, &self.home)?;
             let receipt = BudgetReceipt {
                 receipt: Receipt {
                     op,
@@ -98,28 +127,89 @@ fn apply_action(
     peer: DaemonId,
     op: OpId,
     action: BudgetOperation,
+    metadata: Option<crate::server::harness_listener::federation::spawn::BudgetSeatMetadata>,
+    home: &Path,
 ) -> Result<BudgetResult> {
+    let seal = matches!(&action, BudgetOperation::SealCredit { .. });
     let result = match action {
         BudgetOperation::Credit { credit, request } => {
             ensure!(credit.id.0 == op, "credit ID does not match its operation");
-            journal::accept(db, peer, credit, request)?;
+            journal::accept(db, peer, credit, request, home)?;
+            if let Some(request) = request {
+                extensions::mark_granted_from_credit(db, credit, request)?;
+            }
             BudgetResult::GrantChanged
         }
-        BudgetOperation::RequestBudget { seat, amount } => {
+        BudgetOperation::RequestBudget {
+            seat,
+            amount,
+            meter,
+        } => {
             let mut tree = store::tree(db)?;
             tree.request(peer, seat, op, amount)?;
+            if let Some(metadata) = &metadata {
+                let (reason, remaining_work) = extensions::auto_park_reason();
+                let meter = meter
+                    .map(extensions::meter_from_snapshot)
+                    .unwrap_or(metadata.meter);
+                extensions::insert_request(
+                    db,
+                    seat,
+                    op,
+                    "coordinator",
+                    &metadata.address,
+                    &metadata.coordinator,
+                    &metadata.coordinator,
+                    extensions::delta_from_envelope(amount),
+                    reason,
+                    remaining_work,
+                    &meter,
+                )?;
+            }
             store::save_tree(db, &tree)?;
             BudgetResult::BudgetBlocked
+        }
+        BudgetOperation::ExtensionRequest {
+            seat,
+            extra,
+            reason,
+            remaining_work,
+            meter,
+        } => {
+            let metadata = metadata.context("no such hosted seat for this coordinator")?;
+            let mut tree = store::tree(db)?;
+            tree.request(peer, seat, op, extra)?;
+            let meter = meter
+                .map(extensions::meter_from_snapshot)
+                .unwrap_or(metadata.meter);
+            extensions::insert_request(
+                db,
+                seat,
+                op,
+                "coordinator",
+                &metadata.address,
+                &metadata.coordinator,
+                &metadata.coordinator,
+                extensions::delta_from_envelope(extra),
+                &reason,
+                &remaining_work,
+                &meter,
+            )?;
+            store::save_tree(db, &tree)?;
+            BudgetResult::BudgetBlocked
+        }
+        BudgetOperation::ExtensionDenied {
+            seat,
+            request,
+            reason,
+        } => {
+            journal::deny(db, peer, seat, request, &reason)?;
+            BudgetResult::GrantChanged
         }
         BudgetOperation::UsageCheckpoint { credit, usage }
         | BudgetOperation::SealCredit { credit, usage } => {
             let mut tree = store::tree(db)?;
-            tree.checkpoint(
-                peer,
-                credit,
-                usage,
-                matches!(action, BudgetOperation::SealCredit { .. }),
-            )?;
+            tree.checkpoint(peer, credit, usage, seal)?;
             store::save_tree(db, &tree)?;
             BudgetResult::UsageChanged
         }
@@ -143,8 +233,8 @@ pub(super) fn unavailable(error: anyhow::Error) -> Reply {
 }
 
 pub(super) fn split(command: &Command) -> Option<BudgetOperation> {
-    match command.body {
-        Operation::Budget(action) => Some(action),
+    match &command.body {
+        Operation::Budget(action) => Some(action.clone()),
         _ => None,
     }
 }
@@ -155,6 +245,34 @@ pub(super) fn session_binding(
     session: &str,
 ) -> Result<Option<(jcode_federation_types::SeatId, DaemonId)>> {
     journal::session_binding(&Store::new(home), session)
+}
+
+/// Whether a bound session has received any credit yet. A hosted worker's
+/// first turn waits for its spawn credit so the first paid effect does not
+/// mistake a delivery race for exhaustion.
+pub(super) fn session_has_credit(home: &Path, session: &str) -> bool {
+    let store = Store::new(home);
+    let has = || -> Result<bool> {
+        if !store.exists()? {
+            return Ok(false);
+        }
+        let db = store.connect()?;
+        let found: Option<i64> = db
+            .query_row(
+                "SELECT 1 FROM credits JOIN bindings USING(seat) WHERE bindings.session=?1 LIMIT 1",
+                [session],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(found.is_some())
+    };
+    match has() {
+        Ok(has) => has,
+        Err(error) => {
+            crate::logging::warn(&format!("federation budget credit check: {error:#}"));
+            false
+        }
+    }
 }
 
 /// The executor daemon that owns a seat, when R has one configured.
@@ -223,6 +341,7 @@ pub(super) fn spawn_reserve(
     parent: SeatId,
     child: SeatId,
     executor: DaemonId,
+    coordinator_envelope: Envelope,
     amount: Envelope,
 ) -> Result<Credit> {
     let store = Store::new(home);
@@ -231,7 +350,16 @@ pub(super) fn spawn_reserve(
     }
     store.commit(|db| {
         let mut tree = store::tree(db)?;
-        tree.ensure_root_seat(parent, DaemonId::from_bytes([0; 32]), amount)?;
+        if tree.contains(parent) {
+            tree.check_parent_cap(parent, coordinator_envelope)?;
+        } else {
+            tree.add_seat(
+                parent,
+                None,
+                DaemonId::from_bytes([0; 32]),
+                coordinator_envelope,
+            )?;
+        }
         tree.add_seat(child, Some(parent), executor, amount)?;
         let op = outbox::fresh_id();
         let credit = tree.reserve(CreditId(op), child, parent, amount, None)?;
@@ -297,7 +425,7 @@ pub(super) fn spawn_bind(home: &Path, seat: SeatId, session: &str, root: DaemonI
                 [seat.0.to_string()],
             )?;
             db.execute(
-                "UPDATE bindings SET session=?2, root=?3, pending=NULL WHERE seat=?1",
+                "UPDATE bindings SET session=?2, root=?3, pending=NULL, denied=NULL WHERE seat=?1",
                 rusqlite::params![seat.0.to_string(), session, root.to_string()],
             )?;
             return Ok(());
@@ -309,6 +437,10 @@ pub(super) fn spawn_bind(home: &Path, seat: SeatId, session: &str, root: DaemonI
         Ok(())
     })
 }
+
+#[cfg(test)]
+#[path = "extensions_tests.rs"]
+mod extensions_tests;
 
 #[cfg(test)]
 mod tests;

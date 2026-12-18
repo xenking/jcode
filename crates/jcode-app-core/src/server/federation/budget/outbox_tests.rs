@@ -12,6 +12,7 @@ fn temporary_refusals_retry_the_same_op_and_permanent_refusals_stop() {
     let body = BudgetOperation::RequestBudget {
         seat: SeatId(op),
         amount: Envelope::REQUEST,
+        meter: None,
     };
     enqueue(&db, "request", peer, op, body).unwrap();
     let command = &due(&db, 1).unwrap()[0].1;

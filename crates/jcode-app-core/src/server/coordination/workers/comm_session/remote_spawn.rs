@@ -34,7 +34,7 @@ fn envelope_from_grant(grant: Option<&SpawnGrant>) -> Envelope {
     Envelope {
         requests,
         tool_calls: limits.tool_calls.unwrap_or(requests),
-        runtime_quanta: 0,
+        runtime_quanta: limits.runtime_secs.unwrap_or(0),
         currency_micros: 0,
     }
 }
@@ -102,7 +102,7 @@ pub(super) fn admitted_from_grant(grant: Option<&SpawnGrant>) -> AdmittedRemote 
         budget: Some(Envelope {
             requests,
             tool_calls: grant.limits.tool_calls.unwrap_or(requests),
-            runtime_quanta: 0,
+            runtime_quanta: grant.limits.runtime_secs.unwrap_or(0),
             currency_micros: 0,
         }),
         tools: None,

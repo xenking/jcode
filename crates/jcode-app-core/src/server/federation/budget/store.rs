@@ -49,7 +49,7 @@ impl Store {
              CREATE TABLE IF NOT EXISTS tree (id INTEGER PRIMARY KEY CHECK (id = 0), state TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS bindings (
                 seat TEXT PRIMARY KEY, session TEXT UNIQUE NOT NULL, root TEXT NOT NULL,
-                pending TEXT
+                pending TEXT, denied TEXT
              );
              CREATE TABLE IF NOT EXISTS credits (
                 id TEXT PRIMARY KEY, seat TEXT NOT NULL REFERENCES bindings(seat),
@@ -68,9 +68,50 @@ impl Store {
                 job TEXT NOT NULL UNIQUE, peer TEXT NOT NULL, op TEXT NOT NULL UNIQUE,
                 body TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
                 retry_after_ms INTEGER NOT NULL DEFAULT 0, rejection TEXT
+             );
+             CREATE TABLE IF NOT EXISTS extension_requests (
+                seat TEXT NOT NULL, request_id TEXT NOT NULL, role TEXT NOT NULL,
+                worker TEXT NOT NULL, coordinator TEXT NOT NULL, session TEXT NOT NULL,
+                extra TEXT NOT NULL, reason TEXT NOT NULL, remaining_work TEXT NOT NULL,
+                meter TEXT, status TEXT NOT NULL DEFAULT 'pending', outcome TEXT,
+                credit_id TEXT, applied INTEGER NOT NULL DEFAULT 0,
+                wake_delivered INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (seat, request_id)
              );",
         )?;
         Ok(())
+    }
+
+    pub(super) fn ensure_extensions(&self) -> Result<()> {
+        let db = Connection::open(&self.0)?;
+        db.busy_timeout(Duration::from_secs(5))?;
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS extension_requests (
+                seat TEXT NOT NULL, request_id TEXT NOT NULL, role TEXT NOT NULL,
+                worker TEXT NOT NULL, coordinator TEXT NOT NULL, session TEXT NOT NULL,
+                extra TEXT NOT NULL, reason TEXT NOT NULL, remaining_work TEXT NOT NULL,
+                meter TEXT, status TEXT NOT NULL DEFAULT 'pending', outcome TEXT,
+                credit_id TEXT, applied INTEGER NOT NULL DEFAULT 0,
+                wake_delivered INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (seat, request_id)
+             );",
+        )?;
+        let has_denied = {
+            let mut query = db.prepare("PRAGMA table_info(bindings)")?;
+            let mut names = query.query_map([], |row| row.get::<_, String>(1))?;
+            names.any(|name| name.is_ok_and(|name| name == "denied"))
+        };
+        if !has_denied {
+            db.execute_batch("ALTER TABLE bindings ADD COLUMN denied TEXT;")?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn home(&self) -> &Path {
+        self.0
+            .parent()
+            .and_then(Path::parent)
+            .unwrap_or_else(|| Path::new("."))
     }
 
     pub(super) fn connect(&self) -> Result<Connection> {
