@@ -67,6 +67,10 @@ impl Hosted {
         }
     }
 
+    pub(super) fn store(&self) -> &Store {
+        &self.store
+    }
+
     pub(crate) fn handle(&self, peer: DaemonId, command: SpawnCommand) -> SpawnReply {
         let _lifecycle = self
             .lifecycle

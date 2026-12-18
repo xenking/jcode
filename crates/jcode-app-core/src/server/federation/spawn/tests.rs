@@ -1144,3 +1144,5 @@ fn _keep_imports_used(_: &StopOutcome, _: &Placement, _: &RosterRow, _: &str) {
 
 #[path = "tests/lifecycle_tests.rs"]
 mod lifecycle_tests;
+#[path = "tests/report_retry_tests.rs"]
+mod report_retry_tests;

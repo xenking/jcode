@@ -99,25 +99,29 @@ impl Spawn {
         tokio::spawn(async move {
             enum Done {
                 Lease(SeatId),
-                Report(SeatId, Option<(String, Option<String>)>),
+                Report {
+                    seat: SeatId,
+                    attempt: AttemptId,
+                    id: u64,
+                    current: (String, Option<String>),
+                    accepted: bool,
+                },
                 Stops,
             }
-            let mut last_sent: HashMap<SeatId, (String, Option<String>)> = HashMap::new();
+            let mut sender = report::ReportSender::default();
             let mut tick = tokio::time::interval(Duration::from_millis(500));
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let mut stop_retry = 0u32;
-            let mut report_seq = 0u64;
             let (done_tx, mut done_rx) = tokio::sync::mpsc::unbounded_channel::<Done>();
             let mut leases = HashSet::new();
-            let mut reports = HashSet::new();
             let mut stops = false;
             loop {
                 tokio::select! {
                     Some(done) = done_rx.recv() => match done {
                         Done::Lease(seat) => { leases.remove(&seat); }
-                        Done::Report(seat, sent) => {
-                            reports.remove(&seat);
-                            if let Some(sent) = sent { last_sent.insert(seat, sent); }
+                        Done::Report { seat, attempt, id, current, accepted } => {
+                            let Some(spawn) = weak.upgrade() else { return; };
+                            sender.finish(spawn.hosted.store(), seat, attempt, id, &current, accepted);
                         }
                         Done::Stops => { stops = false; }
                     },
@@ -152,27 +156,33 @@ impl Spawn {
                                     })
                                 };
                                 if let Some(current) = current
-                                    && last_sent.get(&attempt.seat) != Some(&current)
-                                    && !reports.contains(&attempt.seat)
+                                    && sender.ready(attempt.seat, &current)
+                                    && let Some(report_id) = sender.begin(spawn.hosted.store(), attempt, &current)
                                 {
-                                    reports.insert(attempt.seat);
-                                    report_seq += 1;
                                     let command = SpawnCommand {
                                         op: store::fresh_op(),
                                         body: SpawnOperation::Report(WorkerReport {
                                             attempt,
                                             status: current.0.clone(),
                                             report: current.1.clone(),
-                                            report_id: Some(report_seq),
+                                            report_id: Some(report_id),
                                         }),
                                     };
                                     let (task, tx) = (Arc::clone(&spawn), done_tx.clone());
+                                    let seat_key = attempt.seat;
+                                    let reply_current = current.clone();
                                     tokio::spawn(async move {
                                         let accepted = matches!(
                                             task.transport.request(seat.coordinator_daemon, Request::Spawn(command)).await,
                                             Ok(Reply::Spawn(SpawnReply::Receipt(_)))
                                         );
-                                        if tx.send(Done::Report(attempt.seat, accepted.then_some(current))).is_err() {
+                                        if tx.send(Done::Report {
+                                            seat: seat_key,
+                                            attempt,
+                                            id: report_id,
+                                            current: reply_current,
+                                            accepted,
+                                        }).is_err() {
                                             crate::logging::debug("federation spawn report receiver closed");
                                         }
                                     });
