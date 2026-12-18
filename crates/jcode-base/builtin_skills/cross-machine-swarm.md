@@ -37,8 +37,8 @@ Call `swarm` with `action="spawn"`, `placement={"peer":"ai-core"}`, `isolation="
 - `placement={"peer":"ai-core"}` names the host daemon by label or daemon ID. Set the host directory with `placement={"peer":"ai-core","workspace":"/srv/repo"}` only when it already exists there, inside a root the host owner enrolled for your daemon. Without a workspace, the host creates a fresh empty directory under its own Jcode home. The path is on the host; do not open it from this machine.
 - `label="fox"` is required and names the worker. Spawn returns the worker address, for example `fox@ai-core`. A live seat with the same address is refused, so choose another label.
 - `isolation="shared"` is the only isolation a remote spawn accepts. `isolation="worktree"` and `isolation="read-only"` need a local spawn.
-- `limits` needs `requests` above zero. Always pass `requests`, for example `limits={"requests":40,"tool_calls":200,"runtime_secs":900}`. `runtime_secs` alone is an empty budget and is refused; `tool_calls` alone has zero requests, so the first provider request parks. `requests`, `tool_calls` and `runtime_secs` are enforced. `tool_calls` defaults to the configured worker default (600 by default) or an inherited ceiling, and falls back to `requests` only when neither is set. A remote spawn refuses `limits={"cost_usd_milli":1}` and `limits={"context_tokens":1000}`.
-- A remote spawn refuses a nonempty `tasks=["first"]`, `tools=["bash"]` and `modes=["native-ui"]`. The host ignores `profile="reviewer"` for a hosted seat, so use a local spawn when a profile matters. Use a local spawn for refused fields as well.
+- `limits` needs `requests` above zero. Always pass `requests`, for example `limits={"requests":40,"tool_calls":200,"runtime_secs":900}`. A remote spawn with no `requests` above zero, including `limits={"runtime_secs":900}` or `limits={"tool_calls":200}` alone, is refused before any network call with `A remote spawn needs a budget with requests above zero: pass limits with requests (and optionally tool_calls, runtime_secs).` `requests`, `tool_calls` and `runtime_secs` are enforced. `tool_calls` defaults to the configured worker default (600 by default) or an inherited ceiling, and falls back to `requests` only when neither is set. A remote spawn refuses `limits={"cost_usd_milli":1}` and `limits={"context_tokens":1000}`.
+- A remote spawn refuses a nonempty `tasks=["first"]`. It also refuses `tools=["bash"]`, `modes=["native-ui"]` and `profile="reviewer"` with `Remote spawn supports only numeric limits; tools, exclude_tools, modes and profile need a local placement.` Use a local spawn for those.
 - The spawn prompt is text. It carries no attachments, so send files and images in a message after the worker starts.
 
 Done when spawn returns an address and the prompt stands alone. The worker shares none of your files or history, so the prompt names the outcome, the files by repo-relative path and base commit, the checks to run and what to report.
@@ -49,7 +49,7 @@ Call `action="message"` with `to_session="fox@ai-core"` and `message="..."`. A m
 
 The tool prints `External DM sent to <address>` after a receipt. A refusal means nothing was stored. `delivery unknown (operation ...)` means the receiver may have stored the message, so do not send the same content as a new message.
 
-Only a seat you spawned gets a link from your session automatically, and a hosted worker gets a link to its coordinator. A message to any other remote address has no link and falls through to the local handler, so it does not reach the peer.
+Only a seat you spawned gets a link from your session automatically, and a hosted worker gets a link to its coordinator. A message to any other remote address returns an error that starts `No link to <address>` and is not delivered to any local session. Pair existing sessions on each daemon with `jcode iroh link <local-session> <address> <endpoint-id> <remote-session>`.
 
 ### Await and read states
 
