@@ -451,12 +451,16 @@ impl Store {
         })
     }
 
-    /// Whether the completion report for this attempt was acknowledged by R.
-    pub(super) fn report_acked(&self, attempt: AttemptId) -> Result<bool> {
+    /// Whether a terminal completion report for this attempt was acknowledged
+    /// by R. A non-terminal report such as `running` does not settle the
+    /// attempt: the runtime-stopped seat still has its terminal report to send.
+    pub(super) fn terminal_report_acked(&self, attempt: AttemptId) -> Result<bool> {
         let db = self.connect()?;
         let acked: Option<i64> = db
             .query_row(
-                "SELECT acked FROM reports WHERE seat=?1 AND generation=?2",
+                "SELECT acked FROM reports
+                 WHERE seat=?1 AND generation=?2
+                   AND status IN ('ready', 'completed', 'failed', 'crashed', 'stopped')",
                 params![attempt.seat.0.to_string(), attempt.generation as i64],
                 |row| row.get(0),
             )

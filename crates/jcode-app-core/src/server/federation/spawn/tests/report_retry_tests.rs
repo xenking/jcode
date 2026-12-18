@@ -370,3 +370,290 @@ async fn runtime_stopped_seat_retries_same_identity_after_lost_reply_and_retires
         "the acknowledged row is not resent after restart"
     );
 }
+
+#[tokio::test]
+async fn runtime_stopped_seat_reports_after_acknowledged_running_report() {
+    let (_temp, home_r, home_w) = peer_env();
+    let runtime = Arc::new(FakeRuntime::default());
+    let host = hosted(&home_w, Arc::clone(&runtime));
+    let (coord, _transport) = coordinator(&home_r, HashMap::from([(W, Arc::clone(&host))]));
+    let coordinator_session = "session_runtime_after_running";
+    let spawned = coord
+        .spawn(spec_with(
+            coordinator_session,
+            "fox",
+            W,
+            jcode_federation_types::budget::Envelope {
+                requests: 20,
+                ..jcode_federation_types::budget::Envelope::ZERO
+            },
+            PlacementRequest::default(),
+            GrantConstraints::open(),
+            Some(2),
+        ))
+        .await
+        .expect("the seat spawns with a runtime cap");
+    let coord = Arc::new(coord);
+    let w_store = Store::new(&home_w);
+    let transport = DroppingTransport {
+        coord: Arc::clone(&coord),
+        drops: Mutex::new(0),
+        sent: Mutex::new(Vec::new()),
+    };
+    let mut bus = crate::bus::Bus::global().subscribe();
+    let mut sender = ReportSender::default();
+    let running = ("running".to_string(), None);
+    assert!(sender.ready(spawned.attempt.seat, &running));
+    let running_id = sender
+        .begin(&w_store, spawned.attempt, &running)
+        .expect("fresh running report identity");
+    assert!(
+        send_once(
+            &transport,
+            &mut sender,
+            &w_store,
+            spawned.attempt,
+            &running,
+            running_id
+        )
+        .await
+    );
+    assert_eq!(
+        count_wakes(&mut bus, coordinator_session),
+        0,
+        "a running report does not wake the coordinator"
+    );
+    let db = rusqlite::Connection::open(home_w.join("federation").join("spawn.sqlite3")).unwrap();
+    let (status, acked): (String, i64) = db
+        .query_row(
+            "SELECT status, acked FROM reports WHERE seat=?1 AND generation=?2",
+            rusqlite::params![
+                spawned.attempt.seat.0.to_string(),
+                spawned.attempt.generation as i64
+            ],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((status.as_str(), acked), ("running", 1));
+    drop(db);
+
+    runtime.exhaust(spawned.attempt.seat);
+    host.enforce_runtime();
+    let reportable = host.reportable_seats();
+    assert_eq!(
+        reportable.len(),
+        1,
+        "a runtime-stopped seat stays reportable after an acknowledged running report"
+    );
+    assert_eq!(reportable[0].session.as_ref(), Some(&spawned.session));
+
+    let stopped = ("stopped".to_string(), None);
+    assert!(sender.ready(spawned.attempt.seat, &stopped));
+    let stopped_id = sender
+        .begin(&w_store, spawned.attempt, &stopped)
+        .expect("the stopped report gets a new identity");
+    assert_ne!(stopped_id, running_id);
+    assert!(
+        send_once(
+            &transport,
+            &mut sender,
+            &w_store,
+            spawned.attempt,
+            &stopped,
+            stopped_id
+        )
+        .await
+    );
+    assert_eq!(
+        count_wakes(&mut bus, coordinator_session),
+        1,
+        "the terminal report wakes the coordinator once"
+    );
+    let seats = coord.coordinator_seats().unwrap();
+    let seat = &seats[&spawned.attempt.seat];
+    assert_eq!(seat.reported_status.as_deref(), Some("stopped"));
+    assert_eq!(seat.state, RemoteState::Stopped);
+    assert_eq!(
+        transport.sent.lock().unwrap().as_slice(),
+        &[Some(running_id), Some(stopped_id)]
+    );
+    assert!(
+        host.reportable_seats().is_empty(),
+        "the acknowledged stopped report retires the seat"
+    );
+    let mut after_restart = ReportSender::default();
+    assert!(
+        after_restart
+            .begin(&w_store, spawned.attempt, &stopped)
+            .is_none(),
+        "a restarted host sends nothing more for the acknowledged stopped report"
+    );
+    assert_eq!(
+        count_wakes(&mut bus, coordinator_session),
+        0,
+        "a restart does not wake the coordinator again"
+    );
+}
+
+#[tokio::test]
+async fn explicitly_stopped_seat_needs_no_worker_report_after_acknowledged_running_report() {
+    let (_temp, home_r, home_w) = peer_env();
+    let runtime = Arc::new(FakeRuntime::default());
+    let host = hosted(&home_w, Arc::clone(&runtime));
+    let (coord, _transport) = coordinator(&home_r, HashMap::from([(W, Arc::clone(&host))]));
+    let coordinator_session = "session_explicit_stop_after_running";
+    let spawned = coord
+        .spawn(spec_with(
+            coordinator_session,
+            "fox",
+            W,
+            jcode_federation_types::budget::Envelope {
+                requests: 20,
+                ..jcode_federation_types::budget::Envelope::ZERO
+            },
+            PlacementRequest::default(),
+            GrantConstraints::open(),
+            Some(30),
+        ))
+        .await
+        .expect("the seat spawns with a runtime cap");
+    let coord = Arc::new(coord);
+    let w_store = Store::new(&home_w);
+    let transport = DroppingTransport {
+        coord: Arc::clone(&coord),
+        drops: Mutex::new(0),
+        sent: Mutex::new(Vec::new()),
+    };
+    let mut bus = crate::bus::Bus::global().subscribe();
+    let mut sender = ReportSender::default();
+    let running = ("running".to_string(), None);
+    let running_id = sender
+        .begin(&w_store, spawned.attempt, &running)
+        .expect("fresh running report identity");
+    assert!(
+        send_once(
+            &transport,
+            &mut sender,
+            &w_store,
+            spawned.attempt,
+            &running,
+            running_id
+        )
+        .await
+    );
+    assert_eq!(count_wakes(&mut bus, coordinator_session), 0);
+
+    let outcome = coord
+        .stop_subtree(coordinator_session, &spawned.address, 1_000)
+        .await
+        .expect("the explicit stop reaches the remote seat");
+    assert!(outcome.stopped, "{}", outcome.message);
+    let seats = coord.coordinator_seats().unwrap();
+    let seat = &seats[&spawned.attempt.seat];
+    assert_eq!(seat.state, RemoteState::Stopped);
+    assert_eq!(seat.proof.len(), 1, "R keeps the explicit stop proof");
+    assert!(
+        host.reportable_seats().is_empty(),
+        "an explicitly stopped seat needs no worker report"
+    );
+    assert_eq!(
+        transport.sent.lock().unwrap().as_slice(),
+        &[Some(running_id)],
+        "no worker report goes out for the explicit stop"
+    );
+    assert_eq!(
+        count_wakes(&mut bus, coordinator_session),
+        0,
+        "the explicit stop proof does not publish a worker-report wake"
+    );
+}
+
+#[tokio::test]
+async fn completed_acknowledged_seat_is_not_woken_again_when_its_runtime_limit_fires() {
+    let (_temp, home_r, home_w) = peer_env();
+    let runtime = Arc::new(FakeRuntime::default());
+    let host = hosted(&home_w, Arc::clone(&runtime));
+    let (coord, _transport) = coordinator(&home_r, HashMap::from([(W, Arc::clone(&host))]));
+    let coordinator_session = "session_completed_before_runtime";
+    let spawned = coord
+        .spawn(spec_with(
+            coordinator_session,
+            "fox",
+            W,
+            jcode_federation_types::budget::Envelope {
+                requests: 20,
+                ..jcode_federation_types::budget::Envelope::ZERO
+            },
+            PlacementRequest::default(),
+            GrantConstraints::open(),
+            Some(2),
+        ))
+        .await
+        .expect("the seat spawns with a runtime cap");
+    let coord = Arc::new(coord);
+    let w_store = Store::new(&home_w);
+    let transport = DroppingTransport {
+        coord: Arc::clone(&coord),
+        drops: Mutex::new(0),
+        sent: Mutex::new(Vec::new()),
+    };
+    let mut bus = crate::bus::Bus::global().subscribe();
+    let mut sender = ReportSender::default();
+    let running = ("running".to_string(), None);
+    let running_id = sender
+        .begin(&w_store, spawned.attempt, &running)
+        .expect("fresh running report identity");
+    assert!(
+        send_once(
+            &transport,
+            &mut sender,
+            &w_store,
+            spawned.attempt,
+            &running,
+            running_id
+        )
+        .await
+    );
+    let completed = ("completed".to_string(), Some("done".to_string()));
+    assert!(sender.ready(spawned.attempt.seat, &completed));
+    let completed_id = sender
+        .begin(&w_store, spawned.attempt, &completed)
+        .expect("fresh completed report identity");
+    assert_ne!(completed_id, running_id);
+    assert!(
+        send_once(
+            &transport,
+            &mut sender,
+            &w_store,
+            spawned.attempt,
+            &completed,
+            completed_id
+        )
+        .await
+    );
+    assert_eq!(
+        count_wakes(&mut bus, coordinator_session),
+        1,
+        "the acknowledged completion wakes the coordinator once"
+    );
+
+    runtime.exhaust(spawned.attempt.seat);
+    host.enforce_runtime();
+    assert!(
+        host.reportable_seats().is_empty(),
+        "a completed acknowledged seat needs no runtime stop report"
+    );
+    assert_eq!(
+        transport.sent.lock().unwrap().as_slice(),
+        &[Some(running_id), Some(completed_id)],
+        "no stopped report goes out after the acknowledged completion"
+    );
+    assert_eq!(
+        count_wakes(&mut bus, coordinator_session),
+        0,
+        "runtime expiry does not wake the completed session again"
+    );
+    let seats = coord.coordinator_seats().unwrap();
+    let seat = &seats[&spawned.attempt.seat];
+    assert_eq!(seat.reported_status.as_deref(), Some("completed"));
+}
