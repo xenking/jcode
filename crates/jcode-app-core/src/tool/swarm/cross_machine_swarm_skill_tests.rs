@@ -151,6 +151,27 @@ fn cross_machine_swarm_description_is_at_most_sixty_words() {
 }
 
 #[test]
+fn cross_machine_swarm_skill_describes_remote_tool_grants() {
+    let skill = builtin_skill();
+    assert!(
+        !skill
+            .content
+            .contains("tools, exclude_tools, modes and profile need a local placement"),
+        "the skill must not say tool grants need a local spawn"
+    );
+    assert!(
+        skill.content.contains("tools=[\"read\",\"bash\"]"),
+        "the skill shows the remote tool grant parameter"
+    );
+    assert!(
+        skill
+            .content
+            .contains("modes and profile need a local placement"),
+        "the skill still explains the modes/profile refusal"
+    );
+}
+
+#[test]
 fn cross_machine_swarm_skill_names_exist_in_the_swarm_schema() {
     let skill = builtin_skill();
     assert_eq!(skill.name, "cross-machine-swarm");

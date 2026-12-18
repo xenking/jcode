@@ -826,3 +826,35 @@ fn stop_op_claims_outlive_removed_bindings() {
         })
     ));
 }
+
+#[test]
+fn observe_binding_tools_reach_the_row_and_legacy_lines_stay_valid() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("roster-seats"),
+        format!(
+            "observe {} session_root session_worker {WORKER} fox@worker tools=[\"read\",\"mcp__files__read\"]\n",
+            SEAT.0
+        ),
+    )
+    .unwrap();
+    let roster = Roster::new(dir.path().to_owned());
+    roster.refresh_bindings().unwrap();
+    assert_eq!(
+        root_row(&roster).tools,
+        Some(vec!["read".into(), "mcp__files__read".into()])
+    );
+
+    let legacy = tempfile::tempdir().unwrap();
+    std::fs::write(
+        legacy.path().join("roster-seats"),
+        format!(
+            "observe {} session_root session_worker {WORKER} fox@worker\n",
+            SEAT.0
+        ),
+    )
+    .unwrap();
+    let roster = Roster::new(legacy.path().to_owned());
+    roster.refresh_bindings().unwrap();
+    assert_eq!(root_row(&roster).tools, None);
+}
