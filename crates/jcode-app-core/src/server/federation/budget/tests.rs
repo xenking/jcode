@@ -150,6 +150,63 @@ fn federation_budget_wire_round_trips_all_operations() {
     }
 }
 
+#[test]
+fn master_wire_decoder_rejects_budget_extension_operations() {
+    #[derive(serde::Deserialize)]
+    #[serde(tag = "action", rename_all = "snake_case")]
+    #[allow(dead_code)]
+    enum OldBudgetOperation {
+        RequestBudget {
+            seat: SeatId,
+            amount: Envelope,
+        },
+        Credit {
+            credit: Credit,
+            request: Option<OpId>,
+        },
+        UsageCheckpoint {
+            credit: CreditId,
+            usage: UsageCheckpoint,
+        },
+        SealCredit {
+            credit: CreditId,
+            usage: UsageCheckpoint,
+        },
+    }
+    let seat = SeatId(OpId::from_bytes([9; 16]));
+    for operation in [
+        BudgetOperation::ExtensionRequest {
+            seat,
+            extra: Envelope::TOOL_CALL,
+            reason: "need tools".into(),
+            remaining_work: "finish".into(),
+            meter: None,
+        },
+        BudgetOperation::ExtensionDenied {
+            seat,
+            request: OpId::from_bytes([8; 16]),
+            reason: "stopped".into(),
+        },
+    ] {
+        let wire = serde_json::to_value(&operation).unwrap();
+        assert!(
+            serde_json::from_value::<OldBudgetOperation>(wire.clone()).is_err(),
+            "master's decoder must reject {wire}"
+        );
+    }
+    let old_hello = jcode_federation_types::Hello {
+        minor: (0, 3),
+        boot: 1,
+        addrs: Vec::new(),
+    };
+    let current = jcode_federation_types::Hello::new(1);
+    assert_eq!(current.common_minor(&old_hello), Some(3));
+    assert!(
+        current.common_minor(&old_hello).unwrap() < jcode_federation_types::budget::MINOR,
+        "a master peer negotiates minor 3, below budget extension support"
+    );
+}
+
 fn executor(home: &Path) -> Store {
     let store = Store::new(home);
     bind(&store, SESSION);

@@ -11,6 +11,7 @@ use serde_json::Value;
 const R: DaemonId = DaemonId::from_bytes([7; 32]);
 const W: DaemonId = DaemonId::from_bytes([8; 32]);
 const SEAT: SeatId = SeatId(OpId::from_bytes([1; 16]));
+const PARENT: SeatId = SeatId(OpId::from_bytes([9; 16]));
 const SESSION: &str = "session_spawn_test";
 const ADDRESS: &str = "fox@ai-core";
 const COORDINATOR: &str = "session_root";
@@ -54,7 +55,7 @@ impl World {
             initial,
             runtime_secs,
         );
-        let parent = SeatId(OpId::from_bytes([9; 16]));
+        let parent = PARENT;
         spawn_reserve(&home_r, parent, SEAT, W, coordinator, initial).unwrap();
         spawn_bind(&home_w, SEAT, SESSION, R).unwrap();
         crate::server::harness_listener::federation::spawn::save_host_seat_for_test(
@@ -180,6 +181,242 @@ fn is_answer(action: &BudgetOperation) -> bool {
         action,
         BudgetOperation::Credit { .. } | BudgetOperation::ExtensionDenied { .. }
     )
+}
+
+fn coordinator_balance(home: &std::path::Path) -> Value {
+    let db = Store::new(home).connect().unwrap();
+    serde_json::to_value(store::tree(&db).unwrap().balance(PARENT).unwrap()).unwrap()
+}
+
+fn worker_row(home: &std::path::Path) -> (String, Option<String>) {
+    let db = Store::new(home).connect().unwrap();
+    db.query_row(
+        "SELECT status,outcome FROM extension_requests WHERE role='worker'",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .unwrap()
+}
+
+#[test]
+fn only_the_seats_coordinator_can_answer_its_request() {
+    let world = World::new(envelope(10, 10, 200), envelope(5, 5, 100), Some(100));
+    let request = world.request(delta(1, 0, 0));
+    assert!(matches!(world.deliver_w_to_r(), Reply::BudgetReceipt(_)));
+    let grant = BudgetDecision::Grant {
+        extra: delta(1, 0, 0),
+    };
+    let error =
+        decide_remote(&world.home_r, ADDRESS, "other-session", &request.id, &grant).unwrap_err();
+    assert!(
+        format!("{error:#}").contains("only the seat's coordinator"),
+        "{error:#}"
+    );
+    let deny = BudgetDecision::Deny {
+        reason: "not yours to deny".into(),
+    };
+    assert!(decide_remote(&world.home_r, ADDRESS, "other-session", &request.id, &deny).is_err());
+    assert!(pending_wake_for_test(&world.home_r, SEAT).is_some());
+    let answers = outbox::pending_for_test(&Store::new(&world.home_r)).unwrap();
+    assert!(
+        !answers.iter().any(
+            |(_, command)| matches!(&command.body, Operation::Budget(action) if is_answer(action))
+        ),
+        "an unauthorized answer sends nothing"
+    );
+    decide_remote(&world.home_r, ADDRESS, COORDINATOR, &request.id, &grant)
+        .unwrap()
+        .expect("the coordinator answers its own request");
+    let _keep = &world.sandbox;
+}
+
+#[test]
+fn stopped_seat_grant_is_refused_clears_pending_and_keeps_envelope() {
+    let world = World::new(envelope(3, 10, 100), envelope(2, 5, 50), Some(50));
+    let request = world.request(delta(2, 0, 0));
+    assert!(matches!(world.deliver_w_to_r(), Reply::BudgetReceipt(_)));
+    let before = coordinator_balance(&world.home_r);
+    crate::server::harness_listener::federation::spawn::mark_coordinator_stopped_for_test(
+        &world.home_r,
+        SEAT,
+    );
+    let error = decide_remote(
+        &world.home_r,
+        ADDRESS,
+        COORDINATOR,
+        &request.id,
+        &BudgetDecision::Grant {
+            extra: delta(2, 0, 0),
+        },
+    )
+    .unwrap_err();
+    assert!(format!("{error:#}").contains("stopped"), "{error:#}");
+    assert!(pending_wake_for_test(&world.home_r, SEAT).is_none());
+    let db = Store::new(&world.home_r).connect().unwrap();
+    let rows: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM extension_requests WHERE role='coordinator'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(rows, 0, "the pending row is gone");
+    assert_eq!(
+        coordinator_balance(&world.home_r),
+        before,
+        "the coordinator keeps the grant amount"
+    );
+    let answers = outbox::pending_for_test(&Store::new(&world.home_r)).unwrap();
+    assert!(
+        !answers.iter().any(|(_, command)| matches!(
+            &command.body,
+            Operation::Budget(BudgetOperation::Credit { .. })
+        )),
+        "no credit was sent"
+    );
+    let command = world.last_r_command(is_answer);
+    assert!(matches!(
+        &command.body,
+        Operation::Budget(BudgetOperation::ExtensionDenied { reason, .. })
+            if reason.contains("stopped")
+    ));
+    assert!(matches!(
+        world.deliver_r_to_w(command),
+        Reply::BudgetReceipt(_)
+    ));
+    let (status, outcome) = worker_row(&world.home_w);
+    assert_eq!(status, "denied");
+    let outcome: BudgetDecision = serde_json::from_str(&outcome.unwrap()).unwrap();
+    assert!(format!("{outcome:?}").contains("stopped"), "{outcome:?}");
+    let _keep = &world.sandbox;
+}
+
+#[test]
+fn stopped_host_refuses_credit_and_r_refunds_the_envelope() {
+    let world = World::new(envelope(5, 10, 100), envelope(2, 5, 50), Some(50));
+    let request = world.request(delta(2, 0, 0));
+    assert!(matches!(world.deliver_w_to_r(), Reply::BudgetReceipt(_)));
+    let before = coordinator_balance(&world.home_r);
+    decide_remote(
+        &world.home_r,
+        ADDRESS,
+        COORDINATOR,
+        &request.id,
+        &BudgetDecision::Grant {
+            extra: delta(2, 0, 0),
+        },
+    )
+    .unwrap()
+    .expect("R still thinks the seat runs");
+    let command = world.last_r_command(is_answer);
+    let credit_op = command.op;
+    crate::server::harness_listener::federation::spawn::mark_host_stopped_for_test(
+        &world.home_w,
+        SESSION,
+    );
+    assert!(matches!(world.deliver_r_to_w(command), Reply::Refused(_)));
+    let db = Store::new(&world.home_w).connect().unwrap();
+    let credits: i64 = db
+        .query_row("SELECT COUNT(*) FROM credits", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(credits, 1, "the stopped host installs no credit");
+    drop(db);
+    outbox::reject_for_test(
+        &Store::new(&world.home_r),
+        W,
+        credit_op,
+        "Unsupported: the seat stopped before the extension credit arrived",
+    )
+    .unwrap();
+    assert_eq!(
+        coordinator_balance(&world.home_r),
+        before,
+        "R takes the reserved amount back"
+    );
+    let answers = outbox::pending_for_test(&Store::new(&world.home_r)).unwrap();
+    assert!(
+        !answers.iter().any(|(_, command)| command.op == credit_op),
+        "the refused credit is not retried"
+    );
+    assert!(
+        answers.iter().any(|(_, command)| matches!(
+            &command.body,
+            Operation::Budget(BudgetOperation::ExtensionDenied { .. })
+        )),
+        "R tells the host the grant was refused"
+    );
+    let _keep = &world.sandbox;
+}
+
+#[test]
+fn unsupported_coordinator_rejection_tells_worker_and_stops_retry() {
+    let world = World::new(envelope(10, 10, 200), envelope(5, 5, 100), Some(100));
+    let request = world.request(delta(1, 0, 0));
+    let op: OpId = request.id.parse().unwrap();
+    outbox::reject_for_test(
+        &Store::new(&world.home_w),
+        R,
+        op,
+        "the peer's daemon cannot extend budgets: federation minor 3 is below 4",
+    )
+    .unwrap();
+    let (status, outcome) = worker_row(&world.home_w);
+    assert_eq!(status, "denied");
+    let outcome: BudgetDecision = serde_json::from_str(&outcome.unwrap()).unwrap();
+    assert!(
+        format!("{outcome:?}").contains("cannot extend budgets"),
+        "{outcome:?}"
+    );
+    let db = Store::new(&world.home_w).connect().unwrap();
+    let pending: Option<String> = db
+        .query_row(
+            "SELECT pending FROM bindings WHERE seat=?1",
+            [SEAT.0.to_string()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(pending.is_none());
+    drop(db);
+    let retry = outbox::pending_for_test(&Store::new(&world.home_w)).unwrap();
+    assert!(
+        !retry.iter().any(|(_, command)| command.op == op),
+        "a final refusal is not retried forever"
+    );
+    reconcile_for_test(&world.home_w);
+    assert!(
+        !jcode_base::worker_budget::runtime_use(SESSION)
+            .unwrap()
+            .unwrap()
+            .paused,
+        "the refusal resumes the runtime clock"
+    );
+    let _keep = &world.sandbox;
+}
+
+#[test]
+fn unsupported_host_rejection_of_denial_is_final() {
+    let world = World::new(envelope(10, 10, 200), envelope(5, 5, 100), Some(100));
+    let request = world.request(delta(1, 0, 0));
+    assert!(matches!(world.deliver_w_to_r(), Reply::BudgetReceipt(_)));
+    let outcome = BudgetDecision::Deny {
+        reason: "enough".into(),
+    };
+    decide_remote(&world.home_r, ADDRESS, COORDINATOR, &request.id, &outcome).unwrap();
+    let command = world.last_r_command(is_answer);
+    let op = command.op;
+    outbox::reject_for_test(
+        &Store::new(&world.home_r),
+        W,
+        op,
+        "the peer's daemon cannot extend budgets: federation minor 3 is below 4",
+    )
+    .unwrap();
+    let retry = outbox::pending_for_test(&Store::new(&world.home_r)).unwrap();
+    assert!(
+        !retry.iter().any(|(_, command)| command.op == op),
+        "the refused denial is final"
+    );
+    let _keep = &world.sandbox;
 }
 
 #[test]

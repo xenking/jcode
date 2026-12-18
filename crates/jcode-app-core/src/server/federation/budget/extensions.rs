@@ -11,7 +11,7 @@ use std::{collections::HashSet, path::Path, time::Duration};
 
 use anyhow::{Result, ensure};
 use jcode_federation_types::{
-    DaemonId, OpId,
+    Command, DaemonId, OpId, Operation,
     budget::{BudgetOperation, Credit, CreditId, Envelope, MeterSnapshot, SeatId},
 };
 use jcode_session_types::budget::{
@@ -252,6 +252,7 @@ pub(super) fn by_seat(db: &Connection, seat: SeatId, role: &str) -> Result<Optio
 }
 
 /// Find a coordinator-side pending request by the address the coordinator sees.
+#[cfg(test)]
 pub(super) fn coordinator_pending(
     db: &Connection,
     worker: &str,
@@ -263,6 +264,20 @@ pub(super) fn coordinator_pending(
         mapped_row,
     )
     .optional()?)
+}
+
+fn pending_by_request_id(
+    db: &Connection,
+    worker: &str,
+    request_id: &str,
+) -> Result<Option<StoredRequest>> {
+    Ok(db
+        .query_row(
+            &format!("SELECT {COLUMNS} FROM extension_requests WHERE role='coordinator' AND worker=?1 AND request_id=?2 AND status='pending'"),
+            params![worker, request_id],
+            mapped_row,
+        )
+        .optional()?)
 }
 
 pub(super) fn list_pending(home: &Path, role: &str) -> Result<Vec<StoredRequest>> {
@@ -484,6 +499,81 @@ pub(super) fn denial_reason(
     }
 }
 
+pub(super) fn handle_rejected_command(db: &Connection, op: OpId, reason: &str) -> Result<()> {
+    let body: Option<String> = db
+        .query_row(
+            "SELECT body FROM outbox WHERE op=?1",
+            [op.to_string()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(body) = body else {
+        return Ok(());
+    };
+    let command: Command = serde_json::from_str(&body)?;
+    match command.body {
+        Operation::Budget(BudgetOperation::Credit {
+            credit,
+            request: Some(request),
+        }) => refund_rejected_credit(db, credit, request, reason),
+        Operation::Budget(BudgetOperation::ExtensionRequest { seat, .. }) => {
+            let decision = BudgetDecision::Deny {
+                reason: format!("the coordinator's daemon cannot extend budgets: {reason}"),
+            };
+            db.execute(
+                "UPDATE extension_requests SET status='denied', outcome=?3, applied=0, wake_delivered=0 WHERE seat=?1 AND request_id=?2 AND role='worker' AND status='pending'",
+                params![
+                    seat.0.to_string(),
+                    op.to_string(),
+                    serde_json::to_string(&decision)?,
+                ],
+            )?;
+            db.execute(
+                "UPDATE bindings SET pending=NULL WHERE seat=?1 AND pending=?2",
+                params![seat.0.to_string(), op.to_string()],
+            )?;
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+fn refund_rejected_credit(
+    db: &Connection,
+    credit: Credit,
+    request: OpId,
+    reason: &str,
+) -> Result<()> {
+    let mut tree = store::tree(db)?;
+    tree.seal_unused(credit.id)?;
+    let executor = tree.executor(credit.seat)?;
+    let stop_reason =
+        format!("the host refused the extension credit because the seat stopped: {reason}");
+    let decision = BudgetDecision::Deny {
+        reason: stop_reason.clone(),
+    };
+    db.execute(
+        "UPDATE extension_requests SET status='denied', outcome=?3, credit_id=NULL, applied=0, wake_delivered=0 WHERE seat=?1 AND request_id=?2 AND role='coordinator'",
+        params![
+            credit.seat.0.to_string(),
+            request.to_string(),
+            serde_json::to_string(&decision)?,
+        ],
+    )?;
+    outbox::enqueue(
+        db,
+        &format!("extension-denied:{request}"),
+        executor,
+        outbox::fresh_id(),
+        BudgetOperation::ExtensionDenied {
+            seat: credit.seat,
+            request,
+            reason: stop_reason,
+        },
+    )?;
+    store::save_tree(db, &tree)
+}
+
 pub(super) fn hosted_meter_snapshot(
     db: &Connection,
     seat: SeatId,
@@ -582,11 +672,14 @@ pub(crate) fn decide_remote(
     }
     store.ensure_extensions()?;
     let db = store.connect()?;
-    let Some(pending) = coordinator_pending(&db, worker, coordinator)? else {
+    let Some(pending) = pending_by_request_id(&db, worker, request_id)? else {
         return Ok(None);
     };
-    if pending.request_id.to_string() != request_id {
-        anyhow::bail!("budget request has changed");
+    if pending.coordinator != coordinator {
+        anyhow::bail!(
+            "only the seat's coordinator session {} can answer budget request {request_id}",
+            pending.coordinator
+        );
     }
     match decision {
         BudgetDecision::Grant { extra } => {
@@ -594,6 +687,18 @@ pub(crate) fn decide_remote(
                 *extra != BudgetDelta::default(),
                 "grant must be positive and within the requested extension"
             );
+            if let Some(stop) =
+                crate::server::harness_listener::federation::spawn::coordinator_seat_stop_reason(
+                    home,
+                    pending.seat,
+                )
+            {
+                refuse_stopped_grant(home, pending.seat, pending.request_id, stop)?;
+                anyhow::bail!(
+                    "cannot grant budget to {}: {stop}; the pending request was cleared",
+                    pending.worker
+                );
+            }
             grant_request(home, pending.seat, pending.request_id, *extra)?;
         }
         BudgetDecision::Deny { reason } => {
@@ -610,6 +715,33 @@ pub(crate) fn decide_remote(
         "outcome": decision,
         "wake_delivered": true,
     })))
+}
+
+fn refuse_stopped_grant(home: &Path, seat: SeatId, request: OpId, stop: &str) -> Result<()> {
+    let store = Store::new(home);
+    let reason = format!("grant refused: {stop}; the budget extension is refused");
+    store.commit(|db| {
+        let mut tree = store::tree(db)?;
+        tree.deny(seat, request)?;
+        let executor = tree.executor(seat)?;
+        db.execute(
+            "DELETE FROM extension_requests WHERE seat=?1 AND request_id=?2 AND role='coordinator'",
+            params![seat.0.to_string(), request.to_string()],
+        )?;
+        outbox::enqueue(
+            db,
+            &format!("extension-denied:{request}"),
+            executor,
+            outbox::fresh_id(),
+            BudgetOperation::ExtensionDenied {
+                seat,
+                request,
+                reason: reason.clone(),
+            },
+        )?;
+        store::save_tree(db, &tree)?;
+        Ok(())
+    })
 }
 
 pub(super) fn grant_request(

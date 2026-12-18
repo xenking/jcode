@@ -107,7 +107,7 @@ impl Budget {
                     op_conflict()
                 });
             }
-            let result = apply_action(db, peer, op, action, metadata)?;
+            let result = apply_action(db, peer, op, action, metadata, &self.home)?;
             let receipt = BudgetReceipt {
                 receipt: Receipt {
                     op,
@@ -128,12 +128,13 @@ fn apply_action(
     op: OpId,
     action: BudgetOperation,
     metadata: Option<crate::server::harness_listener::federation::spawn::BudgetSeatMetadata>,
+    home: &Path,
 ) -> Result<BudgetResult> {
     let seal = matches!(&action, BudgetOperation::SealCredit { .. });
     let result = match action {
         BudgetOperation::Credit { credit, request } => {
             ensure!(credit.id.0 == op, "credit ID does not match its operation");
-            journal::accept(db, peer, credit, request)?;
+            journal::accept(db, peer, credit, request, home)?;
             if let Some(request) = request {
                 extensions::mark_granted_from_credit(db, credit, request)?;
             }

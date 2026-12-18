@@ -70,6 +70,7 @@ pub(super) fn accept(
     root: DaemonId,
     credit: Credit,
     request: Option<OpId>,
+    home: &std::path::Path,
 ) -> Result<()> {
     let binding = binding_for_seat(db, credit.seat)?;
     ensure!(
@@ -84,6 +85,19 @@ pub(super) fn accept(
         request.is_none() || request == binding.pending,
         "credit does not match the pending extension"
     );
+    if request.is_some() {
+        let session: String = db.query_row(
+            "SELECT session FROM bindings WHERE seat=?1",
+            [credit.seat.0.to_string()],
+            |row| row.get(0),
+        )?;
+        ensure!(
+            !crate::server::harness_listener::federation::spawn::hosted_seat_stopped(
+                home, &session
+            ),
+            "the seat stopped before the extension credit arrived"
+        );
+    }
     db.execute(
         "INSERT INTO credits(id,seat,amount,usage) VALUES(?1,?2,?3,?4)",
         params![

@@ -3,6 +3,9 @@ use serde::{Deserialize, Serialize};
 pub use crate::SeatId;
 use crate::{OpId, Receipt};
 
+/// Highest federation minor version that carries budget extension operations.
+pub const MINOR: u16 = 4;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct CreditId(pub OpId);

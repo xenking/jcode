@@ -120,6 +120,44 @@ pub(in crate::server) fn coordinator_envelope_for_seat(
     Some(remote::coordinator_envelope(&session))
 }
 
+pub(in crate::server) fn coordinator_seat_stop_reason(
+    home: &Path,
+    seat: SeatId,
+) -> Option<&'static str> {
+    let store = store::Store::new(home);
+    let Some(store::SeatBody::Coordinator(record)) = store.current_seat_logged(seat) else {
+        return None;
+    };
+    match record.state {
+        RemoteState::Committed => None,
+        RemoteState::Stopped => Some("the seat is stopped"),
+        RemoteState::StopPending => Some("the seat is stopping"),
+        RemoteState::StopUnconfirmed => Some("the seat stop is unconfirmed"),
+        RemoteState::Failed => Some("the seat failed"),
+        RemoteState::Preparing | RemoteState::Prepared => Some("the seat is not running yet"),
+    }
+}
+
+pub(in crate::server) fn hosted_seat_stopped(home: &Path, session: &str) -> bool {
+    let store = store::Store::new(home);
+    let seats = match store.all_seats() {
+        Ok(seats) => seats,
+        Err(_) => return false,
+    };
+    seats.into_iter().any(|body| match body {
+        store::SeatBody::Host(seat) => {
+            seat.session
+                .as_ref()
+                .is_some_and(|key| key.as_str() == session)
+                && matches!(
+                    seat.state,
+                    store::HostState::Stopped | store::HostState::Stopping
+                )
+        }
+        store::SeatBody::Coordinator(_) => false,
+    })
+}
+
 #[cfg(test)]
 pub(in crate::server) fn save_coordinator_seat_for_test(
     home: &Path,
@@ -236,6 +274,64 @@ pub(in crate::server) fn save_host_seat_for_test(
             Ok(())
         })
         .unwrap();
+}
+
+#[cfg(test)]
+pub(in crate::server) fn mark_coordinator_stopped_for_test(home: &Path, seat: SeatId) {
+    let store = store::Store::new(home);
+    let seats = store.all_seats().unwrap();
+    for body in seats {
+        let store::SeatBody::Coordinator(mut record) = body else {
+            continue;
+        };
+        if record.attempt.seat != seat {
+            continue;
+        }
+        record.state = RemoteState::Stopped;
+        store
+            .commit(|tx| {
+                store.save_seat(
+                    tx,
+                    record.attempt.seat,
+                    record.attempt.generation,
+                    &store::SeatBody::Coordinator(record),
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        return;
+    }
+}
+
+#[cfg(test)]
+pub(in crate::server) fn mark_host_stopped_for_test(home: &Path, session: &str) {
+    let store = store::Store::new(home);
+    let seats = store.all_seats().unwrap();
+    for body in seats {
+        let store::SeatBody::Host(mut seat) = body else {
+            continue;
+        };
+        if seat
+            .session
+            .as_ref()
+            .is_none_or(|key| key.as_str() != session)
+        {
+            continue;
+        }
+        seat.state = store::HostState::Stopped;
+        store
+            .commit(|tx| {
+                store.save_seat(
+                    tx,
+                    seat.attempt.seat,
+                    seat.attempt.generation,
+                    &store::SeatBody::Host(seat),
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        return;
+    }
 }
 
 pub use enroll::{enroll, unenroll};

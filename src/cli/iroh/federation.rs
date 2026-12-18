@@ -393,6 +393,24 @@ async fn carry(
             "peer does not support the federation roster",
         )));
     }
+    if let Request::Command(command) = &request
+        && let Operation::Budget(action) = &command.body
+        && matches!(
+            action,
+            wire::budget::BudgetOperation::ExtensionRequest { .. }
+                | wire::budget::BudgetOperation::ExtensionDenied { .. }
+        )
+        && connected.minor < wire::budget::MINOR
+    {
+        return Ok(Reply::Refused(Refusal::new(
+            RefusalKind::Unsupported,
+            format!(
+                "the peer's daemon cannot extend budgets: federation minor {} is below {}",
+                connected.minor,
+                wire::budget::MINOR
+            ),
+        )));
+    }
     if let Request::Command(command) = &mut request
         && matches!(command.body, Operation::AttachedDirectMessage(_))
     {

@@ -139,6 +139,7 @@ fn record_delivery(
                 crate::logging::warn(&format!(
                     "federation budget {op} to {peer} permanently refused: {reason}"
                 ));
+                super::extensions::handle_rejected_command(db, op, &reason)?;
             }
         }
         Err(error) => {
@@ -152,6 +153,11 @@ fn record_delivery(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+pub(super) fn reject_for_test(store: &Store, peer: DaemonId, op: OpId, reason: &str) -> Result<()> {
+    store.commit(|db| record_delivery(db, peer, op, Ok(Delivery::Rejected(reason.to_owned())), 1))
 }
 
 async fn deliver(requests: &Outbox, peer: DaemonId, command: Command) -> Result<Delivery> {
