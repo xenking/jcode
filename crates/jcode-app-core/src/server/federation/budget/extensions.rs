@@ -680,6 +680,7 @@ async fn reconcile_worker(home: &Path, handles: &crate::server::ServerHandles) {
         if !row.wake_delivered
             && let Some(outcome) = &row.outcome
         {
+            ensure_hosted_member(home, handles, &row.session).await;
             let request = row.budget_request();
             let content = match decision_wake_content(&request, outcome) {
                 Ok(content) => content,
@@ -703,6 +704,86 @@ async fn reconcile_worker(home: &Path, handles: &crate::server::ServerHandles) {
                 mark_wake(&store, row.seat, row.request_id);
             }
         }
+    }
+}
+
+/// A daemon restart loses the in-memory swarm member of a hosted worker. Put
+/// it back before waking the worker so the turn's completion report reaches
+/// R, and use an open event channel so revival can drive the session.
+async fn ensure_hosted_member(home: &Path, handles: &crate::server::ServerHandles, session: &str) {
+    let existing = {
+        let members = handles.swarm_state.members.read().await;
+        members
+            .get(session)
+            .map(|member| member.event_tx.is_closed())
+    };
+    if existing == Some(false) {
+        return;
+    }
+    let Some(seat) =
+        crate::server::harness_listener::federation::spawn::hosted_budget_seat(home, session)
+    else {
+        return;
+    };
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move { while event_rx.recv().await.is_some() {} });
+    if existing == Some(true) {
+        let mut members = handles.swarm_state.members.write().await;
+        if let Some(member) = members.get_mut(session) {
+            member.event_tx = event_tx;
+            return;
+        }
+    }
+    let now = std::time::Instant::now();
+    let swarm_id = crate::server::swarm_id_for_session(session);
+    let friendly_name = seat
+        .label
+        .clone()
+        .or_else(|| crate::id::extract_session_name(session).map(str::to_owned));
+    let member = crate::server::SwarmMember {
+        session_id: session.to_owned(),
+        event_tx,
+        event_txs: std::collections::HashMap::new(),
+        working_dir: Some(std::path::PathBuf::from(&seat.workspace)),
+        swarm_id: swarm_id.clone(),
+        swarm_enabled: true,
+        status: "ready".into(),
+        detail: None,
+        task_label: None,
+        friendly_name,
+        report_back_to_session_id: Some(seat.coordinator.to_string()),
+        latest_completion_report: None,
+        role: "agent".into(),
+        joined_at: now,
+        last_status_change: now,
+        is_headless: true,
+        output_tail: None,
+        todo_progress: None,
+        todo_items: Vec::new(),
+        runtime: crate::protocol::SwarmMemberRuntime {
+            isolation: jcode_session_types::WorkerIsolation::Shared,
+            model: Some(seat.model.clone()),
+            provider: Some(seat.route_provider.clone()),
+            effort: seat.effort.clone(),
+            elapsed_secs: Some(0),
+            ..Default::default()
+        },
+    };
+    handles
+        .swarm_state
+        .members
+        .write()
+        .await
+        .insert(session.to_owned(), member);
+    if let Some(swarm_id) = swarm_id {
+        handles
+            .swarm_state
+            .swarms_by_id
+            .write()
+            .await
+            .entry(swarm_id)
+            .or_default()
+            .insert(session.to_owned());
     }
 }
 
