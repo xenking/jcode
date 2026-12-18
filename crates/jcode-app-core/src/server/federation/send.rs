@@ -126,18 +126,8 @@ pub(in crate::server) async fn send_direct_message_with_op(
     tldr: Option<String>,
     op: OpId,
 ) -> Result<DirectSend> {
-    let sender = MESSAGE_SENDER
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
-        .context("remote messages need `[iroh] enabled = true` and an iroh build")?;
-    let message = DirectMessage {
-        from: link.local.clone(),
-        to: link.remote.clone(),
-        text,
-        tldr,
-        attempt: super::spawn::attempt_for_dm(link.local.as_str(), &link.address.to_string()),
-    };
+    let sender = message_sender()?;
+    let message = direct_message(link, text, tldr);
     #[cfg(feature = "federation-blobs")]
     let body = if message.text.contains("[#") {
         let (blobs, peer) = (sender.blobs.clone(), link.daemon);
@@ -147,6 +137,46 @@ pub(in crate::server) async fn send_direct_message_with_op(
     };
     #[cfg(not(feature = "federation-blobs"))]
     let body = Operation::DirectMessage(message);
+    send_body_with_op(&sender, link, op, body).await
+}
+
+/// Send text as text under `op`, without resolving attachment markers. Used
+/// by governance, whose local Send path never attaches or seals files.
+pub(in crate::server) async fn send_direct_text_message_with_op(
+    link: &Link,
+    text: String,
+    tldr: Option<String>,
+    op: OpId,
+) -> Result<DirectSend> {
+    let sender = message_sender()?;
+    let message = direct_message(link, text, tldr);
+    send_body_with_op(&sender, link, op, Operation::DirectMessage(message)).await
+}
+
+fn message_sender() -> Result<MessageSender> {
+    MESSAGE_SENDER
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+        .context("remote messages need `[iroh] enabled = true` and an iroh build")
+}
+
+fn direct_message(link: &Link, text: String, tldr: Option<String>) -> DirectMessage {
+    DirectMessage {
+        from: link.local.clone(),
+        to: link.remote.clone(),
+        text,
+        tldr,
+        attempt: super::spawn::attempt_for_dm(link.local.as_str(), &link.address.to_string()),
+    }
+}
+
+async fn send_body_with_op(
+    sender: &MessageSender,
+    link: &Link,
+    op: OpId,
+    body: Operation,
+) -> Result<DirectSend> {
     let attempt_timeout = if matches!(body, Operation::AttachedDirectMessage(_)) {
         SEND_DEADLINE - Duration::from_secs(1)
     } else {

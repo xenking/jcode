@@ -59,6 +59,7 @@ pub use links::{Link, Links, RemoteAddress};
 pub use request::Outgoing;
 pub(in crate::server) use send::{
     DirectSend, linked_target, send_direct_message, send_direct_message_with_op,
+    send_direct_text_message_with_op,
 };
 use tokio::sync::{broadcast, mpsc};
 

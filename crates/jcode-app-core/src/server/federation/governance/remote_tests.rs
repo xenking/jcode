@@ -899,6 +899,205 @@ async fn remote_submit_rechecks_claim_under_gate_for_concurrent_payload() {
     );
 }
 
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn roster_row_removal_emits_one_remote_seat_left() {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let fixture = fixture(home.path(), SeatLifecycle::Running).await;
+    let (snapshot, seat) = inspect_remote(&fixture).await;
+    assert_eq!(seat.id, fixture.remote_seat);
+    let (mut live, task) = stream(
+        &fixture.gov,
+        CLIENT,
+        &Request::Subscribe {
+            swarm: fixture.swarm,
+            after: snapshot.cursor,
+            transcript: Vec::new(),
+        },
+    )
+    .await;
+    std::fs::write(home.path().join("federation/roster-seats"), "").unwrap();
+    fixture.roster.refresh_bindings().unwrap();
+    let Reply::Snapshot(after) = request(
+        &fixture.gov,
+        CLIENT,
+        Request::Inspect {
+            swarm: fixture.swarm,
+        },
+    )
+    .await
+    else {
+        panic!("expected snapshot")
+    };
+    assert!(
+        after
+            .seats
+            .iter()
+            .all(|seat| seat.id != fixture.remote_seat)
+    );
+    let mut lefts = 0usize;
+    loop {
+        match maybe_reply(&mut live, Duration::from_millis(700)).await {
+            Some(Reply::Replay {
+                item: ReplayItem::Heartbeat,
+            }) => continue,
+            Some(Reply::Replay {
+                item: ReplayItem::SeatLeft { seat: left, .. },
+            }) => {
+                if left == fixture.remote_seat {
+                    lefts += 1;
+                }
+            }
+            Some(other) => panic!("unexpected reply: {other:?}"),
+            None => break,
+        }
+    }
+    assert_eq!(lefts, 1, "one seat_left for one removed roster row");
+    live.shutdown().await.unwrap();
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn coordinator_rejoin_reannounces_remote_seat_once_without_dup_refresh_arrival() {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let fixture = fixture(home.path(), SeatLifecycle::Running).await;
+    let (snapshot, seat) = inspect_remote(&fixture).await;
+    assert_eq!(seat.id, fixture.remote_seat);
+    let (mut live, task) = stream(
+        &fixture.gov,
+        CLIENT,
+        &Request::Subscribe {
+            swarm: fixture.swarm,
+            after: snapshot.cursor,
+            transcript: Vec::new(),
+        },
+    )
+    .await;
+    assert_eq!(
+        reply(&mut live).await,
+        Reply::Replay {
+            item: ReplayItem::Heartbeat
+        }
+    );
+    fixture
+        .gov
+        .swarm
+        .swarms_by_id
+        .write()
+        .await
+        .get_mut("native")
+        .unwrap()
+        .remove(COORD);
+    let _ = request(
+        &fixture.gov,
+        CLIENT,
+        Request::Inspect {
+            swarm: fixture.swarm,
+        },
+    )
+    .await;
+    let departure = loop {
+        match reply(&mut live).await {
+            Reply::Replay {
+                item: ReplayItem::Heartbeat,
+            } => continue,
+            Reply::Replay {
+                item: ReplayItem::SeatLeft { cursor, seat, .. },
+            } if seat == fixture.remote_seat => break cursor,
+            other => panic!("unexpected replay: {other:?}"),
+        }
+    };
+    fixture
+        .gov
+        .swarm
+        .swarms_by_id
+        .write()
+        .await
+        .get_mut("native")
+        .unwrap()
+        .insert(COORD.to_owned());
+    let _ = request(
+        &fixture.gov,
+        CLIENT,
+        Request::Inspect {
+            swarm: fixture.swarm,
+        },
+    )
+    .await;
+    let mut arrivals = Vec::new();
+    loop {
+        match maybe_reply(&mut live, Duration::from_millis(700)).await {
+            Some(Reply::Replay {
+                item: ReplayItem::Heartbeat,
+            }) => continue,
+            Some(Reply::Replay {
+                item:
+                    ReplayItem::SeatStatus {
+                        cursor,
+                        seat,
+                        status,
+                        ..
+                    },
+            }) if seat == fixture.remote_seat && cursor > departure => {
+                arrivals.push(status);
+            }
+            Some(other) => panic!("unexpected reply: {other:?}"),
+            None => break,
+        }
+    }
+    assert_eq!(
+        arrivals,
+        vec![SeatStatus::Running],
+        "one re-announcement with current status after rejoin"
+    );
+
+    // A new row that becomes visible through an ordinary refresh must not be
+    // announced twice by the visibility sync.
+    let second = SeatId(OpId::from_bytes([0x73; 16]));
+    std::fs::write(
+        home.path().join("federation/roster-seats"),
+        format!(
+            "observe {} {COORD} session_fox {PEER} fox@ai-core\nobserve {} {COORD} session_fox2 {PEER} fox2@ai-core\n",
+            fixture.remote_seat.0, second.0
+        ),
+    )
+    .unwrap();
+    fixture.roster.refresh_bindings().unwrap();
+    let _ = request(
+        &fixture.gov,
+        CLIENT,
+        Request::Inspect {
+            swarm: fixture.swarm,
+        },
+    )
+    .await;
+    let mut second_statuses = Vec::new();
+    loop {
+        match maybe_reply(&mut live, Duration::from_millis(700)).await {
+            Some(Reply::Replay {
+                item: ReplayItem::Heartbeat,
+            }) => continue,
+            Some(Reply::Replay {
+                item: ReplayItem::SeatStatus { seat, status, .. },
+            }) if seat == second => second_statuses.push(status),
+            Some(other) => panic!("unexpected reply: {other:?}"),
+            None => break,
+        }
+    }
+    assert_eq!(
+        second_statuses,
+        vec![SeatStatus::Pending],
+        "ordinary refresh arrival is announced once"
+    );
+    live.shutdown().await.unwrap();
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+}
+
 #[derive(Default)]
 struct CountWakes {
     wakes: Arc<AtomicU64>,
@@ -1076,5 +1275,132 @@ async fn remote_send_delivers_once_across_repeats_and_a_dropped_link() {
         3,
         "the retry reached the receiver"
     );
+    restore_home(previous);
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn remote_send_with_marker_reuses_receipt_after_lost_receipt() {
+    let _lock = crate::storage::lock_test_env();
+    let previous = jcode_env::var_os("JCODE_HOME");
+    let home = tempfile::tempdir().unwrap();
+    crate::env::set_var("JCODE_HOME", home.path());
+    let fixture = fixture(home.path(), SeatLifecycle::Running).await;
+    write_link(
+        home.path(),
+        &format!("{COORD} fox@ai-core {PEER} session_fox"),
+    );
+    let work = home.path().join("coord-work");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(work.join("note"), b"marker payload").unwrap();
+    let session = crate::session::Session::create_with_id(COORD.to_owned(), None, None);
+    let mut value = serde_json::to_value(&session).unwrap();
+    value["working_dir"] = serde_json::json!(work.to_string_lossy().to_string());
+    let session_path = crate::session::session_path(COORD).unwrap();
+    std::fs::create_dir_all(session_path.parent().unwrap()).unwrap();
+    std::fs::write(&session_path, serde_json::to_vec(&value).unwrap()).unwrap();
+
+    let wakes = Arc::new(AtomicU64::new(0));
+    let (outbox, mut outgoing) = Outbox::channel();
+    #[cfg(feature = "federation-blobs")]
+    let blobs = Arc::new(super::super::blobs::BlobStore::open(&home.path().join("blobs")).unwrap());
+    #[cfg(feature = "federation-blobs")]
+    send::register(outbox, blobs);
+    #[cfg(not(feature = "federation-blobs"))]
+    send::register(outbox);
+    let responder_wakes = Arc::clone(&wakes);
+    tokio::spawn(async move {
+        let mut seen: std::collections::HashMap<
+            OpId,
+            (
+                jcode_federation_types::Digest,
+                jcode_federation_types::Receipt,
+            ),
+        > = std::collections::HashMap::new();
+        while let Some(outgoing) = outgoing.recv().await {
+            let reply = match &outgoing.request {
+                jcode_federation_types::Request::Command(command) => {
+                    let digest = command.body.digest().expect("digest");
+                    if let Some((prior, receipt)) = seen.get(&command.op) {
+                        if *prior == digest {
+                            jcode_federation_types::Reply::Receipt(receipt.clone())
+                        } else {
+                            jcode_federation_types::Reply::Refused(
+                                jcode_federation_types::Refusal::new(
+                                    jcode_federation_types::RefusalKind::OpConflict,
+                                    "operation digest differs",
+                                ),
+                            )
+                        }
+                    } else {
+                        let receipt = jcode_federation_types::Receipt {
+                            op: command.op,
+                            payload: digest,
+                            message: jcode_federation_types::MessageId::derive(
+                                SELF_DAEMON,
+                                command.op,
+                            ),
+                        };
+                        seen.insert(command.op, (digest, receipt.clone()));
+                        responder_wakes.fetch_add(1, Ordering::SeqCst);
+                        jcode_federation_types::Reply::Receipt(receipt)
+                    }
+                }
+                other => {
+                    jcode_federation_types::Reply::Refused(jcode_federation_types::Refusal::new(
+                        jcode_federation_types::RefusalKind::Unsupported,
+                        format!("unexpected request {other:?}"),
+                    ))
+                }
+            };
+            let _ = outgoing.reply.send(Ok(reply));
+        }
+    });
+
+    let (_, seat) = inspect_remote(&fixture).await;
+    let selector = SeatSelector {
+        swarm: fixture.swarm,
+        seat: seat.id,
+    };
+    let command = Command::Send {
+        text: "see [#file:note]".into(),
+    };
+    let submit = Request::Submit {
+        op: OP,
+        seat: selector,
+        command: command.clone(),
+    };
+    let Reply::Submitted {
+        outcome: SubmitOutcome::Receipt(first),
+    } = request(&fixture.gov, CLIENT, submit.clone()).await
+    else {
+        panic!("expected the first send receipt")
+    };
+    assert_eq!(wakes.load(Ordering::SeqCst), 1);
+
+    // The host committed, then the governance receipt was lost. Retrying the
+    // same key must reuse the original payload and return the same receipt.
+    let service: MissionKey = "controller".parse().unwrap();
+    let payload = payload_digest(&(selector, &command)).unwrap();
+    fixture
+        .gov
+        .store
+        .save_claim(
+            &service,
+            OP,
+            &super::store::Claim {
+                payload,
+                receipt: None,
+            },
+        )
+        .unwrap();
+    let Reply::Submitted { outcome } = request(&fixture.gov, CLIENT, submit).await else {
+        panic!("expected a retry reply")
+    };
+    match outcome {
+        SubmitOutcome::Receipt(retried) => assert_eq!(retried, first),
+        other => panic!("retry after lost receipt returned {other:?}"),
+    }
+    assert_eq!(wakes.load(Ordering::SeqCst), 1, "delivered once");
     restore_home(previous);
 }

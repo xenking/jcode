@@ -53,7 +53,10 @@ struct State {
     present: HashMap<SeatId, Present>,
     entries: VecDeque<RemoteEntry>,
     evicted_through: Option<Cursor>,
-    visible: HashMap<SwarmId, HashSet<SeatId>>,
+    /// Previous coordinator session set seen by each swarm. Empty sets are
+    /// retained so a later membership return is distinguishable from a first
+    /// sighting. Bounded by the enrolled mission swarms this daemon serves.
+    members: HashMap<SwarmId, HashSet<String>>,
 }
 
 pub(super) struct RemoteWindow {
@@ -148,10 +151,10 @@ impl RemoteSeats {
         }
     }
 
-    /// Record seats that stopped being visible to `swarm` because their
-    /// coordinator session left its membership set. Roster rows can remain
-    /// after a coordinator disables the swarm feature, so replay must emit
-    /// the departure even though those rows are still in `present`.
+    /// Record seats becoming visible or hidden because their coordinator
+    /// session joined or left `swarm`'s membership set. Roster rows can remain
+    /// after a coordinator disables the swarm feature, so replay must emit a
+    /// departure and a later arrival even though the row itself never changed.
     pub(super) fn sync_visibility(
         &self,
         swarm: SwarmId,
@@ -160,43 +163,47 @@ impl RemoteSeats {
         counter: &AtomicU64,
     ) {
         let mut state = self.lock();
-        let current: HashSet<SeatId> = state
-            .present
-            .iter()
-            .filter(|(_, present)| sessions.contains(&present.session))
-            .map(|(seat, _)| *seat)
-            .collect();
-        let previous = state.visible.get(&swarm).cloned().unwrap_or_default();
-        if previous == current {
+        let Some(previous) = state.members.get(&swarm).cloned() else {
+            state.members.insert(swarm, sessions.clone());
+            return;
+        };
+        if previous == *sessions {
             return;
         }
-        let mut departed: Vec<(SeatId, String)> = previous
-            .difference(&current)
-            .map(|seat| {
-                let session = state
-                    .present
-                    .get(seat)
-                    .map(|present| present.session.clone())
-                    .unwrap_or_default();
-                (*seat, session)
-            })
-            .collect();
-        departed.sort_by_key(|(seat, _)| *seat);
-        for (seat, session) in departed {
+        let mut changes: Vec<(SeatId, RemoteEntryKind, String)> = Vec::new();
+        for (seat, present) in &state.present {
+            let was_member = previous.contains(&present.session);
+            let is_member = sessions.contains(&present.session);
+            if was_member && !is_member {
+                changes.push((*seat, RemoteEntryKind::Left, present.session.clone()));
+            } else if !was_member && is_member {
+                changes.push((
+                    *seat,
+                    RemoteEntryKind::Status {
+                        status: present.status.clone(),
+                        remote: present.remote.clone(),
+                    },
+                    present.session.clone(),
+                ));
+            }
+        }
+        changes.sort_by_key(|(seat, _, _)| *seat);
+        let changed = !changes.is_empty();
+        for (seat, kind, session) in changes {
             push_entry(
                 &mut state,
                 RemoteEntry {
                     cursor: epoch.cursor(counter.fetch_add(1, Ordering::SeqCst)),
                     session,
                     seat,
-                    kind: RemoteEntryKind::Left,
+                    kind,
                     swarm: Some(swarm),
                 },
             );
         }
-        state.visible.insert(swarm, current);
+        state.members.insert(swarm, sessions.clone());
         drop(state);
-        if self.wake.send(()).is_err() {
+        if changed && self.wake.send(()).is_err() {
             crate::logging::debug("governance remote seat change had no listeners");
         }
     }

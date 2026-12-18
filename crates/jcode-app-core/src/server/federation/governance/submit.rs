@@ -263,7 +263,7 @@ impl Governance {
                 // retry loop: another submit must still reach local seats.
                 drop(_write);
                 let outcome =
-                    crate::server::harness_listener::federation::send_direct_message_with_op(
+                    crate::server::harness_listener::federation::send_direct_text_message_with_op(
                         &link, text, None, remote_op,
                     )
                     .await;
