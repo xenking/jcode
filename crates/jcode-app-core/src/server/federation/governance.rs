@@ -424,7 +424,11 @@ impl Governance {
                     .last()
                     .map_or_else(|| self.epoch.base(), |entry| entry.cursor),
             );
-            let cursor = latest.max(self.binding_floors.floor(native, latest));
+            let binding_floor = self.binding_floors.floor(native, latest);
+            let floor = remote
+                .floor
+                .map_or_else(|| self.epoch.base(), |floor| floor.max(binding_floor));
+            let cursor = latest.max(binding_floor).max(floor);
             let remote_now = self.remote.snapshot(&sessions);
             (cursor, remote_now)
         } else {

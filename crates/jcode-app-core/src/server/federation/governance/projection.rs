@@ -89,7 +89,8 @@ impl Epoch {
         let latest = self
             .latest(history)
             .max(remote.last().map_or(self.base(), |entry| entry.cursor))
-            .max(binding_floor);
+            .max(binding_floor)
+            .max(floor);
         let mut items = Vec::new();
         let after = if after == Cursor(0) && floor == self.base() {
             floor

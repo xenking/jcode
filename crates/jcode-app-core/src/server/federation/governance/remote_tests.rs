@@ -1510,6 +1510,126 @@ async fn submit_rechecks_scope_after_gate_for_remote_seat() {
     restore_home(previous);
 }
 
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn quiet_swarm_resume_after_remote_eviction_gaps_once() {
+    use crate::protocol::swarm_roster::{Execution, RosterLifecycle, RosterLink, RosterRow};
+
+    let _lock = crate::storage::lock_test_env();
+    let previous = jcode_env::var_os("JCODE_HOME");
+    let home = tempfile::tempdir().unwrap();
+    crate::env::set_var("JCODE_HOME", home.path());
+    let gov = setup(home.path(), Arc::new(SessionManager::new()));
+    let _swarm_a = ensured(&gov).await;
+    enroll(
+        home.path(),
+        OTHER,
+        "other".parse().unwrap(),
+        ["other-mission".parse().unwrap()].into(),
+        Default::default(),
+        [("other-mission".parse().unwrap(), "native-b".to_owned())].into(),
+    )
+    .unwrap();
+    let Reply::Ensured { swarm: _swarm_b } = request(
+        &gov,
+        OTHER,
+        Request::EnsureSwarm {
+            op: OpId::from_bytes([0x76; 16]),
+            mission: "other-mission".parse().unwrap(),
+            spec: Default::default(),
+        },
+    )
+    .await
+    else {
+        panic!("expected second swarm")
+    };
+    gov.swarm
+        .swarms_by_id
+        .write()
+        .await
+        .insert("native-b".into(), ["session_b".to_owned()].into());
+    let Reply::Snapshot(old) = request(&gov, CLIENT, Request::Inspect { swarm: _swarm_a }).await
+    else {
+        panic!("expected old snapshot")
+    };
+    let seat = SeatId(OpId::from_bytes([0x77; 16]));
+    let mut row = RosterRow {
+        seat_id: seat.0.to_string(),
+        address: "b@ai-core".into(),
+        host: "ai-core".into(),
+        execution: Some(Execution {
+            lifecycle: RosterLifecycle::Running,
+            source_cursor: 0,
+        }),
+        link: RosterLink::Connected,
+        path: None,
+        last_seen_unix_ms: None,
+        gap: None,
+        history_hole: None,
+        stop: None,
+        hosted_here: false,
+        coordinator: None,
+        tools: None,
+        best_effort_stop: false,
+    };
+    let mut rows = vec![("session_b".to_owned(), row.clone())];
+    for i in 0..4097u64 {
+        row.execution = Some(Execution {
+            lifecycle: if i % 2 == 0 {
+                RosterLifecycle::Waiting
+            } else {
+                RosterLifecycle::Running
+            },
+            source_cursor: i + 1,
+        });
+        rows[0].1 = row.clone();
+        gov.remote
+            .refresh(&rows, gov.epoch, &gov.swarm.event_counter);
+    }
+    let first = gov
+        .subscribe_replay(CLIENT, _swarm_a, old.cursor)
+        .await
+        .unwrap()
+        .unwrap();
+    let resume_after = match first.items.first() {
+        Some(ReplayItem::Gap { resume_after }) => *resume_after,
+        other => panic!("expected a gap on first resume, got {other:?}"),
+    };
+    assert_eq!(
+        first
+            .items
+            .iter()
+            .filter(|item| matches!(item, ReplayItem::Gap { .. }))
+            .count(),
+        1
+    );
+    let Reply::Snapshot(snapshot) =
+        request(&gov, CLIENT, Request::Inspect { swarm: _swarm_a }).await
+    else {
+        panic!("expected snapshot after gap")
+    };
+    assert_eq!(snapshot.cursor, resume_after);
+    assert_eq!(first.cursor, resume_after);
+    let mut gaps = 1usize;
+    let mut cursor = snapshot.cursor;
+    for _ in 0..2 {
+        let tick = gov
+            .subscribe_replay(CLIENT, _swarm_a, cursor)
+            .await
+            .unwrap()
+            .unwrap();
+        gaps += tick
+            .items
+            .iter()
+            .filter(|item| matches!(item, ReplayItem::Gap { .. }))
+            .count();
+        cursor = tick.cursor;
+    }
+    assert_eq!(gaps, 1, "one gap over three iterations");
+    assert_eq!(cursor, resume_after);
+    restore_home(previous);
+}
+
 #[derive(Default)]
 struct CountWakes {
     wakes: Arc<AtomicU64>,
