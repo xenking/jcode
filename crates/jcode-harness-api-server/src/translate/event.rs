@@ -895,28 +895,7 @@ impl BridgeState {
                     Ok(messages) => messages,
                     Err(error) => return Self::invalid_daemon_event(Some(api_id), error),
                 };
-                let messages = raw_messages
-                    .iter()
-                    .map(|m| HistoryMessage {
-                        id: m["id"].as_str().map(str::to_string),
-                        attachments: serde_json::from_value(m["attachments"].clone())
-                            .unwrap_or_default(),
-                        // Statistics were optional in older daemon history. Malformed
-                        // optional display metadata must not discard the transcript.
-                        response_stats: serde_json::from_value(m["response_stats"].clone())
-                            .inspect_err(|error| {
-                                diag!("harness optional response statistics invalid: {error}")
-                            })
-                            .unwrap_or(None),
-                        timestamp_ms: m["timestamp_ms"].as_i64(),
-                        author: serde_json::from_value(m["author"].clone()).unwrap_or(None),
-                        role: m["role"].as_str().unwrap_or("").to_string(),
-                        content: m["content"].as_str().unwrap_or("").to_string(),
-                        tool: Self::history_tool(m),
-                        ask: Self::history_client_ask(m),
-                        memory: Self::memory_display(m),
-                    })
-                    .collect();
+                let messages = raw_messages.iter().map(Self::history_message).collect();
                 let images = match Self::daemon_list(event, "images") {
                     Ok(images) => images,
                     Err(error) => return Self::invalid_daemon_event(Some(api_id), error),
@@ -1154,25 +1133,7 @@ impl BridgeState {
                 };
                 let mut messages: Vec<HistoryMessage> = event["messages"]
                     .as_array()
-                    .map(|messages| {
-                        messages
-                            .iter()
-                            .map(|m| HistoryMessage {
-                                id: m["id"].as_str().map(str::to_string),
-                                attachments: serde_json::from_value(m["attachments"].clone())
-                                    .unwrap_or_default(),
-                                response_stats: serde_json::from_value(m["response_stats"].clone())
-                                    .unwrap_or(None),
-                                timestamp_ms: m["timestamp_ms"].as_i64(),
-                                author: serde_json::from_value(m["author"].clone()).unwrap_or(None),
-                                role: m["role"].as_str().unwrap_or("").to_string(),
-                                content: m["content"].as_str().unwrap_or("").to_string(),
-                                tool: Self::history_tool(m),
-                                ask: Self::history_client_ask(m),
-                                memory: Self::memory_display(m),
-                            })
-                            .collect()
-                    })
+                    .map(|messages| messages.iter().map(Self::history_message).collect())
                     .unwrap_or_default();
                 // A stored terminal-looking row can still belong to a running
                 // turn (e.g. an automatic continuation). Do not show a footer yet.

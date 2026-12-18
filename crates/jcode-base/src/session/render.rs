@@ -9,6 +9,7 @@ mod owner_prompts;
 #[cfg(test)]
 mod prompt_count_tests;
 mod response_stats;
+mod row_ids;
 #[cfg(test)]
 mod setting_rows_tests;
 pub use owner_prompts::{OwnerPrompt, is_owner_prompt_row};
@@ -828,7 +829,7 @@ fn render_messages_and_images_internal(
                         }
                         text.clear();
                         reasoning.clear();
-                        push_text_rows(
+                        row_ids::push_text_rows(
                             &mut rendered,
                             &mut text_boundaries,
                             reasoning_len,
@@ -989,7 +990,7 @@ fn render_messages_and_images_internal(
                         let reasoning_len = reasoning.len();
                         text.clear();
                         reasoning.clear();
-                        push_text_rows(
+                        row_ids::push_text_rows(
                             &mut rendered,
                             &mut text_boundaries,
                             reasoning_len,
@@ -1045,7 +1046,7 @@ fn render_messages_and_images_internal(
             } else {
                 format!("{}{}", reasoning, text)
             };
-            push_text_rows(
+            row_ids::push_text_rows(
                 &mut rendered,
                 &mut text_boundaries,
                 reasoning_len,
@@ -1085,46 +1086,8 @@ fn render_messages_and_images_internal(
     }
     rendered.extend(replay_rows.map(|(_, row)| row));
     insert_compaction_rows(session, &mut rendered, render_start_idx);
-    // A row's identity is the durable stored message it came from plus its
-    // ordinal among that message's rendered rows. Both survive reload,
-    // restart and compaction, while rendered indices do not. Rows with no
-    // stored message origin keep `id: None`.
-    let mut row_ordinals: HashMap<usize, usize> = HashMap::new();
-    for row in &mut rendered {
-        let Some(stored_index) = row.stored_index else {
-            continue;
-        };
-        let Some(message) = session.messages.get(stored_index) else {
-            continue;
-        };
-        let ordinal = row_ordinals.entry(stored_index).or_default();
-        row.id = Some(format!("{}:{}:{}", session.id, message.id, *ordinal));
-        *ordinal += 1;
-    }
-    response_stats::attach(&session.messages, &mut rendered);
+    row_ids::finalize(session, &mut rendered);
     (rendered, images, compacted_info, image_ids)
-}
-
-fn push_text_rows(
-    rendered: &mut Vec<RenderedMessage>,
-    boundaries: &mut Vec<usize>,
-    reasoning_len: usize,
-    mut row: RenderedMessage,
-) {
-    if !boundaries.is_empty() {
-        let content = std::mem::take(&mut row.content);
-        let mut start = 0;
-        for end in boundaries.drain(..).map(|offset| reasoning_len + offset) {
-            rendered.push(RenderedMessage {
-                content: content[start..end].to_owned(),
-                tool_calls: Vec::new(),
-                ..row.clone()
-            });
-            start = end;
-        }
-        row.content = content[start..].to_owned();
-    }
-    rendered.push(row);
 }
 
 /// One stored memory injection as a transcript row.

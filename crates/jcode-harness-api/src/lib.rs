@@ -104,6 +104,10 @@ pub use worker_meta::{local_worker_meta, worker_ids, worker_meta, worker_meta_fo
 mod schema_snapshot_tests;
 
 #[cfg(test)]
+#[path = "harness_api_tests/history_row_ids.rs"]
+mod history_row_ids_tests;
+
+#[cfg(test)]
 #[path = "harness_api_tests/history_tool.rs"]
 mod history_tool_tests;
 
