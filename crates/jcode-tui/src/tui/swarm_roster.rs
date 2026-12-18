@@ -107,6 +107,7 @@ mod tests {
             stop: Some(RosterStop::Pending),
             hosted_here: false,
             coordinator: None,
+            tools: None,
             best_effort_stop: false,
         };
         let wide = lines(std::slice::from_ref(&row), 100, 8);

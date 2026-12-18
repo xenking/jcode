@@ -295,6 +295,7 @@ impl Roster {
                             stop: hosted.pending().map(|_| RosterStop::Pending),
                             hosted_here: true,
                             coordinator: Some(binding.address.to_string()),
+                            tools: seat.binding.tools.clone(),
                             best_effort_stop: false,
                         },
                     ),
@@ -340,6 +341,7 @@ impl Roster {
                                 stop,
                                 hosted_here: false,
                                 coordinator: None,
+                                tools: seat.binding.tools.clone(),
                                 best_effort_stop,
                             },
                         )

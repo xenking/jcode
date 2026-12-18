@@ -28,6 +28,8 @@ mod list_models;
 #[path = "comm_session/remote_spawn.rs"]
 mod remote_spawn;
 pub(in crate::server) use list_models::handle_comm_list_models;
+#[cfg(test)]
+pub(in crate::server) use remote_spawn::grant_admission;
 #[path = "comm_session/owner_grant.rs"]
 pub(in crate::server) mod owner_grant;
 #[path = "comm_session/spawn_response.rs"]
@@ -146,7 +148,7 @@ async fn existing_spawn_worker(
             None => match crate::server::harness_listener::federation::spawn::remote_spawn_info(
                 &worker,
             ) {
-                Some((isolation, _)) => isolation,
+                Some((isolation, ..)) => isolation,
                 None => anyhow::Context::with_context(Session::load_startup_stub(&worker), || {
                     format!(
                         "Todo lane is assigned to worker {worker}, but its session could not be loaded"

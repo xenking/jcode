@@ -32,6 +32,8 @@ pub(crate) enum PersistedSwarmMutationResponse {
         working_dir: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         worker_speed: Option<jcode_message_types::WorkerSpeedStatus>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tools: Option<Vec<String>>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         approval_notes: Vec<String>,
     },
@@ -62,6 +64,7 @@ impl PersistedSwarmMutationResponse {
                 isolation,
                 working_dir,
                 worker_speed,
+                tools,
                 approval_notes,
             } => match super::spawn_policy::stopped_spawn_message(&new_session_id) {
                 Some(message) => ServerEvent::Error {
@@ -76,6 +79,7 @@ impl PersistedSwarmMutationResponse {
                     isolation,
                     working_dir,
                     worker_speed,
+                    tools,
                     approval_notes,
                 },
             },

@@ -630,7 +630,7 @@ pub(in crate::server) fn worker_parent_link(from_session: &str) -> Option<(Link,
 
 pub(in crate::server) fn remote_spawn_info(
     address: &str,
-) -> Option<(WorkerIsolation, Option<String>)> {
+) -> Option<(WorkerIsolation, Option<String>, Option<Vec<String>>)> {
     let spawn = active()?;
     let seat = spawn.coordinator.seat_info(address)?;
     let isolation = match seat.isolation.as_deref() {
@@ -638,7 +638,8 @@ pub(in crate::server) fn remote_spawn_info(
         Some("read-only") => WorkerIsolation::ReadOnly,
         _ => WorkerIsolation::Shared,
     };
-    Some((isolation, Some(seat.workspace)))
+    let tools = Some(seat.prepare.placement.tools);
+    Some((isolation, Some(seat.workspace), tools))
 }
 
 /// Replace or append one binding line in `$JCODE_HOME/federation/roster-seats`.
@@ -682,7 +683,7 @@ pub(super) fn write_roster_line(home: &Path, seat_key: &str, line: String) {
         Some(value) => *value,
         None => "",
     };
-    let address = match fields.last() {
+    let address = match fields.get(5) {
         Some(value) => *value,
         None => "",
     };
@@ -700,7 +701,7 @@ pub(super) fn write_roster_line(home: &Path, seat_key: &str, line: String) {
             if is_observe
                 && parts.first() == Some(&"observe")
                 && parts.get(2).copied() == Some(coordinator)
-                && parts.last().copied() == Some(address)
+                && parts.get(5).copied() == Some(address)
             {
                 return false;
             }

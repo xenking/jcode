@@ -179,6 +179,7 @@ impl Coordinator {
         let mut resolved = placement::resolve_placement_against(
             self.transport.as_ref(),
             spec.placement.peer,
+            &spec.host_label,
             &spec.agents,
             &spec.owner,
             &spec.grant_constraints,
@@ -401,6 +402,7 @@ impl Coordinator {
             },
             record.peer,
             &record.address,
+            &record.prepare.placement.tools,
         );
     }
 
@@ -1081,9 +1083,11 @@ pub(crate) fn write_observe_binding(
     binding: &SeatBinding,
     peer: DaemonId,
     address: &str,
+    tools: &[String],
 ) {
+    let tools = serde_json::to_string(tools).unwrap_or_else(|_| "[]".to_owned());
     let line = format!(
-        "observe {} {} {} {peer} {address}",
+        "observe {} {} {} {peer} {address} tools={tools}",
         binding.seat.0, binding.coordinator, binding.executor
     );
     super::write_roster_line(home, &binding.seat.0.to_string(), line);

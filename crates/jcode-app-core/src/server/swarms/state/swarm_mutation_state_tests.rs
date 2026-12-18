@@ -61,6 +61,7 @@ async fn swarm_mutation_replays_persisted_spawn_response() {
             working_dir: None,
             new_session_id: "child-1".to_string(),
             worker_speed: None,
+            tools: Some(vec!["read".into()]),
             approval_notes: vec!["  Keep one worker.  ".into()],
         },
     )
@@ -71,8 +72,13 @@ async fn swarm_mutation_replays_persisted_spawn_response() {
     assert!(replay.is_none(), "retry should replay persisted response");
 
     match client_rx.recv().await.expect("initial response") {
-        ServerEvent::CommSpawnResponse { new_session_id, .. } => {
-            assert_eq!(new_session_id, "child-1")
+        ServerEvent::CommSpawnResponse {
+            new_session_id,
+            tools,
+            ..
+        } => {
+            assert_eq!(new_session_id, "child-1");
+            assert_eq!(tools.as_deref(), Some(["read".to_string()].as_slice()));
         }
         other => panic!("expected spawn response, got {other:?}"),
     }
@@ -81,10 +87,12 @@ async fn swarm_mutation_replays_persisted_spawn_response() {
         ServerEvent::CommSpawnResponse {
             id,
             new_session_id,
+            tools,
             approval_notes,
             ..
         } => {
             assert_eq!(approval_notes, ["  Keep one worker.  "]);
+            assert_eq!(tools.as_deref(), Some(["read".to_string()].as_slice()));
             assert_eq!(id, 2);
             assert_eq!(new_session_id, "child-1");
         }

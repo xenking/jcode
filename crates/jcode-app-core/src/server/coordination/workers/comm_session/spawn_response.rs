@@ -12,23 +12,28 @@ pub(super) fn spawn_response<E: std::fmt::Display>(
 ) -> PersistedSwarmMutationResponse {
     match result {
         Ok(new_session_id) => {
-            let (session, isolation, working_dir) =
+            let (session, isolation, working_dir, tools) =
                 match Session::load_startup_stub(&new_session_id) {
                     Ok(session) => (
                         session.speed_state().worker,
                         session.worker_isolation(),
                         session.working_dir().map(str::to_owned),
+                        None,
                     ),
                     Err(error) => {
                         crate::logging::warn(&format!(
                             "spawn metadata unavailable for {new_session_id}: {error}"
                         ));
-                        let (isolation, working_dir) =
+                        let (isolation, working_dir, tools) =
                             crate::server::harness_listener::federation::spawn::remote_spawn_info(
                                 &new_session_id,
                             )
-                            .unwrap_or((Default::default(), None));
-                        (None, isolation, working_dir)
+                            .unwrap_or((
+                                Default::default(),
+                                None,
+                                None,
+                            ));
+                        (None, isolation, working_dir, tools)
                     }
                 };
             PersistedSwarmMutationResponse::Spawn {
@@ -36,6 +41,7 @@ pub(super) fn spawn_response<E: std::fmt::Display>(
                 isolation,
                 working_dir,
                 new_session_id,
+                tools,
                 approval_notes,
             }
         }

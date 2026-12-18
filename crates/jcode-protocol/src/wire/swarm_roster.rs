@@ -20,6 +20,9 @@ pub struct RosterRow {
     pub stop: Option<RosterStop>,
     pub hosted_here: bool,
     pub coordinator: Option<String>,
+    /// Effective tool set for a federated seat, when known on this daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools: Option<Vec<String>>,
     /// This PR reports a remote worker's stop as best effort on every platform.
     #[serde(default)]
     pub best_effort_stop: bool,

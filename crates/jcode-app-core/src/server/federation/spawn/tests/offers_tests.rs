@@ -553,6 +553,7 @@ fn roster_row(address: &str, link: RosterLink, lifecycle: RosterLifecycle) -> Ro
         stop: None,
         hosted_here: false,
         coordinator: None,
+        tools: None,
         best_effort_stop: false,
     }
 }
