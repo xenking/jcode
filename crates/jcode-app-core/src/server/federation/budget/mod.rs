@@ -246,6 +246,34 @@ pub(super) fn session_binding(
     journal::session_binding(&Store::new(home), session)
 }
 
+/// Whether a bound session has received any credit yet. A hosted worker's
+/// first turn waits for its spawn credit so the first paid effect does not
+/// mistake a delivery race for exhaustion.
+pub(super) fn session_has_credit(home: &Path, session: &str) -> bool {
+    let store = Store::new(home);
+    let has = || -> Result<bool> {
+        if !store.exists()? {
+            return Ok(false);
+        }
+        let db = store.connect()?;
+        let found: Option<i64> = db
+            .query_row(
+                "SELECT 1 FROM credits JOIN bindings USING(seat) WHERE bindings.session=?1 LIMIT 1",
+                [session],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(found.is_some())
+    };
+    match has() {
+        Ok(has) => has,
+        Err(error) => {
+            crate::logging::warn(&format!("federation budget credit check: {error:#}"));
+            false
+        }
+    }
+}
+
 /// The executor daemon that owns a seat, when R has one configured.
 pub(super) fn seat_executor(
     home: &Path,
