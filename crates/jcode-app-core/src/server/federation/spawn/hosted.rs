@@ -908,7 +908,7 @@ impl Hosted {
     }
 
     fn stopped_seat_reported(&self, seat: &HostSeat) -> bool {
-        match self.store.report_acked(seat.attempt) {
+        match self.store.terminal_report_acked(seat.attempt) {
             Ok(acked) => acked,
             Err(error) => {
                 crate::logging::warn(&format!(
