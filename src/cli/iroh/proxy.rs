@@ -274,10 +274,10 @@ pub(super) async fn relay_ws<R, W>(
     reason: Box<dyn Fn() -> Option<String> + Send + Sync>,
 ) -> Result<()>
 where
-    R: AsyncRead + Unpin + Send,
+    R: AsyncRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin + Send,
 {
-    let (mut recv, mut send) = remote;
+    let (recv, mut send) = remote;
     let (mut ws_sink, mut ws_source) = ws.split();
     let mut first_request_id = None;
     let mut forwarded_remote = false;
@@ -289,8 +289,32 @@ where
             return Ok(());
         }
     }
-    let mut reader = BufReader::new(&mut recv);
-    let mut line = String::new();
+    let (line_tx, mut line_rx) = tokio::sync::mpsc::channel::<Option<std::io::Result<String>>>(32);
+    let reader_task = tokio::spawn(async move {
+        let mut reader = BufReader::new(recv);
+        loop {
+            let mut line = String::new();
+            match reader.read_line(&mut line).await {
+                Ok(0) => {
+                    if line_tx.send(None).await.is_err() {
+                        break;
+                    }
+                    break;
+                }
+                Ok(_) => {
+                    if line_tx.send(Some(Ok(line))).await.is_err() {
+                        break;
+                    }
+                }
+                Err(error) => {
+                    if line_tx.send(Some(Err(error))).await.is_err() {
+                        break;
+                    }
+                    break;
+                }
+            }
+        }
+    });
     enum End {
         LocalClosed,
         RemoteClosed { error: Option<String> },
@@ -317,12 +341,10 @@ where
                     Some(Err(_)) => break End::LocalClosed,
                 }
             }
-            read = reader.read_line(&mut line) => {
-                match read {
-                    Ok(0) => break End::RemoteClosed { error: None },
-                    Ok(_) => {
+            line = line_rx.recv() => {
+                match line {
+                    Some(Some(Ok(line))) => {
                         let trimmed = line.trim_end_matches(['\r', '\n']).to_string();
-                        line.clear();
                         if !trimmed.is_empty() {
                             forwarded_remote = true;
                             if ws_sink.send(Message::Text(trimmed)).await.is_err() {
@@ -330,11 +352,13 @@ where
                             }
                         }
                     }
-                    Err(error) => break End::RemoteClosed { error: Some(error.to_string()) },
+                    Some(Some(Err(error))) => break End::RemoteClosed { error: Some(error.to_string()) },
+                    Some(None) | None => break End::RemoteClosed { error: None },
                 }
             }
         }
     };
+    reader_task.abort();
     match end {
         End::LocalClosed => {}
         End::RemoteClosed { error } => {

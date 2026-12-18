@@ -221,3 +221,43 @@ async fn remote_refusal_becomes_harness_error_and_close_reason() {
     assert!(close.reason.contains("peer not allowed"), "{close:?}");
     fixture.relay.await.unwrap().unwrap();
 }
+
+#[tokio::test]
+async fn split_remote_frame_survives_local_ws_traffic() {
+    let reason = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let fixture = start_relay(None, std::sync::Arc::clone(&reason)).await;
+    let mut client = fixture.client;
+    let mut remote_read = BufReader::new(fixture.remote_read);
+    let mut remote_write = fixture.remote_write;
+    client
+        .send(Message::Text(r#"{"v":1,"id":1,"req":"hello"}"#.into()))
+        .await
+        .unwrap();
+    let mut line = String::new();
+    remote_read.read_line(&mut line).await.unwrap();
+    remote_write
+        .write_all(b"{\"v\":1,\"reply_to\":1,")
+        .await
+        .unwrap();
+    remote_write.flush().await.unwrap();
+    // Local traffic wins the select while the remote frame is incomplete.
+    client
+        .send(Message::Text(r#"{"v":1,"id":2,"req":"ping"}"#.into()))
+        .await
+        .unwrap();
+    line.clear();
+    remote_read.read_line(&mut line).await.unwrap();
+    assert_eq!(line.trim_end(), r#"{"v":1,"id":2,"req":"ping"}"#);
+    remote_write
+        .write_all(b"\"ev\":\"hello_ok\",\"version\":1}\n")
+        .await
+        .unwrap();
+    remote_write.flush().await.unwrap();
+    let frame = client.next().await.unwrap().unwrap();
+    let Message::Text(frame) = frame else {
+        panic!("expected text, got {frame:?}")
+    };
+    let frame: serde_json::Value = serde_json::from_str(frame.as_str()).unwrap();
+    assert_eq!(frame["ev"], "hello_ok");
+    fixture.relay.abort();
+}
