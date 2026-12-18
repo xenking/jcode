@@ -124,23 +124,30 @@ fn check_handshake(request: &Request, token: &str) -> std::result::Result<(), Er
             "Harness requires Bearer authorization",
         ));
     }
-    let Some(header) = request
-        .headers()
-        .get("authorization")
-        .and_then(|value| value.to_str().ok())
-    else {
+    let Some(header) = request.headers().get("authorization") else {
         return Err(ws_error_response(
             401,
             "Unauthorized",
             "Harness requires Bearer authorization",
         ));
     };
+    let Ok(header) = header.to_str() else {
+        return Err(ws_error_response(
+            401,
+            "Unauthorized",
+            "Authorization must be 'Bearer <token>'",
+        ));
+    };
     let mut parts = header.split_whitespace();
     let scheme = parts.next();
-    let value = parts.next();
-    if !scheme.is_some_and(|scheme| scheme.eq_ignore_ascii_case("bearer"))
-        || value.is_none()
-        || parts.next().is_some()
+    let Some(value) = parts.next() else {
+        return Err(ws_error_response(
+            401,
+            "Unauthorized",
+            "Authorization must be 'Bearer <token>'",
+        ));
+    };
+    if !scheme.is_some_and(|scheme| scheme.eq_ignore_ascii_case("bearer")) || parts.next().is_some()
     {
         return Err(ws_error_response(
             401,
@@ -148,7 +155,6 @@ fn check_handshake(request: &Request, token: &str) -> std::result::Result<(), Er
             "Authorization must be 'Bearer <token>'",
         ));
     }
-    let value = value.unwrap_or_default();
     if value.len() != token.len()
         || value
             .as_bytes()
@@ -204,10 +210,11 @@ async fn read_first_text(ws: &mut Ws) -> Result<String> {
 }
 
 fn text_request_id(text: &str) -> Option<u64> {
-    serde_json::from_str::<serde_json::Value>(text)
-        .ok()?
-        .get("id")?
-        .as_u64()
+    let value: serde_json::Value = match serde_json::from_str(text) {
+        Ok(value) => value,
+        Err(_) => return None,
+    };
+    value.get("id")?.as_u64()
 }
 
 fn refusal_code(reason: &str) -> &'static str {
@@ -234,13 +241,18 @@ async fn send_harness_error(ws: &mut Ws, reply_to: Option<u64>, reason: &str) ->
 
 async fn close_ws(ws: &mut Ws, reason: &str) {
     let reason = truncate_close_reason(reason);
-    let _ = ws
+    if let Err(error) = ws
         .send(Message::Close(Some(CloseFrame {
             code: CloseCode::Error,
             reason: reason.into(),
         })))
-        .await;
-    let _ = ws.flush().await;
+        .await
+    {
+        crate::logging::debug(&format!("proxy could not send close frame: {error}"));
+    }
+    if let Err(error) = ws.flush().await {
+        crate::logging::debug(&format!("proxy could not flush close frame: {error}"));
+    }
 }
 
 fn truncate_close_reason(reason: &str) -> String {
@@ -355,16 +367,23 @@ async fn send_remote_error_and_close(
             "code": refusal_code(reason),
             "message": format!("iroh peer refused the harness stream: {reason}"),
         });
-        let _ = ws_sink.send(Message::Text(frame.to_string())).await;
+        if let Err(error) = ws_sink.send(Message::Text(frame.to_string())).await {
+            crate::logging::debug(&format!("proxy could not send refusal frame: {error}"));
+        }
     }
     let close_reason = truncate_close_reason(&format!("iroh connection closed: {reason}"));
-    let _ = ws_sink
+    if let Err(error) = ws_sink
         .send(Message::Close(Some(CloseFrame {
             code: CloseCode::Error,
             reason: close_reason.into(),
         })))
-        .await;
-    let _ = ws_sink.flush().await;
+        .await
+    {
+        crate::logging::debug(&format!("proxy could not close local socket: {error}"));
+    }
+    if let Err(error) = ws_sink.flush().await {
+        crate::logging::debug(&format!("proxy could not flush local close: {error}"));
+    }
 }
 
 async fn write_frame_line(send: &mut (impl AsyncWrite + Unpin), text: &str) -> Result<()> {
