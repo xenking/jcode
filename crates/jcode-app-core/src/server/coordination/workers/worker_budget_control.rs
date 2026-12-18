@@ -569,6 +569,47 @@ impl Delivery {
         )
         .await)
     }
+
+    pub(in crate::server) async fn wake_budget_target(
+        &self,
+        target: &str,
+        content: String,
+        id: &str,
+        urgent: bool,
+        driven: bool,
+    ) -> bool {
+        if driven {
+            match crate::server::live_turn::accept_driven_wake(
+                target,
+                &content,
+                &self.sessions,
+                self.swarm.clone(),
+                Some(id.to_owned()),
+            )
+            .await
+            {
+                Ok(true) => return true,
+                Ok(false) => {
+                    // Loaded but busy: fall through to the same soft-interrupt
+                    // queue delivery uses. A stopped session must not queue.
+                    if crate::turn_activity::session_is_stopped(target) {
+                        return false;
+                    }
+                }
+                Err(error) => {
+                    crate::logging::warn(&format!("Could not deliver budget wake {id}: {error:#}"));
+                    return false;
+                }
+            }
+        }
+        match self.wake_text(target, content, id, urgent).await {
+            Ok(delivered) => delivered,
+            Err(error) => {
+                crate::logging::warn(&format!("Could not deliver budget wake {id}: {error:#}"));
+                false
+            }
+        }
+    }
 }
 
 /// Wake a local session through the same live-wake path a local budget item
@@ -589,36 +630,15 @@ pub(in crate::server) async fn wake_budget_target(
         &handles.event_counter,
         &handles.swarm_event_tx,
     );
-    if driven {
-        return match crate::server::live_turn::accept_driven_wake(
-            target,
-            &content,
-            &handles.sessions,
-            swarm,
-            Some(id.to_owned()),
-        )
-        .await
-        {
-            Ok(delivered) => delivered,
-            Err(error) => {
-                crate::logging::warn(&format!("Could not deliver budget wake {id}: {error:#}"));
-                false
-            }
-        };
-    }
     let delivery = Delivery::new(
         &handles.sessions,
         swarm,
         &handles.soft_interrupt_queues,
         &handles.swarm_state.coordinators,
     );
-    match delivery.wake_text(target, content, id, urgent).await {
-        Ok(delivered) => delivered,
-        Err(error) => {
-            crate::logging::warn(&format!("Could not deliver budget wake {id}: {error:#}"));
-            false
-        }
-    }
+    delivery
+        .wake_budget_target(target, content, id, urgent, driven)
+        .await
 }
 
 fn now() -> i64 {

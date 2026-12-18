@@ -396,3 +396,55 @@ async fn grant_that_lands_on_a_closing_turn_still_resumes_the_worker() -> Result
     assert_turn_starts(&fixture, "continued after the closing turn").await;
     Ok(())
 }
+
+#[tokio::test]
+#[allow(
+    clippy::await_holding_lock,
+    reason = "serializes process-wide JCODE_HOME state"
+)]
+async fn driven_budget_decision_queues_for_a_busy_worker_once() -> Result<()> {
+    let _storage_guard = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new()?;
+    let _env = configure_test_env(&temp);
+    let fixture = fixture(provider_answering("after the decision")).await;
+    let queue = fixture.agent.lock().await.soft_interrupt_queue();
+    let _running = fixture.agent.clone().lock_owned().await;
+    let content = "BUDGET_DECISION_TEXT for the running turn".to_string();
+    let id = "budget-decision-1";
+
+    assert!(
+        fixture
+            .delivery
+            .wake_budget_target(&fixture.worker, content.clone(), id, false, true)
+            .await,
+        "driven wake must reach a busy worker's queue"
+    );
+    {
+        let queued = queue.lock().unwrap();
+        let matching: Vec<_> = queued
+            .iter()
+            .filter(|message| message.client_id.as_deref() == Some(id))
+            .collect();
+        assert_eq!(matching.len(), 1, "decision is queued before the turn ends");
+        assert!(matching[0].content.contains("BUDGET_DECISION_TEXT"));
+    }
+    // A reconciliation retry with the same delivery id must not queue twice.
+    assert!(
+        fixture
+            .delivery
+            .wake_budget_target(&fixture.worker, content, id, false, true)
+            .await
+    );
+    let queued = queue.lock().unwrap();
+    assert_eq!(
+        queued
+            .iter()
+            .filter(|message| message.client_id.as_deref() == Some(id))
+            .count(),
+        1,
+        "retry and queue deliver once"
+    );
+    drop(queued);
+    drop(_running);
+    Ok(())
+}

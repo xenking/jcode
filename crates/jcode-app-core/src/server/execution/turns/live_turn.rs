@@ -479,6 +479,15 @@ pub(super) async fn queue_wake_with_follow_up(
         urgent,
         delivery_id,
     } = wake;
+    if let Some(queue) = queues.read().await.get(session_id).cloned()
+        && queue.lock().is_ok_and(|pending| {
+            pending
+                .iter()
+                .any(|message| message.client_id.as_deref() == Some(delivery_id.as_str()))
+        })
+    {
+        return true;
+    }
     let queued = super::session_control::steering_message(
         input.message.clone(),
         Vec::new(),
