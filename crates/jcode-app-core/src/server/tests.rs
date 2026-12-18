@@ -1108,6 +1108,48 @@ async fn external_background_task_wake_emits_request_without_starting_turn() {
 }
 
 #[tokio::test]
+async fn requested_await_wake_drives_a_detached_interactive_session() {
+    // Regression (review-hub, 2026-12-18): a coordinator started by an
+    // automation detaches after its first prompt, then waits on its workers
+    // with a background await_members. The await result needs no client: an
+    // ordinary wake still refuses the detached session, the session's own
+    // await result does not.
+    let provider: Arc<dyn Provider> = Arc::new(StreamingMockProvider::default());
+    let agent = test_agent(provider).await;
+    let session_id = agent.lock().await.session_id().to_string();
+    let sessions = Arc::new(crate::server::session_manager::SessionManager::from_agents(
+        HashMap::from([(session_id.clone(), agent.clone())]),
+    ));
+    let (closed_tx, closed_rx) = mpsc::unbounded_channel();
+    drop(closed_rx);
+    let member = attached_swarm_member(&session_id, closed_tx);
+    assert!(!member.is_headless);
+    let swarm_members = Arc::new(RwLock::new(HashMap::from([(session_id.clone(), member)])));
+
+    assert!(
+        super::live_turn::idle_live_agent(&session_id, &sessions, &swarm_members)
+            .await
+            .is_none(),
+        "an ordinary wake must not drive a detached interactive session"
+    );
+    assert!(
+        super::live_turn::requested_wake_agent(&session_id, &sessions, &swarm_members)
+            .await
+            .is_some(),
+        "the session's own await result must drive it"
+    );
+
+    let mut await_input = super::live_turn::wake_input("done", None);
+    await_input.display_role = Some(crate::session::StoredDisplayRole::AutomaticWake(
+        jcode_session_types::WakeKind::AwaitResolved.into(),
+    ));
+    assert!(super::live_turn::deferred_wake::is_requested(&await_input));
+    assert!(!super::live_turn::deferred_wake::is_requested(
+        &super::live_turn::wake_input("dm", None)
+    ));
+}
+
+#[tokio::test]
 async fn idle_live_agent_wakes_restored_headless_member_without_attachments() {
     // Regression: headless workers restored after a server restart carry a
     // closed placeholder event channel and no attachments. Wake used to refuse
