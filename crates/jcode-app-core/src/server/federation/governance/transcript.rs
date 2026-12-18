@@ -9,10 +9,11 @@
 //! durable per-seat position, bounded retention and a gap marker, and delivery
 //! wakes on an append instead of polling.
 
+#[path = "transcript_files.rs"]
+mod files;
+
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    fs::OpenOptions,
-    io::Write,
     path::{Path, PathBuf},
     sync::{
         Mutex, OnceLock, Weak,
@@ -172,16 +173,48 @@ struct JournalLine {
 
 /// Durable progress of one seat in a swarm journal. `emitted` is the highest
 /// assigned position and `evicted` the last position dropped by retention.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct LostRange {
+    from: u64,
+    through: u64,
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct SeatFloor {
     #[serde(default)]
     emitted: u64,
     #[serde(default)]
     evicted: u64,
+    /// Positions that were emitted before a crash but no longer exist in the
+    /// journal. A subscriber resuming before one receives a gap through the
+    /// end of the range.
+    #[serde(default)]
+    lost: Vec<LostRange>,
     /// A previous append failed; the next successful append writes a gap
     /// item first so the subscriber knows records are missing.
     #[serde(default)]
     gap_pending: bool,
+}
+
+impl SeatFloor {
+    fn record_lost(&mut self, from: u64, through: u64) {
+        let from = from.max(self.evicted.saturating_add(1)).max(1);
+        if from > through {
+            return;
+        }
+        self.lost.push(LostRange { from, through });
+        self.lost.sort_unstable_by_key(|range| range.from);
+        let mut merged: Vec<LostRange> = Vec::with_capacity(self.lost.len());
+        for range in self.lost.drain(..) {
+            match merged.last_mut() {
+                Some(last) if range.from <= last.through.saturating_add(1) => {
+                    last.through = last.through.max(range.through);
+                }
+                _ => merged.push(range),
+            }
+        }
+        self.lost = merged;
+    }
 }
 
 pub(super) struct Transcript {
@@ -817,7 +850,7 @@ impl Transcript {
             None => 0,
         };
         if valid < data.len() {
-            truncate_to(&path, valid as u64)?;
+            files::truncate_to(&path, valid as u64)?;
         }
         let mut first_position: HashMap<SeatId, u64> = HashMap::new();
         let mut last_position: HashMap<SeatId, u64> = HashMap::new();
@@ -839,14 +872,27 @@ impl Transcript {
                 .or_insert(position);
             journal.entries.push(parsed);
         }
+        let mut dirty = false;
         for (seat, last) in last_position {
             let first = first_position.get(&seat).copied().unwrap_or(last);
             let floor = journal.floors.entry(seat_key(seat)).or_default();
             let saved_emitted = floor.emitted;
-            // The journal is the durable source of positions. A checkpoint
-            // ahead of a lost journal tail rolls back to what survived.
-            floor.emitted = last;
+            let saved_evicted = floor.evicted;
+            let saved_lost = floor.lost.clone();
+            // The saved checkpoint is durable. If the journal lost a tail, the
+            // missing positions stay claimed so new records continue after
+            // them and a subscriber resuming earlier receives a gap.
+            floor.emitted = saved_emitted.max(last);
             floor.evicted = floor.evicted.max(first.saturating_sub(1));
+            if saved_emitted > last {
+                floor.record_lost(last.saturating_add(1), saved_emitted);
+            }
+            if floor.emitted != saved_emitted
+                || floor.evicted != saved_evicted
+                || floor.lost != saved_lost
+            {
+                dirty = true;
+            }
             let expected_gap = saved_emitted.saturating_add(1);
             if floor.gap_pending
                 && journal.entries.iter().any(|line| {
@@ -870,12 +916,21 @@ impl Transcript {
             if !first_position.contains_key(&seat)
                 && let Some(floor) = journal.floors.get_mut(&key)
             {
-                floor.evicted = floor.evicted.max(floor.emitted);
+                let saved_lost = floor.lost.clone();
+                let from = floor.evicted.saturating_add(1);
+                let emitted = floor.emitted;
+                floor.record_lost(from, emitted);
+                if floor.lost != saved_lost {
+                    dirty = true;
+                }
             }
         }
-        if trim(&mut journal.entries, &mut journal.floors) {
-            rewrite(&path, &journal.entries)?;
+        let trimmed = files::trim(&mut journal.entries, &mut journal.floors);
+        if trimmed {
+            files::rewrite(&path, &journal.entries)?;
             journal.rewrite_pending = 0;
+        }
+        if trimmed || dirty {
             crate::storage::write_json_secret_cache(&state_path, &journal.floors)?;
         }
         journal.loaded = true;
@@ -952,7 +1007,7 @@ impl Transcript {
         }
         let path = self.journal_path(swarm);
         let appended = records;
-        if let Err(error) = append(&path, &new_lines) {
+        if let Err(error) = files::append(&path, &new_lines) {
             crate::logging::warn(&format!(
                 "governance transcript append failed, leaving gap: {error:#}"
             ));
@@ -971,10 +1026,10 @@ impl Transcript {
         floor.gap_pending = false;
         journal.entries.extend(new_lines);
         journal.floors.insert(key, floor);
-        if trim(&mut journal.entries, &mut journal.floors) {
+        if files::trim(&mut journal.entries, &mut journal.floors) {
             journal.rewrite_pending = journal.rewrite_pending.saturating_add(1);
             if journal.rewrite_pending >= REWRITE_BATCH {
-                rewrite(&path, &journal.entries)?;
+                files::rewrite(&path, &journal.entries)?;
                 journal.rewrite_pending = 0;
             }
         }
@@ -1009,9 +1064,18 @@ impl Transcript {
         }
         let mut out = Vec::new();
         let mut known: Vec<(SeatId, Position)> = Vec::new();
+        let mut lost: HashMap<SeatId, Vec<LostRange>> = HashMap::new();
+        let mut emitted: Vec<(SeatId, u64)> = Vec::new();
         for (key, floor) in &journal.floors {
             match key.parse::<OpId>() {
-                Ok(op) => known.push((SeatId(op), Position(floor.evicted))),
+                Ok(op) => {
+                    let seat = SeatId(op);
+                    known.push((seat, Position(floor.evicted)));
+                    emitted.push((seat, floor.emitted));
+                    if !floor.lost.is_empty() {
+                        lost.insert(seat, floor.lost.clone());
+                    }
+                }
                 Err(error) => crate::logging::debug(&format!(
                     "governance transcript state key {key} is not a seat id: {error}"
                 )),
@@ -1042,9 +1106,22 @@ impl Transcript {
         }
         for entry in &journal.entries {
             if out.len() >= limit {
-                break;
+                return out;
             }
             let item = &entry.item;
+            if let Some(ranges) = lost.get(&item.seat) {
+                emit_lost_ranges(
+                    item.seat,
+                    ranges,
+                    Some(item.position.0),
+                    positions,
+                    &mut out,
+                    limit,
+                );
+                if out.len() >= limit {
+                    return out;
+                }
+            }
             let after = positions.get(&item.seat).copied().unwrap_or(Position(0));
             if item.position <= after {
                 continue;
@@ -1052,102 +1129,69 @@ impl Transcript {
             out.push(item.replay());
             positions.insert(item.seat, item.position);
         }
+        emitted.sort_unstable_by_key(|(seat, _)| *seat);
+        for (seat, through) in emitted {
+            let ranges = lost.get(&seat).map(Vec::as_slice).unwrap_or(&[]);
+            emit_lost_ranges(seat, ranges, None, positions, &mut out, limit);
+            if out.len() >= limit {
+                return out;
+            }
+            let after = positions.get(&seat).copied().unwrap_or(Position(0));
+            if after.0 < through {
+                out.push(
+                    TranscriptItem {
+                        seat,
+                        position: Position(0),
+                        content: TranscriptContent::Gap {
+                            resume_after: Position(through),
+                        },
+                    }
+                    .replay(),
+                );
+                positions.insert(seat, Position(through));
+                if out.len() >= limit {
+                    return out;
+                }
+            }
+        }
         out
     }
 }
 
-fn encode_lines(lines: &[JournalLine]) -> Result<String> {
-    let mut body = String::new();
-    for line in lines {
-        body.push_str(&serde_json::to_string(line).context("encode transcript journal entry")?);
-        body.push('\n');
-    }
-    Ok(body)
-}
-
-/// Keep only the newest retained items. Removed positions are remembered per
-/// seat so a client resuming from one receives a gap.
-fn trim(entries: &mut Vec<JournalLine>, floors: &mut BTreeMap<String, SeatFloor>) -> bool {
-    if entries.len() <= MAX_RETAINED_ITEMS {
-        return false;
-    }
-    let excess = entries.len() - MAX_RETAINED_ITEMS;
-    for line in entries.drain(..excess) {
-        let key = seat_key(line.item.seat);
-        if let Some(floor) = floors.get_mut(&key) {
-            floor.evicted = floor.evicted.max(line.item.position.0);
+/// Emit gaps for lost ranges a subscriber has not passed yet. With a `bound`
+/// only ranges before that entry position are emitted, in journal order.
+fn emit_lost_ranges(
+    seat: SeatId,
+    ranges: &[LostRange],
+    bound: Option<u64>,
+    positions: &mut HashMap<SeatId, Position>,
+    out: &mut Vec<ReplayItem>,
+    limit: usize,
+) {
+    let mut cursor = positions.get(&seat).copied().unwrap_or(Position(0));
+    for range in ranges {
+        if let Some(bound) = bound
+            && range.through >= bound
+        {
+            break;
         }
-    }
-    true
-}
-
-fn open_owner_file(path: &Path, truncate: bool) -> Result<std::fs::File> {
-    let mut options = OpenOptions::new();
-    options.create(true).write(true);
-    if truncate {
-        options.truncate(true);
-    } else {
-        options.append(true);
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let file = options
-        .open(path)
-        .with_context(|| format!("open transcript journal {}", path.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-            .with_context(|| format!("secure transcript journal {}", path.display()))?;
-    }
-    Ok(file)
-}
-
-fn rewrite(path: &Path, lines: &[JournalLine]) -> Result<()> {
-    let temporary = path.with_extension("jsonl.tmp");
-    let body = encode_lines(lines)?;
-    let mut file = open_owner_file(&temporary, true)?;
-    file.write_all(body.as_bytes())
-        .with_context(|| format!("write transcript journal {}", temporary.display()))?;
-    file.flush()
-        .with_context(|| format!("flush transcript journal {}", temporary.display()))?;
-    drop(file);
-    std::fs::rename(&temporary, path)
-        .with_context(|| format!("replace transcript journal {}", path.display()))?;
-    Ok(())
-}
-
-fn truncate_to(path: &Path, len: u64) -> Result<()> {
-    let file = OpenOptions::new()
-        .write(true)
-        .open(path)
-        .with_context(|| format!("open {} for truncation", path.display()))?;
-    file.set_len(len)
-        .with_context(|| format!("truncate {}", path.display()))
-}
-
-fn append(path: &Path, lines: &[JournalLine]) -> Result<()> {
-    let body = encode_lines(lines)?;
-    let original = match std::fs::metadata(path) {
-        Ok(metadata) => metadata.len(),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
-        Err(error) => {
-            return Err(error)
-                .with_context(|| format!("stat transcript journal {}", path.display()));
+        if range.through <= cursor.0 {
+            continue;
         }
-    };
-    let mut file = open_owner_file(path, false)?;
-    let write = file.write_all(body.as_bytes()).and_then(|()| file.flush());
-    if let Err(error) = write {
-        if let Err(truncate_error) = truncate_to(path, original) {
-            crate::logging::warn(&format!(
-                "governance transcript could not roll back partial append: {truncate_error:#}"
-            ));
+        if out.len() >= limit {
+            return;
         }
-        return Err(error).with_context(|| format!("append transcript journal {}", path.display()));
+        out.push(
+            TranscriptItem {
+                seat,
+                position: Position(0),
+                content: TranscriptContent::Gap {
+                    resume_after: Position(range.through),
+                },
+            }
+            .replay(),
+        );
+        cursor = Position(range.through);
+        positions.insert(seat, cursor);
     }
-    Ok(())
 }

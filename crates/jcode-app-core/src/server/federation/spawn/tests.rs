@@ -922,3 +922,6 @@ mod lifecycle_tests;
 
 #[path = "tests/offers_tests.rs"]
 mod offers_tests;
+
+#[path = "tests/report_retry_tests.rs"]
+mod report_retry_tests;

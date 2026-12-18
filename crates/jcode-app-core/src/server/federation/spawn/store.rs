@@ -140,6 +140,12 @@ impl Store {
              );
              CREATE TABLE IF NOT EXISTS current (
                 seat TEXT PRIMARY KEY, generation INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS reports (
+                seat TEXT NOT NULL, generation INTEGER NOT NULL,
+                status TEXT NOT NULL, report TEXT,
+                next_id INTEGER NOT NULL, acked INTEGER NOT NULL,
+                PRIMARY KEY(seat, generation)
              );",
         )?;
         migrate_legacy_prepare(&db)?;
@@ -376,6 +382,86 @@ impl Store {
             )?;
             Ok(Some(seat))
         })
+    }
+
+    /// Reserve the report identity for a hosted seat's current completion
+    /// state. The identity is minted once when the state changes and kept
+    /// until the coordinator acknowledges it, including across a restart.
+    pub(super) fn reserve_report(
+        &self,
+        attempt: AttemptId,
+        status: &str,
+        report: Option<&str>,
+    ) -> Result<Option<u64>> {
+        self.commit(|tx| {
+            let existing: Option<(String, Option<String>, i64, i64)> = tx
+                .query_row(
+                    "SELECT status, report, next_id, acked FROM reports
+                     WHERE seat=?1 AND generation=?2",
+                    params![attempt.seat.0.to_string(), attempt.generation as i64],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                )
+                .optional()?;
+            if let Some((stored_status, stored_report, id, acked)) = existing {
+                if stored_status == status && stored_report.as_deref() == report {
+                    return Ok((acked == 0).then_some(id as u64));
+                }
+                let next = id.saturating_add(1);
+                tx.execute(
+                    "UPDATE reports SET status=?1, report=?2, next_id=?3, acked=0
+                     WHERE seat=?4 AND generation=?5",
+                    params![
+                        status,
+                        report,
+                        next,
+                        attempt.seat.0.to_string(),
+                        attempt.generation as i64
+                    ],
+                )?;
+                return Ok(Some(next as u64));
+            }
+            tx.execute(
+                "INSERT INTO reports(seat,generation,status,report,next_id,acked)
+                 VALUES(?1,?2,?3,?4,1,0)",
+                params![
+                    attempt.seat.0.to_string(),
+                    attempt.generation as i64,
+                    status,
+                    report
+                ],
+            )?;
+            Ok(Some(1))
+        })
+    }
+
+    /// Mark the completion's report identity acknowledged so a restart does
+    /// not send that completion again.
+    pub(super) fn ack_report(&self, attempt: AttemptId, id: u64) -> Result<()> {
+        self.commit(|tx| {
+            tx.execute(
+                "UPDATE reports SET acked=1
+                 WHERE seat=?1 AND generation=?2 AND next_id=?3",
+                params![
+                    attempt.seat.0.to_string(),
+                    attempt.generation as i64,
+                    id as i64
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Whether the completion report for this attempt was acknowledged by R.
+    pub(super) fn report_acked(&self, attempt: AttemptId) -> Result<bool> {
+        let db = self.connect()?;
+        let acked: Option<i64> = db
+            .query_row(
+                "SELECT acked FROM reports WHERE seat=?1 AND generation=?2",
+                params![attempt.seat.0.to_string(), attempt.generation as i64],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(acked.is_some_and(|acked| acked != 0))
     }
 
     pub(super) fn all_seats(&self) -> Result<Vec<SeatBody>> {
