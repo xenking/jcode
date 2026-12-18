@@ -403,6 +403,7 @@ fn test_remote_rewind_completion_shows_undo_hint_after_history_refresh() {
             id: 1,
             session_id: "session_rewind_remote".to_string(),
             messages: vec![crate::protocol::HistoryMessage {
+                id: None,
                 ask_receipt: false,
                 author: None,
                 memory: None,

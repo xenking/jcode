@@ -137,6 +137,10 @@ pub const DRAFT_SKILLS_CAPABILITY: &str = "draft_skills";
 /// `hello_ok` advertises this when the daemon answers `CloseSession`.
 pub const SESSION_CLOSE_CAPABILITY: &str = "session_close";
 
+/// `hello_ok` advertises this when history rows carry stable [`crate::HistoryMessage::id`] values.
+/// Contract: `<session_id>:<stored_message.id>:<stored_timestamp_ms|none>:<duplicate_ordinal>:<row_ordinal>` is unique within a reply and unchanged for a stored row across fetches, restart insertions and compaction; display-only rows with no canonical rendered origin carry none.
+pub const HISTORY_ROW_IDS_CAPABILITY: &str = "history_row_ids";
+
 /// Largest WAV the daemon accepts. Mirrors the voice crate's `MAX_AUDIO_BYTES`
 /// (five minutes of 16 kHz mono PCM16 is 9.6 MB). The base64 frame is a third
 /// larger, well inside the bridge's 64 MiB frame bound.

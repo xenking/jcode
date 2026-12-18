@@ -903,3 +903,88 @@ fn a_failed_tool_record_keeps_its_failure() {
         [serde_json::Value::Null, serde_json::Value::Bool(true)]
     );
 }
+
+#[test]
+fn history_page_records_carry_the_same_row_ids_as_history() {
+    use crate::message::{ContentBlock, Role};
+    let session_id = "session_paged_row_ids";
+    let mut session = crate::session::Session::create_with_id(session_id.into(), None, None);
+    let prompt = session.add_message(
+        Role::User,
+        vec![ContentBlock::Text {
+            text: "hello".into(),
+            cache_control: None,
+        }],
+    );
+    session.add_message(
+        Role::Assistant,
+        vec![ContentBlock::ToolUse {
+            id: "call_paged".into(),
+            name: "bash".into(),
+            input: serde_json::json!({}),
+            thought_signature: None,
+        }],
+    );
+    let tool_results = session.add_message(
+        Role::User,
+        vec![
+            ContentBlock::ToolResult {
+                tool_use_id: "call_paged".into(),
+                content: "first".into(),
+                is_error: None,
+            },
+            ContentBlock::ToolResult {
+                tool_use_id: "call_paged".into(),
+                content: "second".into(),
+                is_error: None,
+            },
+        ],
+    );
+    session.record_replay_display_message("error", None, "boom");
+
+    let records: Vec<serde_json::Value> = super::bounded::records(&session)
+        .unwrap()
+        .iter()
+        .map(|record| serde_json::from_str(record).unwrap())
+        .collect();
+    assert_eq!(prompt, session.message_at(0).unwrap().id);
+    assert_eq!(tool_results, session.message_at(2).unwrap().id);
+    let stored_row_id = |index: usize, ordinal: usize| {
+        let message = session.message_at(index).unwrap();
+        let timestamp_key = message
+            .timestamp
+            .map(|at| at.timestamp_millis().to_string())
+            .unwrap_or_else(|| "none".into());
+        format!(
+            "{}:{}:{}:0:{}",
+            session.id(),
+            message.id,
+            timestamp_key,
+            ordinal
+        )
+    };
+    let rendered = crate::session::render_messages(&session);
+    assert_eq!(records.len(), rendered.len());
+    for (record, row) in records.iter().zip(&rendered) {
+        assert_eq!(
+            record["message"].get("id").and_then(|value| value.as_str()),
+            row.id.as_deref()
+        );
+    }
+    let prompt_record = records
+        .iter()
+        .find(|record| record["message"]["content"] == "hello")
+        .unwrap();
+    assert_eq!(prompt_record["message"]["id"], stored_row_id(0, 0));
+    let tool_ids: Vec<_> = records
+        .iter()
+        .filter(|record| record["message"]["role"] == "tool")
+        .map(|record| record["message"]["id"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(tool_ids, [stored_row_id(2, 0), stored_row_id(2, 1)]);
+    let error = records
+        .iter()
+        .find(|record| record["message"]["role"] == "error")
+        .expect("error display row");
+    assert!(error["message"].get("id").is_none());
+}

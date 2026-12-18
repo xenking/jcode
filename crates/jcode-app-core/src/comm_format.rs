@@ -738,6 +738,7 @@ mod truncation_tests {
             "probe must straddle a code point"
         );
         let messages = vec![HistoryMessage {
+            id: None,
             author: None,
             memory: None,
             codemode: None,

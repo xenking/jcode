@@ -104,6 +104,10 @@ pub use worker_meta::{local_worker_meta, worker_ids, worker_meta, worker_meta_fo
 mod schema_snapshot_tests;
 
 #[cfg(test)]
+#[path = "harness_api_tests/history_row_ids.rs"]
+mod history_row_ids_tests;
+
+#[cfg(test)]
 #[path = "harness_api_tests/history_tool.rs"]
 mod history_tool_tests;
 
@@ -122,7 +126,7 @@ mod close_session_tests;
 /// Protocol major version. Breaking changes only.
 pub const API_VERSION_MAJOR: u32 = 1;
 /// Protocol minor version. Additive changes.
-pub const API_VERSION_MINOR: u32 = 30;
+pub const API_VERSION_MINOR: u32 = 31;
 
 pub use jcode_background_types::{
     BACKGROUND_TASKS_CAPABILITY, BackgroundTaskOutput, BackgroundTaskStatus, BackgroundTaskSummary,

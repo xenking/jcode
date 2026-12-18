@@ -92,6 +92,31 @@ pub(super) fn is_archive_marker(text: &str) -> bool {
     parse_archive_marker(text).is_some()
 }
 
+/// True when a rendered text row consists solely of archived-image markers.
+/// These are display-only placeholders (paged history consumes them as image
+/// metadata instead), so they must not consume a stored row ordinal.
+pub(super) fn is_archive_marker_only(text: &str) -> bool {
+    let mut rest = text.trim_start();
+    let mut matched = false;
+    while let Some(after_prefix) = rest.strip_prefix(ARCHIVE_PREFIX) {
+        let mut stream =
+            serde_json::Deserializer::from_str(after_prefix).into_iter::<serde_json::Value>();
+        let Some(Ok(value)) = stream.next() else {
+            return false;
+        };
+        if serde_json::from_value::<ArchiveRef>(value).is_err() {
+            return false;
+        }
+        let offset = stream.byte_offset();
+        let Some(after_reference) = after_prefix[offset..].strip_prefix(']') else {
+            return false;
+        };
+        rest = after_reference.trim_start();
+        matched = true;
+    }
+    matched && rest.trim().is_empty()
+}
+
 pub(super) fn consumes_image_ordinal(text: &str) -> bool {
     is_archive_marker(text) || image_blobs::is_unavailable_placeholder(text)
 }

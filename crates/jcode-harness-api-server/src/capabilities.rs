@@ -28,6 +28,7 @@ pub struct DaemonCapabilities {
     shake_tools: bool,
     force_stop_turn: bool,
     session_close: bool,
+    history_row_ids: bool,
     agent_messages: bool,
     agent_messages_recipient_swarm: bool,
     soft_interrupt_ids: bool,
@@ -69,6 +70,7 @@ impl DaemonCapabilities {
             shake_tools: has(SHAKE_TOOLS_CAPABILITY),
             force_stop_turn: has("force_stop_turn_v1"),
             session_close: has(jcode_harness_api::SESSION_CLOSE_CAPABILITY),
+            history_row_ids: has(jcode_harness_api::HISTORY_ROW_IDS_CAPABILITY),
             agent_messages: has(AGENT_MESSAGES_CAPABILITY),
             agent_messages_recipient_swarm: has(AGENT_MESSAGES_CAPABILITY)
                 && has(AGENT_MESSAGES_RECIPIENT_SWARM_CAPABILITY),
@@ -147,6 +149,10 @@ impl DaemonCapabilities {
 
     pub fn session_close(&self) -> bool {
         self.session_close
+    }
+
+    pub fn history_row_ids(&self) -> bool {
+        self.history_row_ids
     }
 
     pub fn agent_messages(&self) -> bool {
@@ -238,6 +244,10 @@ impl DaemonCapabilities {
             (
                 self.session_close,
                 jcode_harness_api::SESSION_CLOSE_CAPABILITY,
+            ),
+            (
+                self.history_row_ids,
+                jcode_harness_api::HISTORY_ROW_IDS_CAPABILITY,
             ),
             (self.agent_messages, AGENT_MESSAGES_CAPABILITY),
             (
@@ -364,6 +374,18 @@ mod tests {
         };
         assert!(!named(&[]).contains(&"session_close".into()));
         assert!(named(&["session_close"]).contains(&"session_close".into()));
+    }
+
+    #[test]
+    fn history_row_ids_requires_daemon_advertisement() {
+        let named = |names: &[&str]| {
+            DaemonCapabilities::from_daemon(
+                &names.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+            )
+            .hello_capabilities(None)
+        };
+        assert!(!named(&[]).contains(&"history_row_ids".into()));
+        assert!(named(&["history_row_ids"]).contains(&"history_row_ids".into()));
     }
 
     #[test]

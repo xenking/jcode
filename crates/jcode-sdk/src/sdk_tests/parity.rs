@@ -154,6 +154,33 @@ const fn cap(rust: &'static str, ts: &'static str) -> Capability {
     Capability { rust, ts }
 }
 
+#[test]
+fn history_row_ids_field_and_capability_are_on_both_sdks() {
+    let message = crate::HistoryMessage {
+        id: Some("session_1:message_1:0".into()),
+        timestamp_ms: None,
+        response_stats: None,
+        author: None,
+        role: "user".into(),
+        content: "hello".into(),
+        attachments: Vec::new(),
+        tool: None,
+        ask: None,
+        memory: None,
+    };
+    assert_eq!(message.id.as_deref(), Some("session_1:message_1:0"));
+    assert_eq!(crate::HISTORY_ROW_IDS_CAPABILITY, "history_row_ids");
+    let Some(protocol) = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../sdk/typescript/src/protocol.ts")
+        .to_str()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+    else {
+        return;
+    };
+    assert!(protocol.contains("id?: string;"));
+    assert!(protocol.contains("HISTORY_ROW_IDS_CAPABILITY = \"history_row_ids\""));
+}
+
 /// Every shared capability exists in the Rust SDK.
 #[test]
 fn the_rust_sdk_implements_every_shared_capability() {

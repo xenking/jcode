@@ -36,6 +36,13 @@ pub struct ResponseStats {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RenderedMessage {
+    /// Stable identity of this rendered row when it comes from a stored
+    /// message: `<session_id>:<stored_message.id>:<stored_timestamp_ms|none>:<duplicate_ordinal>:<row_ordinal>`.
+    /// `None` for rows the daemon synthesizes with no canonical stored row
+    /// behind them (compaction notice and divider, replay notices, memory
+    /// injections, archived-image placeholders).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     /// Unix epoch milliseconds when the stored message was recorded, so
     /// clients show when it arrived rather than when they rendered it.
     #[serde(default, skip_serializing_if = "Option::is_none")]

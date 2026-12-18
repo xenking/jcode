@@ -312,6 +312,79 @@ fn paged_render_retains_archived_tool_image_identity() {
 }
 
 #[test]
+fn archived_tool_image_marker_does_not_shift_row_ids() {
+    let session_id = "session_archive_row_ids";
+    let mut session = Session::create_with_id(session_id.into(), None, None);
+    let message_id = session.add_message(
+        Role::User,
+        vec![
+            ContentBlock::ToolResult {
+                tool_use_id: "call_a".into(),
+                content: "A".into(),
+                is_error: None,
+            },
+            ContentBlock::Image {
+                media_type: "image/png".into(),
+                data: "payload".into(),
+            },
+            ContentBlock::ToolResult {
+                tool_use_id: "call_b".into(),
+                content: "B".into(),
+                is_error: None,
+            },
+        ],
+    );
+    let image_id = session.session_images()[0].image_id.clone();
+    let timestamp_key = session.messages[0]
+        .timestamp
+        .map(|at| at.timestamp_millis().to_string())
+        .unwrap_or_else(|| "none".into());
+    let tool_ids = |rows: &[RenderedMessage]| -> Vec<Option<String>> {
+        rows.iter()
+            .filter(|row| row.role == "tool")
+            .map(|row| row.id.clone())
+            .collect()
+    };
+    let expected = vec![
+        Some(format!("{session_id}:{message_id}:{timestamp_key}:0:0")),
+        Some(format!("{session_id}:{message_id}:{timestamp_key}:0:1")),
+    ];
+    let rows_before = render_messages(&session);
+    assert_eq!(tool_ids(&rows_before), expected);
+    assert_eq!(
+        rows_before
+            .iter()
+            .filter(|row| row.role == "tool")
+            .map(|row| row.content.lines().next().unwrap_or_default().to_owned())
+            .collect::<Vec<_>>(),
+        ["A", "B"]
+    );
+
+    session.messages[0].content[1] = ContentBlock::Text {
+        text: super::images::archive_marker(&image_id, "image/png"),
+        cache_control: None,
+    };
+    let rows_after = render_messages(&session);
+    assert_eq!(tool_ids(&rows_after), expected);
+    let marker_row = rows_after
+        .iter()
+        .find(|row| row.role == "user")
+        .expect("ordinary history shows the marker placeholder");
+    assert!(super::images::is_archive_marker_only(&marker_row.content));
+    assert_eq!(
+        marker_row.id, None,
+        "display-only image marker must not consume or take a row id"
+    );
+
+    let (paged_rows, images, _, image_ids) =
+        render_messages_and_images_with_ids(&session, usize::MAX);
+    assert_eq!(tool_ids(&paged_rows), expected);
+    assert_eq!(image_ids, vec![image_id]);
+    assert_eq!(images.len(), 1);
+    assert!(!paged_rows.iter().any(|row| row.role == "user"));
+}
+
+#[test]
 fn attaching_an_image_reuses_the_original_payload_allocation() {
     let mut session = Session::create(None, None);
     let data = "a".repeat(1024 * 1024);

@@ -18,6 +18,29 @@ fn history_tool_preserves_ask_receipt() {
 }
 
 impl BridgeState {
+    /// Translate one legacy rendered history row, preserving its stable row id.
+    pub(super) fn history_message(m: &Value) -> HistoryMessage {
+        HistoryMessage {
+            id: m["id"].as_str().map(str::to_string),
+            attachments: serde_json::from_value(m["attachments"].clone()).unwrap_or_else(|error| {
+                diag!("harness optional attachment metadata invalid: {error}");
+                Vec::new()
+            }),
+            // Statistics were optional in older daemon history. Malformed
+            // optional display metadata must not discard the transcript.
+            response_stats: serde_json::from_value(m["response_stats"].clone())
+                .inspect_err(|error| diag!("harness optional response statistics invalid: {error}"))
+                .unwrap_or(None),
+            timestamp_ms: m["timestamp_ms"].as_i64(),
+            author: serde_json::from_value(m["author"].clone()).unwrap_or(None),
+            role: m["role"].as_str().unwrap_or("").to_string(),
+            content: m["content"].as_str().unwrap_or("").to_string(),
+            tool: Self::history_tool(m),
+            ask: Self::history_client_ask(m),
+            memory: Self::memory_display(m),
+        }
+    }
+
     pub(super) fn memory_injected_frame(session_id: String, event: &Value) -> Vec<ServerFrame> {
         // Same contract as the compaction divider: the label and the
         // detail are composed by one shared formatter, and the daemon
@@ -98,6 +121,9 @@ impl BridgeState {
                 tail.pop_front();
             }
             tail.push_back(HistoryMessage {
+                // A flattened preview is not a canonical rendered history row,
+                // so it must not borrow that row's stable id.
+                id: None,
                 attachments,
                 response_stats: None,
                 timestamp_ms: None,
