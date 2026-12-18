@@ -2,28 +2,48 @@ use super::*;
 
 /// Shared server state the stop-tree walk reads and clears.
 #[derive(Clone, Copy)]
-pub(super) struct StopTreeHandles<'a> {
-    pub(super) sessions: &'a SessionAgents,
-    pub(super) client_connections: &'a RwLock<HashMap<String, ClientConnectionInfo>>,
-    pub(super) swarm_members: &'a Arc<RwLock<HashMap<String, SwarmMember>>>,
-    pub(super) swarms_by_id: &'a Arc<RwLock<HashMap<String, HashSet<String>>>>,
-    pub(super) swarm_coordinators: &'a Arc<RwLock<HashMap<String, String>>>,
-    pub(super) swarm_plans: &'a Arc<RwLock<HashMap<String, VersionedPlan>>>,
-    pub(super) channel_subscriptions: &'a ChannelSubscriptions,
-    pub(super) channel_subscriptions_by_session: &'a ChannelSubscriptions,
-    pub(super) event_history: &'a Arc<RwLock<std::collections::VecDeque<SwarmEvent>>>,
-    pub(super) event_counter: &'a Arc<std::sync::atomic::AtomicU64>,
-    pub(super) swarm_event_tx: &'a broadcast::Sender<SwarmEvent>,
-    pub(super) soft_interrupt_queues: &'a SessionInterruptQueues,
-    pub(super) await_members_runtime: &'a crate::server::await_members_state::AwaitMembersRuntime,
+pub(in crate::server) struct StopTreeHandles<'a> {
+    pub(in crate::server) sessions: &'a SessionAgents,
+    pub(in crate::server) client_connections: &'a RwLock<HashMap<String, ClientConnectionInfo>>,
+    pub(in crate::server) swarm_members: &'a Arc<RwLock<HashMap<String, SwarmMember>>>,
+    pub(in crate::server) swarms_by_id: &'a Arc<RwLock<HashMap<String, HashSet<String>>>>,
+    pub(in crate::server) swarm_coordinators: &'a Arc<RwLock<HashMap<String, String>>>,
+    pub(in crate::server) swarm_plans: &'a Arc<RwLock<HashMap<String, VersionedPlan>>>,
+    pub(in crate::server) channel_subscriptions: &'a ChannelSubscriptions,
+    pub(in crate::server) channel_subscriptions_by_session: &'a ChannelSubscriptions,
+    pub(in crate::server) event_history: &'a Arc<RwLock<std::collections::VecDeque<SwarmEvent>>>,
+    pub(in crate::server) event_counter: &'a Arc<std::sync::atomic::AtomicU64>,
+    pub(in crate::server) swarm_event_tx: &'a broadcast::Sender<SwarmEvent>,
+    pub(in crate::server) soft_interrupt_queues: &'a SessionInterruptQueues,
+    pub(in crate::server) await_members_runtime:
+        &'a crate::server::await_members_state::AwaitMembersRuntime,
 }
 
 /// Stop a locally authorized subtree. Callers establish authority before
 /// entering this path and must not acknowledge completion on an error.
-pub(super) async fn stop_local_tree(
+pub(in crate::server) async fn stop_local_tree(
     target_session: String,
     reason: String,
     handles: &StopTreeHandles<'_>,
+) -> anyhow::Result<Vec<String>> {
+    stop_tree(target_session, reason, handles, true).await
+}
+
+/// Close a session through the same stop path, cancelling the running turn
+/// without the closing-summary grace that `stop_local_tree` gives a stop.
+pub(in crate::server) async fn close_local_session(
+    target_session: String,
+    reason: String,
+    handles: &StopTreeHandles<'_>,
+) -> anyhow::Result<Vec<String>> {
+    stop_tree(target_session, reason, handles, false).await
+}
+
+async fn stop_tree(
+    target_session: String,
+    reason: String,
+    handles: &StopTreeHandles<'_>,
+    graceful_finish: bool,
 ) -> anyhow::Result<Vec<String>> {
     let StopTreeHandles {
         sessions,
@@ -69,7 +89,8 @@ pub(super) async fn stop_local_tree(
                 );
                 guard
             };
-            finishing |= crate::turn_cancel_registry::request_finish(&session, &reason);
+            finishing |=
+                graceful_finish && crate::turn_cancel_registry::request_finish(&session, &reason);
             crate::server::reload_recovery::cancel(&session)?;
             tree.insert(session, guard);
         }

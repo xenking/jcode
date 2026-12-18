@@ -134,6 +134,9 @@ pub const TRANSCRIBE_CAPABILITY: &str = "transcribe_v1";
 /// `hello_ok` advertises this when the bridge answers `ListDraftSkills`.
 pub const DRAFT_SKILLS_CAPABILITY: &str = "draft_skills";
 
+/// `hello_ok` advertises this when the daemon answers `CloseSession`.
+pub const SESSION_CLOSE_CAPABILITY: &str = "session_close";
+
 /// Largest WAV the daemon accepts. Mirrors the voice crate's `MAX_AUDIO_BYTES`
 /// (five minutes of 16 kHz mono PCM16 is 9.6 MB). The base64 frame is a third
 /// larger, well inside the bridge's 64 MiB frame bound.
@@ -261,6 +264,12 @@ pub enum ApiRequest {
 
     /// Detach from the currently attached session.
     DetachSession {
+        session_id: String,
+    },
+
+    /// Close a session: stop its running turn, drop queued prompts, and release
+    /// it from memory. Replies with `SessionClosed` after the turn has exited.
+    CloseSession {
         session_id: String,
     },
 

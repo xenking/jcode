@@ -660,7 +660,7 @@ pub enum ServerEvent {
     /// Session ID assigned
     #[serde(rename = "session")]
     SessionId { session_id: String },
-
+    SessionClosed { id: u64, session_id: String, dropped_queued_prompts: u32 },
     /// Server requests that this client/session close itself.
     SessionCloseRequested { reason: String },
 

@@ -282,8 +282,187 @@ impl ClientConnection {
                     return Ok(Outcome::Close);
                 }
             }
+            Request::CloseSession { id, session_id } => {
+                match self.close_session(&session_id).await {
+                    Ok(dropped_queued_prompts) => send_client_event_best_effort(
+                        &self.client_event_tx,
+                        ServerEvent::SessionClosed {
+                            id,
+                            session_id,
+                            dropped_queued_prompts,
+                        },
+                        "client_lifecycle: SessionClosed",
+                    ),
+                    Err(error) => send_client_event_best_effort(
+                        &self.client_event_tx,
+                        ServerEvent::Error {
+                            id,
+                            message: error.to_string(),
+                            retry_after_secs: None,
+                        },
+                        "client_lifecycle: Error",
+                    ),
+                }
+                return Ok(Outcome::SkipEpilogue);
+            }
             other => unreachable!("request {other:?} is not a session request"),
         }
         Ok(Outcome::Next)
+    }
+
+    /// Stop a session through the shared stop path, release it from memory,
+    /// and detach this connection so a later attach reopens it from disk.
+    async fn close_session(&mut self, session_id: &str) -> anyhow::Result<u32> {
+        if !self.env.sessions.contains(session_id).await {
+            if let Err(error) = crate::session::Session::load_startup_stub(session_id) {
+                anyhow::bail!(
+                    "Unknown session '{session_id}' or session could not be loaded for attachment: {error:#}"
+                );
+            }
+        }
+        let dropped = self.queued_user_prompt_count(session_id).await;
+        let sessions = Arc::clone(&self.env.sessions);
+        let client_connections = Arc::clone(&self.env.client_connections);
+        let swarm_members = Arc::clone(&self.env.swarm_members);
+        let swarms_by_id = Arc::clone(&self.env.swarms_by_id);
+        let swarm_coordinators = Arc::clone(&self.env.swarm_coordinators);
+        let swarm_plans = Arc::clone(&self.env.swarm_plans);
+        let channel_subscriptions = Arc::clone(&self.env.channel_subscriptions);
+        let channel_subscriptions_by_session =
+            Arc::clone(&self.env.channel_subscriptions_by_session);
+        let event_history = Arc::clone(&self.env.event_history);
+        let event_counter = Arc::clone(&self.env.event_counter);
+        let swarm_event_tx = self.env.swarm_event_tx.clone();
+        let soft_interrupt_queues = Arc::clone(&self.env.soft_interrupt_queues);
+        let await_members_runtime = self.env.await_members_runtime.clone();
+        let target = session_id.to_string();
+        let stop = async move {
+            let handles = crate::server::comm_session::stop_tree::StopTreeHandles {
+                sessions: &sessions,
+                client_connections: &client_connections,
+                swarm_members: &swarm_members,
+                swarms_by_id: &swarms_by_id,
+                swarm_coordinators: &swarm_coordinators,
+                swarm_plans: &swarm_plans,
+                channel_subscriptions: &channel_subscriptions,
+                channel_subscriptions_by_session: &channel_subscriptions_by_session,
+                event_history: &event_history,
+                event_counter: &event_counter,
+                swarm_event_tx: &swarm_event_tx,
+                soft_interrupt_queues: &soft_interrupt_queues,
+                await_members_runtime: &await_members_runtime,
+            };
+            crate::server::comm_session::stop_tree::close_local_session(
+                target,
+                "Closed through the harness API".to_string(),
+                &handles,
+            )
+            .await
+        };
+        tokio::pin!(stop);
+        let stop_result = loop {
+            tokio::select! {
+                result = &mut stop => break result,
+                done = self.processing_done_rx.recv() => {
+                    if let Some(done) = done {
+                        let _ = reconcile_processing_completions(
+                            Some(done),
+                            &mut self.processing_done_rx,
+                            &mut ProcessingState {
+                                client_is_processing: &mut self.client_is_processing,
+                                message_id: &mut self.processing_message_id,
+                                session_id: &mut self.processing_session_id,
+                                task: &mut self.processing_task,
+                            },
+                            &self.client_connection_id,
+                            &self.env.client_connections,
+                            &SwarmStatusRefs {
+                                members: &self.env.swarm_members,
+                                swarms_by_id: &self.env.swarms_by_id,
+                                event_history: &self.env.event_history,
+                                event_counter: &self.env.event_counter,
+                                event_tx: &self.env.swarm_event_tx,
+                            },
+                        )
+                        .await;
+                    }
+                }
+            }
+        };
+        stop_result?;
+        drop(crate::server::remove_session_entry(&self.env.sessions, session_id).await);
+        crate::server::remove_session_interrupt_queue(&self.env.soft_interrupt_queues, session_id)
+            .await;
+        crate::server::remove_background_tool_signal(session_id);
+        if let Err(error) = crate::turn_activity::global().resume(session_id) {
+            crate::logging::warn(&format!(
+                "Could not release close stop fence for {session_id}: {error}"
+            ));
+        }
+        if self.client_session_id == session_id {
+            crate::server::unregister_session_event_sender(
+                &self.env.swarm_members,
+                session_id,
+                &self.client_connection_id,
+            )
+            .await;
+            self.stdin_attachment = None;
+            drop(crate::tool::sdk::ConnectionGuard(
+                self.client_connection_id.clone(),
+            ));
+            let provider = Arc::clone(&self.provider);
+            let registry = self.registry.clone();
+            let working_dir = self.initial_working_dir.clone();
+            let placeholder =
+                crate::hooks::with_client_terminal_env(self.active_terminal_env.clone(), async {
+                    crate::server::run_blocking_io(move || {
+                        Agent::new_provisional_with_initial_working_dir(
+                            provider,
+                            registry,
+                            Some(&working_dir),
+                        )
+                    })
+                })
+                .await;
+            self.agent = Arc::new(Mutex::new(placeholder));
+            let mut connections = self.env.client_connections.write().await;
+            if let Some(info) = connections.get_mut(&self.client_connection_id) {
+                info.session_id.clear();
+                info.is_processing = false;
+                info.current_tool_name = None;
+            }
+            self.client_subscribed = false;
+        }
+        Ok(dropped.min(u32::MAX as usize) as u32)
+    }
+
+    async fn queued_user_prompt_count(&self, session_id: &str) -> usize {
+        let count = |item: &&jcode_agent_runtime::SoftInterruptMessage| {
+            item.source == SoftInterruptSource::User && !item.mode.is_in_flight()
+        };
+        let queue = self
+            .env
+            .soft_interrupt_queues
+            .read()
+            .await
+            .get(session_id)
+            .cloned();
+        if let Some(queue) = queue {
+            return queue
+                .lock()
+                .map(|items| items.iter().filter(count).count())
+                .unwrap_or(0);
+        }
+        if let Some(agent) = self.env.sessions.get(session_id).await
+            && let Ok(guard) = agent.try_lock()
+        {
+            let queue = guard.soft_interrupt_queue();
+            if let Ok(items) = queue.lock() {
+                return items.iter().filter(count).count();
+            }
+        }
+        crate::soft_interrupt_store::load(session_id)
+            .map(|items| items.iter().filter(count).count())
+            .unwrap_or(0)
     }
 }
