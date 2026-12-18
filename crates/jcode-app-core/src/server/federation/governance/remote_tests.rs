@@ -1233,6 +1233,129 @@ async fn tagged_membership_entry_is_only_visible_to_its_own_swarm() {
     assert!(task_b.await.unwrap_err().is_cancelled());
 }
 
+async fn native_status_event(gov: &Governance, swarm_id: &str, session: &str, status: &str) {
+    crate::server::record_swarm_event(
+        &gov.swarm.event_history,
+        &gov.swarm.event_counter,
+        &gov.swarm.event_tx,
+        session.to_owned(),
+        None,
+        Some(swarm_id.to_owned()),
+        crate::server::SwarmEventType::StatusChange {
+            old_status: "ready".into(),
+            new_status: status.into(),
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn remote_changes_before_first_native_event_replay_without_gap() {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let fixture = fixture(home.path(), SeatLifecycle::Running).await;
+    let (snapshot, _) = inspect_remote(&fixture).await;
+    let after_first_remote = snapshot.cursor;
+    fixture
+        .roster
+        .ingest(
+            PEER,
+            &fixture.binding,
+            RosterReply::Event(SeatEvent {
+                cursor: Cursor(2),
+                lifecycle: SeatLifecycle::Waiting,
+            }),
+            PathKind::Direct,
+        )
+        .unwrap();
+    let _ = inspect_remote(&fixture).await;
+    fixture
+        .roster
+        .ingest(
+            PEER,
+            &fixture.binding,
+            RosterReply::Event(SeatEvent {
+                cursor: Cursor(3),
+                lifecycle: SeatLifecycle::Completed,
+            }),
+            PathKind::Direct,
+        )
+        .unwrap();
+    let _ = inspect_remote(&fixture).await;
+    native_status_event(&fixture.gov, "native", "session_local", "running").await;
+
+    let (mut live, task) = stream(
+        &fixture.gov,
+        CLIENT,
+        &Request::Subscribe {
+            swarm: fixture.swarm,
+            after: after_first_remote,
+            transcript: Vec::new(),
+        },
+    )
+    .await;
+    let mut statuses = Vec::new();
+    loop {
+        match maybe_reply(&mut live, Duration::from_millis(800)).await {
+            Some(Reply::Replay {
+                item: ReplayItem::Heartbeat,
+            }) => continue,
+            Some(Reply::Replay {
+                item: ReplayItem::SeatStatus { seat, status, .. },
+            }) => {
+                if seat == fixture.remote_seat {
+                    statuses.push(status);
+                }
+            }
+            Some(Reply::Replay {
+                item: ReplayItem::Gap { .. },
+            }) => panic!("spurious gap before first native event"),
+            Some(other) => panic!("unexpected reply: {other:?}"),
+            None => break,
+        }
+    }
+    assert!(statuses.contains(&SeatStatus::Waiting), "{statuses:?}");
+    assert!(statuses.contains(&SeatStatus::Completed), "{statuses:?}");
+    live.shutdown().await.unwrap();
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+}
+
+#[test]
+fn full_native_history_still_produces_a_gap_after_eviction() {
+    let epoch = super::projection::Epoch::new(1).unwrap();
+    let mut history = std::collections::VecDeque::new();
+    for id in 1001..=6000u64 {
+        history.push_back(crate::server::SwarmEvent {
+            id,
+            session_id: "session_local".into(),
+            session_name: None,
+            swarm_id: Some("native".into()),
+            event: crate::server::SwarmEventType::StatusChange {
+                old_status: "ready".into(),
+                new_status: "running".into(),
+            },
+            timestamp: std::time::Instant::now(),
+            absolute_time: std::time::SystemTime::now(),
+        });
+    }
+    let swarm = SwarmId(OpId::from_bytes([0x79; 16]));
+    let (_, items) = epoch.replay(
+        &history,
+        &[],
+        None,
+        swarm,
+        Some("native"),
+        epoch.cursor(900),
+        Cursor(0),
+    );
+    assert!(
+        matches!(items.first(), Some(ReplayItem::Gap { .. })),
+        "an evicted cursor needs a gap: {items:?}"
+    );
+}
+
 #[derive(Default)]
 struct CountWakes {
     wakes: Arc<AtomicU64>,

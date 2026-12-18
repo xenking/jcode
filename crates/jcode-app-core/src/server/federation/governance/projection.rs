@@ -8,7 +8,7 @@ use jcode_federation_types::{
     governance::{ReplayItem, Seat, SeatId, SwarmId, derived_id},
 };
 
-use crate::server::{SwarmEvent, SwarmEventType, SwarmMember};
+use crate::server::{SwarmEvent, SwarmEventType, SwarmMember, state::MAX_EVENT_HISTORY};
 
 use super::remote::{RemoteEntry, RemoteEntryKind};
 
@@ -72,10 +72,18 @@ impl Epoch {
                 .then_some(ReplayItem::Gap { resume_after: base });
             return (base, gap.into_iter().collect());
         };
-        let native_floor = history
-            .front()
-            .map_or(self.base(), |event| Cursor(self.event(event).0 - 2))
-            .max(binding_floor);
+        // Below capacity nothing has been evicted from the ring, even when
+        // the first native event has a high id because remote roster changes
+        // drew from the shared event counter. At capacity, keep the
+        // conservative front-1 floor (it may still produce a safe gap).
+        let native_floor = if history.len() < MAX_EVENT_HISTORY {
+            self.base()
+        } else {
+            history
+                .front()
+                .map_or(self.base(), |event| Cursor(self.event(event).0 - 2))
+        }
+        .max(binding_floor);
         let remote_floor = remote_floor.map_or(self.base(), |floor| floor.max(binding_floor));
         let floor = native_floor.max(remote_floor);
         let latest = self
