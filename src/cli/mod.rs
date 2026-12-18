@@ -12,6 +12,8 @@ pub mod cloud_runtime;
 pub mod commands;
 pub mod companion_autostart;
 pub mod compatible_runtime;
+#[cfg(all(test, feature = "iroh"))]
+mod cross_machine_swarm_skill_tests;
 pub mod debug;
 pub mod dispatch;
 pub mod hibernate_wait;
