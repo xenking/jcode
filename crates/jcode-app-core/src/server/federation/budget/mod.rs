@@ -11,6 +11,7 @@ mod outbox;
 mod store;
 mod tree;
 
+use std::fs::File;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
@@ -120,6 +121,29 @@ impl Budget {
             store::save_receipt(db, peer, &receipt)?;
             Ok(Reply::BudgetReceipt(receipt))
         })
+    }
+}
+
+/// One cross-process gate around a native charge and the federation commit
+/// that follows it. Another daemon sharing this home runs restart
+/// reconciliation under the same gate, so it cannot see a live writer's
+/// half-done pair and release its charge.
+struct NativeChargeLock {
+    _file: File,
+}
+
+impl NativeChargeLock {
+    fn acquire(home: &Path) -> Result<Self> {
+        let dir = home.join("federation");
+        std::fs::create_dir_all(&dir)?;
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(dir.join("native-charges.lock"))?;
+        file.lock()?;
+        Ok(Self { _file: file })
     }
 }
 
@@ -346,6 +370,7 @@ pub(super) fn spawn_reserve(
     coordinator_envelope: Envelope,
     amount: Envelope,
 ) -> Result<Credit> {
+    let _lock = NativeChargeLock::acquire(home)?;
     let op = outbox::fresh_id();
     let credit_id = CreditId(op);
     let native = jcode_base::worker_budget::charge_remote_grant(
@@ -414,6 +439,7 @@ pub(super) fn spawn_release_credit(home: &Path, credit: CreditId) -> Result<()> 
 }
 
 fn reconcile_native_charges(store: &Store) -> Result<()> {
+    let _lock = NativeChargeLock::acquire(store.home())?;
     let keep = if store.exists()? {
         let db = store.connect()?;
         store::tree(&db)?.keep_native_charge_ids()

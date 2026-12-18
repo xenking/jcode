@@ -766,6 +766,7 @@ pub(super) fn grant_request(
     extra: BudgetDelta,
 ) -> Result<Credit> {
     let store = Store::new(home);
+    let _lock = super::NativeChargeLock::acquire(home)?;
     let credit_id = CreditId(outbox::fresh_id());
     let amount = envelope_from_delta(extra);
     let coordinator_envelope =
