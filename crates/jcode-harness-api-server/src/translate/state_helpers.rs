@@ -27,14 +27,14 @@ impl BridgeState {
     /// replay a pending event before the attach reply establishes this
     /// connection's identity, so fall back to the attach target.
     pub(in crate::translate) fn event_session_id(&self) -> String {
-        self.session_id
-            .clone()
-            .or_else(|| {
-                self.pending_attach_id
-                    .as_ref()
-                    .and_then(|(_, _, target)| target.clone())
-            })
-            .unwrap_or_default()
+        match self.session_id.clone().or_else(|| {
+            self.pending_attach_id
+                .as_ref()
+                .and_then(|(_, _, target)| target.clone())
+        }) {
+            Some(session_id) => session_id,
+            None => String::new(),
+        }
     }
 
     pub(in crate::translate) fn take_simple(

@@ -313,12 +313,12 @@ impl ClientConnection {
     /// Stop a session through the shared stop path, release it from memory,
     /// and detach this connection so a later attach reopens it from disk.
     async fn close_session(&mut self, session_id: &str) -> anyhow::Result<u32> {
-        if !self.env.sessions.contains(session_id).await {
-            if let Err(error) = crate::session::Session::load_startup_stub(session_id) {
-                anyhow::bail!(
-                    "Unknown session '{session_id}' or session could not be loaded for attachment: {error:#}"
-                );
-            }
+        if !self.env.sessions.contains(session_id).await
+            && let Err(error) = crate::session::Session::load_startup_stub(session_id)
+        {
+            anyhow::bail!(
+                "Unknown session '{session_id}' or session could not be loaded for attachment: {error:#}"
+            );
         }
         let dropped = self.queued_user_prompt_count(session_id).await;
         let sessions = Arc::clone(&self.env.sessions);
@@ -365,7 +365,7 @@ impl ClientConnection {
                 result = &mut stop => break result,
                 done = self.processing_done_rx.recv() => {
                     if let Some(done) = done {
-                        let _ = reconcile_processing_completions(
+                        drop(reconcile_processing_completions(
                             Some(done),
                             &mut self.processing_done_rx,
                             &mut ProcessingState {
@@ -384,7 +384,7 @@ impl ClientConnection {
                                 event_tx: &self.env.swarm_event_tx,
                             },
                         )
-                        .await;
+                        .await);
                     }
                 }
             }
@@ -475,7 +475,7 @@ impl ClientConnection {
                     info.is_processing = false;
                     info.current_tool_name = None;
                     stale_connections.push(info.client_id.clone());
-                    disconnects.push(info.disconnect_tx.clone());
+                    disconnects.push((info.client_id.clone(), info.disconnect_tx.clone()));
                 }
             }
         }
@@ -487,8 +487,12 @@ impl ClientConnection {
             )
             .await;
         }
-        for disconnect in disconnects {
-            let _ = disconnect.send(());
+        for (connection_id, disconnect) in disconnects {
+            if disconnect.send(()).is_err() {
+                crate::logging::debug(&format!(
+                    "Close could not notify detached connection {connection_id}"
+                ));
+            }
         }
         Ok(dropped.min(u32::MAX as usize) as u32)
     }

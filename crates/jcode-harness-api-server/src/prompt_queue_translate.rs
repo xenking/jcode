@@ -13,14 +13,13 @@ impl BridgeState {
                     return vec![];
                 };
                 let strings = |key: &str| -> Vec<String> {
-                    event[key]
-                        .as_array()
-                        .map(|ids| {
-                            ids.iter()
-                                .filter_map(|id| id.as_str().map(str::to_string))
-                                .collect()
-                        })
-                        .unwrap_or_default()
+                    match event[key].as_array() {
+                        Some(ids) => ids
+                            .iter()
+                            .filter_map(|id| id.as_str().map(str::to_string))
+                            .collect(),
+                        None => Vec::new(),
+                    }
                 };
                 vec![ServerFrame::reply(
                     api_id,
