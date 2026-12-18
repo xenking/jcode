@@ -349,7 +349,7 @@ impl Governance {
         // Read enrollment under the mutation gate, not before a request that
         // could otherwise wait behind an obsolete authorization decision.
         let _write = match request {
-            Request::EnsureSwarm { .. } | Request::Submit { .. } => Some(self.writes.lock().await),
+            Request::EnsureSwarm { .. } => Some(self.writes.lock().await),
             _ => None,
         };
         let Some((policy, principal)) = self.authority(credential)? else {

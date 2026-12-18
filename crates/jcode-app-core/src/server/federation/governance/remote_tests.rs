@@ -627,6 +627,81 @@ async fn no_federation_keeps_inspect_and_stream_local() {
     assert!(snapshot.seats[0].remote.is_none());
 }
 
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn unresolved_remote_retry_stays_unknown_when_link_or_seat_changes() {
+    let _lock = crate::storage::lock_test_env();
+    let previous = jcode_env::var_os("JCODE_HOME");
+    let home = tempfile::tempdir().unwrap();
+    crate::env::set_var("JCODE_HOME", home.path());
+    let fixture = fixture(home.path(), SeatLifecycle::Running).await;
+    let (_, seat) = inspect_remote(&fixture).await;
+    let selector = SeatSelector {
+        swarm: fixture.swarm,
+        seat: seat.id,
+    };
+    let command = Command::Send {
+        text: "lost receipt".into(),
+    };
+    let op = OpId::from_bytes([0x61; 16]);
+    let service: MissionKey = "controller".parse().unwrap();
+    let payload = payload_digest(&(selector, &command)).unwrap();
+    fixture
+        .gov
+        .store
+        .save_claim(
+            &service,
+            op,
+            &super::store::Claim {
+                payload,
+                receipt: None,
+            },
+        )
+        .unwrap();
+    let submit = Request::Submit {
+        op,
+        seat: selector,
+        command,
+    };
+    // No link: an unresolved earlier attempt must not become a definitive
+    // refusal just because the current route is gone.
+    assert_eq!(
+        request(&fixture.gov, CLIENT, submit.clone()).await,
+        Reply::Submitted {
+            outcome: SubmitOutcome::Unknown { op }
+        }
+    );
+    write_link(
+        home.path(),
+        &format!("{COORD} fox@ai-core {PEER} session_fox"),
+    );
+    fixture
+        .roster
+        .ingest(
+            PEER,
+            &fixture.binding,
+            RosterReply::Event(SeatEvent {
+                cursor: Cursor(2),
+                lifecycle: SeatLifecycle::Stopped {
+                    proof: StopProof {
+                        op: OpId::from_bytes([0x62; 16]),
+                    },
+                },
+            }),
+            PathKind::Direct,
+        )
+        .unwrap();
+    // The seat stopped while the outcome was unresolved: still unknown, not
+    // seat_stopped.
+    assert_eq!(
+        request(&fixture.gov, CLIENT, submit).await,
+        Reply::Submitted {
+            outcome: SubmitOutcome::Unknown { op }
+        }
+    );
+    restore_home(previous);
+}
+
 #[derive(Default)]
 struct CountWakes {
     wakes: Arc<AtomicU64>,

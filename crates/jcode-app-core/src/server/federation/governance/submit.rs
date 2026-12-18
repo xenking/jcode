@@ -24,6 +24,7 @@ impl Governance {
         seat: SeatSelector,
         command: Command,
     ) -> Result<SubmitOutcome> {
+        let _write = self.writes.lock().await;
         let refused = |reason| refused_submit(Some(op), reason);
         if let Command::Send { text } = &command
             && (text.trim().is_empty() || text.len() > MAX_MESSAGE)
@@ -77,6 +78,7 @@ impl Governance {
             session.map(|session| (members, session))
         };
         let Some((members, session)) = local else {
+            drop(_write);
             return self
                 .submit_remote(service, native, op, seat, command, payload, prior.is_some())
                 .await;
@@ -201,35 +203,34 @@ impl Governance {
         payload: Digest,
         had_prior: bool,
     ) -> Result<SubmitOutcome> {
-        let refused = |reason| refused_submit(Some(op), reason);
-        let Some(native) = native else {
-            return Ok(if had_prior {
+        let _write = self.writes.lock().await;
+        let refuse = |reason: Refusal, prior: bool| {
+            if prior {
                 SubmitOutcome::Unknown { op }
             } else {
-                refused(Refusal::NotVisible)
-            });
+                refused_submit(Some(op), reason)
+            }
+        };
+        let Some(native) = native else {
+            return Ok(refuse(Refusal::NotVisible, had_prior));
         };
         self.refresh_remote();
         let sessions = self.sessions_for(native).await;
         let Some((coordinator, remote, status)) = self.remote.find(seat.seat, &sessions) else {
-            return Ok(if had_prior {
-                SubmitOutcome::Unknown { op }
-            } else {
-                refused(Refusal::NotVisible)
-            });
+            return Ok(refuse(Refusal::NotVisible, had_prior));
         };
         let stopped = matches!(status, SeatStatus::Stopped)
             || matches!(remote.stop.as_ref(), Some(RemoteStop::Pending));
-        let effect = match command {
+        match command {
             Command::Send { text } => {
                 if stopped {
-                    return Ok(refused(Refusal::SeatStopped));
+                    return Ok(refuse(Refusal::SeatStopped, had_prior));
                 }
                 let Some(link) = crate::server::harness_listener::federation::linked_target(
                     &coordinator,
                     &remote.address,
                 ) else {
-                    return Ok(refused(Refusal::Unavailable));
+                    return Ok(refuse(Refusal::Unavailable, had_prior));
                 };
                 if !had_prior {
                     self.store.save_claim(
@@ -243,21 +244,33 @@ impl Governance {
                 }
                 let remote_op =
                     derived_id("governance-dm", &[&service.to_string(), &op.to_string()]);
-                match crate::server::harness_listener::federation::send_direct_message_with_op(
-                    &link, text, None, remote_op,
-                )
-                .await
-                {
+                // Do not hold the daemon-wide mutation gate through a remote
+                // retry loop: another submit must still reach local seats.
+                drop(_write);
+                let outcome =
+                    crate::server::harness_listener::federation::send_direct_message_with_op(
+                        &link, text, None, remote_op,
+                    )
+                    .await;
+                match outcome {
                     Ok(crate::server::harness_listener::federation::DirectSend::Delivered(
                         receipt,
-                    )) => Effect::MessageAccepted {
-                        message: receipt.message,
-                    },
+                    )) => {
+                        let receipt = Receipt {
+                            op,
+                            seat,
+                            effect: Effect::MessageAccepted {
+                                message: receipt.message,
+                            },
+                        };
+                        self.finish_remote_receipt(service, op, &payload, receipt)
+                            .await
+                    }
                     Ok(crate::server::harness_listener::federation::DirectSend::Refused(
                         refusal,
-                    )) => return Ok(refused(map_refusal(&refusal))),
+                    )) => Ok(refuse(map_refusal(&refusal), had_prior)),
                     Ok(crate::server::harness_listener::federation::DirectSend::Unknown(_))
-                    | Err(_) => return Ok(SubmitOutcome::Unknown { op }),
+                    | Err(_) => Ok(SubmitOutcome::Unknown { op }),
                 }
             }
             Command::Stop {} => {
@@ -271,79 +284,115 @@ impl Governance {
                         },
                     )?;
                 }
-                if matches!(status, SeatStatus::Stopped) {
-                    Effect::StopAccepted {
-                        stopped: Some(true),
-                        detail: None,
-                    }
-                } else {
-                    let event = if let Some(event) =
-                        crate::server::harness_listener::federation::spawn::stop_response(
-                            0,
-                            &coordinator,
-                            &remote.address,
-                        )
-                        .await
-                    {
-                        Some(event)
-                    } else {
-                        crate::server::harness_listener::federation::roster::stop_response(
-                            0,
-                            &coordinator,
-                            &remote.address,
-                        )
-                    };
-                    match event {
-                        Some(crate::protocol::ServerEvent::RuntimeCommandResult {
-                            data,
-                            message,
-                            ..
-                        }) => Effect::StopAccepted {
-                            stopped: data.get("stopped").and_then(|value| value.as_bool()),
-                            detail: (!message.is_empty()).then_some(message),
-                        },
-                        Some(crate::protocol::ServerEvent::RosterStopQueued { host, .. }) => {
-                            Effect::StopAccepted {
-                                stopped: Some(false),
-                                detail: Some(format!("Stop pending on {host}: {}", remote.address)),
-                            }
-                        }
-                        Some(crate::protocol::ServerEvent::Done { .. }) => Effect::StopAccepted {
+                if !had_prior && matches!(status, SeatStatus::Stopped) {
+                    let receipt = Receipt {
+                        op,
+                        seat,
+                        effect: Effect::StopAccepted {
                             stopped: Some(true),
                             detail: None,
                         },
-                        Some(crate::protocol::ServerEvent::Error { message, .. }) => {
-                            crate::logging::warn(&format!(
-                                "governance remote stop refused: {message}"
-                            ));
-                            return Ok(refused(Refusal::Unavailable));
-                        }
-                        Some(other) => {
-                            crate::logging::warn(&format!(
-                                "governance remote stop unexpected event: {other:?}"
-                            ));
-                            return Ok(SubmitOutcome::Unknown { op });
-                        }
-                        None => {
-                            return Ok(if had_prior {
-                                SubmitOutcome::Unknown { op }
-                            } else {
-                                refused(Refusal::NotVisible)
-                            });
-                        }
-                    }
+                    };
+                    self.store.save_claim(
+                        service,
+                        op,
+                        &Claim {
+                            payload,
+                            receipt: Some(receipt.clone()),
+                        },
+                    )?;
+                    return Ok(SubmitOutcome::Receipt(receipt));
                 }
+                // Do not hold the mutation gate through the federation stop
+                // round trip either.
+                drop(_write);
+                let event = if let Some(event) =
+                    crate::server::harness_listener::federation::spawn::stop_response(
+                        0,
+                        &coordinator,
+                        &remote.address,
+                    )
+                    .await
+                {
+                    Some(event)
+                } else {
+                    crate::server::harness_listener::federation::roster::stop_response(
+                        0,
+                        &coordinator,
+                        &remote.address,
+                    )
+                };
+                let receipt = match event {
+                    Some(crate::protocol::ServerEvent::RuntimeCommandResult {
+                        data,
+                        message,
+                        ..
+                    }) => Receipt {
+                        op,
+                        seat,
+                        effect: Effect::StopAccepted {
+                            stopped: data.get("stopped").and_then(|value| value.as_bool()),
+                            detail: (!message.is_empty()).then_some(message),
+                        },
+                    },
+                    Some(crate::protocol::ServerEvent::RosterStopQueued { host, .. }) => Receipt {
+                        op,
+                        seat,
+                        effect: Effect::StopAccepted {
+                            stopped: Some(false),
+                            detail: Some(format!("Stop pending on {host}: {}", remote.address)),
+                        },
+                    },
+                    Some(crate::protocol::ServerEvent::Done { .. }) => Receipt {
+                        op,
+                        seat,
+                        effect: Effect::StopAccepted {
+                            stopped: Some(true),
+                            detail: None,
+                        },
+                    },
+                    Some(crate::protocol::ServerEvent::Error { message, .. }) => {
+                        crate::logging::warn(&format!("governance remote stop refused: {message}"));
+                        return Ok(refuse(Refusal::Unavailable, had_prior));
+                    }
+                    Some(other) => {
+                        crate::logging::warn(&format!(
+                            "governance remote stop unexpected event: {other:?}"
+                        ));
+                        return Ok(SubmitOutcome::Unknown { op });
+                    }
+                    None => return Ok(refuse(Refusal::NotVisible, had_prior)),
+                };
+                self.finish_remote_receipt(service, op, &payload, receipt)
+                    .await
             }
             Command::Start {} | Command::Restore {} => {
-                return Err(anyhow!("unauthorized lifecycle command reached submit"));
+                Err(anyhow!("unauthorized lifecycle command reached submit"))
             }
-        };
-        let receipt = Receipt { op, seat, effect };
+        }
+    }
+
+    async fn finish_remote_receipt(
+        &self,
+        service: &MissionKey,
+        op: OpId,
+        payload: &Digest,
+        receipt: Receipt,
+    ) -> Result<SubmitOutcome> {
+        let _write = self.writes.lock().await;
+        if let Some(claim) = self.store.claim(service, op)? {
+            if claim.payload != *payload {
+                return Ok(refused_submit(Some(op), Refusal::OpConflict));
+            }
+            if let Some(existing) = claim.receipt {
+                return Ok(SubmitOutcome::Receipt(existing));
+            }
+        }
         self.store.save_claim(
             service,
             op,
             &Claim {
-                payload,
+                payload: *payload,
                 receipt: Some(receipt.clone()),
             },
         )?;
