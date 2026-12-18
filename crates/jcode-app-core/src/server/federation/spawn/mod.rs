@@ -105,6 +105,21 @@ pub(in crate::server) fn hosted_seat_for_session(session: &str) -> Option<store:
     active()?.hosted.host_for_session(session)
 }
 
+pub(in crate::server) fn coordinator_envelope_for_seat(
+    home: &Path,
+    seat: SeatId,
+) -> Option<Envelope> {
+    let store = store::Store::new(home);
+    let Some(store::SeatBody::Coordinator(record)) = store.current_seat_logged(seat) else {
+        return None;
+    };
+    let session: SessionKey = match record.coordinator.to_string().parse() {
+        Ok(session) => session,
+        Err(_) => return None,
+    };
+    Some(remote::coordinator_envelope(&session))
+}
+
 #[cfg(test)]
 pub(in crate::server) fn save_coordinator_seat_for_test(
     home: &Path,

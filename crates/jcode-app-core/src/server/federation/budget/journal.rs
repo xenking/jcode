@@ -205,6 +205,7 @@ pub(super) fn admit(store: &Store, session: &str, amount: Envelope) -> Result<Ad
                 amount,
                 &meter,
             )?;
+            super::extensions::set_runtime_paused(session, true);
         }
         Ok(Admission::Parked)
     })

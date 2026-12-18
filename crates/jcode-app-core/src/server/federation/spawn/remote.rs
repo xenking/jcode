@@ -1089,7 +1089,7 @@ fn coordinator_seat(session: &SessionKey) -> SeatId {
 /// is a budgeted worker, else its session grant, else the configured worker
 /// default. Requests, tool calls and runtime seconds map to the three integer
 /// dimensions.
-fn coordinator_envelope(session: &SessionKey) -> Envelope {
+pub(in crate::server) fn coordinator_envelope(session: &SessionKey) -> Envelope {
     let limits = match jcode_base::worker_budget::effective_limits(session.as_str()) {
         Ok(Some(limits)) => Some(limits),
         Ok(None) => None,

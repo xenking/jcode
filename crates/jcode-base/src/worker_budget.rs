@@ -52,6 +52,9 @@ struct Budget {
     denial: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     request_denial: Option<String>,
+    /// A hosted federation request is pending; the runtime clock waits.
+    #[serde(default)]
+    runtime_paused: bool,
 }
 
 /// Time a worker spent working, as opposed to time that merely passed.
@@ -232,6 +235,7 @@ fn register(
         runtime_only: false,
         denial: None,
         request_denial: None,
+        runtime_paused: false,
     };
     db.execute(
         "INSERT OR IGNORE INTO worker_budgets(session, state) VALUES (?1, ?2)",
@@ -310,16 +314,42 @@ pub struct RuntimeUse {
 }
 
 impl Budget {
+    fn counting(&self) -> bool {
+        self.pending.is_none() && !self.runtime_paused
+    }
+
     fn runtime_use(&self, now: i64) -> RuntimeUse {
         RuntimeUse {
             used_secs: self
                 .active_secs(now)
                 .saturating_add(self.usage.delegated.runtime_secs),
             limit_secs: self.limits.runtime_secs,
-            paused: self.pending.is_some(),
+            paused: !self.counting(),
             running: self.clock_at(now).running,
         }
     }
+}
+
+/// Pause or resume the runtime clock for a hosted worker whose extension
+/// request is pending. The time spent waiting for the coordinator does not
+/// count against its runtime limit.
+pub fn set_runtime_paused(session: &str, paused: bool) -> Result<()> {
+    let Some(mut db) = open(false)? else {
+        return Ok(());
+    };
+    let now = Utc::now().timestamp();
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let Some(mut budget) = load(&tx, session)? else {
+        return Ok(());
+    };
+    if budget.runtime_paused == paused {
+        return Ok(());
+    }
+    budget.settle(now);
+    budget.runtime_paused = paused;
+    store(&tx, session, &budget)?;
+    tx.commit()?;
+    Ok(())
 }
 
 /// Give a session that predates the ledger a native runtime meter. It starts
@@ -394,7 +424,7 @@ fn update_clock_in(
         return Ok(None);
     };
     let mut clock = budget.clock_at(now_ms.div_euclid(1000));
-    clock.accrue(now_ms, budget.pending.is_none());
+    clock.accrue(now_ms, budget.counting());
     change(&mut clock);
     budget.clock = Some(clock);
     let changed = budget.record_hits(now_ms.div_euclid(1000));
@@ -468,7 +498,7 @@ impl Budget {
                 end.saturating_sub(self.started_at).max(0).unsigned_abs() * 1000,
             )
         });
-        clock.accrue(now_ms, self.pending.is_none());
+        clock.accrue(now_ms, self.counting());
         clock
     }
 

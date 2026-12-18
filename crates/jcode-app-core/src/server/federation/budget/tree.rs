@@ -137,6 +137,14 @@ impl BudgetTree {
         Ok(())
     }
 
+    pub(super) fn refresh_parent_cap(&mut self, seat: SeatId, envelope: Envelope) -> Result<()> {
+        let parent = self
+            .seat(seat)?
+            .parent
+            .context("a seat without a parent cannot be granted credit")?;
+        self.check_parent_cap(parent, envelope)
+    }
+
     pub(super) fn executor(&self, id: SeatId) -> Result<DaemonId> {
         Ok(self.seat(id)?.executor)
     }

@@ -375,54 +375,56 @@ pub(crate) fn submit_worker_request(
         store.initialize()?;
     }
     store.ensure_extensions()?;
-    store.commit(|db| {
-        if let Some(existing) = by_seat(db, seat, "worker")?
-            && existing.status == "pending"
-        {
-            return Ok(existing.budget_request());
-        }
-        let request_id = outbox::fresh_id();
-        let snapshot = hosted_meter_snapshot(db, seat, session)?;
-        let meter = meter_from_snapshot(snapshot);
-        insert_new(
-            db,
-            seat,
-            request_id,
-            "worker",
-            worker,
-            coordinator,
-            session,
-            extra,
-            &reason,
-            &remaining_work,
-            &meter,
-        )?;
-        db.execute(
-            "UPDATE bindings SET pending=?2,denied=NULL WHERE seat=?1",
-            params![seat.0.to_string(), request_id.to_string()],
-        )?;
-        outbox::enqueue(
-            db,
-            &format!("extension-request:{}", request_id),
-            root,
-            request_id,
-            BudgetOperation::ExtensionRequest {
+    store
+        .commit(|db| {
+            if let Some(existing) = by_seat(db, seat, "worker")?
+                && existing.status == "pending"
+            {
+                return Ok(existing.budget_request());
+            }
+            let request_id = outbox::fresh_id();
+            let snapshot = hosted_meter_snapshot(db, seat, session)?;
+            let meter = meter_from_snapshot(snapshot);
+            insert_new(
+                db,
                 seat,
-                extra: envelope_from_delta(extra),
-                reason: reason.clone(),
-                remaining_work: remaining_work.clone(),
-                meter: Some(snapshot),
-            },
-        )?;
-        Ok(BudgetRequest {
-            id: request_id.to_string(),
-            worker: worker.to_owned(),
-            coordinator: coordinator.to_owned(),
-            extra,
-            reason,
-            remaining_work,
+                request_id,
+                "worker",
+                worker,
+                coordinator,
+                session,
+                extra,
+                &reason,
+                &remaining_work,
+                &meter,
+            )?;
+            db.execute(
+                "UPDATE bindings SET pending=?2,denied=NULL WHERE seat=?1",
+                params![seat.0.to_string(), request_id.to_string()],
+            )?;
+            outbox::enqueue(
+                db,
+                &format!("extension-request:{}", request_id),
+                root,
+                request_id,
+                BudgetOperation::ExtensionRequest {
+                    seat,
+                    extra: envelope_from_delta(extra),
+                    reason: reason.clone(),
+                    remaining_work: remaining_work.clone(),
+                    meter: Some(snapshot),
+                },
+            )?;
+            Ok(BudgetRequest {
+                id: request_id.to_string(),
+                worker: worker.to_owned(),
+                coordinator: coordinator.to_owned(),
+                extra,
+                reason,
+                remaining_work,
+            })
         })
-    })
+        .inspect(|_| set_runtime_paused(session, true))
 }
 
 /// Record W's automatic park request so the coordinator can see and answer it
@@ -597,8 +599,15 @@ pub(super) fn grant_request(
     let store = Store::new(home);
     let credit_id = CreditId(outbox::fresh_id());
     let amount = envelope_from_delta(extra);
+    let coordinator_envelope =
+        crate::server::harness_listener::federation::spawn::coordinator_envelope_for_seat(
+            home, seat,
+        );
     store.commit(|db| {
         let mut tree = store::tree(db)?;
+        if let Some(envelope) = coordinator_envelope {
+            tree.refresh_parent_cap(seat, envelope)?;
+        }
         let credit = tree.grant_pending(credit_id, seat, request, amount)?;
         let executor = tree.executor(seat)?;
         let decision = BudgetDecision::Grant { extra };
@@ -726,8 +735,10 @@ async fn reconcile_worker(home: &Path, handles: &crate::server::ServerHandles) {
                     "federation budget runtime grant apply: {error:#}"
                 )),
             }
+            refresh_runtime_pause(home, &row.session);
         }
         if row.status == "denied" && !row.applied {
+            refresh_runtime_pause(home, &row.session);
             mark_flag(&store, row.seat, row.request_id, "applied");
         }
         if !row.wake_delivered
@@ -896,9 +907,43 @@ pub(crate) fn reconcile_for_test(home: &Path) {
             {
                 mark_flag(&store, row.seat, row.request_id, "applied");
             }
+            refresh_runtime_pause(home, &row.session);
         }
         if row.status == "denied" && !row.applied {
+            refresh_runtime_pause(home, &row.session);
             mark_flag(&store, row.seat, row.request_id, "applied");
+        }
+    }
+}
+
+pub(super) fn set_runtime_paused(session: &str, paused: bool) {
+    if let Err(error) = jcode_base::worker_budget::set_runtime_paused(session, paused) {
+        crate::logging::warn(&format!("federation budget runtime pause: {error:#}"));
+    }
+}
+
+fn refresh_runtime_pause(home: &Path, session: &str) {
+    let store = Store::new(home);
+    let pending = || -> Result<bool> {
+        if !store.exists()? {
+            return Ok(false);
+        }
+        store.ensure_extensions()?;
+        let db = store.connect()?;
+        let found: Option<i64> = db
+            .query_row(
+                "SELECT 1 FROM extension_requests WHERE role='worker' AND session=?1 AND status='pending' LIMIT 1",
+                [session],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(found.is_some())
+    };
+    match pending() {
+        Ok(pending) => set_runtime_paused(session, pending),
+        Err(error) => {
+            crate::logging::warn(&format!("federation budget pending check: {error:#}"));
+            set_runtime_paused(session, false);
         }
     }
 }

@@ -65,6 +65,16 @@ impl World {
             COORDINATOR,
             R,
         );
+        let coordinator_grant = SpawnGrant {
+            limits: SpawnLimits {
+                requests: Some(u32::try_from(coordinator.requests).unwrap_or(u32::MAX)),
+                tool_calls: Some(coordinator.tool_calls),
+                runtime_secs: Some(coordinator.runtime_quanta),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        jcode_base::worker_budget::register_spawn(COORDINATOR, Some(&coordinator_grant)).unwrap();
         if let Some(runtime_secs) = runtime_secs {
             let grant = SpawnGrant {
                 limits: SpawnLimits {
@@ -556,6 +566,66 @@ fn denial_reaches_a_parked_effect_once_and_does_not_loop() {
         journal::admit(&store, SESSION, Envelope::TOOL_CALL).unwrap(),
         journal::Admission::Parked
     );
+    let _keep = &world.sandbox;
+}
+
+#[test]
+fn runtime_meter_pauses_while_a_hosted_request_is_pending_and_resumes_after_grant() {
+    let world = World::new(envelope(10, 10, 200), envelope(5, 5, 100), Some(100));
+    let runtime = || {
+        jcode_base::worker_budget::runtime_use(SESSION)
+            .unwrap()
+            .unwrap()
+    };
+    assert!(!runtime().paused);
+    let request = world.request(delta(0, 0, 25));
+    assert!(
+        runtime().paused,
+        "waiting for the coordinator pauses runtime"
+    );
+    assert!(matches!(world.deliver_w_to_r(), Reply::BudgetReceipt(_)));
+    decide_remote(
+        &world.home_r,
+        ADDRESS,
+        COORDINATOR,
+        &request.id,
+        &BudgetDecision::Grant {
+            extra: delta(0, 0, 25),
+        },
+    )
+    .unwrap();
+    let command = world.last_r_command(is_answer);
+    assert!(matches!(
+        world.deliver_r_to_w(command),
+        Reply::BudgetReceipt(_)
+    ));
+    assert!(
+        runtime().paused,
+        "receipt alone does not resume before apply"
+    );
+    reconcile_for_test(&world.home_w);
+    assert!(
+        !runtime().paused,
+        "decision apply resumes runtime accounting"
+    );
+    let _keep = &world.sandbox;
+}
+
+#[test]
+fn grant_refreshes_the_coordinator_envelope_after_an_owner_extension() {
+    let world = World::new(envelope(3, 10, 100), envelope(2, 5, 50), None);
+    let request = world.request(delta(2, 0, 0));
+    assert!(matches!(world.deliver_w_to_r(), Reply::BudgetReceipt(_)));
+    let decision = BudgetDecision::Grant {
+        extra: delta(2, 0, 0),
+    };
+    assert!(decide_remote(&world.home_r, ADDRESS, COORDINATOR, &request.id, &decision).is_err());
+    let mut saved = crate::session::Session::create_with_id(COORDINATOR.to_owned(), None, None);
+    saved.save_prepared().unwrap();
+    jcode_base::worker_budget::extend_worker_budget(COORDINATOR, delta(2, 0, 0)).unwrap();
+    decide_remote(&world.home_r, ADDRESS, COORDINATOR, &request.id, &decision)
+        .unwrap()
+        .expect("the owner's larger envelope now allows the grant");
     let _keep = &world.sandbox;
 }
 
