@@ -14,6 +14,25 @@ pub(super) async fn live_or_revived_agent(
     session_id: &str,
     sessions: &SessionAgents,
 ) -> Option<Arc<Mutex<Agent>>> {
+    revive_agent(session_id, sessions, false).await
+}
+
+/// Like [`live_or_revived_agent`], but also restores a detached interactive
+/// session. Only a wake the session itself asked for (its own background
+/// `await_members`) may do this: the session chose to be woken, so it is
+/// driven even after every client went away.
+pub(super) async fn live_or_revived_requested_agent(
+    session_id: &str,
+    sessions: &SessionAgents,
+) -> Option<Arc<Mutex<Agent>>> {
+    revive_agent(session_id, sessions, true).await
+}
+
+async fn revive_agent(
+    session_id: &str,
+    sessions: &SessionAgents,
+    requested: bool,
+) -> Option<Arc<Mutex<Agent>>> {
     let _admission = match crate::turn_activity::global().admit(session_id) {
         Ok(admission) => admission,
         Err(error) => {
@@ -52,7 +71,7 @@ pub(super) async fn live_or_revived_agent(
         .await
         .get(session_id)
         .is_some_and(|member| member.is_headless);
-    if !was_idle_unloaded && !is_headless_member {
+    if !was_idle_unloaded && !is_headless_member && !requested {
         return None;
     }
 

@@ -1,9 +1,33 @@
 use super::worker_report::{self, Settled};
-use super::{LiveTurnInput, LiveTurnSwarmContext, idle_live_agent, spawn_live_turn};
+use super::{
+    LiveTurnInput, LiveTurnSwarmContext, idle_live_agent, requested_wake_agent, spawn_live_turn,
+};
 use crate::server::{ServerHandles, SessionAgents};
 use crate::wake_store::{DeferredWake, directory, remove, wake_path};
 use anyhow::Result;
 use std::{fs, io::ErrorKind, path::PathBuf, sync::Arc, time::Duration};
+
+/// The result of the session's own background `await_members`. The session
+/// asked to be woken by it, so it is driven even with no client attached.
+pub(in crate::server) fn is_requested(input: &LiveTurnInput) -> bool {
+    input.display_role
+        == Some(crate::session::StoredDisplayRole::AutomaticWake(
+            jcode_session_types::WakeKind::AwaitResolved.into(),
+        ))
+}
+
+async fn wake_agent(
+    session_id: &str,
+    input: &LiveTurnInput,
+    sessions: &SessionAgents,
+    swarm: &LiveTurnSwarmContext,
+) -> Option<tokio::sync::OwnedMutexGuard<crate::agent::Agent>> {
+    if is_requested(input) {
+        requested_wake_agent(session_id, sessions, &swarm.members).await
+    } else {
+        idle_live_agent(session_id, sessions, &swarm.members).await
+    }
+}
 
 pub(super) async fn run_or_defer_wake(
     session_id: &str,
@@ -24,7 +48,7 @@ pub(super) async fn run_or_defer_wake(
         return Ok(true);
     }
     if !fenced() {
-        if let Some(mut agent) = idle_live_agent(session_id, sessions, &swarm.members).await {
+        if let Some(mut agent) = wake_agent(session_id, &input, sessions, &swarm).await {
             let delivered = match delivery_id.as_deref() {
                 Some(id) => has_receipt(agent.iter_messages(), id)?,
                 None => false,
@@ -51,9 +75,17 @@ pub(super) async fn run_or_defer_wake(
                 return Ok(true);
             }
         }
-        // A worker report must open its own turn if the recipient is detached
-        // or the current turn has already passed its last input drain.
-        if !fenced() && !worker_report::is_report(&input) {
+        // A worker report or the session's own await result must open its own
+        // turn if the recipient is detached or the current turn has already
+        // passed its last input drain. Other wakes may wait in the queue.
+        if !fenced() && !worker_report::is_report(&input) && !is_requested(&input) {
+            return Ok(false);
+        }
+        // A loaded session that could not be reserved is busy: it takes its
+        // await result at the next safe point through the caller's
+        // soft-interrupt queue. Only an unloaded session needs the deferred
+        // wake, which restores it and opens the turn.
+        if !fenced() && is_requested(&input) && sessions.get(session_id).await.is_some() {
             return Ok(false);
         }
     }
@@ -239,7 +271,7 @@ async fn deliver(
             && !super::super::reload_recovery::has_pending_for_session(session_id)
             && crate::server::harness_listener::federation::spawn::lease_live(session_id)
         {
-            if let Some(mut agent) = idle_live_agent(session_id, sessions, &swarm.members).await {
+            if let Some(mut agent) = wake_agent(session_id, &wake.input, sessions, &swarm).await {
                 if has_receipt(agent.iter_messages(), delivery_id)? {
                     return remove(&path);
                 }
