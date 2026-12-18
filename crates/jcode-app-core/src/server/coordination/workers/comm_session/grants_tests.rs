@@ -257,6 +257,7 @@ async fn admit_cell_with_remote(
 
 #[tokio::test]
 async fn remote_seat_counts_against_the_parents_delegated_slots() {
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     let inputs = Inputs {
         config: "[nesting]\ndefault_depth = 3\n[nesting.level.1]\n".into(),
         request: serde_json::json!({}),

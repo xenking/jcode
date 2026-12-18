@@ -1,251 +1,25 @@
-use std::{
-    collections::HashMap,
-    path::PathBuf,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use jcode_federation_types::{
-    DaemonId, OpId, Refusal, RefusalKind, Reply, Request, SeatId, SessionKey,
+    DaemonId, OpId, Reply, Request, SeatId, SessionKey,
     budget::Envelope,
     spawn::{
-        AttemptId, CommitRequest, LeaseChallenge, ModelPolicy, Placement, PrepareRequest,
-        SpawnCommand, SpawnOperation, SpawnOutcome, SpawnRefusalKind, StopRequest, WorkerReport,
+        AttemptId, LeaseChallenge, Placement, PrepareRequest, SpawnCommand, SpawnOperation,
+        SpawnOutcome, SpawnRefusalKind, WorkerReport,
     },
 };
 
 use super::enroll;
-use super::hosted::{Hosted, WorkerRuntime};
-use super::model::ModelRequest;
-use super::remote::{Coordinator, SpawnSpec, StopOutcome, Transport};
+use super::hosted::Hosted;
+use super::remote::{Coordinator, StopOutcome, Transport};
 use super::store::{CoordinatorSeat, RemoteState, SeatBody, Store};
 use super::write_roster_line;
 use crate::protocol::swarm_roster::{Execution, RosterLifecycle, RosterLink, RosterRow};
 use crate::server::harness_listener::federation::roster::Roster;
 
-const R: DaemonId = DaemonId::from_bytes([1; 32]);
-const W: DaemonId = DaemonId::from_bytes([2; 32]);
-
-#[derive(Default)]
-struct FakeRuntime {
-    created: Mutex<Vec<String>>,
-    stopped: Mutex<Vec<String>>,
-    starts: Mutex<Vec<String>>,
-    model_override: Mutex<Option<ModelRequest>>,
-    grandchild: bool,
-}
-
-impl WorkerRuntime for FakeRuntime {
-    fn model_request(&self, requested: Option<String>) -> ModelRequest {
-        let base = self
-            .model_override
-            .lock()
-            .unwrap()
-            .clone()
-            .unwrap_or(ModelRequest {
-                requested: None,
-                offered: vec!["fake-model".into(), "other".into()],
-                default: Some("fake-model".into()),
-            });
-        ModelRequest { requested, ..base }
-    }
-
-    fn ensure_session(
-        &self,
-        seat: &super::store::HostSeat,
-        session: &SessionKey,
-        _prompt: &str,
-    ) -> anyhow::Result<()> {
-        let _ = seat;
-        let mut created = self.created.lock().unwrap();
-        if !created.iter().any(|known| known == session.as_str()) {
-            created.push(session.to_string());
-        }
-        Ok(())
-    }
-
-    fn stop_tree(&self, session: &SessionKey, _subtree: bool) -> anyhow::Result<Vec<SessionKey>> {
-        self.stopped.lock().unwrap().push(session.to_string());
-        let mut out = vec![session.clone()];
-        if self.grandchild {
-            out.push("session_grandchild".parse().unwrap());
-        }
-        Ok(out)
-    }
-
-    fn write_execute_binding(&self, _seat: &super::store::HostSeat) {}
-    fn bind_budget(
-        &self,
-        _seat: &super::store::HostSeat,
-        _session: &SessionKey,
-        _root: DaemonId,
-    ) -> anyhow::Result<()> {
-        Ok(())
-    }
-    fn roster_waiting(&self, _seat: &super::store::HostSeat, _restart: bool) -> bool {
-        true
-    }
-    fn roster_stopped(&self, _seat: &super::store::HostSeat, _op: OpId) {}
-    fn start_first_turn(
-        &self,
-        _seat: &super::store::HostSeat,
-        session: &SessionKey,
-        _prompt: &str,
-    ) {
-        self.starts.lock().unwrap().push(session.to_string());
-    }
-    fn resume_wakes(&self, _session: &SessionKey) {}
-    fn mark_restarted(&self, _seat: &super::store::HostSeat) {}
-}
-
-struct Loopback {
-    hosts: Mutex<HashMap<DaemonId, Arc<Hosted>>>,
-    fail: std::sync::atomic::AtomicBool,
-}
-
-impl Loopback {
-    fn new(hosts: HashMap<DaemonId, Arc<Hosted>>) -> Self {
-        Self {
-            hosts: Mutex::new(hosts),
-            fail: std::sync::atomic::AtomicBool::new(false),
-        }
-    }
-
-    fn cut(&self) {
-        self.fail.store(true, std::sync::atomic::Ordering::SeqCst);
-    }
-
-    fn restore(&self) {
-        self.fail.store(false, std::sync::atomic::Ordering::SeqCst);
-    }
-}
-
-impl Transport for Loopback {
-    fn request(
-        &self,
-        peer: DaemonId,
-        request: Request,
-    ) -> futures::future::BoxFuture<'_, anyhow::Result<Reply>> {
-        Box::pin(async move {
-            if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
-                anyhow::bail!("link cut");
-            }
-            match request {
-                Request::Spawn(command) => {
-                    let host = self
-                        .hosts
-                        .lock()
-                        .unwrap()
-                        .get(&peer)
-                        .cloned()
-                        .ok_or_else(|| anyhow::anyhow!("no host {peer}"))?;
-                    Ok(Reply::Spawn(host.handle(R, command)))
-                }
-                Request::SpawnLease(_) => Ok(Reply::Refused(Refusal::new(
-                    RefusalKind::Unsupported,
-                    "no lease in loopback",
-                ))),
-                _ => Ok(Reply::Refused(Refusal::new(
-                    RefusalKind::Unsupported,
-                    "unsupported",
-                ))),
-            }
-        })
-    }
-}
-
-fn key(text: &str) -> SessionKey {
-    text.parse().unwrap()
-}
-
-fn peer_env() -> (tempfile::TempDir, PathBuf, PathBuf) {
-    let temp = tempfile::tempdir().unwrap();
-    let home_r = temp.path().join("r");
-    let home_w = temp.path().join("w");
-    std::fs::create_dir_all(home_r.join("federation")).unwrap();
-    std::fs::create_dir_all(home_w.join("federation")).unwrap();
-    (temp, home_r, home_w)
-}
-
-fn hosted(home_w: &std::path::Path, runtime: Arc<FakeRuntime>) -> Arc<Hosted> {
-    let store = Store::new(home_w);
-    store.initialize().unwrap();
-    enroll::enroll(home_w, R, &[]).unwrap();
-    Arc::new(Hosted::new(home_w.to_path_buf(), runtime))
-}
-
-fn prepare_cmd(op: u8, seat: SeatId, generation: u64) -> SpawnCommand {
-    SpawnCommand {
-        op: OpId::from_bytes([op; 16]),
-        body: SpawnOperation::Prepare(PrepareRequest {
-            attempt: AttemptId::new(seat, generation),
-            coordinator: key("session_root"),
-            model: None,
-            effort: None,
-            workspace: None,
-            budget: Envelope {
-                requests: 5,
-                ..Envelope::ZERO
-            },
-            label: Some("fox".into()),
-            model_policy: None,
-        }),
-    }
-}
-
-fn commit_cmd(op: u8, seat: SeatId, generation: u64) -> SpawnCommand {
-    SpawnCommand {
-        op: OpId::from_bytes([op; 16]),
-        body: SpawnOperation::Commit(CommitRequest {
-            attempt: AttemptId::new(seat, generation),
-            prompt: "do the task".into(),
-            label: Some("fox".into()),
-            address: "fox@w".into(),
-            coordinator_address: "coordinator@11111111".into(),
-        }),
-    }
-}
-
-fn stop_cmd(op: u8, seat: SeatId, generation: u64) -> SpawnCommand {
-    SpawnCommand {
-        op: OpId::from_bytes([op; 16]),
-        body: SpawnOperation::Stop(StopRequest {
-            attempt: AttemptId::new(seat, generation),
-            subtree: true,
-        }),
-    }
-}
-
-fn coordinator(
-    home_r: &std::path::Path,
-    hosts: HashMap<DaemonId, Arc<Hosted>>,
-) -> (Coordinator, Arc<Loopback>) {
-    Store::new(home_r).initialize().unwrap();
-    let roster = Roster::new(home_r.to_path_buf());
-    let transport = Arc::new(Loopback::new(hosts));
-    (
-        Coordinator::new(home_r.to_path_buf(), roster, transport.clone()),
-        transport,
-    )
-}
-
-fn spec(coordinator: &str, label: &str, peer: DaemonId, budget: Envelope) -> SpawnSpec {
-    SpawnSpec {
-        coordinator: key(coordinator),
-        placement: Placement {
-            peer,
-            workspace: None,
-        },
-        host_label: "w".into(),
-        label: label.into(),
-        prompt: "do the task".into(),
-        model: None,
-        effort: None,
-        budget,
-        isolation: None,
-        model_policy: None,
-    }
-}
+#[path = "tests/support.rs"]
+mod support;
+use support::*;
 
 #[test]
 fn stop_before_commit_forbids_the_commit() {
@@ -776,15 +550,14 @@ fn record_with(seat: SeatId, state: RemoteState, executor: Option<SessionKey>) -
         prepare: PrepareRequest {
             attempt,
             coordinator: key("session_root"),
-            model: None,
-            effort: None,
+            placement: Box::new(default_placement()),
             workspace: None,
             budget: Envelope {
                 requests: 1,
                 ..Envelope::ZERO
             },
             label: Some("fox".into()),
-            model_policy: None,
+            runtime_secs: None,
         },
         prompt: "task".into(),
         label: Some("fox".into()),
@@ -969,15 +742,14 @@ async fn restart_of_a_stuck_preparing_seat_fails_it_and_releases_its_credit() {
         prepare: PrepareRequest {
             attempt: AttemptId::new(seat, 1),
             coordinator: key("session_root"),
-            model: None,
-            effort: None,
+            placement: Box::new(default_placement()),
             workspace: None,
             budget: Envelope {
                 requests: 5,
                 ..Envelope::ZERO
             },
             label: Some("fox".into()),
-            model_policy: None,
+            runtime_secs: None,
         },
         prompt: "task".into(),
         label: Some("fox".into()),
@@ -1035,15 +807,14 @@ async fn terminal_report_wakes_once_without_resetting_stop_pending_state() {
             prepare: PrepareRequest {
                 attempt,
                 coordinator: key("session_report_stop_pending"),
-                model: None,
-                effort: None,
+                placement: Box::new(default_placement()),
                 workspace: None,
                 budget: Envelope {
                     requests: 1,
                     ..Envelope::ZERO
                 },
                 label: Some("fox".into()),
-                model_policy: None,
+                runtime_secs: None,
             },
             prompt: "task".into(),
             label: Some("fox".into()),
@@ -1093,14 +864,16 @@ async fn placement_without_the_iroh_transport_is_refused_with_one_sentence() {
         None,
         "fox",
         "task",
-        None,
-        None,
+        Default::default(),
+        Default::default(),
+        Default::default(),
+        Default::default(),
         Envelope {
             requests: 1,
             ..Envelope::ZERO
         },
         None,
-        None,
+        Arc::new(OpenAdmission::new()),
     )
     .await
     .unwrap_err();
@@ -1120,14 +893,16 @@ async fn remote_spawn_refuses_worktree_isolation() {
         None,
         "fox",
         "task",
-        None,
-        None,
+        Default::default(),
+        Default::default(),
+        Default::default(),
+        Default::default(),
         Envelope {
             requests: 1,
             ..Envelope::ZERO
         },
         Some(jcode_session_types::WorkerIsolation::Worktree),
-        None,
+        Arc::new(OpenAdmission::new()),
     )
     .await
     .unwrap_err();
@@ -1144,3 +919,9 @@ fn _keep_imports_used(_: &StopOutcome, _: &Placement, _: &RosterRow, _: &str) {
 
 #[path = "tests/lifecycle_tests.rs"]
 mod lifecycle_tests;
+
+#[path = "tests/offers_tests.rs"]
+mod offers_tests;
+
+#[path = "tests/report_retry_tests.rs"]
+mod report_retry_tests;

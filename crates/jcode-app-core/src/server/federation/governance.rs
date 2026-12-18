@@ -8,6 +8,8 @@ mod submit;
 mod tests;
 mod transcript;
 #[cfg(test)]
+mod transcript_crash_tests;
+#[cfg(test)]
 mod transcript_emission_tests;
 #[cfg(test)]
 mod transcript_failover_tests;

@@ -731,46 +731,25 @@ async fn federation_budget_refuses_local_spawn_from_a_bound_seat() {
     assert_eq!(state.members.read().await.len(), 1);
 }
 
-#[tokio::test]
-async fn remote_placement_admits_a_model_only_the_executor_can_serve() {
-    let provider: Arc<dyn Provider> = Arc::new(MockProvider);
-    let members = Arc::new(RwLock::new(HashMap::new()));
-    let (admitted, model) = super::admit_remote_placement(
-        "session_remote_foreign_model",
-        &members,
-        &provider,
-        Some("gpt-5.6-foreign".into()),
-        None,
-        None,
-        None,
-    )
-    .await
-    .expect("a remote placement model must not resolve on the coordinator provider");
-    assert!(admitted.is_some());
-    assert_eq!(model.as_deref(), Some("gpt-5.6-foreign"));
-}
-
-#[tokio::test]
-async fn remote_placement_sends_an_explicit_authorized_model_when_none_was_asked() {
-    let provider: Arc<dyn Provider> = Arc::new(RoutingProvider::new("coordinator-default"));
-    let members = Arc::new(RwLock::new(HashMap::new()));
-    let (_grant, model) = super::admit_remote_placement(
-        "session_remote_default_model",
-        &members,
-        &provider,
-        None,
-        None,
-        None,
-        None,
-    )
-    .await
-    .unwrap();
-    assert_eq!(model.as_deref(), Some("coordinator-default"));
+fn test_placement(model: &str) -> jcode_federation_types::offers::ResolvedPlacement {
+    use jcode_federation_types::offers::{OfferRevision, ResolvedPlacement, RouteId, RouteSpec};
+    let table: jcode_federation_types::Digest = "0".repeat(64).parse().unwrap();
+    let tools: jcode_federation_types::Digest = "1".repeat(64).parse().unwrap();
+    ResolvedPlacement {
+        offer_revision: OfferRevision(table),
+        manifest_digest: tools,
+        route_id: RouteId::from_bytes([1; 16]),
+        route: RouteSpec::parse(&format!("openai-compatible:{model}")).unwrap(),
+        api_method: "openai-compatible:openai-compatible".into(),
+        effort: Some("low".into()),
+        tools: vec![],
+        dropped_optional_tools: vec![],
+    }
 }
 
 #[tokio::test]
 async fn remote_placement_rejects_an_unenforced_context_token_limit() {
-    let provider: Arc<dyn Provider> = Arc::new(MockProvider);
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     let members = Arc::new(RwLock::new(HashMap::new()));
     let grant = jcode_session_types::SpawnGrant {
         limits: jcode_session_types::SpawnLimits {
@@ -780,14 +759,23 @@ async fn remote_placement_rejects_an_unenforced_context_token_limit() {
         },
         ..Default::default()
     };
-    let error = super::admit_remote_placement(
+    let error = super::remote_spawn::spawn_remote_worker(
         "session_remote_context_limit",
         &members,
-        &provider,
-        Some("gpt-5.6-foreign".into()),
-        None,
-        None,
-        Some(grant),
+        super::remote_spawn::RemoteSpawn {
+            placement: crate::protocol::SpawnPlacement {
+                peer: "ai-core".into(),
+                workspace: None,
+            },
+            lane_id: None,
+            label: "fox".into(),
+            prompt: None,
+            model: Some("gpt-5.6-foreign".into()),
+            effort: None,
+            grant: Some(grant),
+            profile: None,
+            isolation: None,
+        },
     )
     .await
     .unwrap_err();
@@ -796,7 +784,7 @@ async fn remote_placement_rejects_an_unenforced_context_token_limit() {
 
 #[tokio::test]
 async fn remote_placement_rejects_a_context_token_limit_inherited_from_the_spawner() {
-    let provider: Arc<dyn Provider> = Arc::new(MockProvider);
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     let spawner = "session_remote_inherited_limit";
     let (mut parent, _receiver) = member(spawner, Some("swarm"), "agent");
     parent.runtime.spawn_grant = Some(jcode_session_types::SpawnGrant {
@@ -814,18 +802,132 @@ async fn remote_placement_rejects_a_context_token_limit_inherited_from_the_spawn
         ..Default::default()
     });
     let members = Arc::new(RwLock::new(HashMap::from([(spawner.to_string(), parent)])));
-    let error = super::admit_remote_placement(
+    let placement = test_placement("fake-model");
+    let error = super::remote_spawn::admit_remote_grant(spawner, &members, None, None, &placement)
+        .await
+        .expect_err("a cap the executor cannot enforce must not be dropped silently");
+    assert!(error.to_string().contains("context_tokens"), "{error:#}");
+}
+
+#[tokio::test]
+async fn remote_admission_carries_the_default_or_explicit_runtime_cap() {
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let spawner = "session_remote_runtime_cap";
+    let (mut parent, _receiver) = member(spawner, Some("swarm"), "agent");
+    parent.runtime.spawn_grant = Some(jcode_session_types::SpawnGrant {
+        spawn: Some(jcode_session_types::SpawnRights {
+            depth: 1,
+            max_agents: 2,
+            profiles: vec![],
+            models: vec![],
+        }),
+        limits: jcode_session_types::SpawnLimits {
+            requests: Some(5),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let members = Arc::new(RwLock::new(HashMap::from([(spawner.to_string(), parent)])));
+    let placement = test_placement("fake-model");
+    let admitted =
+        super::remote_spawn::admit_remote_grant(spawner, &members, None, None, &placement)
+            .await
+            .unwrap()
+            .expect("a remote placement admits a grant");
+    let default_runtime = crate::config::config()
+        .worker_budget()
+        .initial()
+        .runtime_secs;
+    assert_eq!(admitted.limits.runtime_secs, default_runtime);
+
+    let requested = jcode_session_types::SpawnGrant {
+        limits: jcode_session_types::SpawnLimits {
+            requests: Some(5),
+            runtime_secs: Some(3),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let admitted = super::remote_spawn::admit_remote_grant(
         spawner,
         &members,
-        &provider,
-        Some("gpt-5.6-foreign".into()),
+        Some(requested),
         None,
-        None,
-        None,
+        &placement,
     )
     .await
-    .expect_err("a cap the executor cannot enforce must not be dropped silently");
-    assert!(error.to_string().contains("context_tokens"), "{error:#}");
+    .unwrap()
+    .expect("a remote placement admits a grant");
+    assert_eq!(admitted.limits.runtime_secs, Some(3));
+}
+
+#[tokio::test]
+async fn remote_admission_budget_uses_effective_request_and_tool_caps() {
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let spawner = "session_remote_effective_budget";
+    let (mut parent, _receiver) = member(spawner, Some("swarm"), "agent");
+    parent.runtime.spawn_grant = Some(jcode_session_types::SpawnGrant {
+        spawn: Some(jcode_session_types::SpawnRights {
+            depth: 1,
+            max_agents: 2,
+            profiles: vec![],
+            models: vec![],
+        }),
+        limits: jcode_session_types::SpawnLimits {
+            requests: Some(20),
+            tool_calls: Some(2),
+            runtime_secs: Some(600),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let members = Arc::new(RwLock::new(HashMap::from([(spawner.to_string(), parent)])));
+    let placement = test_placement("fake-model");
+    let requested = jcode_session_types::SpawnGrant {
+        limits: jcode_session_types::SpawnLimits {
+            requests: Some(20),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let grant = super::remote_spawn::admit_remote_grant(
+        spawner,
+        &members,
+        Some(requested),
+        None,
+        &placement,
+    )
+    .await
+    .unwrap();
+    let admitted = super::remote_spawn::admitted_from_grant(grant.as_ref());
+    let budget = admitted
+        .budget
+        .expect("admission carries the effective envelope");
+    assert_eq!(budget.requests, 20);
+    assert_eq!(
+        budget.tool_calls, 2,
+        "the inherited tool-call ceiling is what reaches W"
+    );
+    assert_eq!(admitted.runtime_secs, Some(600));
+}
+
+#[test]
+fn admitted_tools_intersect_effective_grant_selection() {
+    let grant = jcode_session_types::SpawnGrant {
+        tools: Some(vec!["read".into()]),
+        exclude_tools: vec!["mcp__files__write".into()],
+        ..Default::default()
+    };
+    let placement_tools = vec![
+        "read".to_string(),
+        "write".to_string(),
+        "mcp__files__read".to_string(),
+        "mcp__files__write".to_string(),
+    ];
+    assert_eq!(
+        super::remote_spawn::restrict_placement_tools(&placement_tools, &grant),
+        vec!["read".to_string()]
+    );
 }
 
 #[tokio::test]

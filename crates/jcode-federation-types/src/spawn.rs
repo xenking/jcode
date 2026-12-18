@@ -10,10 +10,11 @@
 use serde::{Deserialize, Serialize};
 
 use crate::budget::Envelope;
+use crate::offers::ResolvedPlacement;
 use crate::{DaemonId, Digest, OpId, SeatId, SessionKey};
 
 /// Highest minor version this build speaks for spawn operations.
-pub const MINOR: u16 = 2;
+pub const MINOR: u16 = 3;
 /// How long one lease answer is valid, measured from the challenge start.
 pub const LEASE_LENGTH_MS: u64 = 10_000;
 
@@ -67,25 +68,16 @@ pub enum SpawnOperation {
 pub struct PrepareRequest {
     pub attempt: AttemptId,
     pub coordinator: SessionKey,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effort: Option<String>,
+    /// The exact route, effort and tool set R resolved against W's offers.
+    pub placement: Box<ResolvedPlacement>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
     pub budget: Envelope,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// Runtime budget in seconds the hosted seat's grant on W carries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model_policy: Option<ModelPolicy>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ModelPolicy {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub route_allowlists: Vec<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effort_cap: Option<String>,
+    pub runtime_secs: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,7 +85,6 @@ pub struct Prepared {
     pub attempt: AttemptId,
     pub workspace: String,
     pub model: String,
-    pub offered_models: Vec<String>,
     pub lease_length_ms: u64,
 }
 
@@ -220,6 +211,8 @@ pub enum SpawnRefusalKind {
     Unavailable,
     NotVisible,
     Nested,
+    /// W's offer table changed after R resolved a placement.
+    PlacementChanged,
 }
 
 impl SpawnRefusalKind {
@@ -235,6 +228,7 @@ impl SpawnRefusalKind {
             Self::Unavailable => "unavailable",
             Self::NotVisible => "not_visible",
             Self::Nested => "nested",
+            Self::PlacementChanged => "placement_changed",
         }
     }
 }

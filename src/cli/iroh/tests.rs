@@ -594,19 +594,28 @@ fn spawn_request(kind: &str) -> wire::Request {
         AttemptId, CommitRequest, PrepareRequest, SpawnCommand, SpawnOperation, StopRequest,
     };
     let attempt = AttemptId::new(wire::SeatId(wire::OpId::from_bytes([1; 16])), 1);
+    let placement = wire::offers::ResolvedPlacement {
+        offer_revision: wire::offers::OfferRevision("0".repeat(64).parse().unwrap()),
+        manifest_digest: "1".repeat(64).parse().unwrap(),
+        route_id: wire::offers::RouteId::from_bytes([3; 16]),
+        route: wire::offers::RouteSpec::parse("openai-compatible:fake-model").unwrap(),
+        api_method: "openai-compatible".into(),
+        effort: Some("low".into()),
+        tools: Vec::new(),
+        dropped_optional_tools: Vec::new(),
+    };
     let body = match kind {
         "prepare" => SpawnOperation::Prepare(PrepareRequest {
             attempt,
             coordinator: "session_root".parse().unwrap(),
-            model: None,
-            effort: None,
+            placement: Box::new(placement),
             workspace: None,
             budget: wire::budget::Envelope {
                 requests: 1,
                 ..wire::budget::Envelope::ZERO
             },
             label: None,
-            model_policy: None,
+            runtime_secs: None,
         }),
         "commit" => SpawnOperation::Commit(CommitRequest {
             attempt,

@@ -28,7 +28,7 @@ use std::net::SocketAddr;
 /// The QUIC ALPN. An incompatible major version gets a new ALPN.
 pub const FEDERATION_ALPN: &[u8] = b"jcode/federation/1";
 /// The highest minor version this build speaks.
-pub const MINOR: u16 = offers::MINOR;
+pub const MINOR: u16 = spawn::MINOR;
 /// The largest frame either side sends or accepts.
 pub const MAX_FRAME_BYTES: usize = 1 << 20;
 

@@ -745,6 +745,24 @@ pub enum PlacementCause {
     OffersUnavailable,
 }
 
+impl PlacementCause {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ModelNotOffered => "model_not_offered",
+            Self::ModelNotAllowedByOwner => "model_not_allowed_by_owner",
+            Self::ModelNotAllowedByGrant => "model_not_allowed_by_grant",
+            Self::TransportNotMetered => "transport_not_metered",
+            Self::GrantEffortCap => "grant_effort_cap",
+            Self::EffortUnsupported => "effort_unsupported",
+            Self::RequiredToolNotPermitted => "required_tool_not_permitted",
+            Self::RequiredToolNotOffered => "required_tool_not_offered",
+            Self::OfferRevisionStale => "offer_revision_stale",
+            Self::RouteWithdrawn => "route_withdrawn",
+            Self::OffersUnavailable => "offers_unavailable",
+        }
+    }
+}
+
 /// What each side made available when a placement was refused.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

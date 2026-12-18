@@ -2,9 +2,72 @@
 
 use super::store::{CoordinatorSeat, SeatBody, Store};
 use jcode_federation_types::{
-    DaemonId, OpId,
+    DaemonId, OpId, SeatId,
+    spawn::AttemptId,
     spawn::{SpawnOutcome, SpawnReceipt, SpawnRefusal, SpawnRefusalKind, SpawnReply, WorkerReport},
 };
+use std::collections::{HashMap, HashSet};
+
+/// Tracks which hosted-seat completion reports are still awaiting an
+/// acknowledgment and the identity used for each send.
+#[derive(Default)]
+pub(super) struct ReportSender {
+    settled: HashMap<SeatId, (String, Option<String>)>,
+    inflight: HashSet<SeatId>,
+}
+
+impl ReportSender {
+    pub(super) fn ready(&self, seat: SeatId, current: &(String, Option<String>)) -> bool {
+        self.settled.get(&seat) != Some(current) && !self.inflight.contains(&seat)
+    }
+
+    /// Reserve the report identity for `current`; None when an earlier send
+    /// was already acknowledged.
+    pub(super) fn begin(
+        &mut self,
+        store: &Store,
+        attempt: AttemptId,
+        current: &(String, Option<String>),
+    ) -> Option<u64> {
+        self.inflight.insert(attempt.seat);
+        match store.reserve_report(attempt, &current.0, current.1.as_deref()) {
+            Ok(Some(id)) => Some(id),
+            Ok(None) => {
+                self.inflight.remove(&attempt.seat);
+                self.settled.insert(attempt.seat, current.clone());
+                None
+            }
+            Err(error) => {
+                crate::logging::warn(&format!("federation spawn report identity: {error:#}"));
+                self.inflight.remove(&attempt.seat);
+                None
+            }
+        }
+    }
+
+    /// Record the outcome of a send. Returns true when the report is
+    /// acknowledged.
+    pub(super) fn finish(
+        &mut self,
+        store: &Store,
+        seat: SeatId,
+        attempt: AttemptId,
+        id: u64,
+        current: &(String, Option<String>),
+        accepted: bool,
+    ) -> bool {
+        self.inflight.remove(&seat);
+        if !accepted {
+            return false;
+        }
+        if let Err(error) = store.ack_report(attempt, id) {
+            crate::logging::warn(&format!("federation spawn report ack: {error:#}"));
+            return false;
+        }
+        self.settled.insert(seat, current.clone());
+        true
+    }
+}
 
 /// Return the stored reply for an already-accepted report, if any.
 pub(super) fn existing_reply(

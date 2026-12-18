@@ -98,7 +98,15 @@ pub(crate) struct HostSeat {
     #[serde(default)]
     pub initial_prompt: Option<String>,
     #[serde(default)]
-    pub model_policy: Option<jcode_federation_types::spawn::ModelPolicy>,
+    pub route_provider: String,
+    #[serde(default)]
+    pub api_method: String,
+    #[serde(default)]
+    pub tools: Option<Vec<String>>,
+    #[serde(default)]
+    pub runtime_secs: Option<u64>,
+    #[serde(default)]
+    pub runtime_stopped: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -132,8 +140,15 @@ impl Store {
              );
              CREATE TABLE IF NOT EXISTS current (
                 seat TEXT PRIMARY KEY, generation INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS reports (
+                seat TEXT NOT NULL, generation INTEGER NOT NULL,
+                status TEXT NOT NULL, report TEXT,
+                next_id INTEGER NOT NULL, acked INTEGER NOT NULL,
+                PRIMARY KEY(seat, generation)
              );",
         )?;
+        migrate_legacy_prepare(&db)?;
         Ok(())
     }
 
@@ -306,6 +321,9 @@ impl Store {
                 return Ok(false);
             }
             seat.reported_status = Some(status.to_owned());
+            if status == "stopped" && seat.state == RemoteState::Committed {
+                seat.state = RemoteState::Stopped;
+            }
             if !matches!(
                 status,
                 "ready" | "completed" | "failed" | "crashed" | "stopped"
@@ -364,6 +382,86 @@ impl Store {
             )?;
             Ok(Some(seat))
         })
+    }
+
+    /// Reserve the report identity for a hosted seat's current completion
+    /// state. The identity is minted once when the state changes and kept
+    /// until the coordinator acknowledges it, including across a restart.
+    pub(super) fn reserve_report(
+        &self,
+        attempt: AttemptId,
+        status: &str,
+        report: Option<&str>,
+    ) -> Result<Option<u64>> {
+        self.commit(|tx| {
+            let existing: Option<(String, Option<String>, i64, i64)> = tx
+                .query_row(
+                    "SELECT status, report, next_id, acked FROM reports
+                     WHERE seat=?1 AND generation=?2",
+                    params![attempt.seat.0.to_string(), attempt.generation as i64],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                )
+                .optional()?;
+            if let Some((stored_status, stored_report, id, acked)) = existing {
+                if stored_status == status && stored_report.as_deref() == report {
+                    return Ok((acked == 0).then_some(id as u64));
+                }
+                let next = id.saturating_add(1);
+                tx.execute(
+                    "UPDATE reports SET status=?1, report=?2, next_id=?3, acked=0
+                     WHERE seat=?4 AND generation=?5",
+                    params![
+                        status,
+                        report,
+                        next,
+                        attempt.seat.0.to_string(),
+                        attempt.generation as i64
+                    ],
+                )?;
+                return Ok(Some(next as u64));
+            }
+            tx.execute(
+                "INSERT INTO reports(seat,generation,status,report,next_id,acked)
+                 VALUES(?1,?2,?3,?4,1,0)",
+                params![
+                    attempt.seat.0.to_string(),
+                    attempt.generation as i64,
+                    status,
+                    report
+                ],
+            )?;
+            Ok(Some(1))
+        })
+    }
+
+    /// Mark the completion's report identity acknowledged so a restart does
+    /// not send that completion again.
+    pub(super) fn ack_report(&self, attempt: AttemptId, id: u64) -> Result<()> {
+        self.commit(|tx| {
+            tx.execute(
+                "UPDATE reports SET acked=1
+                 WHERE seat=?1 AND generation=?2 AND next_id=?3",
+                params![
+                    attempt.seat.0.to_string(),
+                    attempt.generation as i64,
+                    id as i64
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Whether the completion report for this attempt was acknowledged by R.
+    pub(super) fn report_acked(&self, attempt: AttemptId) -> Result<bool> {
+        let db = self.connect()?;
+        let acked: Option<i64> = db
+            .query_row(
+                "SELECT acked FROM reports WHERE seat=?1 AND generation=?2",
+                params![attempt.seat.0.to_string(), attempt.generation as i64],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(acked.is_some_and(|acked| acked != 0))
     }
 
     pub(super) fn all_seats(&self) -> Result<Vec<SeatBody>> {
@@ -466,6 +564,63 @@ pub(super) fn check_repeat(
 
 pub(super) fn fresh_op() -> OpId {
     OpId::from_bytes(uuid::Uuid::new_v4().into_bytes())
+}
+
+/// Older builds stored prepare requests without a resolved placement. Give
+/// those durable records a legacy placeholder so historical seats still load,
+/// while any re-driven prepare is refused by W's confirmation as stale.
+fn migrate_legacy_prepare(db: &Connection) -> Result<()> {
+    let rows: Vec<(String, i64, String)> = {
+        let mut statement =
+            db.prepare("SELECT seat, generation, body FROM seats WHERE role = 'coordinator'")?;
+        let mapped = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        mapped.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    for (seat, generation, body) in rows {
+        let mut value: serde_json::Value = match serde_json::from_str(&body) {
+            Ok(value) => value,
+            Err(error) => {
+                crate::logging::warn(&format!(
+                    "federation spawn legacy seat {seat} body: {error}"
+                ));
+                continue;
+            }
+        };
+        let Some(prepare) = value
+            .get_mut("Coordinator")
+            .and_then(|body| body.get_mut("prepare"))
+            .and_then(serde_json::Value::as_object_mut)
+        else {
+            continue;
+        };
+        if prepare.contains_key("placement") {
+            continue;
+        }
+        prepare.insert(
+            "placement".to_owned(),
+            serde_json::json!({
+                "offer_revision": "0000000000000000000000000000000000000000000000000000000000000000",
+                "manifest_digest": "0000000000000000000000000000000000000000000000000000000000000000",
+                "route_id": "00000000000000000000000000000000",
+                "route": "legacy:unknown",
+                "api_method": "legacy",
+                "tools": [],
+                "dropped_optional_tools": []
+            }),
+        );
+        let body = serde_json::to_string(&value)?;
+        db.execute(
+            "UPDATE seats SET body = ?3 WHERE seat = ?1 AND generation = ?2",
+            params![seat, generation, body],
+        )?;
+    }
+    Ok(())
 }
 
 #[allow(dead_code)]

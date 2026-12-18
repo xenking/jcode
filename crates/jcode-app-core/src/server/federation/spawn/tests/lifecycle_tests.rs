@@ -76,15 +76,14 @@ async fn recover_serializes_with_a_concurrent_stop_so_it_cannot_overwrite_it() {
             prepare: PrepareRequest {
                 attempt,
                 coordinator: key("session_root"),
-                model: None,
-                effort: None,
+                placement: Box::new(default_placement()),
                 workspace: None,
                 budget: Envelope {
                     requests: 5,
                     ..Envelope::ZERO
                 },
                 label: Some("fox".into()),
-                model_policy: None,
+                runtime_secs: None,
             },
             prompt: "task".into(),
             label: Some("fox".into()),
@@ -199,18 +198,12 @@ async fn reused_address_await_resolves_to_the_live_seat_and_keeps_seat_history()
 }
 
 #[test]
-fn hosted_prepare_persists_the_admitted_model_policy_for_the_worker_grant() {
+fn hosted_prepare_persists_the_placement_and_builds_the_seat_grant() {
     let (_temp, _home_r, home_w) = peer_env();
     let host = hosted(&home_w, Arc::new(FakeRuntime::default()));
     let seat = SeatId(OpId::from_bytes([0x91; 16]));
-    let policy = ModelPolicy {
-        route_allowlists: vec![vec!["mock:fake-model".into()]],
-        effort_cap: Some("low".into()),
-    };
-    let mut cmd = prepare_cmd(1, seat, 1);
-    if let SpawnOperation::Prepare(request) = &mut cmd.body {
-        request.model_policy = Some(policy.clone());
-    }
+    let placement = default_placement();
+    let cmd = prepare_cmd_with(1, seat, 1, placement.clone(), Some(30));
     assert!(matches!(
         host.handle(R, cmd),
         jcode_federation_types::spawn::SpawnReply::Receipt(_)
@@ -220,18 +213,41 @@ fn hosted_prepare_persists_the_admitted_model_policy_for_the_worker_grant() {
         .unwrap()
         .into_iter()
         .find_map(|body| match body {
-            SeatBody::Host(host) => host.model_policy,
+            SeatBody::Host(host) => Some(host),
             _ => None,
         })
-        .expect("prepare stores the model policy");
-    assert_eq!(stored, policy);
-    let grant = super::super::hosted_runtime::hosted_spawn_grant(Some(&policy))
-        .expect("a restricted policy is carried to the worker");
-    assert_eq!(grant.model_policy.route_allowlists, policy.route_allowlists);
-    assert_eq!(grant.model_policy.effort_cap, policy.effort_cap);
+        .expect("prepare stores the seat");
+    assert_eq!(stored.model, placement.route.model());
+    assert_eq!(stored.effort, placement.effort);
+    assert_eq!(stored.route_provider, placement.route.provider());
+    assert_eq!(stored.api_method, placement.api_method);
+    assert_eq!(stored.tools.as_deref(), Some(placement.tools.as_slice()));
+    assert_eq!(stored.runtime_secs, Some(30));
+    let grant = super::super::hosted_runtime::hosted_seat_grant(
+        &stored,
+        &stored.route_provider,
+        &stored.model,
+        stored.effort.as_deref(),
+    )
+    .expect("the hosted seat has a grant");
+    assert_eq!(grant.tools.as_deref(), Some(placement.tools.as_slice()));
+    assert_eq!(grant.limits.runtime_secs, Some(30));
+    assert_eq!(grant.model_policy.effort_cap, placement.effort);
+    assert_eq!(
+        grant.model_policy.route_allowlists,
+        vec![vec![format!(
+            "{}:{}",
+            placement.route.provider(),
+            placement.route.model()
+        )]]
+    );
     assert!(grant.spawn.is_none(), "a hosted seat cannot spawn");
+    let mut bare = stored;
+    bare.tools = None;
+    bare.runtime_secs = None;
+    bare.effort = None;
     assert!(
-        super::super::hosted_runtime::hosted_spawn_grant(None).is_none(),
+        super::super::hosted_runtime::hosted_seat_grant(&bare, "", "", None).is_none(),
         "an unrestricted worker keeps no extra grant"
     );
 }
@@ -239,17 +255,12 @@ fn hosted_prepare_persists_the_admitted_model_policy_for_the_worker_grant() {
 #[test]
 fn hosted_prepare_refuses_a_premium_model_that_needs_owner_approval() {
     let (_temp, _home_r, home_w) = peer_env();
-    let runtime = Arc::new(FakeRuntime {
-        model_override: Mutex::new(Some(ModelRequest {
-            requested: None,
-            offered: vec!["claude-fable-5".into()],
-            default: Some("claude-fable-5".into()),
-        })),
-        ..Default::default()
-    });
+    let table = offer_table(&[("claude-fable-5", &[], None)], &["read"]);
+    let placement = placement_for(&table, "openai-compatible:claude-fable-5");
+    let runtime = Arc::new(FakeRuntime::with_offers(table));
     let host = hosted(&home_w, runtime);
     let seat = SeatId(OpId::from_bytes([0x92; 16]));
-    let reply = host.handle(R, prepare_cmd(1, seat, 1));
+    let reply = host.handle(R, prepare_cmd_with(1, seat, 1, placement, None));
     let jcode_federation_types::spawn::SpawnReply::Refused(refusal) = reply else {
         panic!("premium model must be refused at prepare");
     };
