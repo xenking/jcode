@@ -114,6 +114,7 @@ pub struct BridgeState {
     /// Set only after a safe legacy ping capability probe succeeds.
     pub(crate) session_tools_supported: bool,
     pub(crate) force_stop_turn_supported: bool,
+    pub(crate) session_close_supported: bool,
     pub(crate) agent_messages_supported: bool,
     pub(crate) agent_messages_recipient_swarm_supported: bool,
     session_tool_policy_supported: bool,
@@ -269,6 +270,7 @@ impl BridgeState {
             client_asks_supported: daemon.client_asks(),
             desktop_state_supported: daemon.desktop_state(),
             force_stop_turn_supported: daemon.force_stop_turn(),
+            session_close_supported: daemon.session_close(),
             agent_messages_supported: daemon.agent_messages(),
             agent_messages_recipient_swarm_supported: daemon.agent_messages_recipient_swarm(),
             supports_user_response: hello["supports_user_response"].as_bool().unwrap_or(false),
@@ -1535,50 +1537,6 @@ impl BridgeState {
             },
         ))]
     }
-
-    /// Record the session set the daemon reported, plus any working
-    /// directory it mentioned. Kept separate so both the attach probe and an
-    /// explicit history request feed the same list.
-    fn note_sessions(&mut self, event: &Value) {
-        if let Some(all) = event["all_sessions"].as_array() {
-            let listed: Vec<String> = all
-                .iter()
-                .filter_map(|v| v.as_str())
-                .map(str::to_string)
-                .collect();
-            if !listed.is_empty() {
-                self.known_sessions = listed;
-            }
-        }
-        if let Some(dir) = event["working_dir"].as_str()
-            && let Some(session_id) = event["session_id"].as_str()
-        {
-            self.session_dirs
-                .insert(session_id.to_string(), dir.to_string());
-        }
-    }
-
-    /// The session an unsolicited daemon event belongs to. The daemon can
-    /// replay a pending event before the attach reply establishes this
-    /// connection's identity, so fall back to the attach target.
-    fn event_session_id(&self) -> String {
-        self.session_id
-            .clone()
-            .or_else(|| {
-                self.pending_attach_id
-                    .as_ref()
-                    .and_then(|(_, _, target)| target.clone())
-            })
-            .unwrap_or_default()
-    }
-
-    fn take_simple(&mut self, legacy_id: u64, kind: SimpleKind) -> Option<u64> {
-        let index = self
-            .pending_simple
-            .iter()
-            .position(|(id, _, k)| *id == legacy_id && *k == kind)?;
-        Some(self.pending_simple.remove(index).1)
-    }
 }
 
 #[cfg(test)]
@@ -1617,3 +1575,4 @@ mod file_references;
 #[path = "translate/session_files.rs"]
 mod session_files;
 mod session_forks;
+mod state_helpers;

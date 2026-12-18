@@ -885,6 +885,7 @@ impl Request {
             Request::SoftInterrupt { id, .. } => *id,
             Request::CancelSoftInterrupts { id, .. } => *id,
             Request::Clear { id } => *id,
+            Request::CloseSession { id, .. } => *id,
             Request::Rewind { id, .. } => *id,
             Request::RewindTranscript { id, .. } => *id,
             Request::RewindUndo { id } => *id,

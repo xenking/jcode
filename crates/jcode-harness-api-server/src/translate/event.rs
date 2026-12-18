@@ -2,6 +2,7 @@
 
 use super::*;
 
+mod close_session_event;
 mod runtime_command;
 
 impl BridgeState {
@@ -183,6 +184,12 @@ impl BridgeState {
                             self.model_catalog_loaded = false;
                         }
                         if self.session_id.as_deref() != Some(&session_id) {
+                            if self.session_id.is_some() && !self.turn_fence.scoped_to(&session_id)
+                            {
+                                self.turn_fence = Default::default();
+                                self.observed_turn_active = false;
+                                self.activity_version += 1;
+                            }
                             self.turn_stop_reason = None;
                             self.text_message_id = None;
                             self.text_attempt.clear();
@@ -1749,6 +1756,9 @@ impl BridgeState {
                 if let Some(reply) = self.refused_send(id, event) {
                     return vec![reply];
                 }
+                if let Some(reply) = self.close_session_error_reply(id, event) {
+                    return vec![reply];
+                }
                 if let Some(reply) = self.control_error_reply(id, event) {
                     return vec![reply];
                 }
@@ -1882,43 +1892,10 @@ impl BridgeState {
                 self.pending_soft_interrupts_at_done = (pending > 0).then_some(pending);
                 vec![]
             }
-            "soft_interrupts_cancelled" => {
-                let id = event["id"].as_u64().unwrap_or(0);
-                let Some(api_id) = self.take_simple(id, SimpleKind::SoftInterruptCancel) else {
-                    return vec![];
-                };
-                let strings = |key: &str| -> Vec<String> {
-                    event[key]
-                        .as_array()
-                        .map(|ids| {
-                            ids.iter()
-                                .filter_map(|id| id.as_str().map(str::to_string))
-                                .collect()
-                        })
-                        .unwrap_or_default()
-                };
-                vec![ServerFrame::reply(
-                    api_id,
-                    ApiEvent::SoftInterruptsCancelled {
-                        cancelled: strings("cancelled"),
-                        not_queued: strings("not_queued"),
-                    },
-                )]
+            "soft_interrupts_cancelled" | "background_tool_result" => {
+                self.translate_interrupt_result_event(kind, event)
             }
-            "background_tool_result" => {
-                let id = event["id"].as_u64().unwrap_or(0);
-                let Some(api_id) = self.take_simple(id, SimpleKind::BackgroundTool) else {
-                    return vec![];
-                };
-                vec![ServerFrame::reply(
-                    api_id,
-                    ApiEvent::BackgroundToolResult {
-                        moved: event["moved"].as_bool().unwrap_or(false),
-                        tool_call_id: event["tool_call_id"].as_str().map(str::to_string),
-                        tool_name: event["tool_name"].as_str().map(str::to_string),
-                    },
-                )]
-            }
+            "session_closed" => self.translate_session_closed_event(event),
             "swarm_status" => self.swarm_status_frames(event, self.event_session_id()),
             "federated_roster" => self.federated_roster_frames(event),
             _ => vec![],

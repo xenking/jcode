@@ -1,6 +1,52 @@
 use super::*;
 
 impl BridgeState {
+    pub(super) fn translate_interrupt_result_event(
+        &mut self,
+        kind: &str,
+        event: &Value,
+    ) -> Vec<ServerFrame> {
+        match kind {
+            "soft_interrupts_cancelled" => {
+                let id = event["id"].as_u64().unwrap_or(0);
+                let Some(api_id) = self.take_simple(id, SimpleKind::SoftInterruptCancel) else {
+                    return vec![];
+                };
+                let strings = |key: &str| -> Vec<String> {
+                    match event[key].as_array() {
+                        Some(ids) => ids
+                            .iter()
+                            .filter_map(|id| id.as_str().map(str::to_string))
+                            .collect(),
+                        None => Vec::new(),
+                    }
+                };
+                vec![ServerFrame::reply(
+                    api_id,
+                    ApiEvent::SoftInterruptsCancelled {
+                        cancelled: strings("cancelled"),
+                        not_queued: strings("not_queued"),
+                    },
+                )]
+            }
+            "background_tool_result" => {
+                let id = event["id"].as_u64().unwrap_or(0);
+                let Some(api_id) = self.take_simple(id, SimpleKind::BackgroundTool) else {
+                    return vec![];
+                };
+                vec![ServerFrame::reply(
+                    api_id,
+                    ApiEvent::BackgroundToolResult {
+                        moved: event["moved"].as_bool().unwrap_or(false),
+                        tool_call_id: event["tool_call_id"].as_str().map(str::to_string),
+                        tool_name: event["tool_name"].as_str().map(str::to_string),
+                    },
+                )]
+            }
+            _ => vec![],
+        }
+    }
+
     pub(super) fn translate_prompt_queue_event(
         &mut self,
         kind: &str,

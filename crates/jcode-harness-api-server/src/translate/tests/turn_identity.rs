@@ -119,3 +119,39 @@ fn same_turn_bootstrap_is_idempotent_and_legacy_bridge_remains_compatible() {
             .any(|f| matches!(f.event, ApiEvent::TurnDone { .. }))
     );
 }
+
+#[test]
+fn switching_attached_session_keeps_the_new_turns_bootstrapped_fence() {
+    let mut state = bridge();
+    state.legacy_event_to_api(&json!({
+        "type": "turn_state",
+        "session_id": "session",
+        "runtime_generation": "runtime",
+        "latest_turn_id": 3,
+        "turn_id": 3
+    }));
+    state.pending_attach_id = Some((1, 2, Some("other".into())));
+    state.legacy_event_to_api(&json!({
+        "type": "turn_state",
+        "session_id": "other",
+        "runtime_generation": "runtime",
+        "latest_turn_id": 1,
+        "turn_id": 1
+    }));
+    let attached = state.legacy_event_to_api(&json!({
+        "type": "state", "id": 1, "session_id": "other", "is_processing": true
+    }));
+    assert!(
+        attached
+            .iter()
+            .any(|frame| matches!(frame.event, ApiEvent::Attached { .. }))
+    );
+    let frames = state.legacy_event_to_api(&scoped(
+        "runtime",
+        1,
+        json!({"type":"text_delta","text":"switched"}),
+    ));
+    assert!(frames.iter().any(
+        |frame| matches!(&frame.event, ApiEvent::TextDelta { text, .. } if text == "switched")
+    ));
+}
