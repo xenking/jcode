@@ -315,6 +315,9 @@ impl Store {
                 return Ok(false);
             }
             seat.reported_status = Some(status.to_owned());
+            if status == "stopped" && seat.state == RemoteState::Committed {
+                seat.state = RemoteState::Stopped;
+            }
             if !matches!(
                 status,
                 "ready" | "completed" | "failed" | "crashed" | "stopped"

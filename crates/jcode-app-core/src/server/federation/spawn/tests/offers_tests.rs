@@ -286,6 +286,21 @@ async fn seat_whose_runtime_secs_ends_stops_taking_turns_on_w_and_r_sees_it() {
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0].status, "stopped");
     assert!(seen[0].done, "R sees the stopped seat");
+    let stored = coord.coordinator_seats().unwrap()[&spawned.attempt.seat].clone();
+    assert_eq!(stored.state, RemoteState::Stopped);
+    let replacement = coord
+        .spawn(spec_with(
+            "session_root",
+            "fox",
+            W,
+            budget(20),
+            PlacementRequest::default(),
+            GrantConstraints::open(),
+            Some(2),
+        ))
+        .await
+        .expect("the stopped seat released its address and slot");
+    assert_eq!(replacement.address, spawned.address);
 }
 
 #[test]
