@@ -27,6 +27,17 @@ pub use provider_requests::{ProviderRequest, reserve_provider_request};
 
 pub const LEDGER_FILENAME: &str = concat!("worker-budgets", ".sqlite3");
 
+/// The native ledger's record of a remote grant charged to a coordinator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemoteCharge {
+    /// The coordinator has no native ledger row, so nothing was charged.
+    NotGoverned,
+    /// This call added the grant to the coordinator's delegated usage.
+    Charged,
+    /// The same credit was already charged; nothing changed.
+    AlreadyCharged,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 struct Budget {
     limits: SpawnLimits,
@@ -168,7 +179,8 @@ fn open(create: bool) -> Result<Option<Connection>> {
 fn initialize(db: &Connection) -> Result<()> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS worker_budgets (session TEXT PRIMARY KEY, state TEXT NOT NULL);
                       CREATE TABLE IF NOT EXISTS worker_budget_audit (sequence INTEGER PRIMARY KEY, session TEXT NOT NULL, request TEXT NOT NULL, decision TEXT, created_at INTEGER NOT NULL);
-                      CREATE TABLE IF NOT EXISTS worker_budget_grants (session TEXT NOT NULL, grant_key TEXT NOT NULL, PRIMARY KEY (session, grant_key));")?;
+                      CREATE TABLE IF NOT EXISTS worker_budget_grants (session TEXT NOT NULL, grant_key TEXT NOT NULL, PRIMARY KEY (session, grant_key));
+                      CREATE TABLE IF NOT EXISTS worker_budget_charges (credit TEXT PRIMARY KEY, coordinator TEXT NOT NULL, amount TEXT NOT NULL, state TEXT NOT NULL, created_at INTEGER NOT NULL);")?;
     Ok(())
 }
 
@@ -257,6 +269,154 @@ pub fn effective_limits(worker: &str) -> Result<Option<SpawnLimits>> {
         return Ok(None);
     };
     Ok(load(&db, worker)?.map(|budget| budget.limits))
+}
+
+fn load_charge(db: &Connection, credit: &str) -> Result<Option<(String, BudgetDelta, String)>> {
+    let row: Option<(String, String, String)> = db
+        .query_row(
+            "SELECT coordinator, amount, state FROM worker_budget_charges WHERE credit=?1",
+            [credit],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    row.map(|(coordinator, amount, state)| {
+        Ok((
+            coordinator,
+            serde_json::from_str(&amount).context("invalid stored remote credit charge")?,
+            state,
+        ))
+    })
+    .transpose()
+}
+
+fn release_charge_row(
+    db: &Connection,
+    credit: &str,
+    coordinator: &str,
+    amount: BudgetDelta,
+) -> Result<()> {
+    if let Some(mut parent) = load(db, coordinator)? {
+        parent.usage.delegated.requests = parent
+            .usage
+            .delegated
+            .requests
+            .saturating_sub(amount.requests);
+        parent.usage.delegated.tool_calls = parent
+            .usage
+            .delegated
+            .tool_calls
+            .saturating_sub(amount.tool_calls);
+        parent.usage.delegated.runtime_secs = parent
+            .usage
+            .delegated
+            .runtime_secs
+            .saturating_sub(amount.runtime_secs);
+        store(db, coordinator, &parent)?;
+    }
+    db.execute(
+        "UPDATE worker_budget_charges SET state='released' WHERE credit=?1 AND state='charged'",
+        [credit],
+    )?;
+    Ok(())
+}
+
+/// Charge a remote grant to its coordinator's native budget under the credit
+/// id. The first call records the charge and adds it to `usage.delegated` in
+/// one transaction; a replay with the same credit id changes nothing.
+pub fn charge_remote_grant(
+    coordinator: &str,
+    credit: &str,
+    extra: BudgetDelta,
+) -> Result<RemoteCharge> {
+    ensure!(
+        extra != BudgetDelta::default(),
+        "remote grant must be positive"
+    );
+    let Some(mut db) = open(false)? else {
+        return Ok(RemoteCharge::NotGoverned);
+    };
+    initialize(&db)?;
+    let now = Utc::now().timestamp();
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if let Some((existing, amount, state)) = load_charge(&tx, credit)? {
+        ensure!(
+            existing == coordinator && amount == extra,
+            "remote credit is already recorded with a different grant"
+        );
+        return match state.as_str() {
+            "charged" => Ok(RemoteCharge::AlreadyCharged),
+            "released" => anyhow::bail!("remote credit was already released"),
+            _ => anyhow::bail!("remote credit state is invalid"),
+        };
+    }
+    let Some(mut parent) = load(&tx, coordinator)? else {
+        return Ok(RemoteCharge::NotGoverned);
+    };
+    if extra.requests > 0 {
+        parent.restore_provider_requests(coordinator)?;
+    }
+    charge_delegated(&mut parent, extra, now)?;
+    store(&tx, coordinator, &parent)?;
+    tx.execute(
+        "INSERT INTO worker_budget_charges(credit,coordinator,amount,state,created_at) VALUES(?1,?2,?3,'charged',?4)",
+        params![credit, coordinator, serde_json::to_string(&extra)?, now],
+    )?;
+    tx.commit()?;
+    Ok(RemoteCharge::Charged)
+}
+
+/// Return one remote charge under its credit id, exactly once.
+pub fn release_remote_charge(credit: &str) -> Result<bool> {
+    let Some(mut db) = open(false)? else {
+        return Ok(false);
+    };
+    initialize(&db)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let Some((coordinator, amount, state)) = load_charge(&tx, credit)? else {
+        return Ok(false);
+    };
+    if state != "charged" {
+        return Ok(false);
+    }
+    release_charge_row(&tx, credit, &coordinator, amount)?;
+    tx.commit()?;
+    Ok(true)
+}
+
+/// Release charged rows whose credit id is not in `keep`: orphan charges
+/// from a crash between the native charge and the federation commit, and
+/// charges whose federation credit was released before use.
+pub fn settle_remote_charges(keep: &[String]) -> Result<usize> {
+    let Some(mut db) = open(false)? else {
+        return Ok(0);
+    };
+    initialize(&db)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let rows = {
+        let mut statement = tx.prepare(
+            "SELECT credit, coordinator, amount FROM worker_budget_charges WHERE state='charged'",
+        )?;
+        statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?
+    };
+    let mut released = 0;
+    for (credit, coordinator, amount) in rows {
+        if keep.iter().any(|id| id == &credit) {
+            continue;
+        }
+        let amount: BudgetDelta = serde_json::from_str(&amount)?;
+        release_charge_row(&tx, &credit, &coordinator, amount)?;
+        released += 1;
+    }
+    tx.commit()?;
+    Ok(released)
 }
 
 /// Apply a coordinator's runtime extension once per grant key. A replay of the
@@ -729,25 +889,7 @@ fn decide_in(
                         "target provider request limit would exceed the coordinator's grant"
                     );
                 }
-                ensure!(
-                    extra.fits(parent.remaining(now)),
-                    "grant exceeds the coordinator's remaining budget"
-                );
-                parent.usage.delegated.requests = parent
-                    .usage
-                    .delegated
-                    .requests
-                    .saturating_add(extra.requests);
-                parent.usage.delegated.tool_calls = parent
-                    .usage
-                    .delegated
-                    .tool_calls
-                    .saturating_add(extra.tool_calls);
-                parent.usage.delegated.runtime_secs = parent
-                    .usage
-                    .delegated
-                    .runtime_secs
-                    .saturating_add(extra.runtime_secs);
+                charge_delegated(&mut parent, *extra, now)?;
                 store(&tx, actor, &parent)?;
             }
         }
@@ -766,6 +908,31 @@ fn decide_in(
     store(&tx, worker, &budget)?;
     tx.commit()?;
     Ok(pending)
+}
+
+/// The single rule for a grant against its coordinator's remaining native
+/// budget. Local `decide_in` and remote grants both call this.
+fn charge_delegated(parent: &mut Budget, extra: BudgetDelta, now: i64) -> Result<()> {
+    ensure!(
+        extra.fits(parent.remaining(now)),
+        "grant exceeds the coordinator's remaining budget"
+    );
+    parent.usage.delegated.requests = parent
+        .usage
+        .delegated
+        .requests
+        .saturating_add(extra.requests);
+    parent.usage.delegated.tool_calls = parent
+        .usage
+        .delegated
+        .tool_calls
+        .saturating_add(extra.tool_calls);
+    parent.usage.delegated.runtime_secs = parent
+        .usage
+        .delegated
+        .runtime_secs
+        .saturating_add(extra.runtime_secs);
+    Ok(())
 }
 
 impl Budget {
