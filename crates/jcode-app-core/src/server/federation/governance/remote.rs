@@ -34,11 +34,9 @@ pub(super) enum RemoteEntryKind {
 #[derive(Clone, Debug)]
 pub(super) struct RemoteEntry {
     pub(super) cursor: Cursor,
-    pub(super) session: String,
     pub(super) seat: SeatId,
     pub(super) kind: RemoteEntryKind,
-    /// Set for a departure emitted because a coordinator left this swarm.
-    pub(super) swarm: Option<SwarmId>,
+    pub(super) swarm: SwarmId,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,10 +51,13 @@ struct State {
     present: HashMap<SeatId, Present>,
     entries: VecDeque<RemoteEntry>,
     evicted_through: Option<Cursor>,
-    /// Previous coordinator session set seen by each swarm. Empty sets are
-    /// retained so a later membership return is distinguishable from a first
-    /// sighting. Bounded by the enrolled mission swarms this daemon serves.
+    /// Current coordinator session set per swarm. Keys are retained so a
+    /// return from an empty set is distinguishable from a first sighting;
+    /// bounded by the enrolled mission swarms this daemon serves.
     members: HashMap<SwarmId, HashSet<String>>,
+    /// Last announced visible seat map per swarm. This is the only memory of
+    /// what each subscriber of that swarm has been told.
+    shown: HashMap<SwarmId, HashMap<SeatId, Present>>,
 }
 
 pub(super) struct RemoteWindow {
@@ -109,44 +110,14 @@ impl RemoteSeats {
                 },
             );
         }
-        let mut changes: Vec<(SeatId, RemoteEntryKind, String)> = Vec::new();
-        for (seat, present) in &current {
-            if state.present.get(seat) == Some(present) {
-                continue;
-            }
-            changes.push((
-                *seat,
-                RemoteEntryKind::Status {
-                    status: present.status.clone(),
-                    remote: present.remote.clone(),
-                },
-                present.session.clone(),
-            ));
-        }
-        for (seat, present) in &state.present {
-            if !current.contains_key(seat) {
-                changes.push((*seat, RemoteEntryKind::Left, present.session.clone()));
-            }
-        }
-        if changes.is_empty() {
-            return;
-        }
-        changes.sort_by_key(|(seat, _, _)| *seat);
-        for (seat, kind, session) in changes {
-            push_entry(
-                &mut state,
-                RemoteEntry {
-                    cursor: epoch.cursor(counter.fetch_add(1, Ordering::SeqCst)),
-                    session,
-                    seat,
-                    kind,
-                    swarm: None,
-                },
-            );
-        }
         state.present = current;
+        let swarms: Vec<SwarmId> = state.members.keys().copied().collect();
+        let mut changed = false;
+        for swarm in swarms {
+            changed |= reconcile(&mut state, swarm, epoch, counter);
+        }
         drop(state);
-        if self.wake.send(()).is_err() {
+        if changed && self.wake.send(()).is_err() {
             crate::logging::debug("governance remote seat change had no listeners");
         }
     }
@@ -163,45 +134,14 @@ impl RemoteSeats {
         counter: &AtomicU64,
     ) {
         let mut state = self.lock();
-        let Some(previous) = state.members.get(&swarm).cloned() else {
+        if !state.members.contains_key(&swarm) {
             state.members.insert(swarm, sessions.clone());
+            let visible = visible(&state, &swarm);
+            state.shown.insert(swarm, visible);
             return;
-        };
-        if previous == *sessions {
-            return;
-        }
-        let mut changes: Vec<(SeatId, RemoteEntryKind, String)> = Vec::new();
-        for (seat, present) in &state.present {
-            let was_member = previous.contains(&present.session);
-            let is_member = sessions.contains(&present.session);
-            if was_member && !is_member {
-                changes.push((*seat, RemoteEntryKind::Left, present.session.clone()));
-            } else if !was_member && is_member {
-                changes.push((
-                    *seat,
-                    RemoteEntryKind::Status {
-                        status: present.status.clone(),
-                        remote: present.remote.clone(),
-                    },
-                    present.session.clone(),
-                ));
-            }
-        }
-        changes.sort_by_key(|(seat, _, _)| *seat);
-        let changed = !changes.is_empty();
-        for (seat, kind, session) in changes {
-            push_entry(
-                &mut state,
-                RemoteEntry {
-                    cursor: epoch.cursor(counter.fetch_add(1, Ordering::SeqCst)),
-                    session,
-                    seat,
-                    kind,
-                    swarm: Some(swarm),
-                },
-            );
         }
         state.members.insert(swarm, sessions.clone());
+        let changed = reconcile(&mut state, swarm, epoch, counter);
         drop(state);
         if changed && self.wake.send(()).is_err() {
             crate::logging::debug("governance remote seat change had no listeners");
@@ -241,21 +181,67 @@ impl RemoteSeats {
             })
     }
 
-    pub(super) fn window(&self, swarm: SwarmId, sessions: &HashSet<String>) -> RemoteWindow {
+    pub(super) fn window(&self, swarm: SwarmId) -> RemoteWindow {
         let state = self.lock();
         RemoteWindow {
             entries: state
                 .entries
                 .iter()
-                .filter(|entry| match entry.swarm {
-                    Some(entry_swarm) => entry_swarm == swarm,
-                    None => sessions.contains(&entry.session),
-                })
+                .filter(|entry| entry.swarm == swarm)
                 .cloned()
                 .collect(),
             floor: state.evicted_through,
         }
     }
+}
+
+fn visible(state: &State, swarm: &SwarmId) -> HashMap<SeatId, Present> {
+    let Some(members) = state.members.get(swarm) else {
+        return HashMap::new();
+    };
+    state
+        .present
+        .iter()
+        .filter(|(_, present)| members.contains(&present.session))
+        .map(|(seat, present)| (*seat, present.clone()))
+        .collect()
+}
+
+fn reconcile(state: &mut State, swarm: SwarmId, epoch: Epoch, counter: &AtomicU64) -> bool {
+    let current = visible(state, &swarm);
+    let previous = state.shown.get(&swarm).cloned().unwrap_or_default();
+    let mut changes: Vec<(SeatId, RemoteEntryKind)> = Vec::new();
+    for (seat, present) in &current {
+        if previous.get(seat) != Some(present) {
+            changes.push((
+                *seat,
+                RemoteEntryKind::Status {
+                    status: present.status.clone(),
+                    remote: present.remote.clone(),
+                },
+            ));
+        }
+    }
+    for seat in previous.keys() {
+        if !current.contains_key(seat) {
+            changes.push((*seat, RemoteEntryKind::Left));
+        }
+    }
+    changes.sort_by_key(|(seat, _)| *seat);
+    let changed = !changes.is_empty();
+    for (seat, kind) in changes {
+        push_entry(
+            state,
+            RemoteEntry {
+                cursor: epoch.cursor(counter.fetch_add(1, Ordering::SeqCst)),
+                seat,
+                kind,
+                swarm,
+            },
+        );
+    }
+    state.shown.insert(swarm, current);
+    changed
 }
 
 fn push_entry(state: &mut State, entry: RemoteEntry) {

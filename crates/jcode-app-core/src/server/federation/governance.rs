@@ -417,7 +417,7 @@ impl Governance {
             // concurrent roster change cannot be allocated behind the cursor
             // this snapshot returns.
             let history = self.swarm.event_history.read().await;
-            let remote = self.remote.window(swarm, &sessions);
+            let remote = self.remote.window(swarm);
             let latest = self.epoch.latest(&history).max(
                 remote
                     .entries
@@ -487,7 +487,7 @@ impl Governance {
         // native event id allocated after this point cannot overtake a remote
         // entry appended after the window, so the cursor never skips it.
         let history = self.swarm.event_history.read().await;
-        let remote = self.remote.window(swarm, &sessions);
+        let remote = self.remote.window(swarm);
         let remote_seats: Vec<SeatId> = self
             .remote
             .snapshot(&sessions)
