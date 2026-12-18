@@ -8,7 +8,9 @@
  */
 
 export const API_VERSION_MAJOR = 1;
-export const API_VERSION_MINOR = 29;
+export const API_VERSION_MINOR = 30;
+/** `close_session` answers `session_closed`. */
+export const SESSION_CLOSE_CAPABILITY = "session_close";
 /** The bridge can run the daemon's dictation backend on uploaded audio. */
 export const TRANSCRIBE_CAPABILITY = "transcribe_v1";
 /** Largest WAV (decoded) `transcribe_audio` accepts. */
@@ -861,6 +863,7 @@ export type ApiRequest =
   | { req: "promote_side_question"; session_id: string }
   | { req: "transfer_session"; session_id: string }
   | { req: "detach_session"; session_id: string }
+  | { req: "close_session"; session_id: string }
   | { req: "configure_tools"; session_id: string; tools: ToolConfiguration }
   | { req: "list_tools"; session_id: string }
   | { req: "tool_result"; session_id: string; call_id: string; output: string; error?: string }
@@ -1173,6 +1176,7 @@ export type ApiEvent =
   | ({ ev: "federated_roster" } & RosterSnapshot)
   | { ev: "attached"; session: SessionInfo; pending_ask_ids?: string[] }
   | { ev: "session_forked"; session: SessionInfo }
+  | { ev: "session_closed"; session_id: string; dropped_queued_prompts: number }
   | { ev: "side_question_forked"; topic: SideQuestionTopic }
   | { ev: "side_questions"; topics: SideQuestionTopic[] }
   | { ev: "history"; session_id: string; messages: HistoryMessage[]; images?: RenderedImage[] }
@@ -1552,6 +1556,7 @@ export const KNOWN_EVENT_KINDS = [
   "federated_roster",
   "attached",
   "session_forked",
+  "session_closed",
   "side_question_forked",
   "side_questions",
   "history",
@@ -1682,6 +1687,7 @@ export const KNOWN_REQUEST_KINDS = [
   "promote_side_question",
   "transfer_session",
   "detach_session",
+  "close_session",
   "configure_tools",
   "list_tools",
   "tool_result",

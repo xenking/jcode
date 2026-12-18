@@ -27,6 +27,7 @@ pub struct DaemonCapabilities {
     context_breakdown: bool,
     shake_tools: bool,
     force_stop_turn: bool,
+    session_close: bool,
     agent_messages: bool,
     agent_messages_recipient_swarm: bool,
     soft_interrupt_ids: bool,
@@ -67,6 +68,7 @@ impl DaemonCapabilities {
             context_breakdown: has(CONTEXT_BREAKDOWN_CAPABILITY),
             shake_tools: has(SHAKE_TOOLS_CAPABILITY),
             force_stop_turn: has("force_stop_turn_v1"),
+            session_close: has(jcode_harness_api::SESSION_CLOSE_CAPABILITY),
             agent_messages: has(AGENT_MESSAGES_CAPABILITY),
             agent_messages_recipient_swarm: has(AGENT_MESSAGES_CAPABILITY)
                 && has(AGENT_MESSAGES_RECIPIENT_SWARM_CAPABILITY),
@@ -141,6 +143,10 @@ impl DaemonCapabilities {
 
     pub fn force_stop_turn(&self) -> bool {
         self.force_stop_turn
+    }
+
+    pub fn session_close(&self) -> bool {
+        self.session_close
     }
 
     pub fn agent_messages(&self) -> bool {
@@ -229,6 +235,10 @@ impl DaemonCapabilities {
             (self.context_breakdown, CONTEXT_BREAKDOWN_CAPABILITY),
             (self.shake_tools, SHAKE_TOOLS_CAPABILITY),
             (self.force_stop_turn, "force_stop_turn_v1"),
+            (
+                self.session_close,
+                jcode_harness_api::SESSION_CLOSE_CAPABILITY,
+            ),
             (self.agent_messages, AGENT_MESSAGES_CAPABILITY),
             (
                 self.agent_messages_recipient_swarm,
@@ -342,6 +352,18 @@ mod tests {
         };
         assert!(!named(&["bounded_history_v1"]).contains(&"prompt_previews_v1".into()));
         assert!(named(&["prompt_previews_v1"]).contains(&"prompt_previews_v1".into()));
+    }
+
+    #[test]
+    fn session_close_requires_daemon_advertisement() {
+        let named = |names: &[&str]| {
+            DaemonCapabilities::from_daemon(
+                &names.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+            )
+            .hello_capabilities(None)
+        };
+        assert!(!named(&[]).contains(&"session_close".into()));
+        assert!(named(&["session_close"]).contains(&"session_close".into()));
     }
 
     #[test]

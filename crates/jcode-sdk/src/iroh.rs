@@ -129,6 +129,21 @@ impl IrohConnection {
             },
         )
     }
+
+    /// Open one bidirectional stream for callers that carry raw frames.
+    pub async fn open_bi(&self) -> Result<(SendStream, RecvStream)> {
+        self.connection
+            .open_bi()
+            .await
+            .map_err(|error| connect_error("open iroh stream", error))
+    }
+
+    /// Why the peer closed this connection, once it has.
+    pub fn close_reason(&self) -> Option<String> {
+        self.connection
+            .close_reason()
+            .map(|error| error.to_string())
+    }
 }
 
 /// Connect up to the dial timeout. A relay authentication denial is kept for

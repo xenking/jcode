@@ -259,6 +259,7 @@ pub(super) fn connection_presence_pong(
             jcode_background_types::BACKGROUND_TASKS_CAPABILITY.into(),
             jcode_background_types::PERSISTENT_BACKGROUND_TASKS_CAPABILITY.into(),
             "force_stop_turn_v1".into(),
+            jcode_harness_api::SESSION_CLOSE_CAPABILITY.into(),
             "soft_interrupt_ids".into(),
             "queued_prompts".into(),
             "queued_prompt_fifo_v1".into(),

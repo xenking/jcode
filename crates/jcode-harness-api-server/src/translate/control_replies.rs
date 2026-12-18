@@ -61,6 +61,8 @@ pub(super) enum SimpleKind {
     ClientAsk,
     /// Awaiting `client_asks`.
     ClientAskList,
+    /// Awaiting the daemon's `session_closed` reply to `close_session`.
+    SessionClosed,
     Credential {
         provider: String,
         configured: bool,
