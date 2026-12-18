@@ -31,6 +31,7 @@ impl Effect {
             Self::ToolCall => Envelope::TOOL_CALL,
         };
         let mut parked = false;
+        let mut waiting: Option<jcode_federation_types::OpId> = None;
         loop {
             if !crate::server::harness_listener::federation::spawn::lease_live(session) {
                 if !parked {
@@ -42,19 +43,25 @@ impl Effect {
             }
             let db = store.clone();
             let worker = session.to_owned();
-            let admitted = tokio::task::spawn_blocking(move || {
+            let mut wait = waiting;
+            let (admitted, updated) = tokio::task::spawn_blocking(move || {
                 db.recover_once(|| journal::recover(&db))?;
-                let admission = journal::admit(&db, &worker, amount)?;
-                Ok::<_, anyhow::Error>(match admission {
+                let admission = journal::admit_effect(&db, &worker, amount, &mut wait)?;
+                let value = match admission {
                     Admission::Unbound => Some(None),
                     Admission::Parked => None,
+                    Admission::Denied(reason) => {
+                        anyhow::bail!("coordinator denied the budget extension: {reason}")
+                    }
                     Admission::Debited(id) => Some(Some(Permit {
                         store: db,
                         id: Some(id),
                     })),
-                })
+                };
+                Ok::<_, anyhow::Error>((value, wait))
             })
             .await??;
+            waiting = updated;
             if let Some(permit) = admitted {
                 if parked {
                     log_phase("resumed", session);

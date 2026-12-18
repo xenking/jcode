@@ -202,6 +202,10 @@ impl WorkerRuntime for RealRuntime {
                     tokio::time::sleep(Duration::from_millis(100)).await;
                     continue;
                 }
+                if !super::super::budget::session_has_credit(&home, &session) {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                }
                 let Some(agent) =
                     idle_live_agent(&session, &handles.sessions, &handles.swarm_state.members)
                         .await

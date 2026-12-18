@@ -13,8 +13,9 @@ use crate::budget::Envelope;
 use crate::offers::ResolvedPlacement;
 use crate::{DaemonId, Digest, OpId, SeatId, SessionKey};
 
-/// Highest minor version this build speaks for spawn operations.
-pub const MINOR: u16 = 3;
+/// Highest federation minor version this build speaks (spawn plus budget
+/// extension operations).
+pub const MINOR: u16 = 4;
 /// How long one lease answer is valid, measured from the challenge start.
 pub const LEASE_LENGTH_MS: u64 = 10_000;
 

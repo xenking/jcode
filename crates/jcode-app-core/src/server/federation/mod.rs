@@ -15,7 +15,7 @@
 mod approvals;
 #[cfg(feature = "federation-blobs")]
 pub mod blobs;
-mod budget;
+pub(crate) mod budget;
 pub mod governance;
 mod inbox;
 mod links;
@@ -107,6 +107,7 @@ impl Federation {
         let blobs = Arc::new(blobs::BlobStore::open(&dir.join("blobs"))?);
         let (outbox, outgoing) = Outbox::channel();
         let budget = Arc::new(budget::Budget::start(home, outbox.clone())?);
+        budget::start_loops(home, handles.clone());
         let offers =
             offers::Offers::start(Arc::clone(&handles.provider), Arc::clone(&handles.mcp_pool));
         let approvals = approvals::Approvals::start(home, outbox.clone())?;

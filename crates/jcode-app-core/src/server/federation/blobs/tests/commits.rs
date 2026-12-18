@@ -367,7 +367,7 @@ fn grant_credit(
             SOURCE,
             Command {
                 op,
-                body: Operation::Budget(action),
+                body: Operation::Budget(action.clone()),
                 pull_timeout_ms: None,
             },
             action,
