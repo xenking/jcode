@@ -138,6 +138,7 @@ impl World {
         let pending = outbox::pending_for_test(&Store::new(&self.home_w)).unwrap();
         let (peer, command) = pending
             .into_iter()
+            .rev()
             .find(|(_, command)| {
                 matches!(
                     &command.body,
@@ -196,6 +197,111 @@ fn worker_row(home: &std::path::Path) -> (String, Option<String>) {
         |row| Ok((row.get(0)?, row.get(1)?)),
     )
     .unwrap()
+}
+
+fn pending_budget_requests(home: &std::path::Path) -> usize {
+    outbox::pending_for_test(&Store::new(home))
+        .unwrap()
+        .into_iter()
+        .filter(|(_, command)| {
+            matches!(
+                &command.body,
+                Operation::Budget(
+                    BudgetOperation::RequestBudget { .. }
+                        | BudgetOperation::ExtensionRequest { .. }
+                )
+            )
+        })
+        .count()
+}
+
+fn pending_coordinator_rows(home: &std::path::Path) -> i64 {
+    let db = Store::new(home).connect().unwrap();
+    db.query_row(
+        "SELECT COUNT(*) FROM extension_requests WHERE role='coordinator' AND status='pending'",
+        [],
+        |row| row.get(0),
+    )
+    .unwrap()
+}
+
+#[test]
+fn denied_exhausted_seat_creates_no_new_request_on_decision_wake() {
+    let world = World::new(envelope(10, 10, 200), envelope(0, 1, 100), Some(100));
+    let store = Store::new(&world.home_w);
+    assert_eq!(
+        journal::admit(&store, SESSION, Envelope::REQUEST).unwrap(),
+        journal::Admission::Parked
+    );
+    assert_eq!(pending_budget_requests(&world.home_w), 1);
+    assert!(matches!(world.deliver_w_to_r(), Reply::BudgetReceipt(_)));
+    assert_eq!(pending_coordinator_rows(&world.home_r), 1);
+    let pending = extensions::coordinator_pending(
+        &Store::new(&world.home_r).connect().unwrap(),
+        ADDRESS,
+        COORDINATOR,
+    )
+    .unwrap()
+    .expect("automatic request reached R");
+    decide_remote(
+        &world.home_r,
+        ADDRESS,
+        COORDINATOR,
+        &pending.request_id.to_string(),
+        &BudgetDecision::Deny {
+            reason: "no more provider requests".into(),
+        },
+    )
+    .unwrap();
+    let command = world.last_r_command(is_answer);
+    assert!(matches!(
+        world.deliver_r_to_w(command),
+        Reply::BudgetReceipt(_)
+    ));
+    // The decision wake's provider admission has no waiting request: it must
+    // see the denial instead of creating a fresh automatic request.
+    match journal::admit_effect(&store, SESSION, Envelope::REQUEST, &mut None).unwrap() {
+        journal::Admission::Denied(reason) => {
+            assert_eq!(reason, "no more provider requests");
+        }
+        other => panic!("denied seat created or waited on a new request: {other:?}"),
+    }
+    assert_eq!(
+        pending_budget_requests(&world.home_w),
+        1,
+        "no second budget request in W's outbox"
+    );
+    assert_eq!(
+        pending_coordinator_rows(&world.home_r),
+        0,
+        "no second pending row on R"
+    );
+    // A later explicit request by the worker can still be granted by the
+    // coordinator, which clears the denial and raises the limit.
+    let next = world.request(delta(1, 0, 0));
+    assert!(matches!(world.deliver_w_to_r(), Reply::BudgetReceipt(_)));
+    decide_remote(
+        &world.home_r,
+        ADDRESS,
+        COORDINATOR,
+        &next.id,
+        &BudgetDecision::Grant {
+            extra: delta(1, 0, 0),
+        },
+    )
+    .unwrap()
+    .expect("coordinator can grant a later explicit request");
+    let command = world.last_r_command(is_answer);
+    assert!(matches!(
+        world.deliver_r_to_w(command),
+        Reply::BudgetReceipt(_)
+    ));
+    reconcile_for_test(&world.home_w);
+    assert!(matches!(
+        journal::admit_effect(&store, SESSION, Envelope::REQUEST, &mut None).unwrap(),
+        journal::Admission::Debited(_)
+    ));
+    let _keep = &world.sandbox;
 }
 
 #[test]
@@ -809,12 +915,14 @@ fn denial_reaches_a_parked_effect_once_and_does_not_loop() {
         }
         other => panic!("the sibling parked effect must see the same denial: {other:?}"),
     }
-    // A genuinely later paid effect starts a fresh request instead of replaying
-    // the old denial.
-    assert_eq!(
-        journal::admit(&store, SESSION, Envelope::TOOL_CALL).unwrap(),
-        journal::Admission::Parked
-    );
+    // A genuinely later automatic effect also sees the denial until the
+    // limits change instead of starting a fresh request.
+    match journal::admit(&store, SESSION, Envelope::TOOL_CALL).unwrap() {
+        journal::Admission::Denied(reason) => {
+            assert_eq!(reason, "no more tools for this task");
+        }
+        other => panic!("a later automatic effect must not start a new request: {other:?}"),
+    }
     let _keep = &world.sandbox;
 }
 

@@ -364,8 +364,8 @@ pub(super) fn mark_denied_from_peer(
     )?;
     ensure!(updated == 1, "no pending extension request");
     db.execute(
-        "UPDATE bindings SET pending=NULL WHERE seat=?1",
-        [seat.0.to_string()],
+        "UPDATE bindings SET pending=NULL,denied=?2 WHERE seat=?1",
+        params![seat.0.to_string(), reason],
     )?;
     Ok(())
 }
@@ -517,8 +517,9 @@ pub(super) fn handle_rejected_command(db: &Connection, op: OpId, reason: &str) -
             request: Some(request),
         }) => refund_rejected_credit(db, credit, request, reason),
         Operation::Budget(BudgetOperation::ExtensionRequest { seat, .. }) => {
+            let denial_reason = format!("the coordinator's daemon cannot extend budgets: {reason}");
             let decision = BudgetDecision::Deny {
-                reason: format!("the coordinator's daemon cannot extend budgets: {reason}"),
+                reason: denial_reason.clone(),
             };
             db.execute(
                 "UPDATE extension_requests SET status='denied', outcome=?3, applied=0, wake_delivered=0 WHERE seat=?1 AND request_id=?2 AND role='worker' AND status='pending'",
@@ -529,8 +530,8 @@ pub(super) fn handle_rejected_command(db: &Connection, op: OpId, reason: &str) -
                 ],
             )?;
             db.execute(
-                "UPDATE bindings SET pending=NULL WHERE seat=?1 AND pending=?2",
-                params![seat.0.to_string(), op.to_string()],
+                "UPDATE bindings SET pending=NULL,denied=?3 WHERE seat=?1 AND pending=?2",
+                params![seat.0.to_string(), op.to_string(), denial_reason],
             )?;
             Ok(())
         }

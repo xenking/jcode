@@ -425,7 +425,7 @@ pub(super) fn spawn_bind(home: &Path, seat: SeatId, session: &str, root: DaemonI
                 [seat.0.to_string()],
             )?;
             db.execute(
-                "UPDATE bindings SET session=?2, root=?3, pending=NULL WHERE seat=?1",
+                "UPDATE bindings SET session=?2, root=?3, pending=NULL, denied=NULL WHERE seat=?1",
                 rusqlite::params![seat.0.to_string(), session, root.to_string()],
             )?;
             return Ok(());
