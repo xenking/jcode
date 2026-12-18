@@ -11,7 +11,7 @@ use jcode_session_types::SpawnLimits;
 use super::*;
 use crate::server::harness_listener::federation::offers::{GrantConstraints, PlacementRequest};
 use crate::server::harness_listener::federation::spawn::{
-    AdmittedRemote, RemoteAdmission, SpawnFailure,
+    AdmittedRemote, REMOTE_BUDGET_REQUIRED, RemoteAdmission, SpawnFailure,
 };
 
 pub(super) struct RemoteSpawn {
@@ -174,12 +174,14 @@ pub(super) async fn spawn_remote_worker(
         !crate::turn_activity::session_is_stopped(req_session_id),
         "Stopped sessions cannot spawn workers"
     );
-    if let Some(grant) = &args.grant
-        && (grant.tools.is_some()
-            || !grant.exclude_tools.is_empty()
-            || !grant.modes.is_empty()
-            || grant.profile.is_some())
-    {
+    let unusable_limits = args.profile.is_some()
+        || args.grant.as_ref().is_some_and(|grant| {
+            grant.tools.is_some()
+                || !grant.exclude_tools.is_empty()
+                || !grant.modes.is_empty()
+                || grant.profile.is_some()
+        });
+    if unusable_limits {
         anyhow::bail!(
             "Remote spawn supports only numeric limits; tools, exclude_tools, modes and profile need a local placement."
         );
@@ -187,6 +189,11 @@ pub(super) async fn spawn_remote_worker(
     if let Some(requested) = &args.grant {
         refuse_unenforced_remote_caps(&requested.limits)?;
     }
+    let requested_limits = match &args.grant {
+        Some(requested) => requested.limits,
+        None => SpawnLimits::default(),
+    };
+    refuse_missing_requests(&requested_limits)?;
     let prompt = args
         .prompt
         .filter(|prompt| !prompt.trim().is_empty())
@@ -236,6 +243,13 @@ pub(super) fn refuse_unenforced_remote_caps(limits: &SpawnLimits) -> anyhow::Res
     anyhow::bail!(
         "Remote spawn enforces requests, tool_calls and runtime_secs limits only; {cap} is not available yet."
     )
+}
+
+fn refuse_missing_requests(limits: &SpawnLimits) -> anyhow::Result<()> {
+    if limits.requests.unwrap_or(0) == 0 {
+        anyhow::bail!(REMOTE_BUDGET_REQUIRED);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
