@@ -367,6 +367,35 @@ fn retracted_message_row_and_id_are_gone_from_the_next_reply() {
 }
 
 #[test]
+fn peek_session_flattened_preview_rows_have_no_id() {
+    let home = ScopedJcodeHome::new("peek-row-id");
+    let dir = home.path.join("sessions");
+    std::fs::create_dir_all(&dir).unwrap();
+    let record = json!({
+        "messages": [{
+            "id": "message_1",
+            "role": "assistant",
+            "content": [
+                {"type": "text", "text": "first"},
+                {"type": "text", "text": "second"}
+            ]
+        }]
+    });
+    std::fs::write(dir.join("case.json"), record.to_string()).unwrap();
+    let mut state = BridgeState::default();
+    let event = only_reply_event(state.api_request_to_legacy(
+        &json!({"req": "peek_session", "session_id": "case", "limit": 12, "id": 1}),
+    ));
+    let ApiEvent::History { messages, .. } = event else {
+        panic!("expected preview history")
+    };
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].id, None);
+    assert!(messages[0].content.contains("first"));
+    assert!(messages[0].content.contains("second"));
+}
+
+#[test]
 fn history_tool_reports_a_failed_result() {
     let row = |failed: bool| {
         let row = json!({"role":"tool", "is_error": failed,

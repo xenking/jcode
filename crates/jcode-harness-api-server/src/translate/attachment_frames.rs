@@ -103,9 +103,6 @@ impl BridgeState {
             {
                 return;
             }
-            let row_id = message["id"]
-                .as_str()
-                .map(|id| format!("{session_id}:{id}:0"));
             let content = message["attachment_data"]["display_content"]
                 .as_str()
                 .map(str::to_owned)
@@ -124,7 +121,9 @@ impl BridgeState {
                 tail.pop_front();
             }
             tail.push_back(HistoryMessage {
-                id: row_id,
+                // A flattened preview is not a canonical rendered history row,
+                // so it must not borrow that row's stable id.
+                id: None,
                 attachments,
                 response_stats: None,
                 timestamp_ms: None,

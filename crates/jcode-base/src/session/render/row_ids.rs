@@ -39,6 +39,9 @@ pub(super) fn finalize(session: &Session, rendered: &mut [RenderedMessage]) {
         let Some(message) = session.messages.get(stored_index) else {
             continue;
         };
+        if super::super::images::is_archive_marker_only(&row.content) {
+            continue;
+        }
         let ordinal = row_ordinals.entry(stored_index).or_default();
         row.id = Some(format!("{}:{}:{}", session.id, message.id, *ordinal));
         *ordinal += 1;
