@@ -266,13 +266,14 @@ pub(super) fn placement_request(
     effort: Option<String>,
     grant: Option<&SpawnGrant>,
 ) -> PlacementRequest {
+    let mut required_tools = Vec::new();
+    if let Some(tools) = grant.and_then(|grant| grant.tools.clone()) {
+        required_tools = tools;
+    }
     PlacementRequest {
         model,
         effort,
-        required_tools: match grant.and_then(|grant| grant.tools.clone()) {
-            Some(tools) => tools,
-            None => Vec::new(),
-        },
+        required_tools,
         optional_tools: Vec::new(),
     }
 }
