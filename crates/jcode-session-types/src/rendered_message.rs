@@ -37,7 +37,7 @@ pub struct ResponseStats {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RenderedMessage {
     /// Stable identity of this rendered row when it comes from a stored
-    /// message: `<session_id>:<stored_message_index>:<stored_message.id>:<row_ordinal>`.
+    /// message: `<session_id>:<stored_message.id>:<stored_timestamp_ms|none>:<duplicate_ordinal>:<row_ordinal>`.
     /// `None` for rows the daemon synthesizes with no canonical stored row
     /// behind them (compaction notice and divider, replay notices, memory
     /// injections, archived-image placeholders).

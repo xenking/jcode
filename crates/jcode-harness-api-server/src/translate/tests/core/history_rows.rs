@@ -2,7 +2,7 @@ use super::*;
 
 use jcode_base::compaction::CompactionEvent;
 use jcode_base::message::{ContentBlock, Role};
-use jcode_base::session::{Session, StoredCompactionState};
+use jcode_base::session::{Session, StoredCompactionState, StoredMessage};
 
 fn text(value: &str) -> ContentBlock {
     ContentBlock::Text {
@@ -79,6 +79,28 @@ fn rows_by_id(messages: &[HistoryMessage]) -> std::collections::BTreeMap<String,
     rows
 }
 
+fn stored_row_id(session: &Session, stored_index: usize, ordinal: usize) -> String {
+    let message = session.message_at(stored_index).expect("stored message");
+    let timestamp = message.timestamp.map(|at| at.timestamp_millis());
+    let occurrence = session
+        .cloned_messages()
+        .iter()
+        .take(stored_index)
+        .filter(|prior| {
+            prior.id == message.id && prior.timestamp.map(|at| at.timestamp_millis()) == timestamp
+        })
+        .count();
+    let timestamp_key = timestamp.map_or_else(|| "none".to_string(), |ms| ms.to_string());
+    format!(
+        "{}:{}:{}:{}:{}",
+        session.id(),
+        message.id,
+        timestamp_key,
+        occurrence,
+        ordinal
+    )
+}
+
 #[test]
 fn history_row_ids_are_unique_and_distinguish_equal_and_multi_row_messages() {
     let session_id = "session_row_ids";
@@ -122,25 +144,25 @@ fn history_row_ids_are_unique_and_distinguish_equal_and_multi_row_messages() {
     };
     let prompts = rows_with("user", "same prompt");
     assert_eq!(prompts.len(), 2);
-    let expected_first = format!("{session_id}:0:{first_prompt}:0");
-    let expected_second = format!("{session_id}:2:{second_prompt}:0");
+    assert_eq!(first_prompt, session.message_at(0).unwrap().id);
+    assert_eq!(first_answer, session.message_at(1).unwrap().id);
+    assert_eq!(second_prompt, session.message_at(2).unwrap().id);
+    assert_eq!(second_answer, session.message_at(3).unwrap().id);
+    assert_eq!(tool_call, session.message_at(4).unwrap().id);
+    assert_eq!(tool_results, session.message_at(5).unwrap().id);
+    let expected_first = stored_row_id(&session, 0, 0);
+    let expected_second = stored_row_id(&session, 2, 0);
     assert_eq!(prompts[0].id.as_deref(), Some(expected_first.as_str()));
     assert_eq!(prompts[1].id.as_deref(), Some(expected_second.as_str()));
     assert_ne!(prompts[0].id, prompts[1].id);
     let answers = rows_with("assistant", "same answer");
     assert_eq!(answers.len(), 2);
-    assert_eq!(
-        answers[0].id,
-        Some(format!("{session_id}:1:{first_answer}:0"))
-    );
-    assert_eq!(
-        answers[1].id,
-        Some(format!("{session_id}:3:{second_answer}:0"))
-    );
+    assert_eq!(answers[0].id, Some(stored_row_id(&session, 1, 0)));
+    assert_eq!(answers[1].id, Some(stored_row_id(&session, 3, 0)));
     assert_ne!(answers[0].id, answers[1].id);
     assert_eq!(
         rows_with("assistant", "running tools")[0].id,
-        Some(format!("{session_id}:4:{tool_call}:0"))
+        Some(stored_row_id(&session, 4, 0))
     );
     let tool_rows = rows_with("tool", "a output")
         .into_iter()
@@ -148,10 +170,7 @@ fn history_row_ids_are_unique_and_distinguish_equal_and_multi_row_messages() {
         .collect::<Vec<_>>();
     assert_eq!(tool_rows.len(), 2);
     for (ordinal, row) in tool_rows.iter().enumerate() {
-        assert_eq!(
-            row.id,
-            Some(format!("{session_id}:5:{tool_results}:{ordinal}"))
-        );
+        assert_eq!(row.id, Some(stored_row_id(&session, 5, ordinal)));
     }
     assert_ne!(tool_rows[0].id, tool_rows[1].id);
 }
@@ -161,6 +180,7 @@ fn history_row_ids_survive_turns_restart_and_a_compaction_that_moves_rows() {
     let session_id = "session_stable_rows";
     let mut session = Session::create_with_id(session_id.into(), None, None);
     let first_prompt = session.add_message(Role::User, vec![text("turn one")]);
+    assert_eq!(first_prompt, session.message_at(0).unwrap().id);
     session.add_message(Role::Assistant, vec![text("answer one")]);
     session.add_message(Role::User, vec![text("turn two")]);
     session.add_message(Role::Assistant, vec![text("answer two")]);
@@ -169,7 +189,7 @@ fn history_row_ids_survive_turns_restart_and_a_compaction_that_moves_rows() {
     assert_eq!(before_rows.len(), 4);
     assert_eq!(
         before_turn[0].id.as_deref(),
-        Some(format!("{session_id}:0:{first_prompt}:0").as_str())
+        Some(stored_row_id(&session, 0, 0).as_str())
     );
 
     // Another turn appends rows without changing earlier ids.
@@ -236,16 +256,13 @@ fn history_row_ids_survive_turns_restart_and_a_compaction_that_moves_rows() {
     assert_eq!(after_compaction_rows, after_turn_rows);
     let moved = after_compaction
         .iter()
-        .position(|row| {
-            row.id.as_deref() == Some(format!("{session_id}:0:{first_prompt}:0").as_str())
-        })
+        .position(|row| row.id.as_deref() == Some(stored_row_id(&session, 0, 0).as_str()))
         .unwrap();
     assert_eq!(moved, 1);
     assert_eq!(
         after_turn
             .iter()
-            .position(|row| row.id.as_deref()
-                == Some(format!("{session_id}:0:{first_prompt}:0").as_str()))
+            .position(|row| row.id.as_deref() == Some(stored_row_id(&session, 0, 0).as_str()))
             .unwrap(),
         0
     );
@@ -264,6 +281,7 @@ fn history_display_rows_carry_no_id() {
     let session_id = "session_display_rows";
     let mut session = Session::create_with_id(session_id.into(), None, None);
     let prompt = session.add_message(Role::User, vec![text("hello")]);
+    assert_eq!(prompt, session.message_at(0).unwrap().id);
     session.add_message(Role::Assistant, vec![text("answer")]);
     session.record_memory_injection(
         "recalled".into(),
@@ -316,7 +334,7 @@ fn history_display_rows_carry_no_id() {
         .iter()
         .find(|row| row.role == "user")
         .expect("stored prompt");
-    assert_eq!(prompt_row.id, Some(format!("{session_id}:0:{prompt}:0")));
+    assert_eq!(prompt_row.id, Some(stored_row_id(&session, 0, 0)));
 }
 
 #[test]
@@ -325,8 +343,10 @@ fn retracted_message_row_and_id_are_gone_from_the_next_reply() {
     let mut session = Session::create_with_id(session_id.into(), None, None);
     let kept = session.add_message(Role::User, vec![text("keep this")]);
     let retracted = session.add_message(Role::Assistant, vec![text("drop this")]);
+    assert_eq!(kept, session.message_at(0).unwrap().id);
+    assert_eq!(retracted, session.message_at(1).unwrap().id);
     let before = harness_history(&session);
-    let retracted_id = format!("{session_id}:1:{retracted}:0");
+    let retracted_id = stored_row_id(&session, 1, 0);
     assert!(
         before
             .iter()
@@ -341,7 +361,7 @@ fn retracted_message_row_and_id_are_gone_from_the_next_reply() {
             .any(|row| row.id.as_deref() == Some(retracted_id.as_str()))
     );
     assert!(!after.iter().any(|row| row.content == "drop this"));
-    let kept_id = format!("{session_id}:0:{kept}:0");
+    let kept_id = stored_row_id(&session, 0, 0);
     let kept_row = after
         .iter()
         .find(|row| row.id.as_deref() == Some(kept_id.as_str()))
@@ -349,6 +369,7 @@ fn retracted_message_row_and_id_are_gone_from_the_next_reply() {
     assert_eq!(kept_row.content, "keep this");
 
     let replacement = session.add_message(Role::Assistant, vec![text("replacement")]);
+    assert_eq!(replacement, session.message_at(1).unwrap().id);
     let next = harness_history(&session);
     assert!(
         !next
@@ -359,10 +380,7 @@ fn retracted_message_row_and_id_are_gone_from_the_next_reply() {
         .iter()
         .find(|row| row.content == "replacement")
         .expect("replacement row");
-    assert_eq!(
-        replacement_row.id,
-        Some(format!("{session_id}:1:{replacement}:0"))
-    );
+    assert_eq!(replacement_row.id, Some(stored_row_id(&session, 1, 0)));
 }
 
 #[test]
@@ -473,6 +491,54 @@ fn history_row_ids_are_unique_and_stable_for_duplicate_and_empty_stored_ids() {
             .and_then(|row| row.id.clone()),
         Some(surviving_empty)
     );
+}
+
+#[test]
+fn history_row_ids_survive_middle_insertions_for_duplicate_ids() {
+    let mut session = Session::create_with_id("session_insert_duplicate_ids".into(), None, None);
+    session.add_message(Role::User, vec![text("first duplicate")]);
+    session.add_message(Role::Assistant, vec![text("middle")]);
+    session.add_message(Role::User, vec![text("second duplicate")]);
+    let mut messages = session.cloned_messages();
+    messages[0].id = "shared-id".into();
+    messages[2].id = "shared-id".into();
+    session.replace_messages(messages);
+    let before = harness_history(&session);
+    let row_id = |rows: &[HistoryMessage], content: &str| {
+        rows.iter()
+            .find(|row| row.content == content)
+            .and_then(|row| row.id.clone())
+            .expect("stored row id")
+    };
+    let first_id = row_id(&before, "first duplicate");
+    let second_id = row_id(&before, "second duplicate");
+    assert_ne!(first_id, second_id);
+
+    // Recovery can insert missing tool results in the middle of the transcript
+    // while the daemon restarts, shifting later stored indices.
+    session.insert_message(
+        1,
+        StoredMessage {
+            id: "message_inserted".into(),
+            role: Role::User,
+            content: vec![text("inserted recovery result")].into(),
+            attachment_data: None,
+            display_role: None,
+            author: None,
+            timestamp: None,
+            tool_duration_ms: None,
+            token_usage: None,
+            codemode: None,
+            ask: None,
+            memory: None,
+        },
+    );
+    let after = harness_history(&session);
+    assert_eq!(row_id(&after, "first duplicate"), first_id);
+    assert_eq!(row_id(&after, "second duplicate"), second_id);
+    let ids: Vec<String> = after.iter().filter_map(|row| row.id.clone()).collect();
+    let unique: std::collections::BTreeSet<_> = ids.iter().collect();
+    assert_eq!(unique.len(), ids.len(), "duplicate ids after insertion");
 }
 
 #[test]

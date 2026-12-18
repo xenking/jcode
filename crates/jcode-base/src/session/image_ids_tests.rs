@@ -335,6 +335,10 @@ fn archived_tool_image_marker_does_not_shift_row_ids() {
         ],
     );
     let image_id = session.session_images()[0].image_id.clone();
+    let timestamp_key = session.messages[0]
+        .timestamp
+        .map(|at| at.timestamp_millis().to_string())
+        .unwrap_or_else(|| "none".into());
     let tool_ids = |rows: &[RenderedMessage]| -> Vec<Option<String>> {
         rows.iter()
             .filter(|row| row.role == "tool")
@@ -342,8 +346,8 @@ fn archived_tool_image_marker_does_not_shift_row_ids() {
             .collect()
     };
     let expected = vec![
-        Some(format!("{session_id}:0:{message_id}:0")),
-        Some(format!("{session_id}:0:{message_id}:1")),
+        Some(format!("{session_id}:{message_id}:{timestamp_key}:0:0")),
+        Some(format!("{session_id}:{message_id}:{timestamp_key}:0:1")),
     ];
     let rows_before = render_messages(&session);
     assert_eq!(tool_ids(&rows_before), expected);

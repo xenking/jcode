@@ -26,11 +26,24 @@ pub(super) fn push_text_rows(
 /// Attach response statistics and the stable identity of each stored row.
 pub(super) fn finalize(session: &Session, rendered: &mut [RenderedMessage]) {
     super::response_stats::attach(&session.messages, rendered);
-    // A row's identity is the stored message's durable transcript position,
-    // its id (which callers can duplicate or leave empty), and the row's
-    // ordinal among that message's rendered rows. All three survive reload,
-    // restart and compaction, while rendered indices and window cuts do not.
-    // Rows with no stored message origin keep `id: None`.
+    // A row's identity is the stored message's id and timestamp (which callers
+    // can duplicate or leave empty), the duplicate ordinal among messages with
+    // that same key, and the row ordinal within that message. These survive
+    // reload, restart (including middle insertions), and compaction, while
+    // vector indices and rendered windows do not. Rows with no stored message
+    // origin keep `id: None`.
+    let mut occurrence_counts: std::collections::HashMap<(&str, Option<i64>), usize> =
+        std::collections::HashMap::new();
+    let mut message_occurrences = Vec::with_capacity(session.messages.len());
+    for message in &session.messages {
+        let key = (
+            message.id.as_str(),
+            message.timestamp.map(|at| at.timestamp_millis()),
+        );
+        let occurrence = occurrence_counts.entry(key).or_default();
+        message_occurrences.push(*occurrence);
+        *occurrence += 1;
+    }
     let mut row_ordinals: std::collections::HashMap<usize, usize> =
         std::collections::HashMap::new();
     for row in rendered {
@@ -44,9 +57,12 @@ pub(super) fn finalize(session: &Session, rendered: &mut [RenderedMessage]) {
             continue;
         }
         let ordinal = row_ordinals.entry(stored_index).or_default();
+        let timestamp = message.timestamp.map(|at| at.timestamp_millis());
+        let timestamp_key = timestamp.map_or_else(|| "none".to_string(), |ms| ms.to_string());
+        let occurrence = message_occurrences.get(stored_index).copied().unwrap_or(0);
         row.id = Some(format!(
-            "{}:{}:{}:{}",
-            session.id, stored_index, message.id, *ordinal
+            "{}:{}:{}:{}:{}",
+            session.id, message.id, timestamp_key, occurrence, *ordinal
         ));
         *ordinal += 1;
     }

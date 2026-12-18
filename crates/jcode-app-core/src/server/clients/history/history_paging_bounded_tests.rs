@@ -947,6 +947,22 @@ fn history_page_records_carry_the_same_row_ids_as_history() {
         .iter()
         .map(|record| serde_json::from_str(record).unwrap())
         .collect();
+    assert_eq!(prompt, session.message_at(0).unwrap().id);
+    assert_eq!(tool_results, session.message_at(2).unwrap().id);
+    let stored_row_id = |index: usize, ordinal: usize| {
+        let message = session.message_at(index).unwrap();
+        let timestamp_key = message
+            .timestamp
+            .map(|at| at.timestamp_millis().to_string())
+            .unwrap_or_else(|| "none".into());
+        format!(
+            "{}:{}:{}:0:{}",
+            session.id(),
+            message.id,
+            timestamp_key,
+            ordinal
+        )
+    };
     let rendered = crate::session::render_messages(&session);
     assert_eq!(records.len(), rendered.len());
     for (record, row) in records.iter().zip(&rendered) {
@@ -959,22 +975,13 @@ fn history_page_records_carry_the_same_row_ids_as_history() {
         .iter()
         .find(|record| record["message"]["content"] == "hello")
         .unwrap();
-    assert_eq!(
-        prompt_record["message"]["id"],
-        format!("{session_id}:0:{prompt}:0")
-    );
+    assert_eq!(prompt_record["message"]["id"], stored_row_id(0, 0));
     let tool_ids: Vec<_> = records
         .iter()
         .filter(|record| record["message"]["role"] == "tool")
         .map(|record| record["message"]["id"].as_str().unwrap().to_owned())
         .collect();
-    assert_eq!(
-        tool_ids,
-        [
-            format!("{session_id}:2:{tool_results}:0"),
-            format!("{session_id}:2:{tool_results}:1"),
-        ]
-    );
+    assert_eq!(tool_ids, [stored_row_id(2, 0), stored_row_id(2, 1)]);
     let error = records
         .iter()
         .find(|record| record["message"]["role"] == "error")
