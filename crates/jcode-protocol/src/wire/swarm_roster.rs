@@ -20,6 +20,9 @@ pub struct RosterRow {
     pub stop: Option<RosterStop>,
     pub hosted_here: bool,
     pub coordinator: Option<String>,
+    /// This PR reports a remote worker's stop as best effort on every platform.
+    #[serde(default)]
+    pub best_effort_stop: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,4 +70,5 @@ pub enum RosterPath {
 pub enum RosterStop {
     Pending,
     Refused { detail: String },
+    Unconfirmed { detail: String },
 }

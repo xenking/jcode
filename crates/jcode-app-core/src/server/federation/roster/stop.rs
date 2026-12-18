@@ -92,6 +92,7 @@ impl Roster {
                 return Some(match intent {
                     StopIntent::Refused(detail) => Err(anyhow!("{detail}")),
                     StopIntent::Pending(_) | StopIntent::Accepted => Ok(acceptance),
+                    StopIntent::Unconfirmed(detail) => Err(anyhow!("{detail}")),
                 });
             }
             let pending = Some(StopIntent::Pending(op));

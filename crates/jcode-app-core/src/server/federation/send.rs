@@ -111,6 +111,7 @@ pub(in crate::server) async fn send_direct_message(
         to: link.remote.clone(),
         text,
         tldr,
+        attempt: super::spawn::attempt_for_dm(link.local.as_str(), &link.address.to_string()),
     };
     #[cfg(feature = "federation-blobs")]
     let body = if message.text.contains("[#") {

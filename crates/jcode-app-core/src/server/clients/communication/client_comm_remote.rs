@@ -44,7 +44,25 @@ pub(in crate::server) async fn handle_comm_message(
     client_connections: &Arc<RwLock<HashMap<String, ClientConnectionInfo>>>,
 ) {
     let remote = (channel.is_none() && to_swarm.is_none() && !recipient_swarm)
-        .then(|| linked_target(&from_session, to_session.as_deref()?))
+        .then(|| {
+            to_session
+                .as_deref()
+                .and_then(|target| linked_target(&from_session, target))
+                .or_else(|| {
+                    crate::server::harness_listener::federation::spawn::worker_parent_link(
+                        &from_session,
+                    )
+                    .filter(|(link, _)| {
+                        to_session.as_deref().is_none_or(|target| {
+                            let target = target.trim();
+                            target.is_empty()
+                                || target.eq_ignore_ascii_case("coordinator")
+                                || target == link.remote.as_str()
+                        })
+                    })
+                    .map(|(link, _)| link)
+                })
+        })
         .flatten();
     if let Some(link) = remote {
         let sent = send_remote(id, &link, &message, delivery, tldr, client_event_tx).await;

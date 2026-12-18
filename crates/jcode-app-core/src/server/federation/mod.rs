@@ -25,6 +25,7 @@ mod presentation;
 mod request;
 pub mod roster;
 mod send;
+pub mod spawn;
 #[cfg(test)]
 mod tests;
 mod wake;
@@ -74,6 +75,8 @@ pub struct Federation {
     inbox: Arc<Inbox<SessionWakes>>,
     budget: Arc<budget::Budget>,
     approvals: Arc<approvals::Approvals>,
+    #[allow(dead_code)]
+    spawn: Arc<spawn::Spawn>,
     observed: Observed,
     offers: Arc<offers::Offers>,
     outbox: Mutex<Option<mpsc::UnboundedReceiver<Outgoing>>>,
@@ -107,6 +110,7 @@ impl Federation {
         let offers =
             offers::Offers::start(Arc::clone(&handles.provider), Arc::clone(&handles.mcp_pool));
         let approvals = approvals::Approvals::start(home, outbox.clone())?;
+        let spawn = spawn::Spawn::start(home, handles, Arc::clone(&roster), outbox.clone())?;
         let inbox = Arc::new(inbox.with_budget(Arc::clone(&budget)));
         roster::start(&roster, handles, stop_hosted, outbox.clone());
         tokio::spawn(settle_forever(Arc::clone(&inbox)));
@@ -124,6 +128,7 @@ impl Federation {
             inbox,
             budget,
             approvals,
+            spawn,
             observed: Observed::new(dir.join("observed")),
             offers,
             outbox: Mutex::new(Some(outgoing)),
@@ -163,6 +168,11 @@ impl Federation {
 
     pub fn hello(&self) -> Hello {
         self.hello.clone()
+    }
+
+    /// Called by the iroh listener once its endpoint identity is known.
+    pub fn set_self_daemon(&self, daemon: DaemonId) {
+        spawn::set_self_daemon(daemon);
     }
 
     pub fn governance(&self) -> Option<Arc<governance::Governance>> {
@@ -216,6 +226,8 @@ impl Federation {
                 })
             }
             Request::Roster(request) => self.roster.handle(peer, request),
+            Request::Spawn(command) => Reply::Spawn(self.spawn_handle(peer, command)),
+            Request::SpawnLease(challenge) => spawn::handle_lease(peer, challenge),
             Request::DescribeOffers => match self.offers.describe() {
                 Ok(table) => Reply::Offers(Box::new(table)),
                 Err(refusal) => Reply::Refused(Refusal::new(
@@ -256,18 +268,27 @@ impl Federation {
             Err(error) => return budget::unavailable(error),
         }
         match self.approvals.receipt(peer, op) {
-            Ok(Some(receipt)) => Reply::ApprovalReceipt(receipt),
-            Ok(None) => message,
+            Ok(Some(receipt)) => return Reply::ApprovalReceipt(receipt),
+            Ok(None) => {}
             Err(error) => {
                 crate::logging::warn(&format!(
                     "federation approval receipt unavailable: {error:#}"
                 ));
-                Reply::Refused(Refusal::new(
+                return Reply::Refused(Refusal::new(
                     RefusalKind::Unavailable,
                     "the receiver could not read the receipt",
-                ))
+                ));
             }
         }
+        spawn::receipt(peer, op).unwrap_or(message)
+    }
+
+    fn spawn_handle(
+        &self,
+        peer: DaemonId,
+        command: jcode_federation_types::spawn::SpawnCommand,
+    ) -> jcode_federation_types::spawn::SpawnReply {
+        spawn::handle(peer, command)
     }
 
     /// Events for `peer` after `after`, then a feed of every peer's new events.

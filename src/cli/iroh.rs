@@ -63,6 +63,15 @@ pub(crate) enum Command {
         local_session: String,
         address: String,
     },
+    /// Allow a peer daemon to start workers on this daemon, optionally only
+    /// inside these workspace roots. Applies without a restart
+    Enroll {
+        endpoint_id: EndpointId,
+        #[arg(long = "root")]
+        roots: Vec<PathBuf>,
+    },
+    /// Remove a peer daemon's permission to start workers here
+    Unenroll { endpoint_id: EndpointId },
     /// Connect to a daemon by ticket or endpoint ID and check its Harness API
     Ping { target: String },
     #[cfg(debug_assertions)]
@@ -158,6 +167,21 @@ pub(super) async fn run(command: Command) -> Result<()> {
                 println!("Unlinked {local_session} from {address}.");
             } else {
                 println!("{local_session} was not linked with {address}.");
+            }
+        }
+        Command::Enroll { endpoint_id, roots } => {
+            let home = crate::storage::jcode_dir()?;
+            let peer = federation::daemon_id(endpoint_id);
+            crate::server::harness_listener::federation::spawn::enroll(&home, peer, &roots)?;
+            println!("Enrolled {endpoint_id} for remote spawn on this daemon.");
+        }
+        Command::Unenroll { endpoint_id } => {
+            let home = crate::storage::jcode_dir()?;
+            let peer = federation::daemon_id(endpoint_id);
+            if crate::server::harness_listener::federation::spawn::unenroll(&home, peer)? {
+                println!("Unenrolled {endpoint_id} from remote spawn.");
+            } else {
+                println!("{endpoint_id} was not enrolled.");
             }
         }
         Command::Ping { target } => {
@@ -270,6 +294,7 @@ pub(super) fn serve(
             .bind()
             .await
             .context("bind iroh endpoint")?;
+        federation.set_self_daemon(federation::daemon_id(endpoint.id()));
         let published = async {
             if let Err(error) =
                 tokio::time::timeout(Duration::from_secs(10), endpoint.online()).await
@@ -284,10 +309,11 @@ pub(super) fn serve(
                 EndpointTicket::new(endpoint.addr()),
             ));
         };
+        let pool = Arc::new(federation::Pool::default());
         let serve = async {
             tokio::select! {
-                () = listen(&endpoint, Arc::clone(&policy), socket, Arc::clone(&federation)) => {}
-                () = federation::carry_outgoing(endpoint.clone(), policy, federation) => {}
+                () = listen(&endpoint, Arc::clone(&policy), socket, Arc::clone(&federation), Arc::clone(&pool)) => {}
+                () = federation::carry_outgoing(endpoint.clone(), policy, federation, pool) => {}
             }
         };
         tokio::join!(serve, published);
@@ -301,9 +327,10 @@ async fn listen<F: Inbound>(
     policy: Arc<Policy>,
     socket: PathBuf,
     federation: Arc<F>,
+    pool: Arc<federation::Pool>,
 ) {
     tokio::select! {
-        () = accept(endpoint, Arc::clone(&policy), socket, federation) => {}
+        () = accept(endpoint, Arc::clone(&policy), socket, federation, pool) => {}
         () = policy.follow() => {}
     }
 }
@@ -313,6 +340,7 @@ async fn accept<F: Inbound>(
     policy: Arc<Policy>,
     socket: PathBuf,
     federation: Arc<F>,
+    pool: Arc<federation::Pool>,
 ) {
     let mut clients = JoinSet::new();
     let relay_pacer = Arc::new(blobs::RelayPacer::new(
@@ -328,6 +356,7 @@ async fn accept<F: Inbound>(
                 let federation = Arc::clone(&federation);
                 let endpoint = endpoint.clone();
                 let relay_pacer = Arc::clone(&relay_pacer);
+                let pool = Arc::clone(&pool);
                 clients.spawn(async move {
                     let Ok(connection) = incoming.await else { return };
                     // Read the files now so a key revoked a moment ago is
@@ -364,8 +393,10 @@ async fn accept<F: Inbound>(
                             }).await;
                             return;
                         }
-                        serve_peer(connection, role, peers, |send, recv| {
-                            federation::serve_stream(peer, Arc::clone(&federation), endpoint.clone(), send, recv)
+                        let pool = Arc::clone(&pool);
+                        let connection_for_streams = connection.clone();
+                        serve_peer(connection, role, peers, move |send, recv| {
+                            federation::serve_stream(peer, Arc::clone(&federation), endpoint.clone(), Arc::clone(&pool), connection_for_streams.clone(), send, recv)
                                 .map(|result| {
                                     if let Err(error) = result {
                                         crate::logging::debug(&format!(

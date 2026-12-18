@@ -99,7 +99,7 @@ pub(super) fn parameters() -> Value {
             },
             "to_session": {
                 "type": "string",
-                "description": "Use ID or unique name from list, or name@machine for a linked remote session; summary needs one ID."
+                "description": "ID or name from list, or name@machine; summary needs one."
             },
             "effort": {
                 "type": "string",
@@ -126,6 +126,16 @@ pub(super) fn parameters() -> Value {
                 "type": "string",
                 "enum": ["shared", "worktree", "read-only"],
                 "description": "spawn requires this."
+            },
+            "placement": {
+                "type": "object",
+                "description": "Run on another daemon; needs limits.",
+                "required": ["peer"],
+                "additionalProperties": false,
+                "properties": {
+                    "peer": {"type": "string", "description": "Daemon ID or label."},
+                    "workspace": {"type": "string", "description": "Dir there; optional."}
+                }
             },
             "working_dir": {
                 "type": "string",

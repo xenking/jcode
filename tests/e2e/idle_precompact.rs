@@ -317,6 +317,7 @@ async fn idle_waiting_session_precompacts_and_persists_a_divider() -> Result<()>
                 grant: None,
                 speed: None,
                 profile: None,
+                placement: None,
                 id: 2,
                 session_id: session_id.clone(),
                 lane_id: None,

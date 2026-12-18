@@ -13,6 +13,7 @@
 //! which is a no-op if the wake is queued or the transcript already holds the
 //! input. A settled record is retired with a delivered or dropped event.
 
+#![allow(clippy::result_large_err)]
 use std::{
     collections::{BTreeMap, HashMap},
     fs, io,
@@ -436,6 +437,11 @@ impl<W: Wakes> Inbox<W> {
                 Ok(Some(_)) => return Err(budget::op_conflict()),
                 Err(error) => return Err(budget::unavailable(error)),
             }
+        }
+        if let Some(attempt) = message.attempt
+            && let Err(refusal) = super::spawn::check_dm_attempt(attempt, &message.to)
+        {
+            return Err(Reply::Refused(refusal));
         }
         let address = match Links::load(&self.links) {
             Ok(links) => links

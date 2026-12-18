@@ -36,6 +36,15 @@ impl Server {
             if crate::turn_activity::session_is_stopped(session_id) {
                 continue;
             }
+            // A remote seat comes back restarted, waiting for a live lease.
+            if crate::server::harness_listener::federation::spawn::is_hosted_seat_session(
+                session_id,
+            ) {
+                recovery
+                    .finish_unstarted_headless(session_id, "waiting", None)
+                    .await;
+                continue;
+            }
             // Stop/superseded tombstones stay authoritative. A consumed continuation
             // from an earlier reload does not cover a turn the daemon died in later.
             if let Some(record) = reload_recovery::peek_for_session(session_id)
@@ -165,6 +174,14 @@ impl Server {
         for session_id in &self.running_before_restart {
             // A turn the terminated daemon recorded is admitted below.
             if reload_recovery::has_pending_for_session(session_id) {
+                continue;
+            }
+            if crate::server::harness_listener::federation::spawn::is_hosted_seat_session(
+                session_id,
+            ) {
+                recovery
+                    .finish_unstarted_headless(session_id, "waiting", None)
+                    .await;
                 continue;
             }
             recovery

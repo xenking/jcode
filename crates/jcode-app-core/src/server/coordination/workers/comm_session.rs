@@ -23,6 +23,11 @@ mod depth_approval;
 mod granted_tools;
 #[path = "comm_session/grants.rs"]
 mod grants;
+#[path = "comm_session/list_models.rs"]
+mod list_models;
+#[path = "comm_session/remote_spawn.rs"]
+mod remote_spawn;
+pub(in crate::server) use list_models::handle_comm_list_models;
 #[path = "comm_session/owner_grant.rs"]
 pub(in crate::server) mod owner_grant;
 #[path = "comm_session/spawn_response.rs"]
@@ -42,7 +47,7 @@ type ClientConnections = Arc<RwLock<HashMap<String, ClientConnectionInfo>>>;
 
 /// Serialize admission through registration so nested spawns cannot claim the same slot.
 /// Weak entries avoid retaining locks for swarms that are no longer active.
-pub(super) fn spawn_admission_lock(swarm_id: &str) -> Arc<Mutex<()>> {
+pub(in crate::server) fn spawn_admission_lock(swarm_id: &str) -> Arc<Mutex<()>> {
     static LOCKS: OnceLock<StdMutex<HashMap<String, Weak<Mutex<()>>>>> = OnceLock::new();
     let locks = LOCKS.get_or_init(|| StdMutex::new(HashMap::new()));
     let mut locks = locks
@@ -138,12 +143,17 @@ async fn existing_spawn_worker(
     if let Some(requested) = requested_isolation {
         let actual = match member {
             Some((_, isolation)) => isolation,
-            None => anyhow::Context::with_context(Session::load_startup_stub(&worker), || {
-                format!(
-                    "Todo lane is assigned to worker {worker}, but its session could not be loaded"
-                )
-            })?
-            .worker_isolation(),
+            None => match crate::server::harness_listener::federation::spawn::remote_spawn_info(
+                &worker,
+            ) {
+                Some((isolation, _)) => isolation,
+                None => anyhow::Context::with_context(Session::load_startup_stub(&worker), || {
+                    format!(
+                        "Todo lane is assigned to worker {worker}, but its session could not be loaded"
+                    )
+                })?
+                .worker_isolation(),
+            },
         };
         anyhow::ensure!(
             actual == requested,
@@ -324,13 +334,16 @@ pub(super) async fn spawn_swarm_agent(
     }
     // Both owner decisions must let a concurrent stop acquire the tree lock.
     drop(parent_guard);
+    let remote_seats =
+        crate::server::harness_listener::federation::spawn::live_remote_seat_counts();
     prepared.grant = grants::admit(
         req_session_id,
         swarm_members,
         agents_config,
         grant,
         profile_name.clone(),
-        &prepared,
+        &grants::GrantTarget::from_prepared(&prepared),
+        &remote_seats,
     )
     .await?;
     prepared.profile = profile_name;
@@ -419,6 +432,7 @@ pub(super) async fn spawn_swarm_agent(
         Some(req_session_id.to_string()),
         startup_message.is_some(),
         super::headless::HeadlessMemoryScope::RealProject,
+        None,
     )
     .await?;
     let new_session_id = created.session_id;
@@ -684,6 +698,7 @@ pub(super) async fn handle_comm_spawn(
     label: Option<String>,
     profile: Option<String>,
     grant: Option<SpawnGrant>,
+    placement: Option<crate::protocol::SpawnPlacement>,
     client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
     sessions: &SessionAgents,
     global_session_id: &Arc<RwLock<String>>,
@@ -702,6 +717,16 @@ pub(super) async fn handle_comm_spawn(
     swarm_mutation_runtime: &SwarmMutationRuntime,
     client_connections: &ClientConnections,
 ) {
+    if let Some(refusal) =
+        crate::server::harness_listener::federation::spawn::hosted_spawn_refusal(&req_session_id)
+    {
+        let _ = client_event_tx.send(ServerEvent::Error {
+            id,
+            message: refusal.detail,
+            retry_after_secs: None,
+        });
+        return;
+    }
     // Hold this swarm's admission through member registration so concurrent
     // recursive requests cannot all pass the population check against stale
     // state. Unrelated swarms retain independent spawn throughput.
@@ -756,6 +781,13 @@ pub(super) async fn handle_comm_spawn(
     if let Some(isolation) = isolation {
         key_fields.push(format!("isolation:{isolation}"));
     }
+    if let Some(placement) = &placement {
+        key_fields.push(format!(
+            "placement:{}:{}",
+            placement.peer,
+            placement.workspace.as_deref().unwrap_or_default()
+        ));
+    }
     let mutation_key = request_key(&req_session_id, "spawn", &key_fields);
     if let Some(PersistedSwarmMutationResponse::Spawn { new_session_id, .. }) =
         load_state(&mutation_key).and_then(|state| state.final_response)
@@ -781,7 +813,38 @@ pub(super) async fn handle_comm_spawn(
         return;
     };
 
-    let (result, approval_notes) =
+    let (result, approval_notes) = if let Some(placement) = placement {
+        let admitted = admit_remote_placement(
+            &req_session_id,
+            swarm_members,
+            provider_template,
+            model.clone(),
+            effort.clone(),
+            profile.clone(),
+            grant.clone(),
+        )
+        .await;
+        match admitted {
+            Ok((grant, model)) => (
+                remote_spawn::spawn_remote_worker(
+                    &req_session_id,
+                    remote_spawn::RemoteSpawn {
+                        placement,
+                        lane_id: lane_id.clone(),
+                        label: label.clone().unwrap_or_else(|| "worker".to_string()),
+                        prompt: initial_message.clone(),
+                        model,
+                        effort: effort.clone(),
+                        grant: grant.clone(),
+                        isolation,
+                    },
+                )
+                .await,
+                Vec::new(),
+            ),
+            Err(error) => (Err(error), Vec::new()),
+        }
+    } else {
         crate::tool::interactive::with_spawn_reasoning(spawn_swarm_agent(
             &req_session_id,
             &swarm_id,
@@ -811,7 +874,8 @@ pub(super) async fn handle_comm_spawn(
             soft_interrupt_queues,
             client_connections,
         ))
-        .await;
+        .await
+    };
     let response = spawn_response::spawn_response(result, approval_notes);
 
     // The new member is registered (or spawning failed), so the next admission
@@ -821,55 +885,66 @@ pub(super) async fn handle_comm_spawn(
     finish_request(swarm_mutation_runtime, &mutation_state, response).await;
 }
 
-/// Handle `comm_list_models`: report the model routes available for spawning
-/// swarm agents, plus the requester's current model (the spawn default) and
-/// any `agents.swarm_model` config pin. Read-only, so it needs no coordinator
-/// check or mutation dedup. Uses the requester's live agent catalog when its
-/// lock is free, otherwise falls back to the provider template's catalog.
-pub(super) async fn handle_comm_list_models(
-    id: u64,
+async fn admit_remote_placement(
     req_session_id: &str,
-    sessions: &SessionAgents,
+    swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
     provider_template: &Arc<dyn Provider>,
-    send_event: impl FnOnce(ServerEvent),
-) {
-    let template_offers =
-        || crate::provider::model_subset::offered_routes(provider_template.model_routes());
-    if req_session_id.is_empty() {
-        let mut model_routes = template_offers();
-        crate::model_usage::enrich_routes(&mut model_routes);
-        send_event(ServerEvent::CommListModelsResponse {
-            id,
-            current_model: Some(provider_template.model()),
-            configured_swarm_model: None,
-            model_routes,
-        });
-        return;
+    model: Option<String>,
+    effort: Option<String>,
+    profile: Option<String>,
+    grant: Option<SpawnGrant>,
+) -> anyhow::Result<(Option<SpawnGrant>, Option<String>)> {
+    if let Some(requested) = &grant
+        && (requested.limits.runtime_secs.unwrap_or(0) != 0
+            || requested.limits.cost_usd_milli.unwrap_or(0) != 0)
+    {
+        anyhow::bail!(
+            "Remote spawn enforces requests and tool_calls limits only; runtime_secs and cost_usd_milli are not available yet."
+        );
     }
-    let coordinator = resolve_coordinator_spawn_identity(req_session_id, sessions).await;
+    if let Some(requested) = &grant {
+        refuse_unenforced_remote_caps(&requested.limits)?;
+    }
+    let agents_config = crate::config::config().agents.clone();
+    let provider = provider_template.fork();
+    let effective_model = model.or_else(|| Some(provider.model()));
+    let target = grants::GrantTarget::for_remote(
+        provider.as_ref(),
+        effective_model.as_deref(),
+        effort.as_deref(),
+    );
+    let remote_seats =
+        crate::server::harness_listener::federation::spawn::live_remote_seat_counts();
+    let grant = grants::admit(
+        req_session_id,
+        swarm_members,
+        &agents_config,
+        grant,
+        profile,
+        &target,
+        &remote_seats,
+    )
+    .await?;
+    // Admission inherits caps from the spawner's grant and the nesting policy.
+    // `runtime_secs` is not checked here: admission always fills it from the
+    // worker default, so it says nothing about what the caller asked for.
+    if let Some(effective) = &grant {
+        refuse_unenforced_remote_caps(&effective.limits)?;
+    }
+    Ok((grant, effective_model))
+}
 
-    let agent = {
-        let agent_sessions = sessions.snapshot().await;
-        agent_sessions.get(req_session_id).cloned()
+fn refuse_unenforced_remote_caps(limits: &jcode_session_types::SpawnLimits) -> anyhow::Result<()> {
+    let cap = if limits.context_tokens.unwrap_or(0) != 0 {
+        "context_tokens"
+    } else if limits.cost_usd_milli.unwrap_or(0) != 0 {
+        "cost_usd_milli"
+    } else {
+        return Ok(());
     };
-    let model_routes = match agent.as_ref().and_then(|agent| agent.try_lock().ok()) {
-        Some(agent_guard) => agent_guard.model_routes(),
-        // Agent busy (mid-turn, the common case for tool calls) or not
-        // resident: the provider template exposes the same route catalog.
-        None => template_offers(),
-    };
-
-    send_event(ServerEvent::CommListModelsResponse {
-        id,
-        current_model: coordinator.model,
-        configured_swarm_model: session_swarm_model(
-            req_session_id,
-            sessions,
-            crate::config::Config::load().agents.swarm_model,
-        )
-        .await,
-        model_routes,
-    });
+    anyhow::bail!(
+        "Remote spawn enforces requests and tool_calls limits only; {cap} is not available yet."
+    )
 }
 
 #[allow(clippy::too_many_arguments)]

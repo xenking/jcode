@@ -81,6 +81,7 @@ pub(super) async fn maybe_handle_session_admin_command(
             None,
             false,
             super::headless::HeadlessMemoryScope::IsolatedTest,
+            None,
         )
         .await?;
         if let Some(swarm_id) = created.swarm_id.as_deref() {

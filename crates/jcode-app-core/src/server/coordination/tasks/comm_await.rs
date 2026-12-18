@@ -88,40 +88,53 @@ async fn awaited_member_snapshot(
             })
             .collect::<Vec<_>>()
     };
-    Some(
-        watch_ids
-            .into_iter()
-            .zip(live)
-            .map(|(session_id, (member, ambiguous, past_member_visible))| {
-                let (resolved_id, name, mut status, completion_report) = member
-                    .or_else(|| {
-                        if ambiguous || !past_member_visible {
-                            return None;
-                        }
-                        super::swarm_mutation_state::departure(swarm_id, &session_id)
-                            .map(|(name, status)| (session_id.clone(), name, status, None))
-                    })
-                    .or_else(|| {
-                        (!ambiguous)
-                            .then(|| stopped_member(swarm_id, &session_id))
-                            .flatten()
-                            .map(|(id, name)| (id, name, "stopped".to_owned(), None))
-                    })
-                    .unwrap_or((session_id, None, "unknown".to_owned(), None));
-                if owner_wait_detail(&resolved_id, req_session_id).is_some() {
-                    status = WAITING_ON_OWNER.into();
-                }
-                let done = status != "unknown" && target_status.contains(&status);
-                AwaitedMemberStatus {
-                    session_id: resolved_id,
-                    friendly_name: name,
-                    status,
-                    done,
-                    completion_report,
-                }
-            })
-            .collect(),
-    )
+    let mut statuses: Vec<AwaitedMemberStatus> = watch_ids
+        .into_iter()
+        .zip(live)
+        .map(|(session_id, (member, ambiguous, past_member_visible))| {
+            let (resolved_id, name, mut status, completion_report) = member
+                .or_else(|| {
+                    if ambiguous || !past_member_visible {
+                        return None;
+                    }
+                    super::swarm_mutation_state::departure(swarm_id, &session_id)
+                        .map(|(name, status)| (session_id.clone(), name, status, None))
+                })
+                .or_else(|| {
+                    (!ambiguous)
+                        .then(|| stopped_member(swarm_id, &session_id))
+                        .flatten()
+                        .map(|(id, name)| (id, name, "stopped".to_owned(), None))
+                })
+                .unwrap_or((session_id, None, "unknown".to_owned(), None));
+            if owner_wait_detail(&resolved_id, req_session_id).is_some() {
+                status = WAITING_ON_OWNER.into();
+            }
+            let done = status != "unknown" && target_status.contains(&status);
+            AwaitedMemberStatus {
+                session_id: resolved_id,
+                friendly_name: name,
+                status,
+                done,
+                completion_report,
+            }
+        })
+        .collect();
+    let remote = crate::server::harness_listener::federation::spawn::await_remote(
+        req_session_id,
+        requested_ids,
+        target_status,
+    );
+    for member in remote {
+        match statuses
+            .iter_mut()
+            .find(|known| known.session_id == member.session_id)
+        {
+            Some(existing) => *existing = member,
+            None => statuses.push(member),
+        }
+    }
+    Some(statuses)
 }
 
 #[cfg(test)]

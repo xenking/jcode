@@ -18,10 +18,12 @@ mod ids;
 pub mod offers;
 mod replay;
 pub mod roster;
+pub mod spawn;
 
 pub use ids::{DaemonId, Digest, GitOid, InvalidId, MessageId, OpId, SeatId, SessionKey};
 pub use replay::EventOrder;
 use serde::{Deserialize, Serialize};
+use std::net::SocketAddr;
 
 /// The QUIC ALPN. An incompatible major version gets a new ALPN.
 pub const FEDERATION_ALPN: &[u8] = b"jcode/federation/1";
@@ -45,6 +47,10 @@ pub enum Request {
         after: Cursor,
     },
     Roster(roster::RosterRequest),
+    /// Remote spawn operations: prepare, commit, stop and report.
+    Spawn(spawn::SpawnCommand),
+    /// A worker's one-shot lease challenge to its coordinator.
+    SpawnLease(spawn::LeaseChallenge),
     /// The routes and tools W can run for a federation peer.
     DescribeOffers,
     /// R asks W to confirm a placement resolved from its offer table.
@@ -66,6 +72,8 @@ pub enum Reply {
     },
     Event(Event),
     Roster(roster::RosterReply),
+    Spawn(spawn::SpawnReply),
+    Lease(spawn::LeaseAnswer),
     Offers(Box<offers::OfferTable>),
     Resolve(Box<offers::ResolveReply>),
 }
@@ -76,6 +84,10 @@ pub struct Hello {
     pub minor: (u16, u16),
     /// Increments each time the speaker's daemon starts.
     pub boot: u64,
+    /// Direct addresses the speaker listens on. A peer that restarted binds a
+    /// new port, so an observer redials these instead of its cached path.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub addrs: Vec<SocketAddr>,
 }
 
 impl Hello {
@@ -83,7 +95,13 @@ impl Hello {
         Self {
             minor: (0, MINOR),
             boot,
+            addrs: Vec::new(),
         }
+    }
+
+    pub fn with_addrs(mut self, addrs: impl IntoIterator<Item = SocketAddr>) -> Self {
+        self.addrs = addrs.into_iter().collect();
+        self
     }
 
     /// The highest minor version both sides speak.
@@ -135,6 +153,10 @@ pub struct DirectMessage {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tldr: Option<String>,
+    /// The spawn attempt this message is fenced to, when the recipient is a
+    /// spawned remote seat. Absent for ordinary DMs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<spawn::AttemptId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -295,6 +317,7 @@ mod tests {
             to: "session_fox".parse().unwrap(),
             text: text.into(),
             tldr: None,
+            attempt: None,
         })
     }
 
@@ -340,11 +363,13 @@ mod tests {
         let newer = Hello {
             minor: (0, 3),
             boot: 9,
+            addrs: Vec::new(),
         };
         assert_eq!(ours.common_minor(&newer), Some(MINOR));
         let disjoint = Hello {
             minor: (MINOR + 1, MINOR + 2),
             boot: 9,
+            addrs: Vec::new(),
         };
         assert_eq!(ours.common_minor(&disjoint), None);
     }

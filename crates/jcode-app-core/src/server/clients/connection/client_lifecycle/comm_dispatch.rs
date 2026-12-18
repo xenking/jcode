@@ -324,6 +324,7 @@ pub(super) async fn dispatch_comm_request(
             label,
             profile,
             grant,
+            placement,
         } => {
             let spawn_mode = match parse_swarm_spawn_mode(id, spawn_mode, client_event_tx) {
                 Some(spawn_mode) => spawn_mode,
@@ -362,6 +363,7 @@ pub(super) async fn dispatch_comm_request(
                     label,
                     profile,
                     grant.map(|grant| *grant),
+                    placement,
                     &client_event_tx,
                     &sessions,
                     &global_session_id,
@@ -410,6 +412,16 @@ pub(super) async fn dispatch_comm_request(
             target_session,
             force,
         } => {
+            if let Some(event) = crate::server::harness_listener::federation::spawn::stop_response(
+                id,
+                &req_session_id,
+                &target_session,
+            )
+            .await
+            {
+                drop(client_event_tx.send(event));
+                return false;
+            }
             if let Some(event) = crate::server::harness_listener::federation::roster::stop_response(
                 id,
                 &req_session_id,

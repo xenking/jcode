@@ -332,6 +332,7 @@ async fn assert_headless_initial_status(has_initial_turn: bool, expected: &str) 
         Some("owner".into()),
         has_initial_turn,
         crate::server::headless::HeadlessMemoryScope::IsolatedTest,
+        None,
     )
     .await;
     crate::env::remove_var("JCODE_HOME");
@@ -728,6 +729,103 @@ async fn federation_budget_refuses_local_spawn_from_a_bound_seat() {
         "{error:#}"
     );
     assert_eq!(state.members.read().await.len(), 1);
+}
+
+#[tokio::test]
+async fn remote_placement_admits_a_model_only_the_executor_can_serve() {
+    let provider: Arc<dyn Provider> = Arc::new(MockProvider);
+    let members = Arc::new(RwLock::new(HashMap::new()));
+    let (admitted, model) = super::admit_remote_placement(
+        "session_remote_foreign_model",
+        &members,
+        &provider,
+        Some("gpt-5.6-foreign".into()),
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("a remote placement model must not resolve on the coordinator provider");
+    assert!(admitted.is_some());
+    assert_eq!(model.as_deref(), Some("gpt-5.6-foreign"));
+}
+
+#[tokio::test]
+async fn remote_placement_sends_an_explicit_authorized_model_when_none_was_asked() {
+    let provider: Arc<dyn Provider> = Arc::new(RoutingProvider::new("coordinator-default"));
+    let members = Arc::new(RwLock::new(HashMap::new()));
+    let (_grant, model) = super::admit_remote_placement(
+        "session_remote_default_model",
+        &members,
+        &provider,
+        None,
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(model.as_deref(), Some("coordinator-default"));
+}
+
+#[tokio::test]
+async fn remote_placement_rejects_an_unenforced_context_token_limit() {
+    let provider: Arc<dyn Provider> = Arc::new(MockProvider);
+    let members = Arc::new(RwLock::new(HashMap::new()));
+    let grant = jcode_session_types::SpawnGrant {
+        limits: jcode_session_types::SpawnLimits {
+            requests: Some(1),
+            context_tokens: Some(1_000),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let error = super::admit_remote_placement(
+        "session_remote_context_limit",
+        &members,
+        &provider,
+        Some("gpt-5.6-foreign".into()),
+        None,
+        None,
+        Some(grant),
+    )
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("context_tokens"), "{error:#}");
+}
+
+#[tokio::test]
+async fn remote_placement_rejects_a_context_token_limit_inherited_from_the_spawner() {
+    let provider: Arc<dyn Provider> = Arc::new(MockProvider);
+    let spawner = "session_remote_inherited_limit";
+    let (mut parent, _receiver) = member(spawner, Some("swarm"), "agent");
+    parent.runtime.spawn_grant = Some(jcode_session_types::SpawnGrant {
+        spawn: Some(jcode_session_types::SpawnRights {
+            depth: 1,
+            max_agents: 2,
+            profiles: vec![],
+            models: vec![],
+        }),
+        limits: jcode_session_types::SpawnLimits {
+            requests: Some(5),
+            context_tokens: Some(1_000),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let members = Arc::new(RwLock::new(HashMap::from([(spawner.to_string(), parent)])));
+    let error = super::admit_remote_placement(
+        spawner,
+        &members,
+        &provider,
+        Some("gpt-5.6-foreign".into()),
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect_err("a cap the executor cannot enforce must not be dropped silently");
+    assert!(error.to_string().contains("context_tokens"), "{error:#}");
 }
 
 #[tokio::test]

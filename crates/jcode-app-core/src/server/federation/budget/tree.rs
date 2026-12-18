@@ -148,6 +148,50 @@ impl BudgetTree {
         Ok(())
     }
 
+    /// Add rights to a seat's envelope (and its cap when it was not lowered).
+    /// Used by the production remote-spawn entrance: a coordinator seat gains
+    /// the envelope of each child, and a parent seat gains a child's grant.
+    pub(super) fn extend_envelope(&mut self, id: SeatId, amount: Envelope) -> Result<()> {
+        let seat = self.seats.get_mut(&id).context("unknown budget seat")?;
+        let old_envelope = seat.envelope;
+        let raised_cap = seat.cap == old_envelope;
+        seat.envelope = add(seat.envelope, amount)?;
+        if raised_cap {
+            seat.cap = seat.envelope;
+        }
+        Ok(())
+    }
+
+    /// A coordinator seat created for a remote spawn. An existing seat gains
+    /// the extra envelope (and its cap follows when it was not lowered).
+    pub(super) fn ensure_root_seat(
+        &mut self,
+        id: SeatId,
+        executor: DaemonId,
+        amount: Envelope,
+    ) -> Result<()> {
+        if self.seats.contains_key(&id) {
+            return self.extend_envelope(id, amount);
+        }
+        self.add_seat(id, None, executor, amount)
+    }
+
+    /// Release a reservation that was never sent to its executor: sealing
+    /// with zero debits removes its exposure from every ancestor.
+    pub(super) fn seal_unused(&mut self, id: CreditId) -> Result<()> {
+        let allocation = self
+            .allocations
+            .get_mut(&id)
+            .context("unknown budget credit")?;
+        ensure!(
+            allocation.usage.debited == Envelope::ZERO
+                && super::amount::in_flight(allocation.usage) == Some(Envelope::ZERO),
+            "credit was already used"
+        );
+        allocation.sealed = true;
+        Ok(())
+    }
+
     pub(super) fn request(
         &mut self,
         from: DaemonId,

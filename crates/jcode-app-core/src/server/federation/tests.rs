@@ -116,6 +116,7 @@ fn dm(op: u8, text: &str) -> Command {
             to: key("session_fox"),
             text: text.into(),
             tldr: None,
+            attempt: None,
         }),
         pull_timeout_ms: None,
     }

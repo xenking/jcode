@@ -308,6 +308,13 @@ async fn stop_swarm_sessions(
             Ok(ServerEvent::RosterStopQueued { host, .. }) => {
                 pending.push(format!("{target} on {host}"))
             }
+            Ok(ServerEvent::RuntimeCommandResult { message, .. }) if !message.is_empty() => {
+                if message.starts_with("Stopped") {
+                    stopped.push(format!("{target} ({message})"));
+                } else {
+                    pending.push(message);
+                }
+            }
             Ok(response) => match ensure_success(&response) {
                 Ok(()) => stopped.push(target),
                 Err(error) => failed.push(format!("{} ({})", target, error)),
@@ -318,44 +325,9 @@ async fn stop_swarm_sessions(
     stop::WorkerCleanupOutcome::new(stopped, pending, failed)
 }
 
-async fn spawn_assignment_session(ctx: &ToolContext, worker: &WorkerSpawn) -> Result<Spawned> {
-    let spawn_request = Request::CommSpawn {
-        grant: None,
-        id: REQUEST_ID,
-        session_id: ctx.session_id.clone(),
-        working_dir: worker.working_dir.clone(),
-        isolation: None,
-        initial_message: None,
-        request_nonce: Some(ctx.tool_call_id.clone()),
-        spawn_mode: worker.spawn_mode.clone(),
-        model: worker.model.clone(),
-        // Worker effort is not agent-controlled: the server applies
-        // `agents.swarm_effort` (default "low").
-        effort: None,
-        speed: None,
-        label: None,
-        lane_id: None,
-        profile: worker.profile.clone(),
-    };
-
-    match send_request(spawn_request).await {
-        Ok(ServerEvent::CommSpawnResponse {
-            new_session_id,
-            approval_notes,
-            ..
-        }) if !new_session_id.is_empty() => Ok((new_session_id, approval_notes)),
-        Ok(spawn_response) => {
-            ensure_success(&spawn_response)?;
-            Err(anyhow::anyhow!(
-                "Spawn succeeded but new session ID was not returned."
-            ))
-        }
-        Err(e) => Err(anyhow::anyhow!(
-            "Failed to spawn agent for task assignment: {}",
-            e
-        )),
-    }
-}
+#[path = "communicate/assign.rs"]
+mod assign;
+use assign::spawn_assignment_session;
 
 async fn assign_task_to_session(
     ctx: &ToolContext,
@@ -1126,7 +1098,18 @@ impl Tool for CommunicateTool {
             }
 
             Command::Spawn(spawn) => {
-                let (lane_id, seeded_count) = spawn.prepare_lane(&ctx.session_id).await?;
+                let remote = spawn.placement.is_some();
+                if remote && !spawn.tasks.is_empty() {
+                    return Err(anyhow::anyhow!(
+                        "Remote spawn does not support todo lanes with tasks yet; omit tasks or use a local placement."
+                    ));
+                }
+                let (lane_id, seeded_count) = if remote {
+                    (None, 0)
+                } else {
+                    let (lane_id, seeded_count) = spawn.prepare_lane(&ctx.session_id).await?;
+                    (Some(lane_id), seeded_count)
+                };
                 let label = spawn.label;
                 let request = Request::CommSpawn {
                     grant: spawn.grant,
@@ -1143,8 +1126,14 @@ impl Tool for CommunicateTool {
                     effort: None,
                     speed: spawn.speed,
                     label: Some(label),
-                    lane_id: Some(lane_id.clone()),
+                    lane_id: lane_id.clone(),
                     profile: spawn.profile,
+                    placement: spawn
+                        .placement
+                        .map(|placement| crate::protocol::SpawnPlacement {
+                            peer: placement.peer,
+                            workspace: placement.workspace,
+                        }),
                 };
 
                 match send_request(request).await {
@@ -1164,14 +1153,20 @@ impl Tool for CommunicateTool {
                             isolation,
                             working_dir.as_deref(),
                         );
-                        let mut message = format!(
-                            "Spawned new agent: {new_session_id}{speed}\n{checkout}\nLane {lane_id}: seeded {seeded_count} synced todo item(s) before startup."
-                        );
+                        let mut message =
+                            format!("Spawned new agent: {new_session_id}{speed}\n{checkout}");
+                        if let Some(lane_id) = &lane_id {
+                            message.push_str(&format!(
+                                "\nLane {lane_id}: seeded {seeded_count} synced todo item(s) before startup."
+                            ));
+                        }
                         append_notes(&mut message, &approval_notes);
-                        Ok(ToolOutput::new(message)
-                        .with_metadata(
-                            serde_json::json!({"session_id": new_session_id, "lane": lane_id, "seeded_todo_count": seeded_count, "lane_synced": true, "worker_speed": worker_speed, "isolation": isolation, "working_dir": working_dir}),
-                        ))
+                        let metadata = if let Some(lane_id) = &lane_id {
+                            serde_json::json!({"session_id": new_session_id, "lane": lane_id, "seeded_todo_count": seeded_count, "lane_synced": true, "worker_speed": worker_speed, "isolation": isolation, "working_dir": working_dir})
+                        } else {
+                            serde_json::json!({"session_id": new_session_id, "worker_speed": worker_speed, "isolation": isolation, "working_dir": working_dir})
+                        };
+                        Ok(ToolOutput::new(message).with_metadata(metadata))
                     }
                     Ok(response) => {
                         ensure_success(&response)?;
@@ -1248,6 +1243,11 @@ impl Tool for CommunicateTool {
                 match send_request(request).await {
                     Ok(ServerEvent::RosterStopQueued { host, .. }) => {
                         Ok(ToolOutput::new(format!("Stop pending on {host}: {target}")))
+                    }
+                    Ok(ServerEvent::RuntimeCommandResult { message, .. })
+                        if !message.is_empty() =>
+                    {
+                        Ok(ToolOutput::new(message))
                     }
                     Ok(response) => {
                         ensure_success(&response)?;

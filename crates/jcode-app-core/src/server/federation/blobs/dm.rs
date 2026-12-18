@@ -1,3 +1,4 @@
+#![allow(clippy::result_large_err)]
 mod share;
 
 use std::{collections::HashSet, fmt::Write as _, future::Future, sync::Arc, time::Instant};

@@ -204,6 +204,14 @@ fn member(session_id: &str) -> SwarmMember {
 }
 
 async fn admit_cell(inputs: &Inputs, provider: Arc<dyn Provider>) -> Result<Option<SpawnGrant>> {
+    admit_cell_with_remote(inputs, provider, &HashMap::new()).await
+}
+
+async fn admit_cell_with_remote(
+    inputs: &Inputs,
+    provider: Arc<dyn Provider>,
+    remote_seats: &HashMap<String, usize>,
+) -> Result<Option<SpawnGrant>> {
     let config: AgentsConfig = toml::from_str(&inputs.config)?;
     let request: SpawnGrant = serde_json::from_value(inputs.request.clone())?;
     let mut members = HashMap::from([("root".to_owned(), member("root"))]);
@@ -235,7 +243,34 @@ async fn admit_cell(inputs: &Inputs, provider: Arc<dyn Provider>) -> Result<Opti
         grant: None,
     };
     let members = RwLock::new(members);
-    admit(requester, &members, &config, Some(request), None, &prepared).await
+    admit(
+        requester,
+        &members,
+        &config,
+        Some(request),
+        None,
+        &super::GrantTarget::from_prepared(&prepared),
+        remote_seats,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn remote_seat_counts_against_the_parents_delegated_slots() {
+    let inputs = Inputs {
+        config: "[nesting]\ndefault_depth = 3\n[nesting.level.1]\n".into(),
+        request: serde_json::json!({}),
+        parent: Some(serde_json::json!({"spawn": {"depth": 2, "max_agents": 1}})),
+    };
+    let provider: Arc<dyn Provider> = Arc::new(CountingProvider::default());
+    let baseline = admit_cell_with_remote(&inputs, Arc::clone(&provider), &HashMap::new()).await;
+    assert!(baseline.is_ok(), "{baseline:?}");
+    let remote = HashMap::from([("lead".to_owned(), 1usize)]);
+    let refused = admit_cell_with_remote(&inputs, provider, &remote).await;
+    assert!(
+        refused.is_err(),
+        "a live remote seat must consume the parent's only delegated slot"
+    );
 }
 
 struct FirstTurn {
