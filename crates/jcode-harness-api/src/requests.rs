@@ -137,8 +137,8 @@ pub const DRAFT_SKILLS_CAPABILITY: &str = "draft_skills";
 /// `hello_ok` advertises this when the daemon answers `CloseSession`.
 pub const SESSION_CLOSE_CAPABILITY: &str = "session_close";
 
-/// `hello_ok` advertises this when history rows carry stable
-/// [`crate::HistoryMessage::id`] values.
+/// `hello_ok` advertises this when history rows carry stable [`crate::HistoryMessage::id`] values.
+/// Contract: `<session_id>:<stored_message_index>:<stored_message.id>:<row_ordinal>` is unique within a reply and unchanged for a stored row across fetches, restart and compaction; display-only rows with no canonical rendered origin carry none.
 pub const HISTORY_ROW_IDS_CAPABILITY: &str = "history_row_ids";
 
 /// Largest WAV the daemon accepts. Mirrors the voice crate's `MAX_AUDIO_BYTES`

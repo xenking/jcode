@@ -322,8 +322,8 @@ impl<'a> From<&'a HistoryMessage> for HistoryMessageRef<'a> {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct HistoryMessage {
     /// Stable row identity for a row rendered from a stored message:
-    /// `<session_id>:<stored_message.id>:<row_ordinal>`. Absent on display
-    /// rows with no stored message origin and on older servers.
+    /// `<session_id>:<stored_message_index>:<stored_message.id>:<row_ordinal>`.
+    /// Absent on display rows with no canonical stored origin and older servers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     /// Unix epoch milliseconds when the stored message was recorded, so

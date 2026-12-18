@@ -342,8 +342,8 @@ fn archived_tool_image_marker_does_not_shift_row_ids() {
             .collect()
     };
     let expected = vec![
-        Some(format!("{session_id}:{message_id}:0")),
-        Some(format!("{session_id}:{message_id}:1")),
+        Some(format!("{session_id}:0:{message_id}:0")),
+        Some(format!("{session_id}:0:{message_id}:1")),
     ];
     let rows_before = render_messages(&session);
     assert_eq!(tool_ids(&rows_before), expected);

@@ -26,10 +26,11 @@ pub(super) fn push_text_rows(
 /// Attach response statistics and the stable identity of each stored row.
 pub(super) fn finalize(session: &Session, rendered: &mut [RenderedMessage]) {
     super::response_stats::attach(&session.messages, rendered);
-    // A row's identity is the durable stored message it came from plus its
-    // ordinal among that message's rendered rows. Both survive reload,
-    // restart and compaction, while rendered indices do not. Rows with no
-    // stored message origin keep `id: None`.
+    // A row's identity is the stored message's durable transcript position,
+    // its id (which callers can duplicate or leave empty), and the row's
+    // ordinal among that message's rendered rows. All three survive reload,
+    // restart and compaction, while rendered indices and window cuts do not.
+    // Rows with no stored message origin keep `id: None`.
     let mut row_ordinals: std::collections::HashMap<usize, usize> =
         std::collections::HashMap::new();
     for row in rendered {
@@ -43,7 +44,10 @@ pub(super) fn finalize(session: &Session, rendered: &mut [RenderedMessage]) {
             continue;
         }
         let ordinal = row_ordinals.entry(stored_index).or_default();
-        row.id = Some(format!("{}:{}:{}", session.id, message.id, *ordinal));
+        row.id = Some(format!(
+            "{}:{}:{}:{}",
+            session.id, stored_index, message.id, *ordinal
+        ));
         *ordinal += 1;
     }
 }

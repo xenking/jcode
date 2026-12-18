@@ -594,9 +594,10 @@ export interface RewindAnchor {
 }
 
 export interface HistoryMessage {
-  /** Stable row identity: `<session_id>:<stored_message.id>:<row_ordinal>`.
-   * Same in every later history reply across turns, restart and compaction.
-   * Absent on display-only rows with no stored origin and from older servers. */
+  /** Stable row identity: `<session_id>:<stored_message_index>:<stored_message.id>:<row_ordinal>`.
+   * Unique within a session even when stored ids repeat or are empty, and unchanged for a stored
+   * row across fetches, restart and compaction. Absent on display-only rows with no canonical
+   * rendered origin and from older servers. */
   id?: string;
   /** Delivery metadata, not evidence of authenticated approval. */
   author?: MessageAuthor;

@@ -961,7 +961,7 @@ fn history_page_records_carry_the_same_row_ids_as_history() {
         .unwrap();
     assert_eq!(
         prompt_record["message"]["id"],
-        format!("{session_id}:{prompt}:0")
+        format!("{session_id}:0:{prompt}:0")
     );
     let tool_ids: Vec<_> = records
         .iter()
@@ -971,8 +971,8 @@ fn history_page_records_carry_the_same_row_ids_as_history() {
     assert_eq!(
         tool_ids,
         [
-            format!("{session_id}:{tool_results}:0"),
-            format!("{session_id}:{tool_results}:1"),
+            format!("{session_id}:2:{tool_results}:0"),
+            format!("{session_id}:2:{tool_results}:1"),
         ]
     );
     let error = records
