@@ -4,8 +4,13 @@
 
 use super::{Arc, PathBuf, SkillRegistry, SkillSource};
 
-const BUILTIN_SKILLS: &[(&str, &str)] =
-    &[("native-ui", include_str!("../builtin_skills/native-ui.md"))];
+const BUILTIN_SKILLS: &[(&str, &str)] = &[
+    ("native-ui", include_str!("../builtin_skills/native-ui.md")),
+    (
+        "cross-machine-swarm",
+        include_str!("../../builtin_skills/cross-machine-swarm.md"),
+    ),
+];
 
 impl SkillRegistry {
     pub(super) fn insert_builtin_skills(&mut self) {
