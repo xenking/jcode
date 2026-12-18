@@ -11,6 +11,9 @@ pub(super) use client_comm_remote::handle_comm_message;
 mod client_comm_remote;
 
 #[cfg(test)]
+#[path = "client_comm_remote_tests.rs"]
+mod client_comm_remote_tests;
+#[cfg(test)]
 #[path = "client_comm_tests.rs"]
 mod client_comm_tests;
 #[cfg(test)]

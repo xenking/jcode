@@ -285,10 +285,12 @@ impl PromptContext {
         self.agents_md.0 = text;
     }
 
-    /// Simulate a restored agent whose in-memory announcements start empty.
+    /// Simulate a restored agent whose in-memory announcements come only from
+    /// the skills frozen in its prompt; late announcements are re-read from the
+    /// transcript.
     #[cfg(test)]
-    pub(in crate::agent) fn forget_announced_skills_except(&mut self, names: &[&str]) {
-        self.announced_skills = names.iter().map(|name| (*name).to_string()).collect();
+    pub(in crate::agent) fn reset_announced_skills_to_frozen_prompt(&mut self) {
+        self.announced_skills = self.skills.iter().map(|skill| skill.name.clone()).collect();
         self.announced_skills_scanned = 0;
     }
 }

@@ -407,6 +407,9 @@ fn resolve_optional_target_session_defaults_to_current() {
 #[path = "communicate_schema_tests.rs"]
 mod schema;
 
+#[path = "cross_machine_swarm_skill_tests.rs"]
+mod cross_machine_swarm_skill;
+
 struct EnvGuard {
     key: &'static str,
     original: Option<std::ffi::OsString>,

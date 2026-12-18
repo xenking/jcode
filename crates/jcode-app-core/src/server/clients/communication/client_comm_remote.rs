@@ -4,7 +4,9 @@
 
 use crate::protocol::{CommDeliveryMode, ServerEvent};
 use crate::server::client_writer::send_client_event_best_effort;
-use crate::server::harness_listener::federation::{Link, linked_target, send_direct_message};
+use crate::server::harness_listener::federation::{
+    Link, RemoteAddress, linked_target, send_direct_message,
+};
 use crate::server::{
     ClientConnectionInfo, SessionAgents, SessionInterruptQueues, SwarmEvent, SwarmEventType,
     SwarmMember, client_comm_message, record_swarm_event_for_session, truncate_detail,
@@ -87,6 +89,23 @@ pub(in crate::server) async fn handle_comm_message(
             )
             .await;
         }
+        return;
+    }
+    if let Some(target) = to_session.as_deref()
+        && let Ok(address) = target.trim().parse::<RemoteAddress>()
+    {
+        let event = ServerEvent::Error {
+            id,
+            message: format!(
+                "No link to {address}: this session has no pairing to that machine's session. A remote spawn creates one for its seat; otherwise pair both sessions with `jcode iroh link <local-session> {address} <endpoint-id> <remote-session>` on each daemon."
+            ),
+            retry_after_secs: None,
+        };
+        send_client_event_best_effort(
+            client_event_tx,
+            event,
+            "client_comm_remote: unlinked address",
+        );
         return;
     }
     client_comm_message::handle_comm_message(

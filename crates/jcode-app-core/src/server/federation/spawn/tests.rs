@@ -191,6 +191,28 @@ async fn spawn_without_budget_is_refused() {
 }
 
 #[test]
+fn prepare_refuses_a_budget_with_no_requests() {
+    let (_temp, _home_r, home_w) = peer_env();
+    let runtime = Arc::new(FakeRuntime::default());
+    let host = hosted(&home_w, runtime);
+    let seat = SeatId(OpId::from_bytes([0x6b; 16]));
+    let mut cmd = prepare_cmd(1, seat, 1);
+    if let SpawnOperation::Prepare(request) = &mut cmd.body {
+        request.budget = Envelope {
+            requests: 0,
+            tool_calls: 20,
+            ..Envelope::ZERO
+        };
+    }
+    let refused = host.handle(R, cmd);
+    let jcode_federation_types::spawn::SpawnReply::Refused(refusal) = refused else {
+        panic!("a budget without requests must be refused");
+    };
+    assert_eq!(refusal.kind, SpawnRefusalKind::BudgetRequired);
+    assert!(refusal.detail.contains("requests"), "{}", refusal.detail);
+}
+
+#[test]
 fn unenrolled_peer_and_workspaces_outside_roots_are_refused() {
     let (_temp, _home_r, home_w) = peer_env();
     let store = Store::new(&home_w);

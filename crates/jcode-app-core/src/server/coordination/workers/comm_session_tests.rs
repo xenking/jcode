@@ -995,6 +995,133 @@ async fn federation_budget_allows_unbound_spawn_in_a_home_with_a_store() {
 #[path = "comm_session_effort_tests.rs"]
 mod effort;
 
+async fn remote_spawn_refusal_through_tool_entry(
+    request_nonce: &str,
+    profile: Option<String>,
+    grant: Option<jcode_session_types::SpawnGrant>,
+) -> String {
+    let coordinator = "session_remote_entry_coordinator";
+    let (parent, _receiver) = member(coordinator, Some("swarm"), "coordinator");
+    let state = crate::server::SwarmState::new(
+        HashMap::from([(coordinator.into(), parent)]),
+        HashMap::from([("swarm".into(), HashSet::from([coordinator.into()]))]),
+        HashMap::new(),
+        HashMap::from([("swarm".to_string(), coordinator.to_string())]),
+    );
+    let sessions = Arc::new(crate::server::session_manager::SessionManager::from_agents(
+        HashMap::new(),
+    ));
+    let provider: Arc<dyn Provider> = Arc::new(MockProvider);
+    let global = Arc::new(RwLock::new(String::new()));
+    let history = Arc::new(RwLock::new(VecDeque::new()));
+    let counter = Arc::new(AtomicU64::new(0));
+    let (events, _) = broadcast::channel(16);
+    let pool = Arc::new(crate::mcp::SharedMcpPool::new(Default::default()));
+    let queues = Arc::new(RwLock::new(HashMap::new()));
+    let clients = Arc::new(RwLock::new(HashMap::new()));
+    let channel_subscriptions: super::ChannelSubscriptions = Arc::new(RwLock::new(HashMap::new()));
+    let mutation = crate::server::SwarmMutationRuntime::default();
+    let (client_event_tx, mut client_event_rx) = mpsc::unbounded_channel();
+    super::handle_comm_spawn(
+        1,
+        coordinator.to_string(),
+        None,
+        None,
+        Some(jcode_session_types::WorkerIsolation::Shared),
+        Some("do the task".into()),
+        Some(request_nonce.into()),
+        Some(crate::config::SwarmSpawnMode::Headless),
+        None,
+        None,
+        None,
+        Some("fox".into()),
+        profile,
+        grant,
+        Some(crate::protocol::SpawnPlacement {
+            peer: "ai-core".into(),
+            workspace: None,
+        }),
+        &client_event_tx,
+        &sessions,
+        &global,
+        &provider,
+        &state.members,
+        &state.swarms_by_id,
+        &state.coordinators,
+        &state.plans,
+        &channel_subscriptions,
+        &channel_subscriptions,
+        &history,
+        &counter,
+        &events,
+        &pool,
+        &queues,
+        &mutation,
+        &clients,
+    )
+    .await;
+    match tokio::time::timeout(std::time::Duration::from_secs(5), client_event_rx.recv()).await {
+        Ok(Some(ServerEvent::Error { message, .. })) => message,
+        other => panic!("expected a remote spawn refusal, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn remote_spawn_refuses_a_profile_through_the_tool_entry() {
+    let sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let grant = jcode_session_types::SpawnGrant {
+        limits: jcode_session_types::SpawnLimits {
+            requests: Some(5),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let message = remote_spawn_refusal_through_tool_entry(
+        "profile-refusal",
+        Some("reviewer".into()),
+        Some(grant),
+    )
+    .await;
+    assert!(sandbox.root().exists());
+    assert!(
+        message.contains("Remote spawn supports only numeric limits"),
+        "{message}"
+    );
+    assert!(message.contains("profile"), "{message}");
+}
+
+#[tokio::test]
+async fn remote_spawn_refuses_a_budget_without_requests_through_the_tool_entry() {
+    let sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let tool_calls_only = jcode_session_types::SpawnGrant {
+        limits: jcode_session_types::SpawnLimits {
+            tool_calls: Some(20),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let runtime_secs_only = jcode_session_types::SpawnGrant {
+        limits: jcode_session_types::SpawnLimits {
+            runtime_secs: Some(60),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let first =
+        remote_spawn_refusal_through_tool_entry("tool-calls-only", None, Some(tool_calls_only))
+            .await;
+    let second =
+        remote_spawn_refusal_through_tool_entry("runtime-secs-only", None, Some(runtime_secs_only))
+            .await;
+    assert!(sandbox.root().exists());
+    assert!(first.contains("A remote spawn needs a budget"), "{first}");
+    assert!(first.contains("requests"), "{first}");
+    assert_eq!(
+        first, second,
+        "both zero-requests budgets share one message"
+    );
+}
+
 fn route(model: &str, available: bool) -> crate::provider::ModelRoute {
     crate::provider::ModelRoute {
         speed_options: Vec::new(),
