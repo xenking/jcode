@@ -22,7 +22,9 @@ Done when you can state the reason for the host in one sentence and put it in `p
 
 ### Check the host's offer
 
-The owner of the host daemon enrolls your daemon for remote spawn with `jcode iroh enroll <peer-endpoint-id> --root <path>`. Your endpoint ID comes from `jcode iroh identity`. A peer that is not enrolled is refused and the refusal names the enroll command.
+Both daemons need an iroh-enabled build and `[iroh] enabled = true`. Each owner allows the other daemon's endpoint for the daemon role with `jcode iroh allow <peer-endpoint-id> <label> --role daemon`. Without that allow, the listener refuses the federation connection before enrollment matters. Without the build or config, a remote spawn fails with `Remote spawn needs an iroh-enabled build with [iroh] enabled = true; this daemon has no federation transport.`
+
+The owner of the host daemon then enrolls your daemon for remote spawn with `jcode iroh enroll <peer-endpoint-id> --root <path>`. Your endpoint ID comes from `jcode iroh identity`. A peer that is not enrolled is refused and the refusal names the enroll command.
 
 To see what the host offers, run `jcode iroh offers <endpoint-id-or-ticket>`. To resolve one placement and have the host confirm it, run `jcode iroh offers <endpoint-id-or-ticket> --model <route> --effort <level> --require-tool <tool>`. The output lists offered routes, their efforts and tool names. It does not list directories on the host.
 
@@ -35,8 +37,8 @@ Call `swarm` with `action="spawn"`, `placement={"peer":"ai-core"}`, `isolation="
 - `placement={"peer":"ai-core"}` names the host daemon by label or daemon ID. Set the host directory with `placement={"peer":"ai-core","workspace":"/srv/repo"}` only when it already exists there, inside a root the host owner enrolled for your daemon. Without a workspace, the host creates a fresh empty directory under its own Jcode home. The path is on the host; do not open it from this machine.
 - `label="fox"` is required and names the worker. Spawn returns the worker address, for example `fox@ai-core`. A live seat with the same address is refused, so choose another label.
 - `isolation="shared"` is the only isolation a remote spawn accepts. `isolation="worktree"` and `isolation="read-only"` need a local spawn.
-- `limits` needs a nonzero grant. `requests`, `tool_calls` and `runtime_secs` are enforced, and `tool_calls` defaults to `requests`. A remote spawn refuses `limits={"cost_usd_milli":1}` and `limits={"context_tokens":1000}`.
-- A remote spawn refuses a nonempty `tasks=["first"]`. It also refuses `tools=["bash"]`, `modes=["native-ui"]` and `profile="reviewer"`. Use a local spawn for those.
+- `limits` needs `requests` above zero. Always pass `requests`, for example `limits={"requests":40,"tool_calls":200,"runtime_secs":900}`. `runtime_secs` alone is an empty budget and is refused; `tool_calls` alone has zero requests, so the first provider request parks. `requests`, `tool_calls` and `runtime_secs` are enforced. `tool_calls` defaults to the configured worker default (600 by default) or an inherited ceiling, and falls back to `requests` only when neither is set. A remote spawn refuses `limits={"cost_usd_milli":1}` and `limits={"context_tokens":1000}`.
+- A remote spawn refuses a nonempty `tasks=["first"]`, `tools=["bash"]` and `modes=["native-ui"]`. The host ignores `profile="reviewer"` for a hosted seat, so use a local spawn when a profile matters. Use a local spawn for refused fields as well.
 - The spawn prompt is text. It carries no attachments, so send files and images in a message after the worker starts.
 
 Done when spawn returns an address and the prompt stands alone. The worker shares none of your files or history, so the prompt names the outcome, the files by repo-relative path and base commit, the checks to run and what to report.
@@ -47,23 +49,27 @@ Call `action="message"` with `to_session="fox@ai-core"` and `message="..."`. A m
 
 The tool prints `External DM sent to <address>` after a receipt. A refusal means nothing was stored. `delivery unknown (operation ...)` means the receiver may have stored the message, so do not send the same content as a new message.
 
+Only a seat you spawned gets a link from your session automatically, and a hosted worker gets a link to its coordinator. A message to any other remote address has no link and falls through to the local handler, so it does not reach the peer.
+
 ### Await and read states
 
 Call `action="await_members"` with `session_ids=["fox@ai-core"]`. The wait runs in the background and completes when the worker reaches a target status or its link is unreachable. Call `action="list"` to inspect the worker's row under `Federated seats:` at any time.
 
-Rows and waits show these states:
+A list row is a JSON object. Read `link` (`connected`, `connecting`, `unreachable` or `local`), `path` (`direct` or `relayed` when known), `execution.lifecycle.status` (`idle`, `running`, `waiting`, `blocked`, `completed`, `failed` or `stopped`) and `stop.status` (`pending`, `refused` or `unconfirmed`).
 
-- `connected` with path `direct` or `relayed` means the link is live.
-- `waiting` means the host daemon restarted and is recovering the seat. Keep waiting.
-- `unreachable` means heartbeats stopped. `await_members` returns with status `unreachable` at once, and the worker may still run on its host. New turns and paid effects wait after the lease expires. Spawn a replacement only after the row shows `stopped`, or when two attempts repeat the same side effects.
-- A stop with status `pending` is recorded with proof outstanding. Treat the worker as running until the row shows `stopped`.
-- `completed`, `failed` and `stopped` are terminal execution states. A report wake carries the worker's final message.
+A wait returns flat entries with a `status` and a `done` flag. The status is `ready`, `running`, `waiting`, `blocked`, `completed`, `failed`, `stopped` or `unreachable`. A wait never returns `connected` or `pending` and has no path.
+
+- A row with link `connected` and path `direct` or `relayed` has a live link.
+- A row or wait status `waiting` means the worker is not running yet: initial startup, recovery after a host restart, or a session that is waiting or queued. Keep waiting.
+- A row link `unreachable` means heartbeats stopped. A wait status `unreachable` means either missed heartbeats or a stop that is unconfirmed while the link still works. The wait returns at once, and the worker may still run on its host. New turns and paid effects wait after the lease expires. Spawn a replacement only after the row shows `stopped`, or when two attempts repeat the same side effects.
+- A row with stop status `pending` has recorded a stop with proof outstanding. Treat the worker as running until the row shows `stopped`.
+- Row status `completed`, `failed` or `stopped` is terminal. A report wake carries the worker's final message.
 
 An approval or question from the worker opens a card on the owner's client on the root machine. The card names the seat and host. Wait for the owner to answer, since the worker cannot answer for itself.
 
 ### Collect the result
 
-The host daemon reports the worker's status and final message to your daemon and wakes you. That report is text only. Commits and files arrive only in a message the worker sends.
+The host daemon reports the worker's status and final message to your daemon and wakes you. That report is text only and capped at 4000 characters. Commits and files arrive only in a message the worker sends.
 
 A commit message imports `refs/jcode/review/<message-id>` in your repository and appends `[Attached commits: ...]` to the message. Your checkout, index and HEAD do not move. Read the result with `git show <ref>` or `git log <base>..<ref>`. If the review ref already exists at a different commit, or is the HEAD of a worktree on this machine, the receiver refuses the message and imports nothing.
 
@@ -91,7 +97,7 @@ You run on the host machine. The coordinator, plan and owner are on the root mac
 - When a tool or question needs the owner, a card opens on the owner's client on the root machine and names your seat and host. The action waits until the owner answers or withdraws the card with a reason.
 - If the root is unreachable, new turns and paid effects wait after the lease expires. Messages retry. If a send returns `delivery unknown (operation ...)`, do not send the same content as a new message. When the link returns, the coordinator renews the lease and deferred work runs.
 - Commit as you go on a local branch. Send commits, files and images in a message with the markers under Handing over files and results.
-- Your final assistant message is sent to the coordinator as the completion report and wakes it. State the outcome, the commit range or artifact names, every check with its result, and what you could not verify.
+- Your final assistant message is sent to the coordinator as the completion report and wakes it. The report is capped at 4000 characters, and longer text ends with `[Report truncated by jcode.]`. State the outcome, the commit range or artifact names, every check with its result, and what you could not verify. Send long results in a message, commit range or files instead of leaving them only in the final message.
 
 ## Handing over files and results
 
