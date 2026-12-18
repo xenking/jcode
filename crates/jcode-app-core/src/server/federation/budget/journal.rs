@@ -137,6 +137,25 @@ pub(super) enum Admission {
 }
 
 pub(super) fn admit(store: &Store, session: &str, amount: Envelope) -> Result<Admission> {
+    let mut waiting = None;
+    admit_waiting(store, session, amount, &mut waiting)
+}
+
+pub(super) fn admit_effect(
+    store: &Store,
+    session: &str,
+    amount: Envelope,
+    waiting: &mut Option<OpId>,
+) -> Result<Admission> {
+    admit_waiting(store, session, amount, waiting)
+}
+
+fn admit_waiting(
+    store: &Store,
+    session: &str,
+    amount: Envelope,
+    waiting: &mut Option<OpId>,
+) -> Result<Admission> {
     ensure!(amount != Envelope::ZERO, "cannot journal an empty debit");
     let mut db = store.connect()?;
     if binding_for_session(&db, session)?.is_none() {
@@ -170,17 +189,16 @@ pub(super) fn admit(store: &Store, session: &str, amount: Envelope) -> Result<Ad
             save_usage(db, binding.root, id, usage, false)?;
             return Ok(Admission::Debited(DebitId(debit)));
         }
-        if binding.pending.is_none() {
-            if let Some(reason) = binding.denied {
-                db.execute(
-                    "UPDATE bindings SET denied=NULL WHERE seat=?1",
-                    [binding.seat.0.to_string()],
-                )?;
+        let seat = binding.seat;
+        if let Some(request) = *waiting {
+            if let Some(reason) = super::extensions::denial_reason(db, seat, request)? {
                 return Ok(Admission::Denied(reason));
             }
+        }
+        if binding.pending.is_none() {
             let op = outbox::fresh_id();
-            let seat = binding.seat;
             let meter = super::extensions::hosted_meter_snapshot(db, seat, session)?;
+            *waiting = Some(op);
             db.execute(
                 "UPDATE bindings SET pending=?2,denied=NULL WHERE seat=?1",
                 params![seat.0.to_string(), op.to_string()],
@@ -206,6 +224,8 @@ pub(super) fn admit(store: &Store, session: &str, amount: Envelope) -> Result<Ad
                 &meter,
             )?;
             super::extensions::set_runtime_paused(session, true);
+        } else if *waiting != binding.pending {
+            *waiting = binding.pending;
         }
         Ok(Admission::Parked)
     })

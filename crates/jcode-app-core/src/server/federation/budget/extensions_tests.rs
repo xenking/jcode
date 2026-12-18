@@ -523,14 +523,20 @@ fn deny_reaches_the_worker_with_its_reason() {
 fn denial_reaches_a_parked_effect_once_and_does_not_loop() {
     let world = World::new(envelope(10, 10, 200), envelope(1, 1, 100), Some(100));
     let store = Store::new(&world.home_w);
+    let (mut first, mut second) = (None, None);
     assert!(matches!(
-        journal::admit(&store, SESSION, Envelope::TOOL_CALL).unwrap(),
+        journal::admit_effect(&store, SESSION, Envelope::TOOL_CALL, &mut first).unwrap(),
         journal::Admission::Debited(_)
     ));
     assert_eq!(
-        journal::admit(&store, SESSION, Envelope::TOOL_CALL).unwrap(),
+        journal::admit_effect(&store, SESSION, Envelope::TOOL_CALL, &mut first).unwrap(),
         journal::Admission::Parked
     );
+    assert_eq!(
+        journal::admit_effect(&store, SESSION, Envelope::TOOL_CALL, &mut second).unwrap(),
+        journal::Admission::Parked
+    );
+    assert_eq!(first, second, "both waiters share the same request");
     assert!(matches!(world.deliver_w_to_r(), Reply::BudgetReceipt(_)));
     let pending = extensions::coordinator_pending(
         &Store::new(&world.home_r).connect().unwrap(),
@@ -554,14 +560,20 @@ fn denial_reaches_a_parked_effect_once_and_does_not_loop() {
         world.deliver_r_to_w(command),
         Reply::BudgetReceipt(_)
     ));
-    match journal::admit(&store, SESSION, Envelope::TOOL_CALL).unwrap() {
+    match journal::admit_effect(&store, SESSION, Envelope::TOOL_CALL, &mut first).unwrap() {
         journal::Admission::Denied(reason) => {
             assert_eq!(reason, "no more tools for this task");
         }
         other => panic!("the parked effect must see the denial: {other:?}"),
     }
-    // The denial was consumed once; a later paid effect starts a fresh request
-    // instead of replaying the old denial.
+    match journal::admit_effect(&store, SESSION, Envelope::TOOL_CALL, &mut second).unwrap() {
+        journal::Admission::Denied(reason) => {
+            assert_eq!(reason, "no more tools for this task");
+        }
+        other => panic!("the sibling parked effect must see the same denial: {other:?}"),
+    }
+    // A genuinely later paid effect starts a fresh request instead of replaying
+    // the old denial.
     assert_eq!(
         journal::admit(&store, SESSION, Envelope::TOOL_CALL).unwrap(),
         journal::Admission::Parked

@@ -462,6 +462,28 @@ pub(super) fn record_auto_park(
     )
 }
 
+pub(super) fn denial_reason(
+    db: &Connection,
+    seat: SeatId,
+    request: OpId,
+) -> Result<Option<String>> {
+    let outcome: Option<String> = db
+        .query_row(
+            "SELECT outcome FROM extension_requests WHERE seat=?1 AND request_id=?2 AND role='worker' AND status='denied'",
+            params![seat.0.to_string(), request.to_string()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(outcome) = outcome else {
+        return Ok(None);
+    };
+    let decision: BudgetDecision = serde_json::from_str(&outcome)?;
+    match decision {
+        BudgetDecision::Deny { reason } => Ok(Some(reason)),
+        BudgetDecision::Grant { .. } => Ok(None),
+    }
+}
+
 pub(super) fn hosted_meter_snapshot(
     db: &Connection,
     seat: SeatId,
