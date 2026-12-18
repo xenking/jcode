@@ -455,7 +455,10 @@ impl ClientConnection {
             }
             self.client_subscribed = false;
         }
-        detach_other_connections(&self.env, session_id, &self.client_connection_id).await;
+        let detached =
+            detach_other_connections(&self.env, session_id, &self.client_connection_id).await;
+        wait_for_detached_connections(&self.env, &detached).await;
+        release_close_fence(session_id);
         Ok(dropped.min(u32::MAX as usize) as u32)
     }
 }
@@ -505,6 +508,9 @@ async fn finalize_closed_session(env: &super::ClientEnv, session_id: &str) {
     crate::server::remove_session_interrupt_queue(&env.soft_interrupt_queues, session_id).await;
     crate::server::remove_background_tool_signal(session_id);
     env.shutdown_signals.write().await.remove(session_id);
+}
+
+fn release_close_fence(session_id: &str) {
     if let Err(error) = crate::turn_activity::global().resume(session_id) {
         crate::logging::warn(&format!(
             "Could not release close stop fence for {session_id}: {error}"
@@ -516,7 +522,7 @@ async fn detach_other_connections(
     env: &super::ClientEnv,
     session_id: &str,
     keep_connection_id: &str,
-) {
+) -> Vec<String> {
     let mut disconnects = Vec::new();
     let mut stale_connections = Vec::new();
     {
@@ -531,11 +537,11 @@ async fn detach_other_connections(
             }
         }
     }
-    for connection_id in stale_connections {
+    for connection_id in &stale_connections {
         crate::server::unregister_session_event_sender(
             &env.swarm_members,
             session_id,
-            &connection_id,
+            connection_id,
         )
         .await;
     }
@@ -545,6 +551,26 @@ async fn detach_other_connections(
                 "Close could not notify detached connection {connection_id}"
             ));
         }
+    }
+    stale_connections
+}
+
+async fn wait_for_detached_connections(env: &super::ClientEnv, connection_ids: &[String]) {
+    if connection_ids.is_empty() {
+        return;
+    }
+    loop {
+        let remaining = {
+            let connections = env.client_connections.read().await;
+            connection_ids
+                .iter()
+                .filter(|connection_id| connections.contains_key(*connection_id))
+                .count()
+        };
+        if remaining == 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
     }
 }
 
@@ -577,6 +603,8 @@ pub(super) async fn close_session_unattached(
     )
     .await?;
     finalize_closed_session(env, session_id).await;
-    detach_other_connections(env, session_id, "").await;
+    let detached = detach_other_connections(env, session_id, "").await;
+    wait_for_detached_connections(env, &detached).await;
+    release_close_fence(session_id);
     Ok(dropped.min(u32::MAX as usize) as u32)
 }
