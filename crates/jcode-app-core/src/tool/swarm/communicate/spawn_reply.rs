@@ -26,19 +26,18 @@ pub(super) fn output(reply: SpawnedReply<'_>) -> ToolOutput {
     } = reply;
     let speed = worker_speed
         .as_ref()
-        .map(|speed| format!("\n{speed}"))
-        .unwrap_or_default();
+        .map_or_else(String::new, |speed| format!("\n{speed}"));
     let checkout = crate::comm_format::format_worker_checkout(isolation, working_dir.as_deref());
-    let tool_line = tools
-        .as_ref()
-        .map(|tools| {
+    let tool_line = match tools.as_ref() {
+        Some(tools) => {
             if tools.is_empty() {
                 "\nTools: none".to_owned()
             } else {
                 format!("\nTools: {}", tools.join(", "))
             }
-        })
-        .unwrap_or_default();
+        }
+        None => String::new(),
+    };
     let mut message = format!("Spawned new agent: {new_session_id}{speed}\n{checkout}{tool_line}");
     if let Some((lane_id, seeded)) = lane {
         message.push_str(&format!(

@@ -269,9 +269,10 @@ pub(super) fn placement_request(
     PlacementRequest {
         model,
         effort,
-        required_tools: grant
-            .and_then(|grant| grant.tools.clone())
-            .unwrap_or_default(),
+        required_tools: match grant.and_then(|grant| grant.tools.clone()) {
+            Some(tools) => tools,
+            None => Vec::new(),
+        },
         optional_tools: Vec::new(),
     }
 }

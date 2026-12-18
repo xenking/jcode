@@ -411,12 +411,12 @@ fn resolve_effort(
         .filter(|cap| jcode_provider_core::reasoning_effort_rank(cap).is_some());
     let w_rank = w_cap.and_then(jcode_provider_core::reasoning_effort_rank);
     if owner_cap.is_some() && owner_rank.is_none() {
+        let invalid_cap = owner_cap.map_or("", String::as_str);
         return Err(refuse(
             PlacementCause::EffortUnsupported,
             format!(
                 "invalid requester effort cap {:?} for {}",
-                owner_cap.map(String::as_str).unwrap_or_default(),
-                offer.route
+                invalid_cap, offer.route
             ),
             available.clone(),
         ));
