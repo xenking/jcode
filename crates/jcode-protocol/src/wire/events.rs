@@ -1207,10 +1207,11 @@ pub enum ServerEvent {
         working_dir: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         worker_speed: Option<jcode_message_types::WorkerSpeedStatus>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tools: Option<Vec<String>>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         approval_notes: Vec<String>,
     },
-
     #[serde(rename = "comm_worker_control_response")]
     CommWorkerControlResponse {
         id: u64,
@@ -1218,7 +1219,6 @@ pub enum ServerEvent {
         scheduled: bool,
         message: String,
     },
-
     /// Response to comm_list_models request
     #[serde(rename = "comm_list_models_response")]
     CommListModelsResponse {

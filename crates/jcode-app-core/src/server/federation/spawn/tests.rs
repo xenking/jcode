@@ -436,6 +436,7 @@ fn row(address: &str, link: RosterLink, lifecycle: RosterLifecycle) -> RosterRow
         stop: None,
         hosted_here: false,
         coordinator: None,
+        tools: None,
         best_effort_stop: false,
     }
 }
@@ -947,3 +948,6 @@ mod offers_tests;
 
 #[path = "tests/report_retry_tests.rs"]
 mod report_retry_tests;
+
+#[path = "tests/remote_tools_tests.rs"]
+mod remote_tools_tests;

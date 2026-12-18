@@ -42,6 +42,7 @@ pub(crate) trait RemoteAdmission: Send + Sync {
 pub(super) async fn resolve_placement_against(
     transport: &dyn Transport,
     peer: DaemonId,
+    host_label: &str,
     agents: &AgentsConfig,
     owner: &OwnerPolicy,
     grant: &GrantConstraints,
@@ -55,7 +56,7 @@ pub(super) async fn resolve_placement_against(
         offers: &table,
         request,
     })
-    .map_err(placement_failure)
+    .map_err(|refusal| placement_failure(refusal, host_label))
 }
 
 async fn describe_offers(
@@ -85,9 +86,19 @@ async fn describe_offers(
     }
 }
 
-pub(super) fn placement_failure(refusal: PlacementRefusal) -> SpawnFailure {
-    SpawnFailure::new(refusal_kind(refusal.cause), placement_detail(&refusal))
-        .with_choices(offered_choices(&refusal))
+pub(super) fn placement_failure(refusal: PlacementRefusal, host_label: &str) -> SpawnFailure {
+    let detail = match refusal.cause {
+        PlacementCause::RequiredToolNotOffered | PlacementCause::RequiredToolNotPermitted
+            if !host_label.is_empty() =>
+        {
+            format!(
+                "host {host_label} refuses the tool grant: {}",
+                placement_detail(&refusal)
+            )
+        }
+        _ => placement_detail(&refusal),
+    };
+    SpawnFailure::new(refusal_kind(refusal.cause), detail).with_choices(offered_choices(&refusal))
 }
 
 pub(super) fn placement_refusal(refusal: PlacementRefusal) -> Refusal {

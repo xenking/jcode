@@ -165,7 +165,8 @@ pub struct PlacementRequest {
     pub model: Option<String>,
     /// Requested effort; absent uses the owner's default.
     pub effort: Option<String>,
-    /// Tools that must survive the intersection. A missing one refuses.
+    /// Tool names or selectors that must match at least one tool in the
+    /// intersection. A missing one refuses.
     pub required_tools: Vec<String>,
     /// Tools disclosed when dropped from the intersection.
     pub optional_tools: Vec<String>,
@@ -327,18 +328,30 @@ pub fn resolve_placement(input: PlacementInput<'_>) -> Result<ResolvedPlacement,
     let required = canonical_names(&request.required_tools);
     let missing: Vec<String> = required
         .iter()
-        .filter(|name| !intersection.contains(name))
+        .filter(|selector| {
+            !intersection
+                .iter()
+                .any(|name| crate::tool::tool_selector_covers(selector, name))
+        })
         .cloned()
         .collect();
     if !missing.is_empty() {
-        let not_permitted: Vec<String> = required
+        let not_offered: Vec<String> = missing
             .iter()
-            .filter(|name| !r_permits(name))
+            .filter(|selector| {
+                !manifest
+                    .keys()
+                    .any(|name| crate::tool::tool_selector_covers(selector, name))
+            })
             .cloned()
             .collect();
-        let not_offered: Vec<String> = required
+        let not_permitted: Vec<String> = missing
             .iter()
-            .filter(|name| !manifest.contains_key(*name))
+            .filter(|selector| {
+                manifest
+                    .keys()
+                    .any(|name| crate::tool::tool_selector_covers(selector, name))
+            })
             .cloned()
             .collect();
         let cause = if not_permitted.is_empty() {
