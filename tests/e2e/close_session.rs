@@ -334,19 +334,10 @@ async fn close_from_another_connection_releases_the_owner() -> Result<()> {
         let (mut closer_writer, mut closer_reader) = connect_api(&api_socket).await?;
         send(
             &mut closer_writer,
-            json!({"v":1,"id":2,"req":"create_session","working_dir":runtime.path()}),
+            json!({"v":1,"id":2,"req":"close_session","session_id":session}),
         )
         .await?;
-        assert_eq!(
-            until(&mut closer_reader, |frame| frame["reply_to"] == 2).await?["ev"],
-            "attached"
-        );
-        send(
-            &mut closer_writer,
-            json!({"v":1,"id":3,"req":"close_session","session_id":session}),
-        )
-        .await?;
-        let closed = reply_to(&mut closer_reader, 3).await?;
+        let closed = reply_to(&mut closer_reader, 2).await?;
         assert_eq!(closed["ev"], "session_closed", "external close: {closed}");
         assert_eq!(closed["session_id"], session);
 

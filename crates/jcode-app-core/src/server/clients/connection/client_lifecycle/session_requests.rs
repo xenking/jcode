@@ -313,14 +313,8 @@ impl ClientConnection {
     /// Stop a session through the shared stop path, release it from memory,
     /// and detach this connection so a later attach reopens it from disk.
     async fn close_session(&mut self, session_id: &str) -> anyhow::Result<u32> {
-        if !self.env.sessions.contains(session_id).await
-            && let Err(error) = crate::session::Session::load_startup_stub(session_id)
-        {
-            anyhow::bail!(
-                "Unknown session '{session_id}' or session could not be loaded for attachment: {error:#}"
-            );
-        }
-        let dropped = self.queued_user_prompt_count(session_id).await;
+        validate_close_target(&self.env, session_id).await?;
+        let dropped = queued_user_prompt_count(&self.env, session_id).await;
         let sessions = Arc::clone(&self.env.sessions);
         let client_connections = Arc::clone(&self.env.client_connections);
         let swarm_members = Arc::clone(&self.env.swarm_members);
@@ -390,16 +384,7 @@ impl ClientConnection {
             }
         };
         stop_result?;
-        drop(crate::server::remove_session_entry(&self.env.sessions, session_id).await);
-        crate::server::remove_session_interrupt_queue(&self.env.soft_interrupt_queues, session_id)
-            .await;
-        crate::server::remove_background_tool_signal(session_id);
-        self.env.shutdown_signals.write().await.remove(session_id);
-        if let Err(error) = crate::turn_activity::global().resume(session_id) {
-            crate::logging::warn(&format!(
-                "Could not release close stop fence for {session_id}: {error}"
-            ));
-        }
+        finalize_closed_session(&self.env, session_id).await;
         if self.client_session_id == session_id {
             crate::server::unregister_session_event_sender(
                 &self.env.swarm_members,
@@ -465,65 +450,128 @@ impl ClientConnection {
             }
             self.client_subscribed = false;
         }
-        let mut disconnects = Vec::new();
-        let mut stale_connections = Vec::new();
-        {
-            let mut connections = self.env.client_connections.write().await;
-            for info in connections.values_mut() {
-                if info.session_id == session_id && info.client_id != self.client_connection_id {
-                    info.session_id.clear();
-                    info.is_processing = false;
-                    info.current_tool_name = None;
-                    stale_connections.push(info.client_id.clone());
-                    disconnects.push((info.client_id.clone(), info.disconnect_tx.clone()));
-                }
-            }
-        }
-        for connection_id in stale_connections {
-            crate::server::unregister_session_event_sender(
-                &self.env.swarm_members,
-                session_id,
-                &connection_id,
-            )
-            .await;
-        }
-        for (connection_id, disconnect) in disconnects {
-            if disconnect.send(()).is_err() {
-                crate::logging::debug(&format!(
-                    "Close could not notify detached connection {connection_id}"
-                ));
-            }
-        }
+        detach_other_connections(&self.env, session_id, &self.client_connection_id).await;
         Ok(dropped.min(u32::MAX as usize) as u32)
     }
+}
 
-    async fn queued_user_prompt_count(&self, session_id: &str) -> usize {
-        let count = |item: &&jcode_agent_runtime::SoftInterruptMessage| {
-            item.source == SoftInterruptSource::User && !item.mode.is_in_flight()
-        };
-        let queue = self
-            .env
-            .soft_interrupt_queues
-            .read()
-            .await
-            .get(session_id)
-            .cloned();
-        if let Some(queue) = queue {
-            return queue
-                .lock()
-                .map(|items| items.iter().filter(count).count())
-                .unwrap_or(0);
+async fn validate_close_target(env: &super::ClientEnv, session_id: &str) -> anyhow::Result<()> {
+    if !env.sessions.contains(session_id).await
+        && let Err(error) = crate::session::Session::load_startup_stub(session_id)
+    {
+        anyhow::bail!(
+            "Unknown session '{session_id}' or session could not be loaded for attachment: {error:#}"
+        );
+    }
+    Ok(())
+}
+
+async fn queued_user_prompt_count(env: &super::ClientEnv, session_id: &str) -> usize {
+    let count = |item: &&jcode_agent_runtime::SoftInterruptMessage| {
+        item.source == SoftInterruptSource::User && !item.mode.is_in_flight()
+    };
+    let queue = env
+        .soft_interrupt_queues
+        .read()
+        .await
+        .get(session_id)
+        .cloned();
+    if let Some(queue) = queue {
+        return queue
+            .lock()
+            .map(|items| items.iter().filter(count).count())
+            .unwrap_or(0);
+    }
+    if let Some(agent) = env.sessions.get(session_id).await
+        && let Ok(guard) = agent.try_lock()
+    {
+        let queue = guard.soft_interrupt_queue();
+        if let Ok(items) = queue.lock() {
+            return items.iter().filter(count).count();
         }
-        if let Some(agent) = self.env.sessions.get(session_id).await
-            && let Ok(guard) = agent.try_lock()
-        {
-            let queue = guard.soft_interrupt_queue();
-            if let Ok(items) = queue.lock() {
-                return items.iter().filter(count).count();
+    }
+    crate::soft_interrupt_store::load(session_id)
+        .map(|items| items.iter().filter(count).count())
+        .unwrap_or(0)
+}
+
+async fn finalize_closed_session(env: &super::ClientEnv, session_id: &str) {
+    drop(crate::server::remove_session_entry(&env.sessions, session_id).await);
+    crate::server::remove_session_interrupt_queue(&env.soft_interrupt_queues, session_id).await;
+    crate::server::remove_background_tool_signal(session_id);
+    env.shutdown_signals.write().await.remove(session_id);
+    if let Err(error) = crate::turn_activity::global().resume(session_id) {
+        crate::logging::warn(&format!(
+            "Could not release close stop fence for {session_id}: {error}"
+        ));
+    }
+}
+
+async fn detach_other_connections(
+    env: &super::ClientEnv,
+    session_id: &str,
+    keep_connection_id: &str,
+) {
+    let mut disconnects = Vec::new();
+    let mut stale_connections = Vec::new();
+    {
+        let mut connections = env.client_connections.write().await;
+        for info in connections.values_mut() {
+            if info.session_id == session_id && info.client_id != keep_connection_id {
+                info.session_id.clear();
+                info.is_processing = false;
+                info.current_tool_name = None;
+                stale_connections.push(info.client_id.clone());
+                disconnects.push((info.client_id.clone(), info.disconnect_tx.clone()));
             }
         }
-        crate::soft_interrupt_store::load(session_id)
-            .map(|items| items.iter().filter(count).count())
-            .unwrap_or(0)
     }
+    for connection_id in stale_connections {
+        crate::server::unregister_session_event_sender(
+            &env.swarm_members,
+            session_id,
+            &connection_id,
+        )
+        .await;
+    }
+    for (connection_id, disconnect) in disconnects {
+        if disconnect.send(()).is_err() {
+            crate::logging::debug(&format!(
+                "Close could not notify detached connection {connection_id}"
+            ));
+        }
+    }
+}
+
+/// Close a session on a connection that has not subscribed to a session yet.
+pub(super) async fn close_session_unattached(
+    env: &super::ClientEnv,
+    session_id: &str,
+) -> anyhow::Result<u32> {
+    validate_close_target(env, session_id).await?;
+    let dropped = queued_user_prompt_count(env, session_id).await;
+    let handles = crate::server::comm_session::stop_tree::StopTreeHandles {
+        sessions: &env.sessions,
+        client_connections: &env.client_connections,
+        swarm_members: &env.swarm_members,
+        swarms_by_id: &env.swarms_by_id,
+        swarm_coordinators: &env.swarm_coordinators,
+        swarm_plans: &env.swarm_plans,
+        channel_subscriptions: &env.channel_subscriptions,
+        channel_subscriptions_by_session: &env.channel_subscriptions_by_session,
+        event_history: &env.event_history,
+        event_counter: &env.event_counter,
+        swarm_event_tx: &env.swarm_event_tx,
+        soft_interrupt_queues: &env.soft_interrupt_queues,
+        await_members_runtime: &env.await_members_runtime,
+    };
+    crate::server::comm_session::stop_tree::close_local_session(
+        session_id.to_string(),
+        "Closed through the harness API".to_string(),
+        &handles,
+    )
+    .await?;
+    finalize_closed_session(env, session_id).await;
+    detach_other_connections(env, session_id, "").await;
+    Ok(dropped.min(u32::MAX as usize) as u32)
 }
