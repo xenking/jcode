@@ -98,7 +98,13 @@ pub(crate) struct HostSeat {
     #[serde(default)]
     pub initial_prompt: Option<String>,
     #[serde(default)]
-    pub model_policy: Option<jcode_federation_types::spawn::ModelPolicy>,
+    pub route_provider: String,
+    #[serde(default)]
+    pub api_method: String,
+    #[serde(default)]
+    pub tools: Option<Vec<String>>,
+    #[serde(default)]
+    pub runtime_secs: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -5,7 +5,7 @@ mod enroll;
 mod hosted;
 mod hosted_runtime;
 mod lease;
-mod model;
+mod placement;
 mod refusal;
 mod remote;
 mod report;
@@ -26,12 +26,13 @@ use jcode_federation_types::{
     DaemonId, Refusal, RefusalKind, Reply, Request, SeatId, SessionKey,
     budget::Envelope,
     spawn::{
-        AttemptId, LeaseChallenge, ModelPolicy, Placement, SpawnCommand, SpawnOperation,
-        SpawnRefusalKind, SpawnReply, WorkerReport,
+        AttemptId, LeaseChallenge, Placement, SpawnCommand, SpawnOperation, SpawnRefusalKind,
+        SpawnReply, WorkerReport,
     },
 };
 use jcode_session_types::WorkerIsolation;
 
+use super::offers::{GrantConstraints, Offers, OwnerPolicy, PlacementRequest};
 use super::request::Outbox;
 use super::roster::{self, Roster};
 use super::wire;
@@ -44,6 +45,8 @@ use remote::{Coordinator, OutboxTransport, SpawnSpec, Transport};
 use store::RemoteState;
 
 pub use enroll::{enroll, unenroll};
+pub(crate) use placement::{AdmittedRemote, RemoteAdmission};
+pub(crate) use remote::SpawnFailure;
 
 static ACTIVE: Mutex<Weak<Spawn>> = Mutex::new(Weak::new());
 
@@ -64,6 +67,7 @@ impl Spawn {
         handles: &ServerHandles,
         roster: Arc<Roster>,
         outbox: Outbox,
+        offers: Arc<Offers>,
     ) -> Result<Arc<Self>> {
         let store = store::Store::new(home);
         store.initialize()?;
@@ -72,6 +76,7 @@ impl Spawn {
             home.to_owned(),
             handles.clone(),
             Arc::clone(&roster),
+            offers,
         ));
         let hosted = Arc::new(Hosted::new(home.to_owned(), runtime));
         let coordinator = Arc::new(Coordinator::new(
@@ -91,6 +96,7 @@ impl Spawn {
         *ACTIVE.lock().unwrap_or_else(PoisonError::into_inner) = Arc::downgrade(&spawn);
         spawn.hosted.recover_blocking();
         spawn.start_background();
+        spawn.start_runtime_watch();
         Ok(spawn)
     }
 
@@ -202,6 +208,30 @@ impl Spawn {
                 return;
             };
             spawn.coordinator.recover(now_ms()).await;
+        });
+    }
+
+    /// Stop hosted seats whose runtime grant is used up. The check runs off
+    /// the request thread because stopping a seat stops its local tree.
+    fn start_runtime_watch(self: &Arc<Self>) {
+        let weak = Arc::downgrade(self);
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_millis(500));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tick.tick().await;
+                let Some(spawn) = weak.upgrade() else {
+                    return;
+                };
+                let hosted = Arc::clone(&spawn.hosted);
+                if let Err(error) =
+                    tokio::task::spawn_blocking(move || hosted.enforce_runtime()).await
+                {
+                    crate::logging::warn(&format!(
+                        "federation spawn runtime enforcement task failed: {error}"
+                    ));
+                }
+            }
         });
     }
 }
@@ -340,11 +370,13 @@ pub(in crate::server) async fn spawn_remote(
     workspace: Option<String>,
     label: &str,
     prompt: &str,
-    model: Option<String>,
-    effort: Option<String>,
+    request: PlacementRequest,
+    grant_constraints: GrantConstraints,
+    agents: crate::config::AgentsConfig,
+    owner: OwnerPolicy,
     budget: Envelope,
     isolation: Option<WorkerIsolation>,
-    model_policy: Option<ModelPolicy>,
+    admission: Arc<dyn RemoteAdmission>,
 ) -> Result<String> {
     if let Some(isolation) = isolation
         && isolation != WorkerIsolation::Shared
@@ -371,15 +403,24 @@ pub(in crate::server) async fn spawn_remote(
         host_label,
         label: label.to_owned(),
         prompt: prompt.to_owned(),
-        model,
-        effort,
+        request,
+        grant_constraints,
+        agents,
+        owner,
         budget,
         isolation: isolation.map(|isolation| isolation.to_string()),
-        model_policy,
+        admission,
     };
     match spawn.coordinator.spawn(spec).await {
         Ok(spawned) => Ok(spawned.address),
-        Err(failure) => Err(anyhow!("{}", failure.detail)),
+        Err(failure) => {
+            let detail = if failure.choices.is_empty() {
+                failure.detail
+            } else {
+                format!("{} Offers: {}.", failure.detail, failure.choices.join(", "))
+            };
+            Err(anyhow!("{detail}"))
+        }
     }
 }
 

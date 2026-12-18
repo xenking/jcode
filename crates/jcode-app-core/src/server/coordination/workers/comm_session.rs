@@ -814,36 +814,25 @@ pub(super) async fn handle_comm_spawn(
     };
 
     let (result, approval_notes) = if let Some(placement) = placement {
-        let admitted = admit_remote_placement(
-            &req_session_id,
-            swarm_members,
-            provider_template,
-            model.clone(),
-            effort.clone(),
-            profile.clone(),
-            grant.clone(),
+        (
+            remote_spawn::spawn_remote_worker(
+                &req_session_id,
+                swarm_members,
+                remote_spawn::RemoteSpawn {
+                    placement,
+                    lane_id: lane_id.clone(),
+                    label: label.clone().unwrap_or_else(|| "worker".to_string()),
+                    prompt: initial_message.clone(),
+                    model,
+                    effort,
+                    grant,
+                    profile,
+                    isolation,
+                },
+            )
+            .await,
+            Vec::new(),
         )
-        .await;
-        match admitted {
-            Ok((grant, model)) => (
-                remote_spawn::spawn_remote_worker(
-                    &req_session_id,
-                    remote_spawn::RemoteSpawn {
-                        placement,
-                        lane_id: lane_id.clone(),
-                        label: label.clone().unwrap_or_else(|| "worker".to_string()),
-                        prompt: initial_message.clone(),
-                        model,
-                        effort: effort.clone(),
-                        grant: grant.clone(),
-                        isolation,
-                    },
-                )
-                .await,
-                Vec::new(),
-            ),
-            Err(error) => (Err(error), Vec::new()),
-        }
     } else {
         crate::tool::interactive::with_spawn_reasoning(spawn_swarm_agent(
             &req_session_id,
@@ -883,68 +872,6 @@ pub(super) async fn handle_comm_spawn(
     drop(admission_guard);
 
     finish_request(swarm_mutation_runtime, &mutation_state, response).await;
-}
-
-async fn admit_remote_placement(
-    req_session_id: &str,
-    swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
-    provider_template: &Arc<dyn Provider>,
-    model: Option<String>,
-    effort: Option<String>,
-    profile: Option<String>,
-    grant: Option<SpawnGrant>,
-) -> anyhow::Result<(Option<SpawnGrant>, Option<String>)> {
-    if let Some(requested) = &grant
-        && (requested.limits.runtime_secs.unwrap_or(0) != 0
-            || requested.limits.cost_usd_milli.unwrap_or(0) != 0)
-    {
-        anyhow::bail!(
-            "Remote spawn enforces requests and tool_calls limits only; runtime_secs and cost_usd_milli are not available yet."
-        );
-    }
-    if let Some(requested) = &grant {
-        refuse_unenforced_remote_caps(&requested.limits)?;
-    }
-    let agents_config = crate::config::config().agents.clone();
-    let provider = provider_template.fork();
-    let effective_model = model.or_else(|| Some(provider.model()));
-    let target = grants::GrantTarget::for_remote(
-        provider.as_ref(),
-        effective_model.as_deref(),
-        effort.as_deref(),
-    );
-    let remote_seats =
-        crate::server::harness_listener::federation::spawn::live_remote_seat_counts();
-    let grant = grants::admit(
-        req_session_id,
-        swarm_members,
-        &agents_config,
-        grant,
-        profile,
-        &target,
-        &remote_seats,
-    )
-    .await?;
-    // Admission inherits caps from the spawner's grant and the nesting policy.
-    // `runtime_secs` is not checked here: admission always fills it from the
-    // worker default, so it says nothing about what the caller asked for.
-    if let Some(effective) = &grant {
-        refuse_unenforced_remote_caps(&effective.limits)?;
-    }
-    Ok((grant, effective_model))
-}
-
-fn refuse_unenforced_remote_caps(limits: &jcode_session_types::SpawnLimits) -> anyhow::Result<()> {
-    let cap = if limits.context_tokens.unwrap_or(0) != 0 {
-        "context_tokens"
-    } else if limits.cost_usd_milli.unwrap_or(0) != 0 {
-        "cost_usd_milli"
-    } else {
-        return Ok(());
-    };
-    anyhow::bail!(
-        "Remote spawn enforces requests and tool_calls limits only; {cap} is not available yet."
-    )
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -62,17 +62,13 @@ impl GrantTarget {
         }
     }
 
-    pub(super) fn for_remote(
-        provider: &dyn crate::provider::Provider,
-        model: Option<&str>,
-        effort: Option<&str>,
+    pub(super) fn for_placement(
+        placement: &jcode_federation_types::offers::ResolvedPlacement,
     ) -> Self {
         Self {
-            route: provider.name().to_string(),
-            model: model.map(str::to_owned).unwrap_or_else(|| provider.model()),
-            effort: effort
-                .map(str::to_owned)
-                .or_else(|| provider.reasoning_effort()),
+            route: placement.route.provider().to_owned(),
+            model: placement.route.model().to_owned(),
+            effort: placement.effort.clone(),
         }
     }
 }

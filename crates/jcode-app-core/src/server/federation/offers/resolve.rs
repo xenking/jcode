@@ -571,7 +571,7 @@ fn canonical_names(names: &[String]) -> Vec<String> {
 }
 
 fn budget_can_meter(api_method: &str) -> bool {
-    api_method.starts_with("openai-compatible:")
+    api_method == "openai-compatible" || api_method.starts_with("openai-compatible:")
 }
 
 fn clean(value: Option<&str>) -> Option<&str> {

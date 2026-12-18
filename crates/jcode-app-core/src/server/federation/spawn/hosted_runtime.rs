@@ -3,15 +3,16 @@
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::Result;
+use jcode_federation_types::offers::{PlacementRefusal, ResolvedPlacement};
 use jcode_federation_types::{DaemonId, OpId, SessionKey};
 use jcode_message_types::SpeedMode;
-use jcode_session_types::{SpawnGrant, SpawnModelPolicy, WorkerIsolation};
+use jcode_session_types::{SpawnGrant, SpawnLimits, SpawnModelPolicy, WorkerIsolation};
 
 use super::hosted::WorkerRuntime;
-use super::model::ModelRequest;
 use super::store::HostSeat;
 use super::write_roster_line;
 use crate::server::ServerHandles;
+use crate::server::harness_listener::federation::offers::Offers;
 use crate::server::harness_listener::federation::roster::Roster;
 use crate::server::live_turn::{
     LiveTurnSwarmContext, idle_live_agent, spawn_live_turn, wake_input,
@@ -24,37 +25,28 @@ pub(super) struct RealRuntime {
     home: PathBuf,
     handles: ServerHandles,
     roster: Arc<Roster>,
+    offers: Arc<Offers>,
 }
 
 impl RealRuntime {
-    pub(super) fn new(home: PathBuf, handles: ServerHandles, roster: Arc<Roster>) -> Self {
+    pub(super) fn new(
+        home: PathBuf,
+        handles: ServerHandles,
+        roster: Arc<Roster>,
+        offers: Arc<Offers>,
+    ) -> Self {
         Self {
             home,
             handles,
             roster,
+            offers,
         }
     }
 }
 
 impl WorkerRuntime for RealRuntime {
-    fn model_request(&self, requested: Option<String>) -> ModelRequest {
-        let provider = &self.handles.provider;
-        let mut offered = provider.available_models_display();
-        for route in provider.model_routes() {
-            if route.available {
-                offered.push(route.model);
-            }
-        }
-        let default = crate::config::config()
-            .agents
-            .swarm_model
-            .clone()
-            .or_else(|| Some(provider.model()));
-        ModelRequest {
-            requested,
-            offered,
-            default,
-        }
+    fn confirm_placement(&self, placement: &ResolvedPlacement) -> Result<(), PlacementRefusal> {
+        self.offers.check_placement(placement)
     }
 
     fn ensure_session(&self, seat: &HostSeat, session: &SessionKey, _prompt: &str) -> Result<()> {
@@ -64,9 +56,9 @@ impl WorkerRuntime for RealRuntime {
             }
             let selection = SwarmSpawnSelection {
                 model: Some(seat.model.clone()),
-                provider_key: None,
-                route_api_method: None,
-                allow_account_failover: true,
+                provider_key: Some(seat.route_provider.clone()).filter(|key| !key.is_empty()),
+                route_api_method: Some(seat.api_method.clone()).filter(|method| !method.is_empty()),
+                allow_account_failover: false,
             };
             let mut prepared = PreparedSwarmWorker::resolve(
                 self.handles.provider.as_ref(),
@@ -75,8 +67,13 @@ impl WorkerRuntime for RealRuntime {
                 SpeedMode::Standard,
             )?;
             // A hosted seat cannot spawn; its coordinator owns every spawn.
-            // Carry only the admitted model policy so retunes stay in bounds.
-            prepared.grant = hosted_spawn_grant(seat.model_policy.as_ref());
+            // Pin the exact offered route and carry the resolved tool set and
+            // runtime grant into the worker's own budget ledger.
+            let route = prepared
+                .provider_key
+                .clone()
+                .unwrap_or_else(|| prepared.provider.name().to_string());
+            prepared.grant = hosted_seat_grant(seat, &route, &prepared.model);
             prepared.profile = None;
             prepared.isolation = WorkerIsolation::Shared;
             let created = crate::server::headless::create_headless_session(
@@ -261,18 +258,52 @@ impl WorkerRuntime for RealRuntime {
             }
         });
     }
+
+    fn runtime_exhausted(&self, seat: &HostSeat) -> bool {
+        let Some(session) = &seat.session else {
+            return false;
+        };
+        match jcode_base::worker_budget::runtime_use(session.as_str()) {
+            Ok(Some(runtime)) => runtime
+                .limit_secs
+                .is_some_and(|limit| runtime.used_secs >= limit),
+            Ok(None) => false,
+            Err(error) => {
+                crate::logging::warn(&format!(
+                    "federation spawn runtime check for {}: {error:#}",
+                    session.as_str()
+                ));
+                false
+            }
+        }
+    }
 }
 
-pub(super) fn hosted_spawn_grant(
-    policy: Option<&jcode_federation_types::spawn::ModelPolicy>,
-) -> Option<SpawnGrant> {
-    let policy = policy?;
-    let model_policy = SpawnModelPolicy {
-        route_allowlists: policy.route_allowlists.clone(),
-        effort_cap: policy.effort_cap.clone(),
+/// The hosted seat's grant on W: only its resolved route and effort, its
+/// resolved tool set, and the runtime cap R sent. A hosted seat cannot spawn.
+pub(super) fn hosted_seat_grant(seat: &HostSeat, route: &str, model: &str) -> Option<SpawnGrant> {
+    let route = route.trim();
+    let model = model.trim();
+    let model_policy = if route.is_empty() || model.is_empty() {
+        SpawnModelPolicy::default()
+    } else {
+        SpawnModelPolicy {
+            route_allowlists: vec![vec![format!("{route}:{model}")]],
+            effort_cap: seat.effort.clone(),
+        }
     };
-    (!model_policy.is_empty()).then(|| SpawnGrant {
+    let tools = seat.tools.clone();
+    let limits = SpawnLimits {
+        runtime_secs: seat.runtime_secs,
+        ..Default::default()
+    };
+    if model_policy.is_empty() && tools.is_none() && limits.is_empty() {
+        return None;
+    }
+    Some(SpawnGrant {
         model_policy,
+        tools,
+        limits,
         ..Default::default()
     })
 }

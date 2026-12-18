@@ -15,6 +15,7 @@ use std::{
 use anyhow::Result;
 use jcode_federation_types::{
     DaemonId, OpId, SeatId, SessionKey,
+    offers::{PlacementRefusal, ResolvedPlacement},
     spawn::{
         AttemptId, CommitRequest, Committed, LeaseAnswer, LeaseChallenge, PrepareRequest, Prepared,
         SpawnCommand, SpawnOperation, SpawnOutcome, SpawnReceipt, SpawnRefusal, SpawnRefusalKind,
@@ -24,14 +25,15 @@ use jcode_federation_types::{
 
 use super::enroll;
 use super::lease::TurnGate;
-use super::model::{self, ModelRequest};
+use super::placement;
 use super::refusal::Refusal;
 use super::store::{HostSeat, HostState, SeatBody, Store};
 
 /// What the daemon does for a hosted attempt. The real implementation creates
 /// a headless session and stops a local tree; tests count calls.
 pub(crate) trait WorkerRuntime: Send + Sync {
-    fn model_request(&self, requested: Option<String>) -> ModelRequest;
+    /// Recheck a placement against this daemon's current offer table.
+    fn confirm_placement(&self, placement: &ResolvedPlacement) -> Result<(), PlacementRefusal>;
     /// Idempotent by `session`: an existing session with that ID is reused.
     fn ensure_session(&self, seat: &HostSeat, session: &SessionKey, prompt: &str) -> Result<()>;
     fn stop_tree(&self, session: &SessionKey, subtree: bool) -> Result<Vec<SessionKey>>;
@@ -42,6 +44,8 @@ pub(crate) trait WorkerRuntime: Send + Sync {
     fn start_first_turn(&self, seat: &HostSeat, session: &SessionKey, prompt: &str);
     fn resume_wakes(&self, session: &SessionKey);
     fn mark_restarted(&self, seat: &HostSeat);
+    /// Whether the seat's runtime grant is used up on this daemon.
+    fn runtime_exhausted(&self, seat: &HostSeat) -> bool;
 }
 
 pub(crate) struct Hosted {
@@ -149,29 +153,6 @@ impl Hosted {
             request.attempt.seat,
             request.attempt.generation,
         )?;
-        let request_model = self.runtime.model_request(request.model.clone());
-        let choice = model::select(request_model).map_err(|refusal| {
-            let (kind, detail, choices) = refusal.into_detail();
-            Refusal::new(kind, detail).with_choices(choices)
-        })?;
-        if crate::session::WorkerModelApproval::required_for(&choice.model) {
-            return Err(Refusal::new(
-                SpawnRefusalKind::ModelUnavailable,
-                format!(
-                    "remote spawn cannot use premium model {:?} without owner approval; choose another model",
-                    choice.model
-                ),
-            ));
-        }
-        let workspace_text = workspace.display().to_string();
-        let lease_length_ms = jcode_federation_types::spawn::LEASE_LENGTH_MS;
-        let prepared = Prepared {
-            attempt: request.attempt,
-            workspace: workspace_text.clone(),
-            model: choice.model.clone(),
-            offered_models: choice.offered.clone(),
-            lease_length_ms,
-        };
         if let Some(SeatBody::Host(current)) = self.store.current_seat_logged(request.attempt.seat)
             && current.attempt == request.attempt
         {
@@ -184,11 +165,31 @@ impl Hosted {
                     attempt: current.attempt,
                     workspace: current.workspace,
                     model: current.model,
-                    offered_models: choice.offered,
                     lease_length_ms: current.lease_length_ms,
                 })),
             };
         }
+        self.runtime
+            .confirm_placement(&request.placement)
+            .map_err(placement::placement_refusal)?;
+        let model = request.placement.route.model().to_owned();
+        if crate::session::WorkerModelApproval::required_for(&model) {
+            return Err(Refusal::new(
+                SpawnRefusalKind::ModelUnavailable,
+                format!(
+                    "remote spawn cannot use premium model {:?} without owner approval; choose another model",
+                    model
+                ),
+            ));
+        }
+        let workspace_text = workspace.display().to_string();
+        let lease_length_ms = jcode_federation_types::spawn::LEASE_LENGTH_MS;
+        let prepared = Prepared {
+            attempt: request.attempt,
+            workspace: workspace_text.clone(),
+            model: model.clone(),
+            lease_length_ms,
+        };
         let receipt = SpawnReceipt {
             op,
             payload,
@@ -201,7 +202,7 @@ impl Hosted {
             coordinator_address: String::new(),
             address: String::new(),
             workspace: workspace_text,
-            model: choice.model,
+            model,
             label: request.label.clone(),
             state: HostState::Staged,
             session: None,
@@ -209,9 +210,12 @@ impl Hosted {
             commit_op: None,
             stop_op: None,
             stop_sessions: Vec::new(),
-            effort: request.effort.clone(),
+            effort: request.placement.effort.clone(),
             initial_prompt: None,
-            model_policy: request.model_policy.clone(),
+            route_provider: request.placement.route.provider().to_owned(),
+            api_method: request.placement.api_method.clone(),
+            tools: Some(request.placement.tools.clone()),
+            runtime_secs: request.runtime_secs,
         };
         self.store
             .commit(|tx| {
@@ -602,10 +606,70 @@ impl Hosted {
         let Some(seat) = self.host_for_session(session) else {
             return true;
         };
-        let gates = self.gates.lock().unwrap_or_else(PoisonError::into_inner);
-        gates
+        let lease_live = self
+            .gates
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
             .get(&seat.attempt.seat)
-            .is_some_and(|gate| gate.lease.live(now))
+            .is_some_and(|gate| gate.lease.live(now));
+        lease_live && (seat.runtime_secs.is_none() || !self.runtime.runtime_exhausted(&seat))
+    }
+
+    /// Stop committed seats whose runtime grant is used up. The daemon's
+    /// runtime watch calls this; the stop proof and member status publish to R.
+    pub(crate) fn enforce_runtime(&self) {
+        let _lifecycle = self
+            .lifecycle
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        for seat in self.committed_seats() {
+            if seat.session.is_none()
+                || seat.runtime_secs.is_none()
+                || !self.runtime.runtime_exhausted(&seat)
+            {
+                continue;
+            }
+            self.stop_expired_runtime(seat);
+        }
+    }
+
+    fn stop_expired_runtime(&self, seat: HostSeat) {
+        let Some(session) = seat.session.clone() else {
+            return;
+        };
+        let op = super::store::fresh_op();
+        let mut stopping = seat.clone();
+        stopping.state = HostState::Stopping;
+        stopping.stop_op = Some(op);
+        self.commit_logged(|tx| {
+            self.store.save_seat(
+                tx,
+                stopping.attempt.seat,
+                stopping.attempt.generation,
+                &SeatBody::Host(stopping.clone()),
+            )?;
+            Ok(())
+        });
+        let sessions = match self.runtime.stop_tree(&session, true) {
+            Ok(sessions) => sessions,
+            Err(error) => {
+                crate::logging::warn(&format!("federation spawn runtime stop tree: {error:#}"));
+                return;
+            }
+        };
+        let mut stopped = stopping;
+        stopped.state = HostState::Stopped;
+        stopped.stop_sessions = sessions;
+        self.commit_logged(|tx| {
+            self.store.save_seat(
+                tx,
+                stopped.attempt.seat,
+                stopped.attempt.generation,
+                &SeatBody::Host(stopped.clone()),
+            )?;
+            Ok(())
+        });
+        self.runtime.roster_stopped(&stopped, op);
     }
 
     pub(crate) fn accept_lease(&self, answer: &LeaseAnswer, now: Duration) -> bool {
