@@ -190,6 +190,7 @@ impl Governance {
     /// operation ID, so a retry after a dropped link delivers once. Stop uses
     /// the federation stop a coordinator's `swarm stop` uses and reports
     /// whether host proof is already in hand.
+    #[allow(clippy::too_many_arguments)]
     async fn submit_remote(
         &self,
         service: &MissionKey,

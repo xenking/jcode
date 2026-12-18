@@ -664,11 +664,13 @@ mod tests {
             seats: vec![seat.clone()],
             cursor: Cursor(9),
         };
+        #[allow(dead_code)]
         #[derive(Deserialize)]
         struct LegacySnapshot {
             seats: Vec<LegacySeat>,
             cursor: Cursor,
         }
+        #[allow(dead_code)]
         #[derive(Deserialize)]
         struct LegacySeat {
             id: SeatId,
@@ -687,11 +689,13 @@ mod tests {
             remote: seat.remote.clone(),
         };
         let encoded = serde_json::to_string(&Reply::Replay { item }).unwrap();
+        #[allow(dead_code)]
         #[derive(Deserialize)]
         #[serde(tag = "type", rename_all = "snake_case")]
         enum LegacyReply {
             Replay { item: LegacyItem },
         }
+        #[allow(dead_code)]
         #[derive(Deserialize)]
         #[serde(tag = "kind", rename_all = "snake_case")]
         enum LegacyItem {
@@ -723,6 +727,7 @@ mod tests {
             outcome: SubmitOutcome::Receipt(receipt),
         })
         .unwrap();
+        #[allow(dead_code)]
         #[derive(Debug, Deserialize)]
         #[serde(tag = "kind", rename_all = "snake_case")]
         enum LegacyEffect {
@@ -733,6 +738,7 @@ mod tests {
             #[serde(untagged)]
             Unrecognized(FutureKind),
         }
+        #[allow(dead_code)]
         #[derive(Debug, Deserialize)]
         #[serde(tag = "kind", rename_all = "snake_case")]
         enum LegacyOutcome {
@@ -742,6 +748,7 @@ mod tests {
                 effect: LegacyEffect,
             },
         }
+        #[allow(dead_code)]
         #[derive(Debug, Deserialize)]
         #[serde(tag = "type", rename_all = "snake_case")]
         enum LegacySubmitted {

@@ -113,8 +113,8 @@ pub(in crate::server) async fn send_direct_message(
     let op = OpId::from_bytes(uuid::Uuid::new_v4().into_bytes());
     match send_direct_message_with_op(link, text, tldr, op).await? {
         DirectSend::Delivered(receipt) => Ok(receipt),
-        DirectSend::Refused(refusal) => Err(DeliveryRefused(refusal).into()),
-        DirectSend::Unknown(op) => Err(DeliveryUnknown(op).into()),
+        DirectSend::Refused(refusal) => Err(failed_send(op, false, Some(refusal))),
+        DirectSend::Unknown(op) => Err(failed_send(op, true, None)),
     }
 }
 

@@ -55,6 +55,7 @@ impl Epoch {
             .map_or(self.base(), |event| self.event(event))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn replay(
         self,
         history: &VecDeque<SwarmEvent>,

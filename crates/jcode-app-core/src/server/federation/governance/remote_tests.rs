@@ -417,7 +417,7 @@ async fn remote_stop_reports_pending_then_stopped_and_other_scopes_are_refused()
     };
     let stop = Request::Submit {
         op: OpId::from_bytes([0x44; 16]),
-        seat: selector.clone(),
+        seat: selector,
         command: Command::Stop {},
     };
     let Reply::Submitted {
@@ -443,7 +443,7 @@ async fn remote_stop_reports_pending_then_stopped_and_other_scopes_are_refused()
     assert_eq!(request(&fixture.gov, OTHER, stop).await, expected);
     let send = Request::Submit {
         op: OpId::from_bytes([0x45; 16]),
-        seat: selector.clone(),
+        seat: selector,
         command: Command::Send { text: "no".into() },
     };
     assert_eq!(
@@ -738,7 +738,7 @@ async fn remote_send_delivers_once_across_repeats_and_a_dropped_link() {
     };
     let send = Request::Submit {
         op: OP,
-        seat: selector.clone(),
+        seat: selector,
         command: command.clone(),
     };
     let Reply::Submitted {
