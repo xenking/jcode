@@ -701,7 +701,7 @@ pub(super) fn write_roster_line(home: &Path, seat_key: &str, line: String) {
             if is_observe
                 && parts.first() == Some(&"observe")
                 && parts.get(2).copied() == Some(coordinator)
-                && parts.last().copied() == Some(address)
+                && parts.get(5).copied() == Some(address)
             {
                 return false;
             }

@@ -655,3 +655,46 @@ fn a_placement_for_200_tools_keeps_the_observe_binding_line_bounded() {
     );
     assert_eq!(lines[0].split_whitespace().count(), 7);
 }
+
+#[test]
+fn observe_binding_replacement_across_seat_ids_matches_the_address_field() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("federation")).unwrap();
+    let first = jcode_federation_types::roster::SeatBinding {
+        seat: SeatId(OpId::from_bytes([0x71; 16])),
+        coordinator: key("session_root"),
+        executor: key("session_worker_one"),
+    };
+    let second = jcode_federation_types::roster::SeatBinding {
+        seat: SeatId(OpId::from_bytes([0x72; 16])),
+        coordinator: key("session_root"),
+        executor: key("session_worker_two"),
+    };
+    super::super::remote::write_observe_binding(
+        dir.path(),
+        &first,
+        W,
+        "fox@ai-core",
+        &["read".to_string()],
+    );
+    super::super::remote::write_observe_binding(
+        dir.path(),
+        &second,
+        W,
+        "fox@ai-core",
+        &["read".to_string(), "bash".to_string()],
+    );
+    let text = std::fs::read_to_string(dir.path().join("federation").join("roster-seats")).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 1, "a respawn replaces the old seat binding");
+    assert!(
+        lines[0].contains(&second.seat.0.to_string()),
+        "{}",
+        lines[0]
+    );
+    assert!(
+        lines[0].contains(r#"tools=["read","bash"]"#),
+        "{}",
+        lines[0]
+    );
+}
