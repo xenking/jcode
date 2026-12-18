@@ -3,6 +3,15 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct HistoryMessage {
+    /// Stable row identity for a row rendered from a stored message:
+    /// `<session_id>:<stored_message.id>:<row_ordinal>`. Same value in every
+    /// later `history` reply for the session, across turns, restart and
+    /// compaction even when the row index moves. Two rows from one stored
+    /// message differ by `row_ordinal`. Absent on display-only rows with no
+    /// stored message origin (the compaction notice and divider, replay
+    /// notices, memory injections) and from older servers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     /// Unix epoch milliseconds when the stored message was recorded, so
     /// clients show when it arrived rather than when they rendered it.
     #[serde(default, skip_serializing_if = "Option::is_none")]

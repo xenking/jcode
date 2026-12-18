@@ -139,6 +139,7 @@ mod tests {
     }
     fn row(index: usize) -> RenderedMessage {
         RenderedMessage {
+            id: None,
             memory: None,
             codemode: None,
             ask: None,

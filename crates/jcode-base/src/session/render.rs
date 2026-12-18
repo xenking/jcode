@@ -1085,6 +1085,22 @@ fn render_messages_and_images_internal(
     }
     rendered.extend(replay_rows.map(|(_, row)| row));
     insert_compaction_rows(session, &mut rendered, render_start_idx);
+    // A row's identity is the durable stored message it came from plus its
+    // ordinal among that message's rendered rows. Both survive reload,
+    // restart and compaction, while rendered indices do not. Rows with no
+    // stored message origin keep `id: None`.
+    let mut row_ordinals: HashMap<usize, usize> = HashMap::new();
+    for row in &mut rendered {
+        let Some(stored_index) = row.stored_index else {
+            continue;
+        };
+        let Some(message) = session.messages.get(stored_index) else {
+            continue;
+        };
+        let ordinal = row_ordinals.entry(stored_index).or_default();
+        row.id = Some(format!("{}:{}:{}", session.id, message.id, *ordinal));
+        *ordinal += 1;
+    }
     response_stats::attach(&session.messages, &mut rendered);
     (rendered, images, compacted_info, image_ids)
 }

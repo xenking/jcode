@@ -8,9 +8,11 @@
  */
 
 export const API_VERSION_MAJOR = 1;
-export const API_VERSION_MINOR = 30;
+export const API_VERSION_MINOR = 31;
 /** `close_session` answers `session_closed`. */
 export const SESSION_CLOSE_CAPABILITY = "session_close";
+/** History rows carry stable `HistoryMessage.id` identities. */
+export const HISTORY_ROW_IDS_CAPABILITY = "history_row_ids";
 /** The bridge can run the daemon's dictation backend on uploaded audio. */
 export const TRANSCRIBE_CAPABILITY = "transcribe_v1";
 /** Largest WAV (decoded) `transcribe_audio` accepts. */
@@ -592,6 +594,10 @@ export interface RewindAnchor {
 }
 
 export interface HistoryMessage {
+  /** Stable row identity: `<session_id>:<stored_message.id>:<row_ordinal>`.
+   * Same in every later history reply across turns, restart and compaction.
+   * Absent on display-only rows with no stored origin and from older servers. */
+  id?: string;
   /** Delivery metadata, not evidence of authenticated approval. */
   author?: MessageAuthor;
   /** Only on the final assistant row. Preview/old-server history may omit it. */

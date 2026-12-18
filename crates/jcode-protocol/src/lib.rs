@@ -321,6 +321,11 @@ impl<'a> From<&'a HistoryMessage> for HistoryMessageRef<'a> {
 /// A message in conversation history (for sync)
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct HistoryMessage {
+    /// Stable row identity for a row rendered from a stored message:
+    /// `<session_id>:<stored_message.id>:<row_ordinal>`. Absent on display
+    /// rows with no stored message origin and on older servers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     /// Unix epoch milliseconds when the stored message was recorded, so
     /// clients show when it arrived rather than when they rendered it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -359,6 +364,7 @@ pub struct HistoryMessage {
 impl From<jcode_session_types::RenderedMessage> for HistoryMessage {
     fn from(msg: jcode_session_types::RenderedMessage) -> Self {
         Self {
+            id: msg.id,
             timestamp_ms: msg.timestamp_ms,
             tool_duration_ms: msg.tool_duration_ms,
             is_error: msg.is_error,

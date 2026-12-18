@@ -3,6 +3,7 @@ fn delta_test_messages() -> Vec<crate::protocol::HistoryMessage> {
         .into_iter()
         .enumerate()
         .map(|(index, content)| crate::protocol::HistoryMessage {
+            id: None,
             author: None,
             memory: None,
             codemode: None,
@@ -24,6 +25,7 @@ fn delta_test_messages() -> Vec<crate::protocol::HistoryMessage> {
 #[test]
 fn rendered_tool_history_preserves_timing_on_wire() {
     let row = crate::session::RenderedMessage {
+        id: None,
         author: None,
         memory: None,
         codemode: None,
@@ -68,6 +70,7 @@ fn recent_history_counts_ask_answers_but_preserves_image_ordinals() {
     messages.insert(
         1,
         crate::protocol::HistoryMessage {
+            id: None,
             author: None,
             memory: None,
             codemode: None,
@@ -179,6 +182,7 @@ fn history_images_base_omits_only_matching_image_sets() {
 fn recent_history_bounds_seven_thousand_message_bootstrap() {
     let messages: Vec<_> = (0..7000)
         .map(|index| crate::protocol::HistoryMessage {
+            id: None,
             author: None,
             memory: None,
             codemode: None,
@@ -219,6 +223,7 @@ fn recent_history_bounds_seven_thousand_message_bootstrap() {
 fn recent_history_preserves_archive_prompt_offset_and_rebases_images() {
     let mut messages = delta_test_messages();
     messages.insert(0, crate::protocol::HistoryMessage {
+        id: None,
         author: None,
             memory: None,
             codemode: None,

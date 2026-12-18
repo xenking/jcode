@@ -248,6 +248,7 @@ fn serve_fake_connection(sock: UnixStream, state: Arc<FakeHarnessState>) {
                 if *state.emit_done_on_send.lock().unwrap() {
                     let mut hist = state.history.lock().unwrap();
                     hist.push(HistoryMessage {
+                        id: None,
                         timestamp_ms: Some(1),
                         response_stats: None,
                         author: None,
@@ -259,6 +260,7 @@ fn serve_fake_connection(sock: UnixStream, state: Arc<FakeHarnessState>) {
                         memory: None,
                     });
                     hist.push(HistoryMessage {
+                        id: None,
                         timestamp_ms: Some(2),
                         response_stats: Some(ResponseStats {
                             duration_secs: Some(0.1),
@@ -497,6 +499,7 @@ fn disconnect_before_message_accepted_leaves_submitted_false_and_reports_ambiguo
 #[test]
 fn unknown_completion_when_idle_without_verified_stats() {
     let no_stats_msg = HistoryMessage {
+        id: None,
         timestamp_ms: Some(1),
         response_stats: None,
         author: None,
@@ -523,6 +526,7 @@ fn unknown_completion_when_idle_without_verified_stats() {
     assert_eq!(state, "unknown_completion");
 
     let with_stats_msg = HistoryMessage {
+        id: None,
         timestamp_ms: Some(2),
         response_stats: Some(ResponseStats {
             input_tokens: Some(10),

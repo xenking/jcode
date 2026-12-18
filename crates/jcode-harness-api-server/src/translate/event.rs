@@ -898,6 +898,7 @@ impl BridgeState {
                 let messages = raw_messages
                     .iter()
                     .map(|m| HistoryMessage {
+                        id: m["id"].as_str().map(str::to_string),
                         attachments: serde_json::from_value(m["attachments"].clone())
                             .unwrap_or_default(),
                         // Statistics were optional in older daemon history. Malformed
@@ -1157,6 +1158,7 @@ impl BridgeState {
                         messages
                             .iter()
                             .map(|m| HistoryMessage {
+                                id: m["id"].as_str().map(str::to_string),
                                 attachments: serde_json::from_value(m["attachments"].clone())
                                     .unwrap_or_default(),
                                 response_stats: serde_json::from_value(m["response_stats"].clone())

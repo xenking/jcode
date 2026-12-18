@@ -15,6 +15,7 @@ import { fileURLToPath } from "node:url";
 import {
   API_VERSION_MAJOR,
   API_VERSION_MINOR,
+  HISTORY_ROW_IDS_CAPABILITY,
   KNOWN_EVENT_KINDS,
   KNOWN_REQUEST_KINDS,
 } from "../dist/index.js";
@@ -82,6 +83,12 @@ test("protocol minor version matches the Rust constant", () => {
   const match = /API_VERSION_MINOR: u32 = (\d+)/.exec(source);
   assert.ok(match, "API_VERSION_MINOR not found");
   assert.equal(API_VERSION_MINOR, Number(match![1]));
+});
+
+test("history_row_ids capability constant matches the Rust constant", () => {
+  const source = fs.readFileSync(path.join(rustCrate, "requests.rs"), "utf8");
+  assert.match(source, /HISTORY_ROW_IDS_CAPABILITY: &str = "history_row_ids"/);
+  assert.equal(HISTORY_ROW_IDS_CAPABILITY, "history_row_ids");
 });
 
 test("socket path rules match the Rust resolver", async () => {
