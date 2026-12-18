@@ -63,13 +63,13 @@ A wait returns flat entries with a `status` and a `done` flag. The status is `re
 - A row or wait status `waiting` means the worker is not running yet: initial startup, recovery after a host restart, or a session that is waiting or queued. Keep waiting.
 - A row link `unreachable` means heartbeats stopped. A wait status `unreachable` means either missed heartbeats or a stop that is unconfirmed while the link still works. The wait returns at once, and the worker may still run on its host. New turns and paid effects wait after the lease expires. Spawn a replacement only after the row shows `stopped`, or when two attempts repeat the same side effects.
 - A row with stop status `pending` has recorded a stop with proof outstanding. Treat the worker as running until the row shows `stopped`.
-- Row status `completed`, `failed` or `stopped` is terminal. A report wake carries the worker's final message.
+- Row status `completed`, `failed` or `stopped` is terminal. A report wake carries the worker's status and final message, except that a seat stopped by `runtime_secs` reports status `stopped` with no final message.
 
 An approval or question from the worker opens a card on the owner's client on the root machine. The card names the seat and host. Wait for the owner to answer, since the worker cannot answer for itself.
 
 ### Collect the result
 
-The host daemon reports the worker's status and final message to your daemon and wakes you. That report is text only and capped at 4000 characters. Commits and files arrive only in a message the worker sends.
+The host daemon reports the worker's status and final message to your daemon and wakes you once. A lost reply is retried under the same report identity until your daemon acknowledges it, so a retry does not wake you again and an acknowledged report is not resent after a host restart. That report is text only and capped at 4000 characters. Commits and files arrive only in a message the worker sends.
 
 A commit message imports `refs/jcode/review/<message-id>` in your repository and appends `[Attached commits: ...]` to the message. Your checkout, index and HEAD do not move. Read the result with `git show <ref>` or `git log <base>..<ref>`. If the review ref already exists at a different commit, or is the HEAD of a worktree on this machine, the receiver refuses the message and imports nothing.
 
@@ -91,7 +91,7 @@ You run on the host machine. The coordinator, plan and owner are on the root mac
 
 - Your workspace is the working directory your session started in. The host created it or selected it from `placement.workspace`, and it was not copied from the root machine. Check that it has the commit your brief names. If it does not, report the blocker with the commit and path.
 - The spawn prompt is text. Files arrive in the coordinator's messages with a local path, and images arrive in the message as images.
-- Your `limits` grant is fixed at spawn. It enforces `requests`, `tool_calls` and `runtime_secs`. Credit runs out as requests and tool calls are spent, and `runtime_secs` stops the seat when reached. When request or tool call credit runs out, the next provider request or tool call waits. There is no extension action for a hosted seat, so report remaining work early and let the coordinator stop and respawn with a larger grant.
+- Your `limits` grant is fixed at spawn. It enforces `requests`, `tool_calls` and `runtime_secs`. Credit runs out as requests and tool calls are spent. `runtime_secs` stops the seat when reached and reports status `stopped` with no final message. When request or tool call credit runs out, the next provider request or tool call waits. There is no extension action for a hosted seat, so report remaining work early and let the coordinator stop and respawn with a larger grant.
 - You cannot spawn workers. A spawn from a hosted seat is refused and tells you to ask your coordinator. Ask the coordinator to spawn another worker when the task needs one.
 - Message your coordinator with `action="message"` and no `to_session`. The message goes to the coordinator session. You can also use `to_session="coordinator"`. The coordinator's messages arrive as `DM from <address>: ...`. Reply with `to_session="<address>"` from that line, or omit `to_session`.
 - When a tool or question needs the owner, a card opens on the owner's client on the root machine and names your seat and host. The action waits until the owner answers or withdraws the card with a reason.
