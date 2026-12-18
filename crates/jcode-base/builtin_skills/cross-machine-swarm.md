@@ -61,7 +61,7 @@ A wait returns flat entries with a `status` and a `done` flag. The status is `re
 
 - A row with link `connected` and path `direct` or `relayed` has a live link.
 - A row or wait status `waiting` means the worker is not running yet: initial startup, recovery after a host restart, or a session that is waiting or queued. Keep waiting.
-- A row link `unreachable` means heartbeats stopped. A wait status `unreachable` means either missed heartbeats or a stop that is unconfirmed while the link still works. The wait returns at once, and the worker may still run on its host. New turns and paid effects wait after the lease expires. Spawn a replacement only after the row shows `stopped`, or when two attempts repeat the same side effects.
+- A row link `unreachable` means heartbeats stopped. A wait status `unreachable` means either missed heartbeats or a stop that is unconfirmed while the link still works. The wait returns at once, and the worker may still run on its host. New turns and paid effects wait after the lease expires. Do not spawn a replacement until the row shows `stopped`, unless the work is idempotent and overlapping attempts cannot duplicate side effects.
 - A row with stop status `pending` has recorded a stop with proof outstanding. Treat the worker as running until the row shows `stopped`.
 - Row status `completed`, `failed` or `stopped` is terminal. A report wake carries the worker's status and final message, except that a seat stopped by `runtime_secs` reports status `stopped` with no final message.
 
