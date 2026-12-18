@@ -349,8 +349,8 @@ pub(super) fn mark_denied_from_peer(
     )?;
     ensure!(updated == 1, "no pending extension request");
     db.execute(
-        "UPDATE bindings SET pending=NULL,denied=?2 WHERE seat=?1",
-        params![seat.0.to_string(), reason],
+        "UPDATE bindings SET pending=NULL WHERE seat=?1",
+        [seat.0.to_string()],
     )?;
     Ok(())
 }
@@ -399,7 +399,7 @@ pub(crate) fn submit_worker_request(
                 &meter,
             )?;
             db.execute(
-                "UPDATE bindings SET pending=?2,denied=NULL WHERE seat=?1",
+                "UPDATE bindings SET pending=?2 WHERE seat=?1",
                 params![seat.0.to_string(), request_id.to_string()],
             )?;
             outbox::enqueue(
@@ -989,8 +989,10 @@ pub(super) fn pending_wake_for_test(home: &Path, seat: SeatId) -> Option<String>
     if row.status != "pending" {
         return None;
     }
-    match request_wake_content(&row.budget_request(), &row.meter) {
-        Ok(content) => Some(content),
-        Err(_) => None,
-    }
+    Some(
+        match request_wake_content(&row.budget_request(), &row.meter) {
+            Ok(content) => content,
+            Err(_) => return None,
+        },
+    )
 }

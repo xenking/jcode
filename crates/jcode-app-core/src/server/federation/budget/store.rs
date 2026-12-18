@@ -49,7 +49,7 @@ impl Store {
              CREATE TABLE IF NOT EXISTS tree (id INTEGER PRIMARY KEY CHECK (id = 0), state TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS bindings (
                 seat TEXT PRIMARY KEY, session TEXT UNIQUE NOT NULL, root TEXT NOT NULL,
-                pending TEXT, denied TEXT
+                pending TEXT
              );
              CREATE TABLE IF NOT EXISTS credits (
                 id TEXT PRIMARY KEY, seat TEXT NOT NULL REFERENCES bindings(seat),
@@ -96,14 +96,6 @@ impl Store {
                 PRIMARY KEY (seat, request_id)
              );",
         )?;
-        let has_denied = {
-            let mut query = db.prepare("PRAGMA table_info(bindings)")?;
-            let mut names = query.query_map([], |row| row.get::<_, String>(1))?;
-            names.any(|name| name.is_ok_and(|name| name == "denied"))
-        };
-        if !has_denied {
-            db.execute_batch("ALTER TABLE bindings ADD COLUMN denied TEXT;")?;
-        }
         Ok(())
     }
 

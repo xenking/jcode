@@ -15,23 +15,19 @@ struct Binding {
     seat: SeatId,
     root: DaemonId,
     pending: Option<OpId>,
-    denied: Option<String>,
 }
 
-type BindingRow = (String, String, Option<String>, Option<String>);
+type BindingRow = (String, String, Option<String>);
 
 fn binding(db: &Connection, query: &str, value: &str) -> Result<Option<Binding>> {
     let row: Option<BindingRow> = db
-        .query_row(query, [value], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-        })
+        .query_row(query, [value], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
         .optional()?;
-    row.map(|(seat, root, pending, denied)| {
+    row.map(|(seat, root, pending)| {
         Ok(Binding {
             seat: SeatId(seat.parse()?),
             root: root.parse()?,
             pending: pending.map(|id| id.parse()).transpose()?,
-            denied,
         })
     })
     .transpose()
@@ -40,7 +36,7 @@ fn binding(db: &Connection, query: &str, value: &str) -> Result<Option<Binding>>
 fn binding_for_session(db: &Connection, session: &str) -> Result<Option<Binding>> {
     binding(
         db,
-        "SELECT seat,root,pending,denied FROM bindings WHERE session=?1",
+        "SELECT seat,root,pending FROM bindings WHERE session=?1",
         session,
     )
 }
@@ -48,7 +44,7 @@ fn binding_for_session(db: &Connection, session: &str) -> Result<Option<Binding>
 fn binding_for_seat(db: &Connection, seat: SeatId) -> Result<Binding> {
     binding(
         db,
-        "SELECT seat,root,pending,denied FROM bindings WHERE seat=?1",
+        "SELECT seat,root,pending FROM bindings WHERE seat=?1",
         &seat.0.to_string(),
     )?
     .context("seat is not pre-linked for budget credit")
@@ -99,7 +95,7 @@ pub(super) fn accept(
     )?;
     if request.is_some() {
         db.execute(
-            "UPDATE bindings SET pending=NULL,denied=NULL WHERE seat=?1",
+            "UPDATE bindings SET pending=NULL WHERE seat=?1",
             [credit.seat.0.to_string()],
         )?;
     }
@@ -136,6 +132,7 @@ pub(super) enum Admission {
     Debited(DebitId),
 }
 
+#[cfg(test)]
 pub(super) fn admit(store: &Store, session: &str, amount: Envelope) -> Result<Admission> {
     let mut waiting = None;
     admit_waiting(store, session, amount, &mut waiting)
@@ -190,17 +187,17 @@ fn admit_waiting(
             return Ok(Admission::Debited(DebitId(debit)));
         }
         let seat = binding.seat;
-        if let Some(request) = *waiting {
-            if let Some(reason) = super::extensions::denial_reason(db, seat, request)? {
-                return Ok(Admission::Denied(reason));
-            }
+        if let Some(request) = *waiting
+            && let Some(reason) = super::extensions::denial_reason(db, seat, request)?
+        {
+            return Ok(Admission::Denied(reason));
         }
         if binding.pending.is_none() {
             let op = outbox::fresh_id();
             let meter = super::extensions::hosted_meter_snapshot(db, seat, session)?;
             *waiting = Some(op);
             db.execute(
-                "UPDATE bindings SET pending=?2,denied=NULL WHERE seat=?1",
+                "UPDATE bindings SET pending=?2 WHERE seat=?1",
                 params![seat.0.to_string(), op.to_string()],
             )?;
             outbox::enqueue(
