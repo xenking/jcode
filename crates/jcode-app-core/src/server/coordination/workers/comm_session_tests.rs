@@ -749,6 +749,7 @@ fn test_placement(model: &str) -> jcode_federation_types::offers::ResolvedPlacem
 
 #[tokio::test]
 async fn remote_placement_rejects_an_unenforced_context_token_limit() {
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     let members = Arc::new(RwLock::new(HashMap::new()));
     let grant = jcode_session_types::SpawnGrant {
         limits: jcode_session_types::SpawnLimits {
@@ -783,6 +784,7 @@ async fn remote_placement_rejects_an_unenforced_context_token_limit() {
 
 #[tokio::test]
 async fn remote_placement_rejects_a_context_token_limit_inherited_from_the_spawner() {
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     let spawner = "session_remote_inherited_limit";
     let (mut parent, _receiver) = member(spawner, Some("swarm"), "agent");
     parent.runtime.spawn_grant = Some(jcode_session_types::SpawnGrant {
@@ -809,6 +811,7 @@ async fn remote_placement_rejects_a_context_token_limit_inherited_from_the_spawn
 
 #[tokio::test]
 async fn remote_admission_carries_the_default_or_explicit_runtime_cap() {
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     let spawner = "session_remote_runtime_cap";
     let (mut parent, _receiver) = member(spawner, Some("swarm"), "agent");
     parent.runtime.spawn_grant = Some(jcode_session_types::SpawnGrant {
@@ -860,6 +863,7 @@ async fn remote_admission_carries_the_default_or_explicit_runtime_cap() {
 
 #[tokio::test]
 async fn remote_admission_budget_uses_effective_request_and_tool_caps() {
+    let _home = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     let spawner = "session_remote_effective_budget";
     let (mut parent, _receiver) = member(spawner, Some("swarm"), "agent");
     parent.runtime.spawn_grant = Some(jcode_session_types::SpawnGrant {
