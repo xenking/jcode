@@ -869,15 +869,7 @@ async fn remote_submit_rechecks_claim_under_gate_for_concurrent_payload() {
     let second_payload = payload_digest(&(selector, &second)).unwrap();
     let outcome = fixture
         .gov
-        .submit_remote(
-            &service,
-            Some("native"),
-            op,
-            selector,
-            second,
-            second_payload,
-            false,
-        )
+        .submit_remote(CLIENT, op, selector, second, second_payload, false)
         .await
         .unwrap();
     assert_eq!(
@@ -1354,6 +1346,168 @@ fn full_native_history_still_produces_a_gap_after_eviction() {
         matches!(items.first(), Some(ReplayItem::Gap { .. })),
         "an evicted cursor needs a gap: {items:?}"
     );
+}
+
+fn enroll_scopes(home: &Path, scopes: &[&str]) {
+    enroll(
+        home,
+        CLIENT,
+        "controller".parse().unwrap(),
+        scopes.iter().map(|scope| scope.parse().unwrap()).collect(),
+        Default::default(),
+        Default::default(),
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn submit_rechecks_scope_after_gate_for_local_seat() {
+    let _lock = crate::storage::lock_test_env();
+    let previous = jcode_env::var_os("JCODE_HOME");
+    let home = tempfile::tempdir().unwrap();
+    crate::env::set_var("JCODE_HOME", home.path());
+    let (gov, session) = super::tests::governance_with_member(home.path()).await;
+    let swarm = ensured(&gov).await;
+    let Reply::Snapshot(snapshot) = request(&gov, CLIENT, Request::Inspect { swarm }).await else {
+        panic!("expected snapshot")
+    };
+    assert_eq!(snapshot.seats.len(), 1);
+    let selector = SeatSelector {
+        swarm,
+        seat: snapshot.seats[0].id,
+    };
+    assert_eq!(selector.seat, super::projection::seat_id(swarm, &session));
+    let gate = gov.writes.lock().await;
+    let task_gov = gov.clone();
+    let submit = tokio::spawn(async move {
+        request(
+            &task_gov,
+            CLIENT,
+            Request::Submit {
+                op: OP,
+                seat: selector,
+                command: Command::Send {
+                    text: "blocked by scope removal".into(),
+                },
+            },
+        )
+        .await
+    });
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    enroll_scopes(home.path(), &["other-mission"]);
+    drop(gate);
+    assert_eq!(
+        submit.await.unwrap(),
+        Reply::Submitted {
+            outcome: SubmitOutcome::Refused {
+                reason: Refusal::NotVisible,
+                op: Some(OP)
+            }
+        }
+    );
+    let service: MissionKey = "controller".parse().unwrap();
+    let claim = gov.store.claim(&service, OP).unwrap();
+    assert!(
+        claim.is_none() || claim.unwrap().receipt.is_none(),
+        "no receipt stored for a scope-removed submit"
+    );
+    restore_home(previous);
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn submit_rechecks_scope_after_gate_for_remote_seat() {
+    let _lock = crate::storage::lock_test_env();
+    let previous = jcode_env::var_os("JCODE_HOME");
+    let home = tempfile::tempdir().unwrap();
+    let receiver = tempfile::tempdir().unwrap();
+    crate::env::set_var("JCODE_HOME", home.path());
+    let fixture = fixture(home.path(), SeatLifecycle::Running).await;
+    write_link(
+        home.path(),
+        &format!("{COORD} fox@ai-core {PEER} session_fox"),
+    );
+    let wakes = Arc::new(AtomicU64::new(0));
+    let (requests, _drop_reply) = start_transport(receiver.path(), wakes);
+    let (_, seat) = inspect_remote(&fixture).await;
+    let selector = SeatSelector {
+        swarm: fixture.swarm,
+        seat: seat.id,
+    };
+
+    let gate = fixture.gov.writes.lock().await;
+    let task_gov = fixture.gov.clone();
+    let send = tokio::spawn(async move {
+        request(
+            &task_gov,
+            CLIENT,
+            Request::Submit {
+                op: OP,
+                seat: selector,
+                command: Command::Send {
+                    text: "blocked remote send".into(),
+                },
+            },
+        )
+        .await
+    });
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    enroll_scopes(home.path(), &["other-mission"]);
+    drop(gate);
+    assert_eq!(
+        send.await.unwrap(),
+        Reply::Submitted {
+            outcome: SubmitOutcome::Refused {
+                reason: Refusal::NotVisible,
+                op: Some(OP)
+            }
+        }
+    );
+    assert_eq!(requests.load(Ordering::SeqCst), 0, "no remote message sent");
+
+    enroll_scopes(home.path(), &["mission"]);
+    let stop_op = OpId::from_bytes([0x75; 16]);
+    let gate = fixture.gov.writes.lock().await;
+    let task_gov = fixture.gov.clone();
+    let stop = tokio::spawn(async move {
+        request(
+            &task_gov,
+            CLIENT,
+            Request::Submit {
+                op: stop_op,
+                seat: selector,
+                command: Command::Stop {},
+            },
+        )
+        .await
+    });
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    enroll_scopes(home.path(), &["other-mission"]);
+    drop(gate);
+    assert_eq!(
+        stop.await.unwrap(),
+        Reply::Submitted {
+            outcome: SubmitOutcome::Refused {
+                reason: Refusal::NotVisible,
+                op: Some(stop_op)
+            }
+        }
+    );
+    enroll_scopes(home.path(), &["mission"]);
+    let (_, seat_after) = inspect_remote(&fixture).await;
+    assert_eq!(seat_after.remote.unwrap().stop, None);
+    let service: MissionKey = "controller".parse().unwrap();
+    assert!(fixture.gov.store.claim(&service, OP).unwrap().is_none());
+    assert!(
+        fixture
+            .gov
+            .store
+            .claim(&service, stop_op)
+            .unwrap()
+            .is_none()
+    );
+    restore_home(previous);
 }
 
 #[derive(Default)]

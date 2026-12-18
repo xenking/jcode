@@ -790,7 +790,7 @@ fn running_member(
     (member, event_rx)
 }
 
-async fn governance_with_member(home: &Path) -> (Arc<Governance>, String) {
+pub(super) async fn governance_with_member(home: &Path) -> (Arc<Governance>, String) {
     use crate::{agent::Agent, tool::Registry};
 
     let mut agent = Agent::new(Arc::new(EndTurn), Registry::empty());

@@ -10,7 +10,7 @@ use jcode_federation_types::{
 };
 
 use super::super::inbox::Delivery;
-use super::{Governance, Principal, projection::seat_id, refused_submit, store::Claim};
+use super::{Credential, Governance, projection::seat_id, refused_submit, store::Claim};
 use crate::server::{live_turn::wake_input, update_member_status};
 
 const MAX_MESSAGE: usize = 64 * 1024;
@@ -18,14 +18,25 @@ const MAX_MESSAGE: usize = 64 * 1024;
 impl Governance {
     pub(super) async fn submit(
         &self,
-        principal: &Principal,
-        native: Option<&str>,
+        credential: Credential,
         op: OpId,
         seat: SeatSelector,
         command: Command,
     ) -> Result<SubmitOutcome> {
         let _write = self.writes.lock().await;
         let refused = |reason| refused_submit(Some(op), reason);
+        let Some((policy, principal)) = self.authority(credential)? else {
+            return Ok(refused(Refusal::NotVisible));
+        };
+        let Some(native) = self.scope(&policy, &principal, seat.swarm)? else {
+            return Ok(refused(Refusal::NotVisible));
+        };
+        if matches!(&command, Command::Start {}) {
+            return Ok(refused(Refusal::StartUnavailable));
+        }
+        if matches!(&command, Command::Restore {}) {
+            return Ok(refused(Refusal::RestoreUnavailable));
+        }
         if let Command::Send { text } = &command
             && (text.trim().is_empty() || text.len() > MAX_MESSAGE)
         {
@@ -80,7 +91,7 @@ impl Governance {
         let Some((members, session)) = local else {
             drop(_write);
             return self
-                .submit_remote(service, native, op, seat, command, payload, prior.is_some())
+                .submit_remote(credential, op, seat, command, payload, prior.is_some())
                 .await;
         };
         if matches!(command, Command::Send { .. }) && crate::turn_activity::stop_state(&session)? {
@@ -195,8 +206,7 @@ impl Governance {
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn submit_remote(
         &self,
-        service: &MissionKey,
-        native: Option<&str>,
+        credential: Credential,
         op: OpId,
         seat: SeatSelector,
         command: Command,
@@ -204,6 +214,13 @@ impl Governance {
         had_prior: bool,
     ) -> Result<SubmitOutcome> {
         let _write = self.writes.lock().await;
+        let Some((policy, principal)) = self.authority(credential)? else {
+            return Ok(refused_submit(Some(op), Refusal::NotVisible));
+        };
+        let Some(native) = self.scope(&policy, &principal, seat.swarm)? else {
+            return Ok(refused_submit(Some(op), Refusal::NotVisible));
+        };
+        let service = &principal.service;
         // `submit` checked the claim before it released this gate. Recheck
         // here so concurrent submits reusing an operation ID cannot both
         // treat it as absent or overwrite another payload's claim.

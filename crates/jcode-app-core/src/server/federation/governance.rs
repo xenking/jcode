@@ -346,11 +346,28 @@ impl Governance {
     }
 
     async fn dispatch(&self, credential: Credential, request: Request) -> Result<Reply> {
-        // Read enrollment under the mutation gate, not before a request that
-        // could otherwise wait behind an obsolete authorization decision.
-        let _write = match request {
+        // Mutation requests read enrollment under the mutation gate so an
+        // authorization decision cannot be obsolete by the time they act.
+        // EnsureSwarm holds it here; Submit acquires and reloads it inside
+        // `submit` so a remote network wait does not hold this gate.
+        let _write = match &request {
             Request::EnsureSwarm { .. } => Some(self.writes.lock().await),
             _ => None,
+        };
+        let request = match request {
+            Request::Submit { op, seat, command } => {
+                let outcome = match self.submit(credential, op, seat, command).await {
+                    Ok(outcome) => outcome,
+                    Err(error) => {
+                        crate::logging::warn(&format!(
+                            "governance submit is unresolved: {error:#}"
+                        ));
+                        SubmitOutcome::Unknown { op }
+                    }
+                };
+                return Ok(Reply::Submitted { outcome });
+            }
+            other => other,
         };
         let Some((policy, principal)) = self.authority(credential)? else {
             return Ok(refused_for(&request, Refusal::NotVisible));
@@ -371,29 +388,10 @@ impl Governance {
                 };
                 Reply::Snapshot(self.inspect(swarm, native).await)
             }
-            Request::Submit { op, seat, command } => {
-                let outcome = match self.scope(&policy, &principal, seat.swarm)? {
-                    None => refused_submit(Some(op), Refusal::NotVisible),
-                    Some(_) if matches!(command, Command::Start {}) => {
-                        refused_submit(Some(op), Refusal::StartUnavailable)
-                    }
-                    Some(_) if matches!(command, Command::Restore {}) => {
-                        refused_submit(Some(op), Refusal::RestoreUnavailable)
-                    }
-                    Some(native) => {
-                        match self.submit(&principal, native, op, seat, command).await {
-                            Ok(outcome) => outcome,
-                            Err(error) => {
-                                crate::logging::warn(&format!(
-                                    "governance submit is unresolved: {error:#}"
-                                ));
-                                SubmitOutcome::Unknown { op }
-                            }
-                        }
-                    }
-                };
-                Reply::Submitted { outcome }
-            }
+            // Handled under its own mutation gate above.
+            Request::Submit { op, .. } => Reply::Submitted {
+                outcome: refused_submit(Some(op), Refusal::NotVisible),
+            },
             Request::GetObject { swarm, .. } => {
                 if self.scope(&policy, &principal, swarm)?.is_some() {
                     refused(Refusal::ObjectTransferUnavailable)
