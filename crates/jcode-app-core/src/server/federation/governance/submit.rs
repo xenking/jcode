@@ -2,9 +2,10 @@ use std::sync::Arc;
 
 use anyhow::{Result, anyhow};
 use jcode_federation_types::{
-    DaemonId, MessageId, OpId, RefusalKind, Reply as InboxReply,
+    DaemonId, Digest, MessageId, OpId, RefusalKind, Reply as InboxReply,
     governance::{
-        Command, Effect, Receipt, Refusal, SeatSelector, SubmitOutcome, derived_id, payload_digest,
+        Command, Effect, MissionKey, Receipt, Refusal, RemoteStop, SeatSelector, SeatStatus,
+        SubmitOutcome, derived_id, payload_digest,
     },
 };
 
@@ -57,24 +58,29 @@ impl Governance {
                 return Ok(SubmitOutcome::Receipt(Receipt {
                     op,
                     seat,
-                    effect: Effect::StopAccepted,
+                    effect: Effect::StopAccepted {
+                        stopped: None,
+                        detail: None,
+                    },
                 }));
             }
         }
 
-        let members = Arc::clone(&self.swarm.members).read_owned().await;
-        let Some(member) = members.values().find(|member| {
-            native.is_some()
-                && member.swarm_id.as_deref() == native
-                && seat_id(seat.swarm, &member.session_id) == seat.seat
-        }) else {
-            return Ok(if prior.is_some() {
-                SubmitOutcome::Unknown { op }
-            } else {
-                refused(Refusal::NotVisible)
+        let local = {
+            let members = Arc::clone(&self.swarm.members).read_owned().await;
+            let session = members.values().find_map(|member| {
+                (native.is_some()
+                    && member.swarm_id.as_deref() == native
+                    && seat_id(seat.swarm, &member.session_id) == seat.seat)
+                    .then(|| member.session_id.clone())
             });
+            session.map(|session| (members, session))
         };
-        let session = member.session_id.clone();
+        let Some((members, session)) = local else {
+            return self
+                .submit_remote(service, native, op, seat, command, payload, prior.is_some())
+                .await;
+        };
         if matches!(command, Command::Send { .. }) && crate::turn_activity::stop_state(&session)? {
             return Ok(refused(Refusal::SeatStopped));
         }
@@ -158,7 +164,10 @@ impl Governance {
                     ])
                     .await;
                 });
-                Effect::StopAccepted
+                Effect::StopAccepted {
+                    stopped: None,
+                    detail: None,
+                }
             }
             Command::Start {} | Command::Restore {} => {
                 return Err(anyhow!("unauthorized lifecycle command reached submit"));
@@ -174,6 +183,179 @@ impl Governance {
             },
         )?;
         Ok(SubmitOutcome::Receipt(receipt))
+    }
+
+    /// A seat this daemon roots but another daemon hosts. Send follows the
+    /// coordinator's direct-message path under one deterministic remote
+    /// operation ID, so a retry after a dropped link delivers once. Stop uses
+    /// the federation stop a coordinator's `swarm stop` uses and reports
+    /// whether host proof is already in hand.
+    async fn submit_remote(
+        &self,
+        service: &MissionKey,
+        native: Option<&str>,
+        op: OpId,
+        seat: SeatSelector,
+        command: Command,
+        payload: Digest,
+        had_prior: bool,
+    ) -> Result<SubmitOutcome> {
+        let refused = |reason| refused_submit(Some(op), reason);
+        let Some(native) = native else {
+            return Ok(if had_prior {
+                SubmitOutcome::Unknown { op }
+            } else {
+                refused(Refusal::NotVisible)
+            });
+        };
+        self.refresh_remote();
+        let sessions = self.sessions_for(native).await;
+        let Some((coordinator, remote, status)) = self.remote.find(seat.seat, &sessions) else {
+            return Ok(if had_prior {
+                SubmitOutcome::Unknown { op }
+            } else {
+                refused(Refusal::NotVisible)
+            });
+        };
+        let stopped = matches!(status, SeatStatus::Stopped)
+            || matches!(remote.stop.as_ref(), Some(RemoteStop::Pending));
+        let effect = match command {
+            Command::Send { text } => {
+                if stopped {
+                    return Ok(refused(Refusal::SeatStopped));
+                }
+                let Some(link) = crate::server::harness_listener::federation::linked_target(
+                    &coordinator,
+                    &remote.address,
+                ) else {
+                    return Ok(refused(Refusal::Unavailable));
+                };
+                if !had_prior {
+                    self.store.save_claim(
+                        service,
+                        op,
+                        &Claim {
+                            payload,
+                            receipt: None,
+                        },
+                    )?;
+                }
+                let remote_op =
+                    derived_id("governance-dm", &[&service.to_string(), &op.to_string()]);
+                match crate::server::harness_listener::federation::send_direct_message_with_op(
+                    &link, text, None, remote_op,
+                )
+                .await
+                {
+                    Ok(crate::server::harness_listener::federation::DirectSend::Delivered(
+                        receipt,
+                    )) => Effect::MessageAccepted {
+                        message: receipt.message,
+                    },
+                    Ok(crate::server::harness_listener::federation::DirectSend::Refused(
+                        refusal,
+                    )) => return Ok(refused(map_refusal(&refusal))),
+                    Ok(crate::server::harness_listener::federation::DirectSend::Unknown(_))
+                    | Err(_) => return Ok(SubmitOutcome::Unknown { op }),
+                }
+            }
+            Command::Stop {} => {
+                if !had_prior {
+                    self.store.save_claim(
+                        service,
+                        op,
+                        &Claim {
+                            payload,
+                            receipt: None,
+                        },
+                    )?;
+                }
+                if matches!(status, SeatStatus::Stopped) {
+                    Effect::StopAccepted {
+                        stopped: Some(true),
+                        detail: None,
+                    }
+                } else {
+                    let event = if let Some(event) =
+                        crate::server::harness_listener::federation::spawn::stop_response(
+                            0,
+                            &coordinator,
+                            &remote.address,
+                        )
+                        .await
+                    {
+                        Some(event)
+                    } else {
+                        crate::server::harness_listener::federation::roster::stop_response(
+                            0,
+                            &coordinator,
+                            &remote.address,
+                        )
+                    };
+                    match event {
+                        Some(crate::protocol::ServerEvent::RuntimeCommandResult {
+                            data,
+                            message,
+                            ..
+                        }) => Effect::StopAccepted {
+                            stopped: data.get("stopped").and_then(|value| value.as_bool()),
+                            detail: (!message.is_empty()).then_some(message),
+                        },
+                        Some(crate::protocol::ServerEvent::RosterStopQueued { host, .. }) => {
+                            Effect::StopAccepted {
+                                stopped: Some(false),
+                                detail: Some(format!("Stop pending on {host}: {}", remote.address)),
+                            }
+                        }
+                        Some(crate::protocol::ServerEvent::Done { .. }) => Effect::StopAccepted {
+                            stopped: Some(true),
+                            detail: None,
+                        },
+                        Some(crate::protocol::ServerEvent::Error { message, .. }) => {
+                            crate::logging::warn(&format!(
+                                "governance remote stop refused: {message}"
+                            ));
+                            return Ok(refused(Refusal::Unavailable));
+                        }
+                        Some(other) => {
+                            crate::logging::warn(&format!(
+                                "governance remote stop unexpected event: {other:?}"
+                            ));
+                            return Ok(SubmitOutcome::Unknown { op });
+                        }
+                        None => {
+                            return Ok(if had_prior {
+                                SubmitOutcome::Unknown { op }
+                            } else {
+                                refused(Refusal::NotVisible)
+                            });
+                        }
+                    }
+                }
+            }
+            Command::Start {} | Command::Restore {} => {
+                return Err(anyhow!("unauthorized lifecycle command reached submit"));
+            }
+        };
+        let receipt = Receipt { op, seat, effect };
+        self.store.save_claim(
+            service,
+            op,
+            &Claim {
+                payload,
+                receipt: Some(receipt.clone()),
+            },
+        )?;
+        Ok(SubmitOutcome::Receipt(receipt))
+    }
+}
+
+fn map_refusal(refusal: &jcode_federation_types::Refusal) -> Refusal {
+    match refusal.kind {
+        RefusalKind::NotVisible => Refusal::NotVisible,
+        RefusalKind::OpConflict => Refusal::OpConflict,
+        RefusalKind::Unavailable => Refusal::Unavailable,
+        _ => Refusal::Unavailable,
     }
 }
 

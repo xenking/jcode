@@ -57,6 +57,24 @@ pub(in crate::server) fn rows_snapshot(session: &str) -> Vec<RosterRow> {
     }
 }
 
+/// Every Observe roster row across coordinator sessions, without consuming
+/// them. Execute rows (seats rooted elsewhere and hosted here) are excluded.
+pub(in crate::server) fn observe_rows_snapshot() -> Vec<(String, RosterRow)> {
+    let Some(roster) = active() else {
+        return Vec::new();
+    };
+    roster
+        .rows(Instant::now())
+        .into_iter()
+        .flat_map(|(session, rows)| {
+            rows.into_iter()
+                .map(move |row| (session.clone(), row))
+                .collect::<Vec<_>>()
+        })
+        .filter(|(_, row)| !row.hosted_here)
+        .collect()
+}
+
 pub(in crate::server) fn stop_response(
     id: u64,
     requester: &str,

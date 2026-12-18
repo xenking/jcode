@@ -82,7 +82,10 @@ async fn stopped_restart_state(home: &Path) -> RestartState {
                 receipt: Some(Receipt {
                     op: OP,
                     seat: selector,
-                    effect: jcode_federation_types::governance::Effect::StopAccepted,
+                    effect: jcode_federation_types::governance::Effect::StopAccepted {
+                        stopped: None,
+                        detail: None,
+                    },
                 }),
             },
         )

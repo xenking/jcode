@@ -1,0 +1,808 @@
+//! Client-visible governance behaviour for seats the rooting daemon hosts
+//! elsewhere: inspect, the status stream, send and stop through federation.
+
+use std::{
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+
+use jcode_federation_types::{
+    Cursor, DaemonId, OpId,
+    governance::{
+        Command, Effect, MissionKey, Receipt, Refusal, RemoteLink, RemoteSeat, RemoteStop,
+        ReplayItem, SeatId, SeatSelector, SeatStatus, SubmitOutcome, TranscriptResume,
+        payload_digest,
+    },
+    roster::{RosterReply, SeatBinding, SeatEvent, SeatLifecycle, StopProof},
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt, DuplexStream},
+    sync::mpsc,
+};
+
+use super::super::roster::{self, PathKind, Roster};
+use super::super::{
+    inbox::{Delivery, Inbox, Progress, Wakes},
+    request::Outbox,
+    send,
+};
+use super::tests::{CLIENT, OP, OTHER, ensured, reply, request, setup, stream};
+use super::*;
+use crate::server::session_manager::SessionManager;
+
+const COORD: &str = "session_root";
+const PEER: DaemonId = DaemonId::from_bytes([9; 32]);
+const SELF_DAEMON: DaemonId = DaemonId::from_bytes([1; 32]);
+
+fn member(
+    session: &str,
+    swarm_id: &str,
+    status: jcode_swarm_core::SwarmLifecycleStatus,
+    name: &str,
+) -> (
+    crate::server::SwarmMember,
+    mpsc::UnboundedReceiver<crate::protocol::ServerEvent>,
+) {
+    use jcode_swarm_core::{SwarmMemberRecord, SwarmRole};
+    let (event_tx, event_rx) = mpsc::unbounded_channel();
+    let member = crate::server::SwarmMember::from_record(
+        SwarmMemberRecord {
+            session_id: session.to_owned(),
+            working_dir: None,
+            swarm_id: Some(swarm_id.to_owned()),
+            swarm_enabled: true,
+            status,
+            detail: None,
+            task_label: None,
+            friendly_name: Some(name.to_owned()),
+            report_back_to_session_id: None,
+            latest_completion_report: None,
+            role: SwarmRole::from("agent".to_owned()),
+            is_headless: true,
+        },
+        event_tx,
+    );
+    (member, event_rx)
+}
+
+struct Fixture {
+    gov: Arc<Governance>,
+    swarm: SwarmId,
+    remote_seat: SeatId,
+    roster: Arc<Roster>,
+    binding: SeatBinding,
+}
+
+async fn fixture(home: &Path, status: SeatLifecycle) -> Fixture {
+    use jcode_swarm_core::SwarmLifecycleStatus;
+    let gov = setup(home, Arc::new(SessionManager::new()));
+    let (local, mut events) = member(
+        "session_local",
+        "native",
+        SwarmLifecycleStatus::Ready,
+        "local",
+    );
+    gov.swarm
+        .members
+        .write()
+        .await
+        .insert("session_local".into(), local);
+    gov.swarm.swarms_by_id.write().await.insert(
+        "native".into(),
+        ["session_local".to_owned(), COORD.to_owned()].into(),
+    );
+    tokio::spawn(async move { while events.recv().await.is_some() {} });
+
+    let remote_seat = SeatId(OpId::from_bytes([0x31; 16]));
+    let binding = SeatBinding {
+        seat: remote_seat,
+        coordinator: COORD.parse().unwrap(),
+        executor: "session_fox".parse().unwrap(),
+    };
+    let dir = home.join("federation");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("roster-seats"),
+        format!(
+            "observe {} {COORD} session_fox {PEER} fox@ai-core\n",
+            remote_seat.0
+        ),
+    )
+    .unwrap();
+    let roster = Roster::new(dir);
+    roster.refresh_bindings().unwrap();
+    roster::activate_test(&roster);
+    roster
+        .ingest(
+            PEER,
+            &binding,
+            RosterReply::Event(SeatEvent {
+                cursor: Cursor(1),
+                lifecycle: status,
+            }),
+            PathKind::Direct,
+        )
+        .unwrap();
+    let swarm = ensured(&gov).await;
+    Fixture {
+        gov,
+        swarm,
+        remote_seat,
+        roster,
+        binding,
+    }
+}
+
+fn restore_home(previous: Option<std::ffi::OsString>) {
+    match previous {
+        Some(previous) => crate::env::set_var("JCODE_HOME", previous),
+        None => crate::env::remove_var("JCODE_HOME"),
+    }
+}
+
+async fn inspect_remote(fixture: &Fixture) -> (Snapshot, Seat) {
+    let Reply::Snapshot(snapshot) = request(
+        &fixture.gov,
+        CLIENT,
+        Request::Inspect {
+            swarm: fixture.swarm,
+        },
+    )
+    .await
+    else {
+        panic!("expected a snapshot")
+    };
+    let seat = snapshot
+        .seats
+        .iter()
+        .find(|seat| seat.id == fixture.remote_seat)
+        .cloned()
+        .expect("remote seat in inspect");
+    (snapshot, seat)
+}
+
+async fn next_status(
+    client: &mut DuplexStream,
+) -> (Cursor, SeatId, SeatStatus, Option<RemoteSeat>) {
+    loop {
+        match reply(client).await {
+            Reply::Replay {
+                item: ReplayItem::Heartbeat,
+            } => continue,
+            Reply::Replay {
+                item:
+                    ReplayItem::SeatStatus {
+                        cursor,
+                        seat,
+                        status,
+                        remote,
+                    },
+            } => return (cursor, seat, status, remote),
+            other => panic!("unexpected replay item: {other:?}"),
+        }
+    }
+}
+
+async fn maybe_reply(client: &mut DuplexStream, wait: Duration) -> Option<Reply> {
+    tokio::time::timeout(wait, async {
+        let mut header = [0u8; 4];
+        if client.read_exact(&mut header).await.is_err() {
+            return None;
+        }
+        let mut body = vec![0; jcode_federation_types::frame_len(header).unwrap()];
+        if client.read_exact(&mut body).await.is_err() {
+            return None;
+        }
+        Some(jcode_federation_types::decode_frame(&body).unwrap())
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn inspect_lists_a_remote_seat_once_with_address_host_and_old_shape() {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let fixture = fixture(home.path(), SeatLifecycle::Running).await;
+    let (snapshot, seat) = inspect_remote(&fixture).await;
+    assert_eq!(snapshot.seats.len(), 2, "one local and one remote seat");
+    assert_eq!(
+        snapshot
+            .seats
+            .iter()
+            .filter(|seat| seat.id == fixture.remote_seat)
+            .count(),
+        1,
+        "a remote seat appears once"
+    );
+    assert_eq!(seat.status, SeatStatus::Running);
+    assert_eq!(seat.label.as_deref(), Some("fox"));
+    let remote = seat.remote.as_ref().expect("remote facts are present");
+    assert_eq!(remote.address, "fox@ai-core");
+    assert_eq!(remote.host, "ai-core");
+    assert_eq!(remote.link, RemoteLink::Connected);
+    assert_eq!(remote.stop, None);
+    assert!(
+        snapshot
+            .seats
+            .iter()
+            .filter(|seat| seat.id == super::projection::seat_id(fixture.swarm, "session_local"))
+            .all(|seat| seat.remote.is_none()),
+        "local seats stay exactly local"
+    );
+
+    // An old-shape client ignores the added fields and still sees a known
+    // status for the remote seat.
+    let json = serde_json::to_value(Reply::Snapshot(snapshot)).unwrap();
+    #[derive(serde::Deserialize)]
+    struct LegacySnapshot {
+        seats: Vec<LegacySeat>,
+    }
+    #[derive(serde::Deserialize)]
+    struct LegacySeat {
+        id: SeatId,
+        label: Option<String>,
+        status: String,
+    }
+    let legacy: LegacySnapshot = serde_json::from_value(json).unwrap();
+    assert_eq!(legacy.seats.len(), 2);
+    let old_remote = legacy
+        .seats
+        .iter()
+        .find(|seat| seat.id == fixture.remote_seat)
+        .unwrap();
+    assert_eq!(old_remote.status, "running");
+    assert!(old_remote.label.is_some());
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn remote_status_changes_reach_the_stream_and_resume_without_loss_or_repeat() {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let fixture = fixture(home.path(), SeatLifecycle::Running).await;
+    let (snapshot, _) = inspect_remote(&fixture).await;
+    let (mut live, task) = stream(
+        &fixture.gov,
+        CLIENT,
+        &Request::Subscribe {
+            swarm: fixture.swarm,
+            after: snapshot.cursor,
+            transcript: Vec::new(),
+        },
+    )
+    .await;
+    fixture
+        .roster
+        .ingest(
+            PEER,
+            &fixture.binding,
+            RosterReply::Event(SeatEvent {
+                cursor: Cursor(2),
+                lifecycle: SeatLifecycle::Waiting,
+            }),
+            PathKind::Direct,
+        )
+        .unwrap();
+    let (applied, seat, status, remote) = next_status(&mut live).await;
+    assert_eq!(seat, fixture.remote_seat);
+    assert_eq!(status, SeatStatus::Waiting);
+    assert_eq!(remote.unwrap().host, "ai-core");
+    live.shutdown().await.unwrap();
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+
+    // The status changes again while no client is connected.
+    fixture
+        .roster
+        .ingest(
+            PEER,
+            &fixture.binding,
+            RosterReply::Event(SeatEvent {
+                cursor: Cursor(3),
+                lifecycle: SeatLifecycle::Running,
+            }),
+            PathKind::Direct,
+        )
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(220)).await;
+    let (mut live, task) = stream(
+        &fixture.gov,
+        CLIENT,
+        &Request::Subscribe {
+            swarm: fixture.swarm,
+            after: applied,
+            transcript: Vec::new(),
+        },
+    )
+    .await;
+    let (resumed, seat, status, _) = next_status(&mut live).await;
+    assert!(resumed > applied);
+    assert_eq!(seat, fixture.remote_seat);
+    assert_eq!(status, SeatStatus::Running);
+    live.shutdown().await.unwrap();
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+
+    // A cursor after the change replays nothing for that seat.
+    let (mut live, task) = stream(
+        &fixture.gov,
+        CLIENT,
+        &Request::Subscribe {
+            swarm: fixture.swarm,
+            after: resumed,
+            transcript: Vec::new(),
+        },
+    )
+    .await;
+    let first = reply(&mut live).await;
+    assert_eq!(
+        first,
+        Reply::Replay {
+            item: ReplayItem::Heartbeat
+        }
+    );
+    assert!(
+        maybe_reply(&mut live, Duration::from_millis(300))
+            .await
+            .is_none(),
+        "no repeated status item"
+    );
+    live.shutdown().await.unwrap();
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn remote_unreachable_and_back_reaches_the_stream() {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let fixture = fixture(home.path(), SeatLifecycle::Running).await;
+    let (snapshot, _) = inspect_remote(&fixture).await;
+    let (mut live, task) = stream(
+        &fixture.gov,
+        CLIENT,
+        &Request::Subscribe {
+            swarm: fixture.swarm,
+            after: snapshot.cursor,
+            transcript: Vec::new(),
+        },
+    )
+    .await;
+    // The roster link deadline is four seconds of silence.
+    tokio::time::sleep(Duration::from_millis(4300)).await;
+    let (_, seat, status, remote) = next_status(&mut live).await;
+    assert_eq!(seat, fixture.remote_seat);
+    assert_eq!(
+        status,
+        SeatStatus::Running,
+        "unreachability keeps last seen status"
+    );
+    assert_eq!(remote.unwrap().link, RemoteLink::Unreachable);
+
+    fixture
+        .roster
+        .ingest(
+            PEER,
+            &fixture.binding,
+            RosterReply::Pulse { head: Cursor(1) },
+            PathKind::Direct,
+        )
+        .unwrap();
+    let (_, seat, status, remote) = next_status(&mut live).await;
+    assert_eq!(seat, fixture.remote_seat);
+    assert_eq!(status, SeatStatus::Running);
+    assert_eq!(remote.unwrap().link, RemoteLink::Connected);
+    live.shutdown().await.unwrap();
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn remote_stop_reports_pending_then_stopped_and_other_scopes_are_refused() {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let fixture = fixture(home.path(), SeatLifecycle::Running).await;
+    let selector = SeatSelector {
+        swarm: fixture.swarm,
+        seat: fixture.remote_seat,
+    };
+    let stop = Request::Submit {
+        op: OpId::from_bytes([0x44; 16]),
+        seat: selector.clone(),
+        command: Command::Stop {},
+    };
+    let Reply::Submitted {
+        outcome: SubmitOutcome::Receipt(Receipt { effect, .. }),
+    } = request(&fixture.gov, CLIENT, stop.clone()).await
+    else {
+        panic!("expected a stop receipt")
+    };
+    let Effect::StopAccepted { stopped, detail } = effect else {
+        panic!("expected stop accepted")
+    };
+    assert_eq!(stopped, Some(false));
+    assert!(
+        detail.as_deref().unwrap_or_default().contains("pending"),
+        "{detail:?}"
+    );
+
+    let (_, seat) = inspect_remote(&fixture).await;
+    assert_eq!(seat.remote.unwrap().stop, Some(RemoteStop::Pending));
+
+    // Another service scope cannot send or stop this swarm's remote seat.
+    let expected = refused_for(&stop, Refusal::NotVisible);
+    assert_eq!(request(&fixture.gov, OTHER, stop).await, expected);
+    let send = Request::Submit {
+        op: OpId::from_bytes([0x45; 16]),
+        seat: selector.clone(),
+        command: Command::Send { text: "no".into() },
+    };
+    assert_eq!(
+        request(&fixture.gov, OTHER, send.clone()).await,
+        refused_for(&send, Refusal::NotVisible)
+    );
+
+    // Host proof reaches the coordinator roster; the next stop reports it.
+    fixture
+        .roster
+        .ingest(
+            PEER,
+            &fixture.binding,
+            RosterReply::Event(SeatEvent {
+                cursor: Cursor(2),
+                lifecycle: SeatLifecycle::Stopped {
+                    proof: StopProof {
+                        op: OpId::from_bytes([0x44; 16]),
+                    },
+                },
+            }),
+            PathKind::Direct,
+        )
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let (_, seat) = inspect_remote(&fixture).await;
+    assert_eq!(seat.status, SeatStatus::Stopped);
+    assert_eq!(seat.remote.unwrap().stop, None);
+    let again = Request::Submit {
+        op: OpId::from_bytes([0x46; 16]),
+        seat: selector,
+        command: Command::Stop {},
+    };
+    let Reply::Submitted {
+        outcome: SubmitOutcome::Receipt(Receipt { effect, .. }),
+    } = request(&fixture.gov, CLIENT, again).await
+    else {
+        panic!("expected a second stop receipt")
+    };
+    assert_eq!(
+        effect,
+        Effect::StopAccepted {
+            stopped: Some(true),
+            detail: None
+        }
+    );
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn a_host_only_daemon_does_not_expose_a_seat_it_hosts_elsewhere() {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    use jcode_swarm_core::SwarmLifecycleStatus;
+    let gov = setup(home.path(), Arc::new(SessionManager::new()));
+    let (local, mut events) = member(
+        "session_local",
+        "native",
+        SwarmLifecycleStatus::Ready,
+        "local",
+    );
+    gov.swarm
+        .members
+        .write()
+        .await
+        .insert("session_local".into(), local);
+    gov.swarm
+        .swarms_by_id
+        .write()
+        .await
+        .insert("native".into(), ["session_local".to_owned()].into());
+    tokio::spawn(async move { while events.recv().await.is_some() {} });
+    let hosted = SeatId(OpId::from_bytes([0x55; 16]));
+    let dir = home.path().join("federation");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("roster-seats"),
+        format!(
+            "execute {} session_coord session_local {PEER} coord@root\n",
+            hosted.0
+        ),
+    )
+    .unwrap();
+    let roster = Roster::new(dir);
+    roster.refresh_bindings().unwrap();
+    roster::activate_test(&roster);
+    let swarm = ensured(&gov).await;
+    let Reply::Snapshot(snapshot) = request(&gov, CLIENT, Request::Inspect { swarm }).await else {
+        panic!("expected a snapshot")
+    };
+    assert!(
+        snapshot.seats.iter().all(|seat| seat.id != hosted),
+        "the host-side Execute row is not a governance seat: {:?}",
+        snapshot.seats
+    );
+    assert_eq!(snapshot.seats.len(), 1);
+    assert!(snapshot.seats[0].remote.is_none());
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn remote_seat_transcript_is_a_typed_unavailable_not_silence() {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let fixture = fixture(home.path(), SeatLifecycle::Running).await;
+    enroll(
+        home.path(),
+        CLIENT,
+        "controller".parse().unwrap(),
+        ["mission".parse().unwrap()].into(),
+        ["mission".parse().unwrap()].into(),
+        Default::default(),
+    )
+    .unwrap();
+    let (snapshot, _) = inspect_remote(&fixture).await;
+    let (mut live, task) = stream(
+        &fixture.gov,
+        CLIENT,
+        &Request::Subscribe {
+            swarm: fixture.swarm,
+            after: snapshot.cursor,
+            transcript: vec![TranscriptResume {
+                seat: fixture.remote_seat,
+                after: jcode_federation_types::governance::Position(0),
+            }],
+        },
+    )
+    .await;
+    let mut seen_unavailable = false;
+    for _ in 0..4 {
+        match reply(&mut live).await {
+            Reply::Replay {
+                item: ReplayItem::TranscriptUnavailable { seat },
+            } => {
+                assert_eq!(seat, fixture.remote_seat);
+                seen_unavailable = true;
+                break;
+            }
+            Reply::Replay {
+                item: ReplayItem::Heartbeat,
+            } => continue,
+            other => panic!("unexpected reply: {other:?}"),
+        }
+    }
+    assert!(seen_unavailable);
+    live.shutdown().await.unwrap();
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn no_federation_keeps_inspect_and_stream_local() {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    use jcode_swarm_core::SwarmLifecycleStatus;
+    let gov = setup(home.path(), Arc::new(SessionManager::new()));
+    let (local, mut events) = member(
+        "session_local",
+        "native",
+        SwarmLifecycleStatus::Running,
+        "local",
+    );
+    gov.swarm
+        .members
+        .write()
+        .await
+        .insert("session_local".into(), local);
+    gov.swarm
+        .swarms_by_id
+        .write()
+        .await
+        .insert("native".into(), ["session_local".to_owned()].into());
+    tokio::spawn(async move { while events.recv().await.is_some() {} });
+    let swarm = ensured(&gov).await;
+    let Reply::Snapshot(snapshot) = request(&gov, CLIENT, Request::Inspect { swarm }).await else {
+        panic!("expected a snapshot")
+    };
+    assert_eq!(snapshot.seats.len(), 1);
+    assert_eq!(snapshot.seats[0].status, SeatStatus::Running);
+    assert!(snapshot.seats[0].remote.is_none());
+}
+
+#[derive(Default)]
+struct CountWakes {
+    wakes: Arc<AtomicU64>,
+}
+
+impl Wakes for CountWakes {
+    fn session_exists(&self, session: &jcode_federation_types::SessionKey) -> bool {
+        session.as_str() == "session_fox"
+    }
+
+    fn wake(&self, _delivery: &Delivery) -> anyhow::Result<()> {
+        self.wakes.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn progress(&self, _delivery: &Delivery) -> anyhow::Result<Progress> {
+        Ok(Progress::Queued)
+    }
+}
+
+fn write_link(dir: &Path, line: &str) {
+    std::fs::create_dir_all(dir.join("federation")).unwrap();
+    std::fs::write(dir.join("federation").join("links"), format!("{line}\n")).unwrap();
+}
+
+fn start_transport(
+    receiver_dir: &Path,
+    wakes: Arc<AtomicU64>,
+) -> (Arc<AtomicU64>, Arc<AtomicBool>) {
+    let receiver_links = receiver_dir.join("links");
+    std::fs::write(
+        &receiver_links,
+        format!("session_fox coord@root {SELF_DAEMON} session_root\n"),
+    )
+    .unwrap();
+    let inbox = Arc::new(
+        Inbox::open(
+            receiver_dir.join("inbox"),
+            receiver_links,
+            CountWakes {
+                wakes: Arc::clone(&wakes),
+            },
+        )
+        .unwrap(),
+    );
+    let (outbox, mut outgoing) = Outbox::channel();
+    #[cfg(feature = "federation-blobs")]
+    let blobs =
+        Arc::new(super::super::blobs::BlobStore::open(&receiver_dir.join("blobs")).unwrap());
+    #[cfg(feature = "federation-blobs")]
+    send::register(outbox, blobs);
+    #[cfg(not(feature = "federation-blobs"))]
+    send::register(outbox);
+    let requests = Arc::new(AtomicU64::new(0));
+    let drop_reply = Arc::new(AtomicBool::new(false));
+    let (requests_task, drop_task, inbox_task) = (
+        Arc::clone(&requests),
+        Arc::clone(&drop_reply),
+        Arc::clone(&inbox),
+    );
+    tokio::spawn(async move {
+        while let Some(outgoing) = outgoing.recv().await {
+            let reply = match &outgoing.request {
+                jcode_federation_types::Request::Command(command) => {
+                    requests_task.fetch_add(1, Ordering::SeqCst);
+                    inbox_task.command(SELF_DAEMON, command.clone())
+                }
+                other => {
+                    jcode_federation_types::Reply::Refused(jcode_federation_types::Refusal::new(
+                        jcode_federation_types::RefusalKind::Unsupported,
+                        format!("test transport: {other:?}"),
+                    ))
+                }
+            };
+            if drop_task.swap(false, Ordering::SeqCst) {
+                drop(outgoing.reply);
+            } else {
+                let _ = outgoing.reply.send(Ok(reply));
+            }
+        }
+    });
+    (requests, drop_reply)
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn remote_send_delivers_once_across_repeats_and_a_dropped_link() {
+    let _lock = crate::storage::lock_test_env();
+    let previous = jcode_env::var_os("JCODE_HOME");
+    let home = tempfile::tempdir().unwrap();
+    let receiver = tempfile::tempdir().unwrap();
+    crate::env::set_var("JCODE_HOME", home.path());
+    let fixture = fixture(home.path(), SeatLifecycle::Running).await;
+    write_link(
+        home.path(),
+        &format!("{COORD} fox@ai-core {PEER} session_fox"),
+    );
+    let wakes = Arc::new(AtomicU64::new(0));
+    let (requests, drop_reply) = start_transport(receiver.path(), Arc::clone(&wakes));
+    drop_reply.store(true, Ordering::SeqCst);
+
+    let (_, seat) = inspect_remote(&fixture).await;
+    let selector = SeatSelector {
+        swarm: fixture.swarm,
+        seat: seat.id,
+    };
+    let command = Command::Send {
+        text: "one delivery".into(),
+    };
+    let send = Request::Submit {
+        op: OP,
+        seat: selector.clone(),
+        command: command.clone(),
+    };
+    let Reply::Submitted {
+        outcome: SubmitOutcome::Receipt(first),
+    } = request(&fixture.gov, CLIENT, send.clone()).await
+    else {
+        panic!("expected a send receipt")
+    };
+    assert!(matches!(first.effect, Effect::MessageAccepted { .. }));
+    assert_eq!(
+        wakes.load(Ordering::SeqCst),
+        1,
+        "one delivery after a dropped reply"
+    );
+    assert_eq!(
+        requests.load(Ordering::SeqCst),
+        2,
+        "the retry reused the operation ID"
+    );
+
+    // Submitting the same governance key again returns the same receipt and
+    // sends nothing more.
+    assert_eq!(
+        request(&fixture.gov, CLIENT, send.clone()).await,
+        Reply::Submitted {
+            outcome: SubmitOutcome::Receipt(first.clone())
+        }
+    );
+    assert_eq!(requests.load(Ordering::SeqCst), 2);
+    assert_eq!(wakes.load(Ordering::SeqCst), 1);
+
+    // A sender that lost its receipt (the link dropped before it could store
+    // one) retries the same governance key: the remote operation ID is the
+    // same, so the receiver returns the same receipt and wakes once.
+    let service: MissionKey = "controller".parse().unwrap();
+    let payload = payload_digest(&(selector, &command)).unwrap();
+    fixture
+        .gov
+        .store
+        .save_claim(
+            &service,
+            OP,
+            &super::store::Claim {
+                payload,
+                receipt: None,
+            },
+        )
+        .unwrap();
+    let Reply::Submitted {
+        outcome: SubmitOutcome::Receipt(retried),
+    } = request(&fixture.gov, CLIENT, send).await
+    else {
+        panic!("expected the same receipt")
+    };
+    assert_eq!(retried, first);
+    assert_eq!(
+        wakes.load(Ordering::SeqCst),
+        1,
+        "the retry did not deliver twice"
+    );
+    assert_eq!(
+        requests.load(Ordering::SeqCst),
+        3,
+        "the retry reached the receiver"
+    );
+    restore_home(previous);
+}

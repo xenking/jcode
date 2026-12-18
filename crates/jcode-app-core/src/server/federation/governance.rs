@@ -2,6 +2,9 @@
 
 mod enrollment;
 mod projection;
+mod remote;
+#[cfg(test)]
+mod remote_tests;
 mod store;
 mod submit;
 #[cfg(test)]
@@ -22,13 +25,18 @@ mod transport;
 pub use enrollment::{Credential, enroll};
 pub use transport::local_socket_path;
 
-use std::{collections::HashMap, path::Path, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    path::Path,
+    sync::Arc,
+    time::Duration,
+};
 
 use anyhow::{Context, Result};
 use jcode_federation_types::{
     Cursor, FrameError, OpId, decode_frame,
     governance::{
-        Command, HEARTBEAT, Position, Refusal, ReplayItem, Reply, Request, SeatId, Snapshot,
+        Command, HEARTBEAT, Position, Refusal, ReplayItem, Reply, Request, Seat, SeatId, Snapshot,
         SubmitOutcome, SwarmId,
     },
 };
@@ -42,6 +50,7 @@ use super::{inbox::Inbox, next_boot, settle_forever, wake::SessionWakes};
 use crate::server::{SessionAgents, live_turn::LiveTurnSwarmContext};
 use enrollment::{Enrollment, Principal};
 use projection::{BindingFloors, Epoch};
+use remote::RemoteSeats;
 use store::Store;
 use transcript::{DELIVERY_BATCH, Transcript};
 pub(crate) use transcript::{
@@ -67,7 +76,10 @@ pub struct Governance {
     epoch: Epoch,
     binding_floors: BindingFloors,
     transcript: Arc<Transcript>,
+    remote: Arc<RemoteSeats>,
 }
+
+const REMOTE_POLL: Duration = Duration::from_millis(100);
 
 impl Governance {
     pub(in crate::server) fn configured(home: &Path) -> Result<bool> {
@@ -106,7 +118,8 @@ impl Governance {
         )?);
         let transcript = Arc::new(Transcript::open(&dir)?);
         let store = Store::open(dir)?;
-        Ok(Arc::new(Self {
+        let remote = Arc::new(RemoteSeats::new());
+        let governance = Arc::new(Self {
             store,
             writes: Mutex::new(()),
             swarm,
@@ -114,7 +127,41 @@ impl Governance {
             epoch,
             binding_floors,
             transcript,
-        }))
+            remote,
+        });
+        governance.start_remote_watch();
+        Ok(governance)
+    }
+
+    fn start_remote_watch(self: &Arc<Self>) {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let weak = Arc::downgrade(self);
+        handle.spawn(async move {
+            let mut tick = tokio::time::interval(REMOTE_POLL);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tick.tick().await;
+                let Some(governance) = weak.upgrade() else {
+                    return;
+                };
+                governance.refresh_remote();
+            }
+        });
+    }
+
+    fn refresh_remote(&self) {
+        let rows = crate::server::harness_listener::federation::roster::observe_rows_snapshot();
+        self.remote
+            .refresh(&rows, self.epoch, &self.swarm.event_counter);
+    }
+
+    async fn sessions_for(&self, native: &str) -> HashSet<String> {
+        match self.swarm.swarms_by_id.read().await.get(native) {
+            Some(sessions) => sessions.clone(),
+            None => HashSet::new(),
+        }
     }
 
     pub(in crate::server) async fn settle(self: Arc<Self>) {
@@ -207,6 +254,8 @@ impl Governance {
 
         let mut events = self.swarm.event_tx.subscribe();
         let mut transcript_wake = self.transcript.subscribe();
+        let mut remote_wake = self.remote.subscribe();
+        let mut unavailable = HashSet::new();
         let mut heartbeat = Instant::now();
         loop {
             let Some(tick) = self.subscribe_replay(credential, swarm, after).await? else {
@@ -217,6 +266,19 @@ impl Governance {
             let permitted = transcript_native.is_some();
             for item in tick.items {
                 transport::write(&mut send, &Reply::Replay { item }).await?;
+            }
+            if permitted {
+                for seat in tick.remote_seats {
+                    if unavailable.insert(seat) {
+                        transport::write(
+                            &mut send,
+                            &Reply::Replay {
+                                item: ReplayItem::TranscriptUnavailable { seat },
+                            },
+                        )
+                        .await?;
+                    }
+                }
             }
             let mut batch_full = false;
             if let Some(native) = transcript_native {
@@ -249,6 +311,11 @@ impl Governance {
                     }
                 }
                 result = transcript_wake.recv(), if permitted => {
+                    if matches!(result, Err(RecvError::Closed)) {
+                        return Ok(());
+                    }
+                }
+                result = remote_wake.recv() => {
                     if matches!(result, Err(RecvError::Closed)) {
                         return Ok(());
                     }
@@ -340,31 +407,45 @@ impl Governance {
     }
 
     async fn inspect(&self, swarm: SwarmId, native: Option<&str>) -> Snapshot {
+        self.refresh_remote();
+        let sessions = match native {
+            Some(native) => self.sessions_for(native).await,
+            None => HashSet::new(),
+        };
+        let remote = self.remote.window(&sessions);
         let cursor = if native.is_some() {
             let history = self.swarm.event_history.read().await;
-            let latest = self.epoch.latest(&history);
+            let latest = self.epoch.latest(&history).max(
+                remote
+                    .entries
+                    .last()
+                    .map_or_else(|| self.epoch.base(), |entry| entry.cursor),
+            );
             latest.max(self.binding_floors.floor(native, latest))
         } else {
             self.epoch.base()
         };
-        let mut seats = Vec::new();
+        let mut seats: BTreeMap<SeatId, Seat> = BTreeMap::new();
         if let Some(native) = native {
             let members = self.swarm.members.read().await;
             let roster = self.swarm.swarms_by_id.read().await;
-            seats.extend(
-                roster
-                    .get(native)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|id| members.get(id))
-                    .filter(|member| member.swarm_id.as_deref() == Some(native))
-                    .map(|member| projection::seat(swarm, member)),
-            );
+            for member in roster
+                .get(native)
+                .into_iter()
+                .flatten()
+                .filter_map(|id| members.get(id))
+                .filter(|member| member.swarm_id.as_deref() == Some(native))
+            {
+                let seat = projection::seat(swarm, member);
+                seats.insert(seat.id, seat);
+            }
         }
-        seats.sort_unstable_by_key(|seat| seat.id);
+        for seat in self.remote.snapshot(&sessions) {
+            seats.entry(seat.id).or_insert(seat);
+        }
         Snapshot {
             swarm,
-            seats,
+            seats: seats.into_values().collect(),
             cursor,
         }
     }
@@ -386,11 +467,35 @@ impl Governance {
             return Ok(None);
         };
         let native = policy.target(&mission);
+        self.refresh_remote();
+        let sessions = match native {
+            Some(native) => self.sessions_for(native).await,
+            None => HashSet::new(),
+        };
+        let remote = self.remote.window(&sessions);
+        let remote_seats: Vec<SeatId> = self
+            .remote
+            .snapshot(&sessions)
+            .into_iter()
+            .map(|seat| seat.id)
+            .collect();
         let history = self.swarm.event_history.read().await;
-        let floor = self
-            .binding_floors
-            .floor(native, self.epoch.latest(&history));
-        let (cursor, items) = self.epoch.replay(&history, swarm, native, after, floor);
+        let latest = self.epoch.latest(&history).max(
+            remote
+                .entries
+                .last()
+                .map_or_else(|| self.epoch.base(), |entry| entry.cursor),
+        );
+        let floor = self.binding_floors.floor(native, latest);
+        let (cursor, items) = self.epoch.replay(
+            &history,
+            &remote.entries,
+            remote.floor,
+            swarm,
+            native,
+            after,
+            floor,
+        );
         let transcript_native = if principal.transcript_allows(&mission) {
             native.map(str::to_owned)
         } else {
@@ -400,6 +505,7 @@ impl Governance {
             cursor,
             items,
             transcript_native,
+            remote_seats,
         }))
     }
 
@@ -427,6 +533,9 @@ struct SubscribeTick {
     items: Vec<ReplayItem>,
     /// The bound native swarm when this principal may read transcripts.
     transcript_native: Option<String>,
+    /// Seats of this swarm that run on another daemon and have no transcript
+    /// journal on this daemon.
+    remote_seats: Vec<SeatId>,
 }
 
 fn refused(reason: Refusal) -> Reply {

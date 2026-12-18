@@ -10,6 +10,8 @@ use jcode_federation_types::{
 
 use crate::server::{SwarmEvent, SwarmEventType, SwarmMember};
 
+use super::remote::{RemoteEntry, RemoteEntryKind};
+
 pub(super) fn seat_id(swarm: SwarmId, session: &str) -> SeatId {
     SeatId(derived_id("seat", &[&swarm.0.to_string(), session]))
 }
@@ -19,6 +21,7 @@ pub(super) fn seat(swarm: SwarmId, member: &SwarmMember) -> Seat {
         id: seat_id(swarm, &member.session_id),
         label: member.friendly_name.clone(),
         status: member.status.clone().into(),
+        remote: None,
     }
 }
 
@@ -36,8 +39,14 @@ impl Epoch {
         Cursor(u64::from(self.0) << 32)
     }
 
+    /// The cursor for a counter value shared by native swarm events and
+    /// remote roster changes.
+    pub(in crate::server) fn cursor(self, id: u64) -> Cursor {
+        Cursor(self.base().0 + id * 2)
+    }
+
     fn event(self, event: &SwarmEvent) -> Cursor {
-        Cursor(self.base().0 + event.id * 2)
+        self.cursor(event.id)
     }
 
     pub(super) fn latest(self, history: &VecDeque<SwarmEvent>) -> Cursor {
@@ -49,6 +58,8 @@ impl Epoch {
     pub(super) fn replay(
         self,
         history: &VecDeque<SwarmEvent>,
+        remote: &[RemoteEntry],
+        remote_floor: Option<Cursor>,
         swarm: SwarmId,
         native: Option<&str>,
         after: Cursor,
@@ -60,11 +71,16 @@ impl Epoch {
                 .then_some(ReplayItem::Gap { resume_after: base });
             return (base, gap.into_iter().collect());
         };
-        let floor = history
+        let native_floor = history
             .front()
             .map_or(self.base(), |event| Cursor(self.event(event).0 - 2))
             .max(binding_floor);
-        let latest = self.latest(history).max(binding_floor);
+        let remote_floor = remote_floor.map_or(self.base(), |floor| floor.max(binding_floor));
+        let floor = native_floor.max(remote_floor);
+        let latest = self
+            .latest(history)
+            .max(remote.last().map_or(self.base(), |entry| entry.cursor))
+            .max(binding_floor);
         let mut items = Vec::new();
         let after = if after == Cursor(0) && floor == self.base() {
             floor
@@ -86,6 +102,7 @@ impl Epoch {
                     cursor,
                     seat: seat_id(swarm, &event.session_id),
                     status: new_status.clone().into(),
+                    remote: None,
                 }),
                 SwarmEventType::MemberChange { action } if action == "joined" => {
                     Some(ReplayItem::SeatJoined {
@@ -103,6 +120,30 @@ impl Epoch {
                 _ => None,
             }
         }));
+        for entry in remote {
+            if entry.cursor <= after {
+                continue;
+            }
+            items.push(match &entry.kind {
+                RemoteEntryKind::Status { status, remote } => ReplayItem::SeatStatus {
+                    cursor: entry.cursor,
+                    seat: entry.seat,
+                    status: status.clone(),
+                    remote: Some(remote.clone()),
+                },
+                RemoteEntryKind::Left => ReplayItem::SeatLeft {
+                    cursor: entry.cursor,
+                    seat: entry.seat,
+                },
+            });
+        }
+        items.sort_by_key(|item| match item {
+            ReplayItem::SeatStatus { cursor, .. }
+            | ReplayItem::SeatJoined { cursor, .. }
+            | ReplayItem::SeatLeft { cursor, .. } => cursor.0,
+            ReplayItem::Gap { .. } => 0,
+            _ => u64::MAX,
+        });
         (latest, items)
     }
 }

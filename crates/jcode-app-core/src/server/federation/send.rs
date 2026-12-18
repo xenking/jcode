@@ -96,11 +96,36 @@ pub(in crate::server) fn linked_target(from_session: &str, to_session: &str) -> 
     }
 }
 
+/// Result of one direct message sent under a caller-chosen operation ID.
+/// `Unknown` means the receiver may have committed it; retry the same ID.
+#[derive(Debug)]
+pub(in crate::server) enum DirectSend {
+    Delivered(Receipt),
+    Refused(Refusal),
+    Unknown(OpId),
+}
+
 pub(in crate::server) async fn send_direct_message(
     link: &Link,
     text: String,
     tldr: Option<String>,
 ) -> Result<Receipt> {
+    let op = OpId::from_bytes(uuid::Uuid::new_v4().into_bytes());
+    match send_direct_message_with_op(link, text, tldr, op).await? {
+        DirectSend::Delivered(receipt) => Ok(receipt),
+        DirectSend::Refused(refusal) => Err(DeliveryRefused(refusal).into()),
+        DirectSend::Unknown(op) => Err(DeliveryUnknown(op).into()),
+    }
+}
+
+/// Send a direct message under `op`, retrying the same operation ID and
+/// payload until a receipt, a refusal, or the send deadline.
+pub(in crate::server) async fn send_direct_message_with_op(
+    link: &Link,
+    text: String,
+    tldr: Option<String>,
+    op: OpId,
+) -> Result<DirectSend> {
     let sender = MESSAGE_SENDER
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -128,7 +153,7 @@ pub(in crate::server) async fn send_direct_message(
         ATTEMPT_TIMEOUT
     };
     let command = Command {
-        op: OpId::from_bytes(uuid::Uuid::new_v4().into_bytes()),
+        op,
         body,
         pull_timeout_ms: None,
     };
@@ -162,10 +187,14 @@ pub(in crate::server) async fn send_direct_message(
                         ("total_us", started.elapsed().as_micros().to_string()),
                     ],
                 );
-                return Ok(receipt);
+                return Ok(DirectSend::Delivered(receipt));
             }
             Ok(Reply::Refused(refusal)) if refusal.kind != RefusalKind::Unavailable => {
-                return Err(failed_send(command.op, missing_reply, Some(refusal)));
+                return Ok(if missing_reply {
+                    DirectSend::Unknown(command.op)
+                } else {
+                    DirectSend::Refused(refusal)
+                });
             }
             Ok(Reply::Refused(refusal)) => (anyhow!(refusal.detail.clone()), Some(refusal)),
             Ok(Reply::OutcomeUnknown { op }) if op == command.op => {
@@ -188,7 +217,10 @@ pub(in crate::server) async fn send_direct_message(
             }
         };
         if started.elapsed() + RETRY_PAUSE >= SEND_DEADLINE {
-            return Err(failed_send(command.op, missing_reply, refusal));
+            return Ok(match refusal.filter(|_| !missing_reply) {
+                Some(refusal) => DirectSend::Refused(refusal),
+                None => DirectSend::Unknown(command.op),
+            });
         }
         crate::logging::event_warn(
             "FEDERATION_SEND",
