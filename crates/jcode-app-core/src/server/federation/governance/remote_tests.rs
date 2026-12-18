@@ -702,6 +702,68 @@ async fn unresolved_remote_retry_stays_unknown_when_link_or_seat_changes() {
     restore_home(previous);
 }
 
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn observe_binding_with_tools_projects_into_a_governance_seat() {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let gov = setup(home.path(), Arc::new(SessionManager::new()));
+    gov.swarm
+        .swarms_by_id
+        .write()
+        .await
+        .insert("native".into(), [COORD.to_owned()].into());
+    let seat = SeatId(OpId::from_bytes([0x71; 16]));
+    let dir = home.path().join("federation");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("roster-seats"),
+        format!(
+            "observe {} {COORD} session_fox {PEER} fox@ai-core tools=[\"bash\",\"read\"]\n",
+            seat.0
+        ),
+    )
+    .unwrap();
+    let roster = Roster::new(dir);
+    roster.refresh_bindings().unwrap();
+    roster::activate_test(&roster);
+    let binding = SeatBinding {
+        seat,
+        coordinator: COORD.parse().unwrap(),
+        executor: "session_fox".parse().unwrap(),
+    };
+    roster
+        .ingest(
+            PEER,
+            &binding,
+            RosterReply::Event(SeatEvent {
+                cursor: Cursor(1),
+                lifecycle: SeatLifecycle::Running,
+            }),
+            PathKind::Direct,
+        )
+        .unwrap();
+    let swarm = ensured(&gov).await;
+    let Reply::Snapshot(snapshot) = request(&gov, CLIENT, Request::Inspect { swarm }).await else {
+        panic!("expected a snapshot")
+    };
+    let projected: Vec<_> = snapshot.seats.iter().filter(|s| s.id == seat).collect();
+    assert_eq!(projected.len(), 1, "tools= row must project exactly once");
+    let projected = projected[0];
+    assert_eq!(projected.status, SeatStatus::Running);
+    let remote = projected.remote.as_ref().expect("remote facts");
+    assert_eq!(remote.address, "fox@ai-core");
+    assert_eq!(remote.host, "ai-core");
+    let row = roster::rows_snapshot(COORD)
+        .into_iter()
+        .find(|row| row.seat_id == seat.0.to_string())
+        .expect("roster row");
+    assert_eq!(
+        row.tools,
+        Some(vec!["bash".to_string(), "read".to_string()])
+    );
+}
+
 #[derive(Default)]
 struct CountWakes {
     wakes: Arc<AtomicU64>,
