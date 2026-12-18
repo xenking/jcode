@@ -403,7 +403,10 @@ impl Delivery {
         // has recovered. Use the parent written at spawn, not a caller target.
         live_parent
             .or_else(|| {
-                let saved = crate::session::Session::load_startup_stub(worker).ok()?;
+                let saved = match crate::session::Session::load_startup_stub(worker) {
+                    Ok(saved) => saved,
+                    Err(_) => return None,
+                };
                 if !saved.is_swarm_worker() {
                     return None;
                 }

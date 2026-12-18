@@ -141,11 +141,10 @@ fn parse_row(row: &rusqlite::Row<'_>) -> Result<StoredRequest> {
         extra: serde_json::from_str(&extra)?,
         reason: row.get(7)?,
         remaining_work: row.get(8)?,
-        meter: meter
-            .map(|text| serde_json::from_str::<StoredMeter>(&text))
-            .transpose()?
-            .unwrap_or_default()
-            .into(),
+        meter: match meter {
+            Some(text) => serde_json::from_str::<StoredMeter>(&text)?.into(),
+            None => StoredMeter::default().into(),
+        },
         status: row.get(10)?,
         outcome: outcome
             .map(|text| serde_json::from_str(&text))
@@ -376,10 +375,7 @@ pub(crate) fn submit_worker_request(
         store.initialize()?;
     }
     store.ensure_extensions()?;
-    let meter = jcode_base::worker_budget::worker_budget_meter(session)
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| StoredMeter::default().into());
+    let meter = session_meter(session);
     store.commit(|db| {
         if let Some(existing) = by_seat(db, seat, "worker")?
             && existing.status == "pending"
@@ -445,10 +441,7 @@ pub(super) fn record_auto_park(
     if hosted.address.is_empty() {
         return Ok(());
     }
-    let meter = jcode_base::worker_budget::worker_budget_meter(session)
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| StoredMeter::default().into());
+    let meter = session_meter(session);
     insert_new(
         db,
         seat,
@@ -477,6 +470,17 @@ pub(super) fn request_wake_content(request: &BudgetRequest, meter: &BudgetMeter)
         "{}\n{REQUEST_GUIDANCE}",
         serde_json::to_string(&payload)?
     ))
+}
+
+fn session_meter(session: &str) -> BudgetMeter {
+    match jcode_base::worker_budget::worker_budget_meter(session) {
+        Ok(Some(meter)) => meter,
+        Ok(None) => StoredMeter::default().into(),
+        Err(error) => {
+            crate::logging::warn(&format!("federation budget meter read: {error:#}"));
+            StoredMeter::default().into()
+        }
+    }
 }
 
 pub(super) fn decision_wake_content(
@@ -517,7 +521,7 @@ pub(crate) fn decide_remote(
                 *extra != BudgetDelta::default(),
                 "grant must be positive and within the requested extension"
             );
-            let _ = grant_request(home, pending.seat, pending.request_id, *extra)?;
+            grant_request(home, pending.seat, pending.request_id, *extra)?;
         }
         BudgetDecision::Deny { reason } => {
             ensure!(
@@ -855,11 +859,22 @@ pub(crate) fn reconcile_for_test(home: &Path) {
 #[cfg(test)]
 pub(super) fn pending_wake_for_test(home: &Path, seat: SeatId) -> Option<String> {
     let store = Store::new(home);
-    store.ensure_extensions().ok()?;
-    let db = store.connect().ok()?;
-    let row = by_seat(&db, seat, "coordinator").ok()??;
+    if store.ensure_extensions().is_err() {
+        return None;
+    }
+    let db = match store.connect() {
+        Ok(db) => db,
+        Err(_) => return None,
+    };
+    let row = match by_seat(&db, seat, "coordinator") {
+        Ok(Some(row)) => row,
+        _ => return None,
+    };
     if row.status != "pending" {
         return None;
     }
-    request_wake_content(&row.budget_request(), &row.meter).ok()
+    match request_wake_content(&row.budget_request(), &row.meter) {
+        Ok(content) => Some(content),
+        Err(_) => None,
+    }
 }

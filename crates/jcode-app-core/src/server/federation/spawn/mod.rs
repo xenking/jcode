@@ -69,7 +69,10 @@ pub(in crate::server) fn coordinator_budget_metadata(
         coordinator: coordinator.coordinator.to_string(),
         meter: jcode_session_types::budget::BudgetMeter {
             usage: jcode_session_types::budget::BudgetDelta::default(),
-            request_limit: u32::try_from(limits.requests).ok(),
+            request_limit: match u32::try_from(limits.requests) {
+                Ok(limit) => Some(limit),
+                Err(_) => None,
+            },
             tool_call_limit: Some(limits.tool_calls),
             runtime_secs_limit: coordinator.prepare.runtime_secs,
         },
@@ -79,7 +82,13 @@ pub(in crate::server) fn coordinator_budget_metadata(
 /// The committed hosted seat a session belongs to, read from the spawn store.
 pub(in crate::server) fn hosted_budget_seat(home: &Path, session: &str) -> Option<store::HostSeat> {
     let store = store::Store::new(home);
-    let seats = store.all_seats().ok()?;
+    let seats = match store.all_seats() {
+        Ok(seats) => seats,
+        Err(error) => {
+            crate::logging::warn(&format!("federation budget seat read: {error:#}"));
+            return None;
+        }
+    };
     seats.into_iter().find_map(|body| match body {
         store::SeatBody::Host(seat)
             if matches!(seat.state, store::HostState::Committed)

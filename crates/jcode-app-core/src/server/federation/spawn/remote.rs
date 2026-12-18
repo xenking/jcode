@@ -1090,15 +1090,21 @@ fn coordinator_seat(session: &SessionKey) -> SeatId {
 /// default. Requests, tool calls and runtime seconds map to the three integer
 /// dimensions.
 fn coordinator_envelope(session: &SessionKey) -> Envelope {
-    let limits = jcode_base::worker_budget::effective_limits(session.as_str())
-        .ok()
-        .flatten()
-        .or_else(|| {
-            crate::session::Session::load_startup_stub(session.as_str())
-                .ok()
-                .and_then(|saved| saved.spawn_limits())
-        })
-        .unwrap_or_else(|| crate::config::config().worker_budget().initial());
+    let limits = match jcode_base::worker_budget::effective_limits(session.as_str()) {
+        Ok(Some(limits)) => Some(limits),
+        Ok(None) => None,
+        Err(error) => {
+            crate::logging::warn(&format!("federation budget envelope read: {error:#}"));
+            None
+        }
+    }
+    .or_else(
+        || match crate::session::Session::load_startup_stub(session.as_str()) {
+            Ok(saved) => saved.spawn_limits(),
+            Err(_) => None,
+        },
+    )
+    .unwrap_or_else(|| crate::config::config().worker_budget().initial());
     let tool_calls = limits
         .tool_calls
         .or_else(|| limits.requests.map(u64::from))
