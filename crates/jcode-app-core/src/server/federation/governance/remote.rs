@@ -247,7 +247,10 @@ impl RemoteSeats {
             entries: state
                 .entries
                 .iter()
-                .filter(|entry| sessions.contains(&entry.session) || entry.swarm == Some(swarm))
+                .filter(|entry| match entry.swarm {
+                    Some(entry_swarm) => entry_swarm == swarm,
+                    None => sessions.contains(&entry.session),
+                })
                 .cloned()
                 .collect(),
             floor: state.evicted_through,

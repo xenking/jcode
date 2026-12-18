@@ -1098,6 +1098,141 @@ async fn coordinator_rejoin_reannounces_remote_seat_once_without_dup_refresh_arr
     assert!(task.await.unwrap_err().is_cancelled());
 }
 
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn tagged_membership_entry_is_only_visible_to_its_own_swarm() {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let fixture = fixture(home.path(), SeatLifecycle::Running).await;
+    let (snapshot_a, seat) = inspect_remote(&fixture).await;
+    assert_eq!(seat.id, fixture.remote_seat);
+    enroll(
+        home.path(),
+        OTHER,
+        "other".parse().unwrap(),
+        ["other-mission".parse().unwrap()].into(),
+        Default::default(),
+        [("other-mission".parse().unwrap(), "native-b".to_owned())].into(),
+    )
+    .unwrap();
+    let Reply::Ensured { swarm: swarm_b } = request(
+        &fixture.gov,
+        OTHER,
+        Request::EnsureSwarm {
+            op: OpId::from_bytes([0x74; 16]),
+            mission: "other-mission".parse().unwrap(),
+            spec: Default::default(),
+        },
+    )
+    .await
+    else {
+        panic!("expected second swarm")
+    };
+    let Reply::Snapshot(snapshot_b) =
+        request(&fixture.gov, OTHER, Request::Inspect { swarm: swarm_b }).await
+    else {
+        panic!("expected second snapshot")
+    };
+    assert!(
+        snapshot_b
+            .seats
+            .iter()
+            .all(|seat| seat.id != fixture.remote_seat)
+    );
+
+    // Coordinator session moves from swarm A to swarm B while its roster row
+    // stays. Sync B first, then A.
+    {
+        let mut swarms = fixture.gov.swarm.swarms_by_id.write().await;
+        swarms.get_mut("native").unwrap().remove(COORD);
+        swarms
+            .entry("native-b".into())
+            .or_default()
+            .insert(COORD.to_owned());
+    }
+    let _ = request(&fixture.gov, OTHER, Request::Inspect { swarm: swarm_b }).await;
+    let _ = request(
+        &fixture.gov,
+        CLIENT,
+        Request::Inspect {
+            swarm: fixture.swarm,
+        },
+    )
+    .await;
+    let (mut stream_a, task_a) = stream(
+        &fixture.gov,
+        CLIENT,
+        &Request::Subscribe {
+            swarm: fixture.swarm,
+            after: snapshot_a.cursor,
+            transcript: Vec::new(),
+        },
+    )
+    .await;
+    let (mut stream_b, task_b) = stream(
+        &fixture.gov,
+        OTHER,
+        &Request::Subscribe {
+            swarm: swarm_b,
+            after: snapshot_b.cursor,
+            transcript: Vec::new(),
+        },
+    )
+    .await;
+
+    let mut a_present = true;
+    let mut a_saw_left = false;
+    loop {
+        match maybe_reply(&mut stream_a, Duration::from_millis(800)).await {
+            Some(Reply::Replay {
+                item: ReplayItem::Heartbeat,
+            }) => continue,
+            Some(Reply::Replay {
+                item: ReplayItem::SeatLeft { seat: left, .. },
+            }) if left == fixture.remote_seat => {
+                a_present = false;
+                a_saw_left = true;
+            }
+            Some(Reply::Replay {
+                item: ReplayItem::SeatStatus { seat: changed, .. },
+            }) if changed == fixture.remote_seat => a_present = true,
+            Some(other) => panic!("unexpected A reply: {other:?}"),
+            None => break,
+        }
+    }
+    assert!(a_saw_left);
+    assert!(!a_present, "A must end with the seat gone");
+
+    let mut b_present = false;
+    let mut b_saw_status = false;
+    loop {
+        match maybe_reply(&mut stream_b, Duration::from_millis(800)).await {
+            Some(Reply::Replay {
+                item: ReplayItem::Heartbeat,
+            }) => continue,
+            Some(Reply::Replay {
+                item: ReplayItem::SeatStatus { seat: changed, .. },
+            }) if changed == fixture.remote_seat => {
+                b_present = true;
+                b_saw_status = true;
+            }
+            Some(Reply::Replay {
+                item: ReplayItem::SeatLeft { seat: left, .. },
+            }) if left == fixture.remote_seat => b_present = false,
+            Some(other) => panic!("unexpected B reply: {other:?}"),
+            None => break,
+        }
+    }
+    assert!(b_saw_status, "B must see the seat arrive");
+    assert!(b_present, "B must end with the seat present");
+    stream_a.shutdown().await.unwrap();
+    task_a.abort();
+    assert!(task_a.await.unwrap_err().is_cancelled());
+    stream_b.shutdown().await.unwrap();
+    task_b.abort();
+    assert!(task_b.await.unwrap_err().is_cancelled());
+}
+
 #[derive(Default)]
 struct CountWakes {
     wakes: Arc<AtomicU64>,
