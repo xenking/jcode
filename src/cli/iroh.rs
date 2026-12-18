@@ -31,6 +31,8 @@ use peers::{PeerAllowlist, PeerRole};
 use policy::Policy;
 
 #[cfg(all(test, unix))]
+mod proxy_tests;
+#[cfg(all(test, unix))]
 mod tests;
 
 #[derive(clap::Subcommand, Debug)]

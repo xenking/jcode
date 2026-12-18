@@ -2,7 +2,7 @@
 //! WebSocket using the local gateway's framing and a local bearer token.
 
 use super::*;
-use futures::{SinkExt, StreamExt, stream::SplitSink, stream::SplitStream};
+use futures::{SinkExt, StreamExt, stream::SplitSink};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Mutex;
@@ -15,7 +15,6 @@ use jcode_sdk::IrohConnection;
 
 type Ws = tokio_tungstenite::WebSocketStream<TcpStream>;
 type WsSink = SplitSink<Ws, Message>;
-type WsSource = SplitStream<Ws>;
 
 /// Parse `--listen` and refuse anything that is not a loopback address.
 pub(super) fn parse_loopback_listen(text: &str) -> Result<std::net::SocketAddr> {
@@ -76,14 +75,12 @@ async fn accept_loop(listener: TcpListener, token: String, remote: Arc<Remote>) 
 }
 
 async fn serve_connection(stream: TcpStream, token: &str, remote: Arc<Remote>) -> Result<()> {
-    let ws = accept_ws(stream, token).await?;
-    let mut ws = ws;
+    let mut ws = accept_ws(stream, token).await?;
     let first_text = read_first_text(&mut ws).await?;
     let first_request_id = text_request_id(&first_text);
     let (remote_stream, connection) = match remote.open().await {
         Ok(opened) => opened,
         Err(reason) => {
-            let mut ws = ws;
             send_harness_error(&mut ws, first_request_id, &reason).await?;
             close_ws(&mut ws, &format!("iroh connection closed: {reason}")).await;
             return Ok(());

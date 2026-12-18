@@ -46,6 +46,18 @@ Neither role becomes the local owner UI. Pairing is not a project permission or 
 
 `$JCODE_HOME/iroh/peers` holds one `<endpoint-id> role=<role> <label>` line per key. A line without `role=` comes from an older release and means `owner-device`.
 
+## Proxy a remote Harness API on loopback
+
+To let a local WebSocket client drive a remote daemon's Harness API, run on the local machine:
+
+```bash
+jcode iroh proxy SERVER_ENDPOINT_ID_OR_TICKET --listen 127.0.0.1:45789
+```
+
+The command prints `Proxy URL: ws://127.0.0.1:45789/harness/v1` and `Token file: ...` (default `$JCODE_HOME/iroh/proxy-45789.token`, mode `0600`). The listener refuses any non-loopback address and requires `Authorization: Bearer <token>` on every `/harness/v1` WebSocket handshake, with no query token. Requests use the local gateway's framing unchanged, so the same client code works against the proxy and the local gateway.
+
+Each connection opens one Harness API stream over iroh to the remote daemon using this machine's iroh identity. The remote daemon must allow this endpoint ID with `--role owner-device`; a peer that is not allowed gets a Harness error `permission_denied` with the remote reason, and a `daemon`-role peer gets the remote `permission_denied` reply. When the iroh connection drops, the local WebSocket closes with a reason so the client's reconnect logic runs; nothing is queued across the reconnect.
+
 ## Direct messages between daemons
 
 Two daemons that allow each other with `--role daemon` also speak `jcode/federation/1` on the same endpoint. A session can message one paired session on the other daemon, and the message wakes it exactly once.
