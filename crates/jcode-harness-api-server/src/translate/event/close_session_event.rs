@@ -41,6 +41,9 @@ impl BridgeState {
     fn release_closed_attachment(&mut self) {
         self.owns_attachment = false;
         self.session_id = None;
+        self.turn_fence = Default::default();
+        self.observed_turn_active = false;
+        self.activity_version += 1;
         self.turn_stop_reason = None;
         self.observed_turn_active = false;
         self.text_message_id = None;
