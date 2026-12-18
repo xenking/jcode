@@ -9,7 +9,7 @@
 
 use std::{collections::HashSet, path::Path, time::Duration};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use jcode_federation_types::{
     DaemonId, OpId,
     budget::{BudgetOperation, Credit, CreditId, Envelope, SeatId},
