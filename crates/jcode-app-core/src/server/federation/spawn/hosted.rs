@@ -71,6 +71,10 @@ impl Hosted {
         }
     }
 
+    pub(super) fn store(&self) -> &Store {
+        &self.store
+    }
+
     pub(crate) fn handle(&self, peer: DaemonId, command: SpawnCommand) -> SpawnReply {
         let _lifecycle = self
             .lifecycle
@@ -889,17 +893,30 @@ impl Hosted {
             .into_iter()
             .filter_map(|seat| match seat {
                 SeatBody::Host(host)
-                    if (host.state == HostState::Committed
-                        || (host.state == HostState::Stopped && host.runtime_stopped))
+                    if host.session.is_some()
                         && self.current_generation(host.attempt.seat)
                             == Some(host.attempt.generation)
-                        && host.session.is_some() =>
+                        && matches!(host.state, HostState::Committed | HostState::Stopped)
+                        && (host.state == HostState::Committed
+                            || host.runtime_stopped && !self.stopped_seat_reported(&host)) =>
                 {
                     Some(host)
                 }
                 _ => None,
             })
             .collect()
+    }
+
+    fn stopped_seat_reported(&self, seat: &HostSeat) -> bool {
+        match self.store.report_acked(seat.attempt) {
+            Ok(acked) => acked,
+            Err(error) => {
+                crate::logging::warn(&format!(
+                    "federation spawn retired seat report ack: {error:#}"
+                ));
+                false
+            }
+        }
     }
 
     #[cfg(test)]
