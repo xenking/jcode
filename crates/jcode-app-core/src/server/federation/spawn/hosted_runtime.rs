@@ -73,7 +73,8 @@ impl WorkerRuntime for RealRuntime {
                 .provider_key
                 .clone()
                 .unwrap_or_else(|| prepared.provider.name().to_string());
-            prepared.grant = hosted_seat_grant(seat, &route, &prepared.model);
+            let effort = prepared.effort.clone();
+            prepared.grant = hosted_seat_grant(seat, &route, &prepared.model, effort.as_deref());
             prepared.profile = None;
             prepared.isolation = WorkerIsolation::Shared;
             let created = crate::server::headless::create_headless_session(
@@ -281,7 +282,12 @@ impl WorkerRuntime for RealRuntime {
 
 /// The hosted seat's grant on W: only its resolved route and effort, its
 /// resolved tool set, and the runtime cap R sent. A hosted seat cannot spawn.
-pub(super) fn hosted_seat_grant(seat: &HostSeat, route: &str, model: &str) -> Option<SpawnGrant> {
+pub(super) fn hosted_seat_grant(
+    seat: &HostSeat,
+    route: &str,
+    model: &str,
+    effort: Option<&str>,
+) -> Option<SpawnGrant> {
     let route = route.trim();
     let model = model.trim();
     let model_policy = if route.is_empty() || model.is_empty() {
@@ -289,7 +295,7 @@ pub(super) fn hosted_seat_grant(seat: &HostSeat, route: &str, model: &str) -> Op
     } else {
         SpawnModelPolicy {
             route_allowlists: vec![vec![format!("{route}:{model}")]],
-            effort_cap: seat.effort.clone(),
+            effort_cap: effort.map(str::to_owned),
         }
     };
     let tools = seat.tools.clone();

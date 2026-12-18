@@ -185,9 +185,13 @@ async fn resolved_effort_and_tools_are_what_the_hosted_seat_runs_with() {
     assert_eq!(seat.api_method, expected.api_method);
     assert_eq!(seat.effort, expected.effort);
     assert_eq!(seat.tools.as_deref(), Some(expected.tools.as_slice()));
-    let grant =
-        super::super::hosted_runtime::hosted_seat_grant(seat, &seat.route_provider, &seat.model)
-            .expect("the hosted seat runs with a grant");
+    let grant = super::super::hosted_runtime::hosted_seat_grant(
+        seat,
+        &seat.route_provider,
+        &seat.model,
+        seat.effort.as_deref(),
+    )
+    .expect("the hosted seat runs with a grant");
     assert_eq!(grant.tools.as_deref(), Some(expected.tools.as_slice()));
     assert_eq!(grant.limits.runtime_secs, Some(25));
     assert_eq!(grant.model_policy.effort_cap, expected.effort);

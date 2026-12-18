@@ -227,6 +227,7 @@ fn hosted_prepare_persists_the_placement_and_builds_the_seat_grant() {
         &stored,
         &stored.route_provider,
         &stored.model,
+        stored.effort.as_deref(),
     )
     .expect("the hosted seat has a grant");
     assert_eq!(grant.tools.as_deref(), Some(placement.tools.as_slice()));
@@ -246,7 +247,7 @@ fn hosted_prepare_persists_the_placement_and_builds_the_seat_grant() {
     bare.runtime_secs = None;
     bare.effort = None;
     assert!(
-        super::super::hosted_runtime::hosted_seat_grant(&bare, "", "").is_none(),
+        super::super::hosted_runtime::hosted_seat_grant(&bare, "", "", None).is_none(),
         "an unrestricted worker keeps no extra grant"
     );
 }
