@@ -164,7 +164,8 @@ fn open(create: bool) -> Result<Option<Connection>> {
 
 fn initialize(db: &Connection) -> Result<()> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS worker_budgets (session TEXT PRIMARY KEY, state TEXT NOT NULL);
-                      CREATE TABLE IF NOT EXISTS worker_budget_audit (sequence INTEGER PRIMARY KEY, session TEXT NOT NULL, request TEXT NOT NULL, decision TEXT, created_at INTEGER NOT NULL);")?;
+                      CREATE TABLE IF NOT EXISTS worker_budget_audit (sequence INTEGER PRIMARY KEY, session TEXT NOT NULL, request TEXT NOT NULL, decision TEXT, created_at INTEGER NOT NULL);
+                      CREATE TABLE IF NOT EXISTS worker_budget_grants (session TEXT NOT NULL, grant_key TEXT NOT NULL, PRIMARY KEY (session, grant_key));")?;
     Ok(())
 }
 
@@ -252,6 +253,48 @@ pub fn effective_limits(worker: &str) -> Result<Option<SpawnLimits>> {
         return Ok(None);
     };
     Ok(load(&db, worker)?.map(|budget| budget.limits))
+}
+
+/// Apply a coordinator's runtime extension once per grant key. A replay of the
+/// same answer, or a daemon restart between receiving and applying it, finds
+/// the saved key and changes nothing.
+pub fn apply_runtime_extension_once(session: &str, key: &str, extra_secs: u64) -> Result<bool> {
+    let Some(mut db) = open(false)? else {
+        return Ok(false);
+    };
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS worker_budget_grants (session TEXT NOT NULL, grant_key TEXT NOT NULL, PRIMARY KEY (session, grant_key));",
+    )?;
+    let now = Utc::now().timestamp();
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let inserted = tx.execute(
+        "INSERT OR IGNORE INTO worker_budget_grants(session, grant_key) VALUES (?1, ?2)",
+        params![session, key],
+    )?;
+    if inserted == 0 {
+        return Ok(false);
+    }
+    if let Some(mut budget) = load(&tx, session)? {
+        budget.settle(now);
+        if extra_secs != 0
+            && let Some(limit) = budget.limits.runtime_secs
+        {
+            let [_, (_, used, _)] = budget.measurements(now);
+            budget.limits.runtime_secs = Some(
+                limit
+                    .max(used)
+                    .checked_add(extra_secs)
+                    .context("invalid extension for the runtime limit")?,
+            );
+        }
+        budget.discard_obsolete_hits();
+        budget.usage.warned = false;
+        budget.denial = None;
+        budget.request_denial = None;
+        store(&tx, session, &budget)?;
+    }
+    tx.commit()?;
+    Ok(true)
 }
 
 /// A worker's runtime measure at one moment.

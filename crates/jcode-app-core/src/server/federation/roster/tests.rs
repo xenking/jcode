@@ -502,7 +502,7 @@ fn a_parked_bound_seat_keeps_its_running_roster_lifecycle_across_a_grant() {
             };
             let grant = Command {
                 op: credit_op,
-                body: Operation::Budget(action),
+                body: Operation::Budget(action.clone()),
                 pull_timeout_ms: None,
             };
             assert!(matches!(
@@ -562,7 +562,7 @@ async fn a_stop_of_a_bound_seat_publishes_proof_and_leaves_the_budget_reserved()
     };
     let grant = Command {
         op: credit_op,
-        body: Operation::Budget(action),
+        body: Operation::Budget(action.clone()),
         pull_timeout_ms: None,
     };
     assert!(matches!(

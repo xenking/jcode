@@ -52,12 +52,26 @@ pub struct UsageCheckpoint {
     pub unknown: Envelope,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum BudgetOperation {
     RequestBudget {
         seat: SeatId,
         amount: Envelope,
+    },
+    /// A hosted worker asks its coordinator for more budget. The operation ID
+    /// is the request ID the coordinator names in grant_budget/deny_budget.
+    ExtensionRequest {
+        seat: SeatId,
+        extra: Envelope,
+        reason: String,
+        remaining_work: String,
+    },
+    /// One extension refused; the requester's worker wakes with this reason.
+    ExtensionDenied {
+        seat: SeatId,
+        request: OpId,
+        reason: String,
     },
     Credit {
         credit: Credit,

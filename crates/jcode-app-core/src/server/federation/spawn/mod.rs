@@ -44,6 +44,179 @@ use hosted_runtime::RealRuntime;
 use remote::{Coordinator, OutboxTransport, SpawnSpec, Transport};
 use store::RemoteState;
 
+/// What the coordinator needs to show a hosted worker's request and meter.
+pub(in crate::server) struct BudgetSeatMetadata {
+    pub address: String,
+    pub coordinator: String,
+    pub meter: jcode_session_types::budget::BudgetMeter,
+}
+
+pub(in crate::server) fn coordinator_budget_metadata(
+    home: &Path,
+    seat: SeatId,
+    peer: DaemonId,
+) -> Option<BudgetSeatMetadata> {
+    let store = store::Store::new(home);
+    let Some(store::SeatBody::Coordinator(coordinator)) = store.current_seat_logged(seat) else {
+        return None;
+    };
+    if coordinator.peer != peer || coordinator.state != RemoteState::Committed {
+        return None;
+    }
+    let limits = coordinator.prepare.budget;
+    Some(BudgetSeatMetadata {
+        address: coordinator.address.clone(),
+        coordinator: coordinator.coordinator.to_string(),
+        meter: jcode_session_types::budget::BudgetMeter {
+            usage: jcode_session_types::budget::BudgetDelta::default(),
+            request_limit: u32::try_from(limits.requests).ok(),
+            tool_call_limit: Some(limits.tool_calls),
+            runtime_secs_limit: coordinator.prepare.runtime_secs,
+        },
+    })
+}
+
+/// The committed hosted seat a session belongs to, read from the spawn store.
+pub(in crate::server) fn hosted_budget_seat(home: &Path, session: &str) -> Option<store::HostSeat> {
+    let store = store::Store::new(home);
+    let seats = store.all_seats().ok()?;
+    seats.into_iter().find_map(|body| match body {
+        store::SeatBody::Host(seat)
+            if matches!(seat.state, store::HostState::Committed)
+                && seat
+                    .session
+                    .as_ref()
+                    .is_some_and(|key| key.as_str() == session) =>
+        {
+            Some(seat)
+        }
+        _ => None,
+    })
+}
+
+/// The live hosted seat a session belongs to on this daemon.
+pub(in crate::server) fn hosted_seat_for_session(session: &str) -> Option<store::HostSeat> {
+    active()?.hosted.host_for_session(session)
+}
+
+#[cfg(test)]
+pub(in crate::server) fn save_coordinator_seat_for_test(
+    home: &Path,
+    seat: SeatId,
+    peer: DaemonId,
+    address: &str,
+    coordinator: &str,
+    budget: Envelope,
+    runtime_secs: Option<u64>,
+) {
+    let store = store::Store::new(home);
+    store.initialize().unwrap();
+    let coordinator_key: SessionKey = coordinator.parse().unwrap();
+    let attempt = AttemptId::new(seat, 1);
+    let placement = jcode_federation_types::offers::ResolvedPlacement {
+        offer_revision: jcode_federation_types::offers::OfferRevision(
+            "0000000000000000000000000000000000000000000000000000000000000000"
+                .parse()
+                .unwrap(),
+        ),
+        manifest_digest: "1111111111111111111111111111111111111111111111111111111111111111"
+            .parse()
+            .unwrap(),
+        route_id: jcode_federation_types::offers::RouteId::from_bytes([0; 16]),
+        route: jcode_federation_types::offers::RouteSpec::new("openai-compatible", "fake-model")
+            .unwrap(),
+        api_method: "openai-compatible".into(),
+        effort: None,
+        tools: Vec::new(),
+        dropped_optional_tools: Vec::new(),
+    };
+    let record = store::CoordinatorSeat {
+        attempt,
+        coordinator: coordinator_key.clone(),
+        peer,
+        host_label: "w".into(),
+        address: address.into(),
+        workspace: "/work".into(),
+        model: "fake-model".into(),
+        executor: Some("session_spawn_test".parse().unwrap()),
+        state: RemoteState::Committed,
+        prepare_op: store::fresh_op(),
+        commit_op: store::fresh_op(),
+        stop_op: None,
+        reported_status: None,
+        report: None,
+        credit: None,
+        credit_sent: true,
+        proof: Vec::new(),
+        isolation: None,
+        lease_length_ms: 10_000,
+        last_lease_ms: None,
+        stop_requested_ms: None,
+        prepare: jcode_federation_types::spawn::PrepareRequest {
+            attempt,
+            coordinator: coordinator_key,
+            placement: Box::new(placement),
+            workspace: None,
+            budget,
+            label: Some("fox".into()),
+            runtime_secs,
+        },
+        prompt: "task".into(),
+        label: Some("fox".into()),
+        wake_sent: false,
+        woke_report_id: None,
+    };
+    store
+        .commit(|tx| {
+            store.save_seat(tx, seat, 1, &store::SeatBody::Coordinator(record))?;
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[cfg(test)]
+pub(in crate::server) fn save_host_seat_for_test(
+    home: &Path,
+    seat: SeatId,
+    session: &str,
+    address: &str,
+    coordinator: &str,
+    coordinator_daemon: DaemonId,
+) {
+    let store = store::Store::new(home);
+    store.initialize().unwrap();
+    let attempt = AttemptId::new(seat, 1);
+    let record = store::HostSeat {
+        attempt,
+        coordinator: coordinator.parse().unwrap(),
+        coordinator_daemon,
+        coordinator_address: "coordinator@test".into(),
+        address: address.into(),
+        workspace: "/work".into(),
+        model: "fake-model".into(),
+        label: Some("fox".into()),
+        state: store::HostState::Committed,
+        session: Some(session.parse().unwrap()),
+        lease_length_ms: 10_000,
+        commit_op: Some(store::fresh_op()),
+        stop_op: None,
+        stop_sessions: Vec::new(),
+        effort: None,
+        initial_prompt: None,
+        route_provider: "openai-compatible".into(),
+        api_method: "openai-compatible".into(),
+        tools: None,
+        runtime_secs: None,
+        runtime_stopped: false,
+    };
+    store
+        .commit(|tx| {
+            store.save_seat(tx, seat, 1, &store::SeatBody::Host(record))?;
+            Ok(())
+        })
+        .unwrap();
+}
+
 pub use enroll::{enroll, unenroll};
 pub(crate) use placement::{AdmittedRemote, RemoteAdmission};
 pub(crate) use remote::SpawnFailure;

@@ -738,6 +738,10 @@ async fn restart_of_a_stuck_preparing_seat_fails_it_and_releases_its_credit() {
             requests: 5,
             ..Envelope::ZERO
         },
+        Envelope {
+            requests: 5,
+            ..Envelope::ZERO
+        },
     )
     .unwrap();
     let record = CoordinatorSeat {

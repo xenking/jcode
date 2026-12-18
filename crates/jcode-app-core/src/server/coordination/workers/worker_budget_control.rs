@@ -278,6 +278,28 @@ impl Delivery {
                 reason,
                 remaining_work,
             } => {
+                if let Some(seat) =
+                    crate::server::harness_listener::federation::spawn::hosted_seat_for_session(
+                        session,
+                    )
+                {
+                    let home = crate::storage::jcode_dir()?;
+                    let request =
+                        crate::server::harness_listener::federation::budget::submit_worker_request(
+                            &home,
+                            seat.attempt.seat,
+                            session,
+                            &seat.address,
+                            seat.coordinator.as_str(),
+                            seat.coordinator_daemon,
+                            extra,
+                            reason,
+                            remaining_work,
+                        )?;
+                    return Ok(
+                        json!({"status": "pending", "request": request, "next": "End this turn without abandoning the task. You will be woken with a grant or denial."}),
+                    );
+                }
                 let submitted = worker_budget::submit(BudgetRequest {
                     id: crate::id::new_id("budget"),
                     worker: session.to_owned(),
@@ -302,6 +324,18 @@ impl Delivery {
                 request_id,
                 decision,
             } => {
+                let home = crate::storage::jcode_dir()?;
+                if let Some(reply) =
+                    crate::server::harness_listener::federation::budget::decide_remote(
+                        &home,
+                        &worker,
+                        session,
+                        &request_id,
+                        &decision,
+                    )?
+                {
+                    return Ok(reply);
+                }
                 self.resolve(&worker, session, &request_id, &decision, false)
                     .await
             }
@@ -531,6 +565,38 @@ impl Delivery {
             self.swarm.clone(),
         )
         .await)
+    }
+}
+
+/// Wake a local session through the same live-wake path a local budget item
+/// uses. Used by the federation extension loops for the coordinator on R and
+/// the worker on W.
+pub(in crate::server) async fn wake_budget_target(
+    handles: &crate::server::ServerHandles,
+    target: &str,
+    content: String,
+    id: &str,
+    urgent: bool,
+) -> bool {
+    let swarm = LiveTurnSwarmContext::new(
+        &handles.swarm_state.members,
+        &handles.swarm_state.swarms_by_id,
+        &handles.event_history,
+        &handles.event_counter,
+        &handles.swarm_event_tx,
+    );
+    let delivery = Delivery::new(
+        &handles.sessions,
+        swarm,
+        &handles.soft_interrupt_queues,
+        &handles.swarm_state.coordinators,
+    );
+    match delivery.wake_text(target, content, id, urgent).await {
+        Ok(delivered) => delivered,
+        Err(error) => {
+            crate::logging::warn(&format!("Could not deliver budget wake {id}: {error:#}"));
+            false
+        }
     }
 }
 

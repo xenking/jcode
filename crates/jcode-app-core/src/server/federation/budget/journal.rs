@@ -102,6 +102,25 @@ pub(super) fn accept(
     Ok(())
 }
 
+pub(super) fn deny(
+    db: &Connection,
+    root: DaemonId,
+    seat: SeatId,
+    request: OpId,
+    reason: &str,
+) -> Result<()> {
+    let binding = binding_for_seat(db, seat)?;
+    ensure!(
+        binding.root == root,
+        "peer is not the coordinator for this seat"
+    );
+    ensure!(
+        binding.pending.is_none() || binding.pending == Some(request),
+        "denial does not match the pending extension"
+    );
+    super::extensions::mark_denied_from_peer(db, seat, request, reason)
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct DebitId(i64);
 
@@ -160,6 +179,7 @@ pub(super) fn admit(store: &Store, session: &str, amount: Envelope) -> Result<Ad
                 op,
                 BudgetOperation::RequestBudget { seat, amount },
             )?;
+            super::extensions::record_auto_park(db, store.home(), seat, session, op, amount)?;
         }
         Ok(Admission::Parked)
     })

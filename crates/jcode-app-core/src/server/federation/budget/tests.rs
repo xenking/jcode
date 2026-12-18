@@ -29,7 +29,11 @@ async fn federation_budget_latency_fixture() -> Result<()> {
     };
     let action = grant(amount);
     assert!(matches!(
-        Budget(store.clone()).command(R, command(CREDIT.0, action), action),
+        Budget::from_store(store.clone()).command(
+            R,
+            command(CREDIT.0, action.clone()),
+            action.clone()
+        ),
         Reply::BudgetReceipt(_)
     ));
 
@@ -103,6 +107,17 @@ fn federation_budget_wire_round_trips_all_operations() {
         BudgetOperation::RequestBudget {
             seat: credit.seat,
             amount: Envelope::REQUEST,
+        },
+        BudgetOperation::ExtensionRequest {
+            seat: credit.seat,
+            extra: Envelope::TOOL_CALL,
+            reason: "more checks".into(),
+            remaining_work: "finish the checks".into(),
+        },
+        BudgetOperation::ExtensionDenied {
+            seat: credit.seat,
+            request: op,
+            reason: "enough".into(),
         },
         BudgetOperation::Credit {
             credit,
@@ -186,13 +201,13 @@ fn credit_acceptance_and_receipt_commit_together_and_replay_across_reopen() {
     let dir = tempfile::tempdir().unwrap();
     let store = executor(dir.path());
     let action = grant(Envelope::REQUEST);
-    let cmd = command(CREDIT.0, action);
+    let cmd = command(CREDIT.0, action.clone());
     store.connect().unwrap().execute_batch(
         "CREATE TRIGGER fail_receipt BEFORE INSERT ON receipts BEGIN SELECT RAISE(ABORT,'test commit failure'); END;",
     ).unwrap();
-    let w = Budget(store.clone());
+    let w = Budget::from_store(store.clone());
     assert!(matches!(
-        w.command(R, cmd.clone(), action),
+        w.command(R, cmd.clone(), action.clone()),
         Reply::Refused(_)
     ));
     assert_eq!(w.receipt(R, CREDIT.0).unwrap(), None);
@@ -207,19 +222,19 @@ fn credit_acceptance_and_receipt_commit_together_and_replay_across_reopen() {
         .unwrap();
 
     assert!(matches!(
-        w.command(W, cmd.clone(), action),
+        w.command(W, cmd.clone(), action.clone()),
         Reply::Refused(_)
     ));
-    let reply = w.command(R, cmd.clone(), action);
+    let reply = w.command(R, cmd.clone(), action.clone());
     assert!(matches!(reply, Reply::BudgetReceipt(_)));
-    let reopened = Budget(Store::new(dir.path()));
+    let reopened = Budget::from_store(Store::new(dir.path()));
     assert_eq!(reopened.command(R, cmd, action), reply);
     let modified = grant(Envelope {
         requests: 2,
         ..Envelope::ZERO
     });
     assert_eq!(
-        reopened.command(R, command(CREDIT.0, modified), modified),
+        reopened.command(R, command(CREDIT.0, modified.clone()), modified),
         op_conflict()
     );
     assert!(matches!(
@@ -238,7 +253,11 @@ fn restart_charges_a_journaled_debit_once_and_never_restores_credit() {
     let store = executor(dir.path());
     let action = grant(Envelope::REQUEST);
     assert!(matches!(
-        Budget(store.clone()).command(R, command(CREDIT.0, action), action),
+        Budget::from_store(store.clone()).command(
+            R,
+            command(CREDIT.0, action.clone()),
+            action.clone()
+        ),
         Reply::BudgetReceipt(_)
     ));
     assert!(matches!(
@@ -288,11 +307,11 @@ fn restart_charges_a_journaled_debit_once_and_never_restores_credit() {
             store::save_tree(db, &tree)
         })
         .unwrap();
-    let root = Budget(root_store.clone());
+    let root = Budget::from_store(root_store.clone());
     let action = split(&checkpoint).unwrap();
-    let reply = root.command(W, checkpoint.clone(), action);
+    let reply = root.command(W, checkpoint.clone(), action.clone());
     assert!(matches!(reply, Reply::BudgetReceipt(_)));
-    assert_eq!(root.command(W, checkpoint, action), reply);
+    assert_eq!(root.command(W, checkpoint, action.clone()), reply);
     let balance = serde_json::to_value(
         store::tree(&root_store.connect().unwrap())
             .unwrap()
@@ -311,7 +330,11 @@ fn seal_revokes_unused_credit_before_the_release_is_sent() {
     let store = executor(dir.path());
     let action = grant(Envelope::REQUEST);
     assert!(matches!(
-        Budget(store.clone()).command(R, command(CREDIT.0, action), action),
+        Budget::from_store(store.clone()).command(
+            R,
+            command(CREDIT.0, action.clone()),
+            action.clone()
+        ),
         Reply::BudgetReceipt(_)
     ));
     store.commit(|db| journal::seal(db, CREDIT)).unwrap();

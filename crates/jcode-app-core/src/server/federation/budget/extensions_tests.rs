@@ -1,0 +1,538 @@
+use super::extensions::*;
+use super::*;
+use jcode_federation_types::{
+    Command, DaemonId, OpId, Operation, Reply,
+    budget::{Credit, CreditId, Envelope, SeatId},
+};
+use jcode_session_types::budget::{BudgetDecision, BudgetDelta, BudgetRequest};
+use jcode_session_types::{SpawnGrant, SpawnLimits};
+use serde_json::Value;
+
+const R: DaemonId = DaemonId::from_bytes([7; 32]);
+const W: DaemonId = DaemonId::from_bytes([8; 32]);
+const SEAT: SeatId = SeatId(OpId::from_bytes([1; 16]));
+const SESSION: &str = "session_spawn_test";
+const ADDRESS: &str = "fox@ai-core";
+const COORDINATOR: &str = "session_root";
+
+fn envelope(requests: u64, tool_calls: u64, runtime_secs: u64) -> Envelope {
+    Envelope {
+        requests,
+        tool_calls,
+        runtime_quanta: runtime_secs,
+        currency_micros: 0,
+    }
+}
+
+fn delta(requests: u32, tool_calls: u64, runtime_secs: u64) -> BudgetDelta {
+    BudgetDelta {
+        requests,
+        tool_calls,
+        runtime_secs,
+    }
+}
+
+struct World {
+    sandbox: crate::auth::test_sandbox::AuthTestSandbox,
+    home_r: std::path::PathBuf,
+    home_w: std::path::PathBuf,
+    r: Budget,
+    w: Budget,
+}
+
+impl World {
+    fn new(coordinator: Envelope, initial: Envelope, runtime_secs: Option<u64>) -> Self {
+        let sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        let home_r = sandbox.root().join("r");
+        let home_w = sandbox.root().join("w");
+        crate::server::harness_listener::federation::spawn::save_coordinator_seat_for_test(
+            &home_r,
+            SEAT,
+            W,
+            ADDRESS,
+            COORDINATOR,
+            initial,
+            runtime_secs,
+        );
+        let parent = SeatId(OpId::from_bytes([9; 16]));
+        spawn_reserve(&home_r, parent, SEAT, W, coordinator, initial).unwrap();
+        spawn_bind(&home_w, SEAT, SESSION, R).unwrap();
+        crate::server::harness_listener::federation::spawn::save_host_seat_for_test(
+            &home_w,
+            SEAT,
+            SESSION,
+            ADDRESS,
+            COORDINATOR,
+            R,
+        );
+        if let Some(runtime_secs) = runtime_secs {
+            let grant = SpawnGrant {
+                limits: SpawnLimits {
+                    runtime_secs: Some(runtime_secs),
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            jcode_base::worker_budget::register_spawn(SESSION, Some(&grant)).unwrap();
+        }
+        let r = Budget {
+            store: Store::new(&home_r),
+            home: home_r.clone(),
+        };
+        let w = Budget {
+            store: Store::new(&home_w),
+            home: home_w.clone(),
+        };
+        let credit = Credit {
+            id: CreditId(outbox::fresh_id()),
+            seat: SEAT,
+            amount: initial,
+        };
+        let action = BudgetOperation::Credit {
+            credit,
+            request: None,
+        };
+        let op = credit.id.0;
+        let cmd = Command {
+            op,
+            body: Operation::Budget(action.clone()),
+            pull_timeout_ms: None,
+        };
+        assert!(matches!(w.command(R, cmd, action), Reply::BudgetReceipt(_)));
+        Self {
+            sandbox,
+            home_r,
+            home_w,
+            r,
+            w,
+        }
+    }
+
+    fn request(&self, extra: BudgetDelta) -> BudgetRequest {
+        submit_worker_request(
+            &self.home_w,
+            SEAT,
+            SESSION,
+            ADDRESS,
+            COORDINATOR,
+            R,
+            extra,
+            "tests remain".into(),
+            "finish the checks".into(),
+        )
+        .unwrap()
+    }
+
+    fn deliver_w_to_r(&self) -> Reply {
+        let pending = outbox::pending_for_test(&Store::new(&self.home_w)).unwrap();
+        let (peer, command) = pending
+            .into_iter()
+            .find(|(_, command)| {
+                matches!(
+                    &command.body,
+                    Operation::Budget(BudgetOperation::RequestBudget { .. })
+                        | Operation::Budget(BudgetOperation::ExtensionRequest { .. })
+                )
+            })
+            .expect("a budget request waiting in W's outbox");
+        assert_eq!(peer, R);
+        let Operation::Budget(action) = &command.body else {
+            unreachable!()
+        };
+        let action = action.clone();
+        self.r.command(W, command, action)
+    }
+
+    fn last_r_command(&self, pattern: fn(&BudgetOperation) -> bool) -> Command {
+        outbox::pending_for_test(&Store::new(&self.home_r))
+            .unwrap()
+            .into_iter()
+            .rev()
+            .find(|(_, command)| match &command.body {
+                Operation::Budget(action) => pattern(action),
+                _ => false,
+            })
+            .map(|(_, command)| command)
+            .expect("an answer waiting in R's outbox")
+    }
+
+    fn deliver_r_to_w(&self, command: Command) -> Reply {
+        let Operation::Budget(action) = &command.body else {
+            panic!("not a budget command")
+        };
+        let action = action.clone();
+        self.w.command(R, command, action)
+    }
+}
+
+fn is_answer(action: &BudgetOperation) -> bool {
+    matches!(
+        action,
+        BudgetOperation::Credit { .. } | BudgetOperation::ExtensionDenied { .. }
+    )
+}
+
+#[test]
+fn request_arrives_once_when_sent_twice_and_wakes_with_the_local_item() {
+    let world = World::new(envelope(10, 10, 100), envelope(2, 2, 10), Some(10));
+    let first = world.request(delta(1, 2, 30));
+    let second = world.request(delta(1, 2, 30));
+    assert_eq!(
+        first.id, second.id,
+        "second request returns the pending one"
+    );
+    let pending = outbox::pending_for_test(&Store::new(&world.home_w)).unwrap();
+    assert_eq!(
+        pending
+            .iter()
+            .filter(|(_, command)| matches!(
+                &command.body,
+                Operation::Budget(BudgetOperation::ExtensionRequest { .. })
+            ))
+            .count(),
+        1,
+        "one operation is queued under the request identity"
+    );
+    let reply = world.deliver_w_to_r();
+    assert!(matches!(reply, Reply::BudgetReceipt(_)), "{reply:?}");
+    // A retry of the same operation returns the stored receipt and adds no row.
+    let pending = outbox::pending_for_test(&Store::new(&world.home_w)).unwrap();
+    let (_, command) = pending
+        .into_iter()
+        .find(|(_, command)| command.op.to_string() == first.id)
+        .unwrap();
+    let Operation::Budget(action) = &command.body else {
+        unreachable!()
+    };
+    let replay = world.r.command(W, command.clone(), action.clone());
+    assert_eq!(replay, reply);
+    let db = Store::new(&world.home_r).connect().unwrap();
+    let rows: i64 = db
+        .query_row("SELECT COUNT(*) FROM extension_requests", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(rows, 1);
+
+    let content = pending_wake_for_test(&world.home_r, SEAT).unwrap();
+    let json: Value = serde_json::from_str(content.lines().next().unwrap()).unwrap();
+    assert_eq!(json["kind"], "budget_request");
+    assert_eq!(json["request"]["id"], first.id);
+    assert_eq!(json["request"]["worker"], ADDRESS);
+    assert_eq!(json["request"]["coordinator"], COORDINATOR);
+    assert_eq!(json["request"]["extra"]["tool_calls"], 2);
+    assert_eq!(json["request"]["extra"]["requests"], 1);
+    assert_eq!(json["request"]["extra"]["runtime_secs"], 30);
+    assert_eq!(json["request"]["reason"], "tests remain");
+    assert_eq!(json["request"]["remaining_work"], "finish the checks");
+    assert!(content.contains("swarm grant_budget"));
+    let _keep = &world.sandbox;
+}
+
+#[test]
+fn grant_raises_each_of_the_three_limits_by_the_exact_amount_and_applies_once() {
+    let world = World::new(envelope(10, 10, 200), envelope(1, 1, 100), Some(100));
+    let store = Store::new(&world.home_w);
+    // Initial credit covers one tool call and one provider request.
+    assert!(matches!(
+        journal::admit(&store, SESSION, Envelope::TOOL_CALL).unwrap(),
+        journal::Admission::Debited(_)
+    ));
+    assert_eq!(
+        journal::admit(&store, SESSION, Envelope::TOOL_CALL).unwrap(),
+        journal::Admission::Parked
+    );
+    assert!(matches!(
+        journal::admit(&store, SESSION, Envelope::REQUEST).unwrap(),
+        journal::Admission::Debited(_)
+    ));
+    assert_eq!(
+        journal::admit(&store, SESSION, Envelope::REQUEST).unwrap(),
+        journal::Admission::Parked
+    );
+
+    let request = world.request(delta(1, 2, 30));
+    assert!(matches!(world.deliver_w_to_r(), Reply::BudgetReceipt(_)));
+    let decision = BudgetDecision::Grant {
+        extra: delta(1, 2, 30),
+    };
+    let reply = decide_remote(&world.home_r, ADDRESS, COORDINATOR, &request.id, &decision)
+        .unwrap()
+        .expect("the remote pending request is found");
+    assert_eq!(reply["request_id"], request.id);
+    let command = world.last_r_command(is_answer);
+    let Operation::Budget(BudgetOperation::Credit {
+        credit,
+        request: tied,
+    }) = &command.body
+    else {
+        panic!("grant must send a credit")
+    };
+    assert_eq!(*tied, Some(request.id.parse::<OpId>().unwrap()));
+    assert_eq!(
+        credit.amount,
+        envelope(1, 2, 30),
+        "credit carries the exact granted amount"
+    );
+    assert!(matches!(
+        world.deliver_r_to_w(command.clone()),
+        Reply::BudgetReceipt(_)
+    ));
+    // Delivered twice: one receipt, one credit row.
+    let replay = world.deliver_r_to_w(command.clone());
+    assert!(matches!(replay, Reply::BudgetReceipt(_)));
+    let db = store.connect().unwrap();
+    let credits: i64 = db
+        .query_row("SELECT COUNT(*) FROM credits", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(credits, 2, "initial credit plus one granted credit");
+
+    // Exactly the granted tool calls and provider requests now fit.
+    assert!(matches!(
+        journal::admit(&store, SESSION, Envelope::TOOL_CALL).unwrap(),
+        journal::Admission::Debited(_)
+    ));
+    assert!(matches!(
+        journal::admit(&store, SESSION, Envelope::TOOL_CALL).unwrap(),
+        journal::Admission::Debited(_)
+    ));
+    assert_eq!(
+        journal::admit(&store, SESSION, Envelope::TOOL_CALL).unwrap(),
+        journal::Admission::Parked
+    );
+    assert!(matches!(
+        journal::admit(&store, SESSION, Envelope::REQUEST).unwrap(),
+        journal::Admission::Debited(_)
+    ));
+    assert_eq!(
+        journal::admit(&store, SESSION, Envelope::REQUEST).unwrap(),
+        journal::Admission::Parked
+    );
+
+    reconcile_for_test(&world.home_w);
+    assert_eq!(
+        jcode_base::worker_budget::effective_limits(SESSION)
+            .unwrap()
+            .unwrap()
+            .runtime_secs,
+        Some(130)
+    );
+    reconcile_for_test(&world.home_w);
+    reconcile_for_test(&world.home_w);
+    assert_eq!(
+        jcode_base::worker_budget::effective_limits(SESSION)
+            .unwrap()
+            .unwrap()
+            .runtime_secs,
+        Some(130),
+        "runtime grant applies once across replays"
+    );
+    let _keep = &world.sandbox;
+}
+
+#[test]
+fn w_restart_between_receiving_and_applying_the_grant_applies_it_once() {
+    let world = World::new(envelope(10, 10, 200), envelope(1, 1, 100), Some(100));
+    let request = world.request(delta(0, 0, 25));
+    assert!(matches!(world.deliver_w_to_r(), Reply::BudgetReceipt(_)));
+    decide_remote(
+        &world.home_r,
+        ADDRESS,
+        COORDINATOR,
+        &request.id,
+        &BudgetDecision::Grant {
+            extra: delta(0, 0, 25),
+        },
+    )
+    .unwrap();
+    let command = world.last_r_command(is_answer);
+    assert!(matches!(
+        world.deliver_r_to_w(command),
+        Reply::BudgetReceipt(_)
+    ));
+    // Received and stored, but the daemon dies before applying the runtime
+    // part. A fresh store and a fresh reconcile apply it exactly once.
+    let reopened = Budget {
+        store: Store::new(&world.home_w),
+        home: world.home_w.clone(),
+    };
+    assert!(reopened.store.exists().unwrap());
+    reconcile_for_test(&world.home_w);
+    assert_eq!(
+        jcode_base::worker_budget::effective_limits(SESSION)
+            .unwrap()
+            .unwrap()
+            .runtime_secs,
+        Some(125)
+    );
+    reconcile_for_test(&world.home_w);
+    assert_eq!(
+        jcode_base::worker_budget::effective_limits(SESSION)
+            .unwrap()
+            .unwrap()
+            .runtime_secs,
+        Some(125)
+    );
+    let _keep = &world.sandbox;
+}
+
+#[test]
+fn r_restart_keeps_the_pending_request_under_the_same_id() {
+    let world = World::new(envelope(10, 10, 200), envelope(1, 1, 100), Some(100));
+    let request = world.request(delta(1, 1, 10));
+    assert!(matches!(world.deliver_w_to_r(), Reply::BudgetReceipt(_)));
+    let before = pending_wake_for_test(&world.home_r, SEAT).unwrap();
+    drop(world.r);
+    let reopened = Budget {
+        store: Store::new(&world.home_r),
+        home: world.home_r.clone(),
+    };
+    let after = pending_wake_for_test(&reopened.home, SEAT).unwrap();
+    assert_eq!(before, after, "the same request item is announced again");
+    let decision = BudgetDecision::Grant {
+        extra: delta(1, 1, 10),
+    };
+    decide_remote(&reopened.home, ADDRESS, COORDINATOR, &request.id, &decision)
+        .unwrap()
+        .expect("the pending request survived the restart");
+    let _keep = &world.sandbox;
+}
+
+#[test]
+fn grant_above_the_coordinators_envelope_is_refused_with_the_tree_reason() {
+    let world = World::new(envelope(3, 10, 100), envelope(2, 5, 50), None);
+    let request = world.request(delta(2, 0, 0));
+    assert!(matches!(world.deliver_w_to_r(), Reply::BudgetReceipt(_)));
+    let error = decide_remote(
+        &world.home_r,
+        ADDRESS,
+        COORDINATOR,
+        &request.id,
+        &BudgetDecision::Grant {
+            extra: delta(2, 0, 0),
+        },
+    )
+    .unwrap_err();
+    let text = format!("{error:#}");
+    assert!(text.contains("allocation exceeds cap"), "{text}");
+    assert!(text.contains("cap at"), "{text}");
+    // The pending request was not consumed by the refused grant.
+    assert!(pending_wake_for_test(&world.home_r, SEAT).is_some());
+    let smaller = decide_remote(
+        &world.home_r,
+        ADDRESS,
+        COORDINATOR,
+        &request.id,
+        &BudgetDecision::Grant {
+            extra: delta(1, 0, 0),
+        },
+    )
+    .unwrap();
+    assert!(smaller.is_some());
+    let _keep = &world.sandbox;
+}
+
+#[test]
+fn deny_reaches_the_worker_with_its_reason() {
+    let world = World::new(envelope(10, 10, 200), envelope(1, 1, 100), Some(100));
+    let request = world.request(delta(4, 0, 0));
+    assert!(matches!(world.deliver_w_to_r(), Reply::BudgetReceipt(_)));
+    let outcome = BudgetDecision::Deny {
+        reason: "the task is covered by the current grant".into(),
+    };
+    let reply = decide_remote(&world.home_r, ADDRESS, COORDINATOR, &request.id, &outcome)
+        .unwrap()
+        .expect("deny answers the remote request");
+    assert_eq!(reply["outcome"], serde_json::json!(outcome));
+    let command = world.last_r_command(is_answer);
+    let Operation::Budget(BudgetOperation::ExtensionDenied {
+        seat,
+        request: denied,
+        reason,
+    }) = &command.body
+    else {
+        panic!("deny must send ExtensionDenied")
+    };
+    assert_eq!(*seat, SEAT);
+    assert_eq!(*denied, request.id.parse::<OpId>().unwrap());
+    assert_eq!(reason, "the task is covered by the current grant");
+    assert!(matches!(
+        world.deliver_r_to_w(command),
+        Reply::BudgetReceipt(_)
+    ));
+    let db = Store::new(&world.home_w).connect().unwrap();
+    let (status, outcome): (String, String) = db
+        .query_row(
+            "SELECT status,outcome FROM extension_requests WHERE role='worker'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(status, "denied");
+    let outcome: BudgetDecision = serde_json::from_str(&outcome).unwrap();
+    assert_eq!(
+        outcome,
+        BudgetDecision::Deny {
+            reason: "the task is covered by the current grant".into()
+        }
+    );
+    let pending: Option<String> = db
+        .query_row(
+            "SELECT pending FROM bindings WHERE seat=?1",
+            [SEAT.0.to_string()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(pending.is_none(), "deny frees the seat for another request");
+    let content = decision_wake_content(&request, &outcome).unwrap();
+    let json: Value = serde_json::from_str(content.lines().next().unwrap()).unwrap();
+    assert_eq!(json["kind"], "budget_decision");
+    assert_eq!(
+        json["outcome"]["reason"],
+        "the task is covered by the current grant"
+    );
+    reconcile_for_test(&world.home_w);
+    // A new request after a denial is a new pending request.
+    let next = world.request(delta(1, 0, 0));
+    assert_ne!(next.id, request.id);
+    let _keep = &world.sandbox;
+}
+
+#[test]
+fn r_unreachable_keeps_the_request_pending_and_retries_the_same_identity() {
+    let world = World::new(envelope(10, 10, 200), envelope(1, 1, 100), Some(100));
+    let request = world.request(delta(1, 1, 5));
+    let before = outbox::pending_for_test(&Store::new(&world.home_w)).unwrap();
+    let queued = before
+        .iter()
+        .find(|(_, command)| command.op.to_string() == request.id)
+        .expect("request waits in the outbox while R is unreachable");
+    // A second status check and time passing leave the same identity queued.
+    let again = outbox::pending_for_test(&Store::new(&world.home_w)).unwrap();
+    assert_eq!(
+        again
+            .iter()
+            .find(|(_, command)| command.op.to_string() == request.id)
+            .map(|(_, command)| &command.body),
+        Some(&queued.1.body)
+    );
+    let db = Store::new(&world.home_w).connect().unwrap();
+    let status: String = db
+        .query_row(
+            "SELECT status FROM extension_requests WHERE role='worker'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(status, "pending");
+    // R comes back and accepts the same operation.
+    let reply = world.deliver_w_to_r();
+    assert!(matches!(reply, Reply::BudgetReceipt(_)), "{reply:?}");
+    let _keep = &world.sandbox;
+}
+
+#[test]
+fn grader_uses_envelope_units() {
+    assert_eq!(envelope_from_delta(delta(1, 2, 3)), envelope(1, 2, 3));
+    assert_eq!(delta_from_envelope(envelope(1, 2, 3)), delta(1, 2, 3));
+}

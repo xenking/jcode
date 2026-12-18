@@ -53,6 +53,14 @@ fn pending(store: &Store) -> Result<Vec<(DaemonId, Command)>> {
     due(&store.connect()?, now_ms())
 }
 
+#[cfg(test)]
+pub(super) fn pending_for_test(store: &Store) -> Result<Vec<(DaemonId, Command)>> {
+    if !store.exists()? {
+        return Ok(Vec::new());
+    }
+    due(&store.connect()?, 0)
+}
+
 fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }

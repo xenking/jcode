@@ -207,8 +207,16 @@ impl Coordinator {
             runtime_secs: admitted.runtime_secs,
         };
         let parent = coordinator_seat(&spec.coordinator);
-        let credit = budget::spawn_reserve(&self.home, parent, seat, spec.placement.peer, budget)
-            .map_err(|error| {
+        let envelope = coordinator_envelope(&spec.coordinator);
+        let credit = budget::spawn_reserve(
+            &self.home,
+            parent,
+            seat,
+            spec.placement.peer,
+            envelope,
+            budget,
+        )
+        .map_err(|error| {
             crate::logging::warn(&format!("federation spawn budget reserve: {error:#}"));
             SpawnFailure::new(
                 SpawnRefusalKind::BudgetRequired,
@@ -1075,6 +1083,33 @@ fn coordinator_seat(session: &SessionKey) -> SeatId {
     let mut bytes = [0u8; 16];
     bytes.copy_from_slice(&digest[..16]);
     SeatId(OpId::from_bytes(bytes))
+}
+
+/// The coordinator's own envelope in the budget tree: its live grant when it
+/// is a budgeted worker, else its session grant, else the configured worker
+/// default. Requests, tool calls and runtime seconds map to the three integer
+/// dimensions.
+fn coordinator_envelope(session: &SessionKey) -> Envelope {
+    let limits = jcode_base::worker_budget::effective_limits(session.as_str())
+        .ok()
+        .flatten()
+        .or_else(|| {
+            crate::session::Session::load_startup_stub(session.as_str())
+                .ok()
+                .and_then(|saved| saved.spawn_limits())
+        })
+        .unwrap_or_else(|| crate::config::config().worker_budget().initial());
+    let tool_calls = limits
+        .tool_calls
+        .or_else(|| limits.requests.map(u64::from))
+        .unwrap_or(600);
+    let requests = u64::from(limits.requests.unwrap_or(600));
+    Envelope {
+        requests,
+        tool_calls,
+        runtime_quanta: limits.runtime_secs.unwrap_or(480 * 60),
+        currency_micros: 0,
+    }
 }
 
 /// Write or replace one observe binding line in R's roster-seats file.

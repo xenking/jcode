@@ -283,6 +283,50 @@ async fn grant_resumes_a_worker_that_ended_its_turn_on_the_request() -> Result<(
     clippy::await_holding_lock,
     reason = "serializes process-wide JCODE_HOME state"
 )]
+async fn local_worker_request_stays_on_the_local_ledger() -> Result<()> {
+    let _storage_guard = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new()?;
+    let _env = configure_test_env(&temp);
+    let fixture = fixture(provider_answering("local worker")).await;
+
+    let reply = reply_data(
+        &fixture.delivery,
+        &fixture.worker,
+        BudgetAction::Request {
+            extra: BudgetDelta {
+                runtime_secs: 30,
+                ..Default::default()
+            },
+            reason: "still working".into(),
+            remaining_work: "finish the local task".into(),
+        },
+    )
+    .await;
+
+    assert_eq!(reply["status"], "pending");
+    let pending = jcode_base::worker_budget::pending_requests()?;
+    assert!(
+        pending
+            .iter()
+            .any(|pending| pending.request.worker == fixture.worker),
+        "the local request is stored in the worker ledger"
+    );
+    assert!(
+        !temp
+            .path()
+            .join("federation")
+            .join("budgets.sqlite3")
+            .exists(),
+        "the local path writes no federated extension store"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+#[allow(
+    clippy::await_holding_lock,
+    reason = "serializes process-wide JCODE_HOME state"
+)]
 async fn reopened_worker_can_request_budget_from_its_persisted_parent() -> Result<()> {
     let _storage_guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new()?;
