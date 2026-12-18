@@ -61,6 +61,7 @@ fn journal_path(
         .join(format!("{}.jsonl", swarm.0))
 }
 
+#[allow(clippy::await_holding_lock)]
 async fn truncated_tail_case(mid_record: bool) {
     let _lock = crate::storage::lock_test_env();
     let provider = Scripted::new(vec![
