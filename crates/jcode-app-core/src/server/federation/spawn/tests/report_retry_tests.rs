@@ -552,9 +552,8 @@ async fn explicitly_stopped_seat_needs_no_worker_report_after_acknowledged_runni
     let seat = &seats[&spawned.attempt.seat];
     assert_eq!(seat.state, RemoteState::Stopped);
     assert_eq!(seat.proof.len(), 1, "R keeps the explicit stop proof");
-    assert_eq!(
+    assert!(
         host.reportable_seats().is_empty(),
-        true,
         "an explicitly stopped seat needs no worker report"
     );
     assert_eq!(
