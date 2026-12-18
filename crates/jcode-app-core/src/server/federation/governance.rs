@@ -412,18 +412,23 @@ impl Governance {
             Some(native) => self.sessions_for(native).await,
             None => HashSet::new(),
         };
-        let remote = self.remote.window(&sessions);
-        let cursor = if native.is_some() {
+        let (cursor, remote_now) = if native.is_some() {
+            // Hold the native history read across the remote snapshot so a
+            // concurrent roster change cannot be allocated behind the cursor
+            // this snapshot returns.
             let history = self.swarm.event_history.read().await;
+            let remote = self.remote.window(&sessions);
             let latest = self.epoch.latest(&history).max(
                 remote
                     .entries
                     .last()
                     .map_or_else(|| self.epoch.base(), |entry| entry.cursor),
             );
-            latest.max(self.binding_floors.floor(native, latest))
+            let cursor = latest.max(self.binding_floors.floor(native, latest));
+            let remote_now = self.remote.snapshot(&sessions);
+            (cursor, remote_now)
         } else {
-            self.epoch.base()
+            (self.epoch.base(), self.remote.snapshot(&sessions))
         };
         let mut seats: BTreeMap<SeatId, Seat> = BTreeMap::new();
         if let Some(native) = native {
@@ -440,7 +445,7 @@ impl Governance {
                 seats.insert(seat.id, seat);
             }
         }
-        for seat in self.remote.snapshot(&sessions) {
+        for seat in remote_now {
             seats.entry(seat.id).or_insert(seat);
         }
         Snapshot {
@@ -472,6 +477,10 @@ impl Governance {
             Some(native) => self.sessions_for(native).await,
             None => HashSet::new(),
         };
+        // Hold the native history read while capturing the remote window. A
+        // native event id allocated after this point cannot overtake a remote
+        // entry appended after the window, so the cursor never skips it.
+        let history = self.swarm.event_history.read().await;
         let remote = self.remote.window(&sessions);
         let remote_seats: Vec<SeatId> = self
             .remote
@@ -479,7 +488,6 @@ impl Governance {
             .into_iter()
             .map(|seat| seat.id)
             .collect();
-        let history = self.swarm.event_history.read().await;
         let latest = self.epoch.latest(&history).max(
             remote
                 .entries
