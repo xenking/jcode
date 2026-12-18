@@ -94,6 +94,12 @@ async fn close_session_stops_tool_drops_queue_and_reattaches() -> Result<()> {
             stop_reason: Some("end_turn".into()),
         },
     ]);
+    mock.queue_response(vec![
+        StreamEvent::TextDelta("fresh after close".into()),
+        StreamEvent::MessageEnd {
+            stop_reason: Some("end_turn".into()),
+        },
+    ]);
     let server = server::Server::new_with_paths(
         mock.clone() as Arc<dyn Provider>,
         daemon_socket.clone(),
@@ -246,6 +252,129 @@ async fn close_session_stops_tool_drops_queue_and_reattaches() -> Result<()> {
         assert!(text.contains("run slow tool"), "history lost the first prompt: {text}");
         assert!(text.contains("reopened prompt"), "history lost the reopened prompt: {text}");
         assert_eq!(mock.captured_models.lock().unwrap().len(), 2);
+
+        // The same connection can create a fresh session after closing its own.
+        send(
+            &mut writer,
+            json!({"v":1,"id":33,"req":"close_session","session_id":session}),
+        )
+        .await?;
+        assert_eq!(reply_to(&mut reader, 33).await?["ev"], "session_closed");
+        send(
+            &mut writer,
+            json!({"v":1,"id":34,"req":"create_session","working_dir":runtime.path()}),
+        )
+        .await?;
+        let fresh = until(&mut reader, |frame| frame["reply_to"] == 34).await?;
+        assert_eq!(fresh["ev"], "attached", "create after close: {fresh}");
+        let fresh_id = fresh["session"]["session_id"].as_str().context("fresh session id")?;
+        assert_ne!(fresh_id, session);
+        send(
+            &mut writer,
+            json!({"v":1,"id":35,"req":"queue_prompt","session_id":fresh_id,"client_id":"fresh-prompt","content":"fresh prompt","mode":"after_yield"}),
+        )
+        .await?;
+        assert_eq!(reply_to(&mut reader, 35).await?["ev"], "ok");
+        let mut saw_fresh = false;
+        loop {
+            let frame = next(&mut reader).await?;
+            if frame["ev"] == "text_delta" && frame["text"] == "fresh after close" {
+                saw_fresh = true;
+            }
+            if frame["ev"] == "turn_done" {
+                break;
+            }
+        }
+        assert!(saw_fresh, "fresh session did not run its turn");
+        assert_eq!(mock.captured_models.lock().unwrap().len(), 3);
+        Ok(())
+    }
+    .await;
+    bridge.abort();
+    daemon.abort();
+    let _ = bridge.await;
+    let _ = daemon.await;
+    result
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn close_from_another_connection_releases_the_owner() -> Result<()> {
+    let _env = setup_test_env()?;
+    let runtime = tempfile::Builder::new().prefix("jc-close-ext-").tempdir()?;
+    let daemon_socket = runtime.path().join("daemon.sock");
+    let debug_socket = runtime.path().join("debug.sock");
+    let api_socket = runtime.path().join("api.sock");
+    let mock = Arc::new(MockProvider::new());
+    mock.queue_response(vec![
+        StreamEvent::TextDelta("after external close".into()),
+        StreamEvent::MessageEnd {
+            stop_reason: Some("end_turn".into()),
+        },
+    ]);
+    let server = server::Server::new_with_paths(
+        mock.clone() as Arc<dyn Provider>,
+        daemon_socket.clone(),
+        debug_socket.clone(),
+    );
+    let daemon = tokio::spawn(async move { server.run().await });
+    let bridge = tokio::spawn(jcode_harness_api_server::run_bridge(
+        api_socket.clone(),
+        daemon_socket.clone(),
+    ));
+    let result = async {
+        wait_for_server_ready(&daemon_socket, &debug_socket).await?;
+        let (mut owner_writer, mut owner_reader) = connect_api(&api_socket).await?;
+        send(
+            &mut owner_writer,
+            json!({"v":1,"id":2,"req":"create_session","working_dir":runtime.path()}),
+        )
+        .await?;
+        let attached = until(&mut owner_reader, |frame| frame["ev"] == "attached").await?;
+        let session = attached["session"]["session_id"].as_str().context("session id")?.to_owned();
+        let (mut closer_writer, mut closer_reader) = connect_api(&api_socket).await?;
+        send(
+            &mut closer_writer,
+            json!({"v":1,"id":2,"req":"create_session","working_dir":runtime.path()}),
+        )
+        .await?;
+        assert_eq!(
+            until(&mut closer_reader, |frame| frame["reply_to"] == 2).await?["ev"],
+            "attached"
+        );
+        send(
+            &mut closer_writer,
+            json!({"v":1,"id":3,"req":"close_session","session_id":session}),
+        )
+        .await?;
+        let closed = reply_to(&mut closer_reader, 3).await?;
+        assert_eq!(closed["ev"], "session_closed", "external close: {closed}");
+        assert_eq!(closed["session_id"], session);
+
+        let (mut writer, mut reader) = connect_api(&api_socket).await?;
+        send(
+            &mut writer,
+            json!({"v":1,"id":2,"req":"attach_session","session_id":session}),
+        )
+        .await?;
+        let reattached = until(&mut reader, |frame| frame["reply_to"] == 2).await?;
+        assert_eq!(reattached["ev"], "attached", "reattach after external close: {reattached}");
+        send(
+            &mut writer,
+            json!({"v":1,"id":3,"req":"queue_prompt","session_id":session,"client_id":"external-reopen","content":"run after external close","mode":"after_yield"}),
+        )
+        .await?;
+        assert_eq!(reply_to(&mut reader, 3).await?["ev"], "ok");
+        let mut saw = false;
+        loop {
+            let frame = next(&mut reader).await?;
+            if frame["ev"] == "text_delta" && frame["text"] == "after external close" {
+                saw = true;
+            }
+            if frame["ev"] == "turn_done" {
+                break;
+            }
+        }
+        assert!(saw, "reattached session did not run");
         Ok(())
     }
     .await;

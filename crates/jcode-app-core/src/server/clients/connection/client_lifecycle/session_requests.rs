@@ -394,6 +394,7 @@ impl ClientConnection {
         crate::server::remove_session_interrupt_queue(&self.env.soft_interrupt_queues, session_id)
             .await;
         crate::server::remove_background_tool_signal(session_id);
+        self.env.shutdown_signals.write().await.remove(session_id);
         if let Err(error) = crate::turn_activity::global().resume(session_id) {
             crate::logging::warn(&format!(
                 "Could not release close stop fence for {session_id}: {error}"
@@ -413,7 +414,7 @@ impl ClientConnection {
             let provider = Arc::clone(&self.provider);
             let registry = self.registry.clone();
             let working_dir = self.initial_working_dir.clone();
-            let placeholder =
+            let mut placeholder =
                 crate::hooks::with_client_terminal_env(self.active_terminal_env.clone(), async {
                     crate::server::run_blocking_io(move || {
                         Agent::new_provisional_with_initial_working_dir(
@@ -424,14 +425,70 @@ impl ClientConnection {
                     })
                 })
                 .await;
-            self.agent = Arc::new(Mutex::new(placeholder));
+            placeholder.set_memory_enabled(crate::config::config().features.memory);
+            let new_id = placeholder.session_id().to_string();
+            let friendly_name = placeholder.session_short_name().map(str::to_string);
+            let session_control = SessionControlHandle::new(
+                new_id.clone(),
+                placeholder.soft_interrupt_queue(),
+                placeholder.background_tool_signal(),
+                placeholder.graceful_shutdown_signal(),
+            )
+            .with_provider(placeholder.provider_handle());
+            let agent = Arc::new(Mutex::new(placeholder));
+            self.env
+                .sessions
+                .register_new(new_id.clone(), Arc::clone(&agent))
+                .await?;
+            self.env
+                .shutdown_signals
+                .write()
+                .await
+                .insert(new_id.clone(), session_control.stop_current_turn_signal());
+            register_session_interrupt_queue(
+                &self.env.soft_interrupt_queues,
+                &new_id,
+                agent.lock().await.soft_interrupt_queue(),
+            )
+            .await;
+            *self.env.global_session_id.write().await = new_id.clone();
+            self.session_control = session_control;
+            self.agent = agent;
+            self.client_session_id = new_id.clone();
+            self.friendly_name = friendly_name;
+            self.provisional_session = true;
             let mut connections = self.env.client_connections.write().await;
             if let Some(info) = connections.get_mut(&self.client_connection_id) {
-                info.session_id.clear();
+                info.session_id = new_id;
                 info.is_processing = false;
                 info.current_tool_name = None;
             }
             self.client_subscribed = false;
+        }
+        let mut disconnects = Vec::new();
+        let mut stale_connections = Vec::new();
+        {
+            let mut connections = self.env.client_connections.write().await;
+            for info in connections.values_mut() {
+                if info.session_id == session_id && info.client_id != self.client_connection_id {
+                    info.session_id.clear();
+                    info.is_processing = false;
+                    info.current_tool_name = None;
+                    stale_connections.push(info.client_id.clone());
+                    disconnects.push(info.disconnect_tx.clone());
+                }
+            }
+        }
+        for connection_id in stale_connections {
+            crate::server::unregister_session_event_sender(
+                &self.env.swarm_members,
+                session_id,
+                &connection_id,
+            )
+            .await;
+        }
+        for disconnect in disconnects {
+            let _ = disconnect.send(());
         }
         Ok(dropped.min(u32::MAX as usize) as u32)
     }

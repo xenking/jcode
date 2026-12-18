@@ -363,7 +363,13 @@ impl SessionReservation<'_> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         owners.retain(|_, owner| owner.strong_count() > 0);
-        if owners
+        let closed_owner = owners
+            .get(&self.session_id)
+            .and_then(Weak::upgrade)
+            .is_some_and(|owner| owner.try_lock().is_ok_and(|agent| agent.is_closed()));
+        if closed_owner {
+            owners.remove(&self.session_id);
+        } else if owners
             .get(&self.session_id)
             .and_then(Weak::upgrade)
             .is_some()
@@ -440,7 +446,11 @@ impl SessionReservation<'_> {
         if let Some(owner) = owners.get(&self.session_id).and_then(Weak::upgrade)
             && !Arc::ptr_eq(&owner, &agent)
         {
-            bail!("Session {} still has a runtime owner", self.session_id);
+            if owner.try_lock().is_ok_and(|closed| closed.is_closed()) {
+                owners.remove(&self.session_id);
+            } else {
+                bail!("Session {} still has a runtime owner", self.session_id);
+            }
         }
         if let Some(owner) = agents.get(&self.session_id)
             && !Arc::ptr_eq(owner, &agent)

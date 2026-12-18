@@ -184,9 +184,12 @@ impl BridgeState {
                             self.model_catalog_loaded = false;
                         }
                         if self.session_id.as_deref() != Some(&session_id) {
+                            self.turn_fence = Default::default();
                             self.turn_stop_reason = None;
                             self.text_message_id = None;
                             self.text_attempt.clear();
+                            self.observed_turn_active = false;
+                            self.activity_version += 1;
                         }
                         self.session_id = Some(session_id.clone());
                     }
