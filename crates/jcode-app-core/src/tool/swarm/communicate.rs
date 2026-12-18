@@ -38,9 +38,7 @@ use command::{AssignTask, Cleanup, Command, CommunicateInput, WorkerSpawn};
 
 #[path = "communicate/reasoning.rs"]
 mod reasoning;
-use reasoning::{
-    Spawned, append_notes, external_dm_output, queued_cold_output, spawn_result, wake,
-};
+use reasoning::{Spawned, external_dm_output, queued_cold_output, spawn_result, wake};
 
 fn prepare_spawn_lane(
     session_id: &str,
@@ -287,6 +285,8 @@ async fn cleanup_swarm_workers(ctx: &ToolContext, cleanup: Cleanup) -> Result<St
 
 #[path = "communicate/federated_members.rs"]
 mod federated_members;
+#[path = "communicate/spawn_reply.rs"]
+mod spawn_reply;
 #[path = "communicate/stop.rs"]
 mod stop;
 async fn stop_swarm_sessions(
@@ -1142,31 +1142,19 @@ impl Tool for CommunicateTool {
                         isolation,
                         working_dir,
                         worker_speed,
+                        tools,
                         approval_notes,
                         ..
                     }) if !new_session_id.is_empty() => {
-                        let speed = worker_speed
-                            .as_ref()
-                            .map(|speed| format!("\n{speed}"))
-                            .unwrap_or_default();
-                        let checkout = crate::comm_format::format_worker_checkout(
+                        Ok(spawn_reply::output(spawn_reply::SpawnedReply {
+                            new_session_id,
                             isolation,
-                            working_dir.as_deref(),
-                        );
-                        let mut message =
-                            format!("Spawned new agent: {new_session_id}{speed}\n{checkout}");
-                        if let Some(lane_id) = &lane_id {
-                            message.push_str(&format!(
-                                "\nLane {lane_id}: seeded {seeded_count} synced todo item(s) before startup."
-                            ));
-                        }
-                        append_notes(&mut message, &approval_notes);
-                        let metadata = if let Some(lane_id) = &lane_id {
-                            serde_json::json!({"session_id": new_session_id, "lane": lane_id, "seeded_todo_count": seeded_count, "lane_synced": true, "worker_speed": worker_speed, "isolation": isolation, "working_dir": working_dir})
-                        } else {
-                            serde_json::json!({"session_id": new_session_id, "worker_speed": worker_speed, "isolation": isolation, "working_dir": working_dir})
-                        };
-                        Ok(ToolOutput::new(message).with_metadata(metadata))
+                            working_dir,
+                            worker_speed,
+                            tools,
+                            approval_notes,
+                            lane: lane_id.as_deref().map(|lane| (lane, seeded_count)),
+                        }))
                     }
                     Ok(response) => {
                         ensure_success(&response)?;

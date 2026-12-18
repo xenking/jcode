@@ -775,6 +775,7 @@ impl Endpoint {
                     isolation: Default::default(),
                     working_dir: None,
                     worker_speed: None,
+                    tools: None,
                     approval_notes: Vec::new(),
                 })
             }

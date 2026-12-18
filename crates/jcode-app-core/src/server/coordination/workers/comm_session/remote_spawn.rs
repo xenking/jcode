@@ -46,6 +46,20 @@ struct GrantAdmission {
     profile: Option<String>,
 }
 
+pub(in crate::server) fn grant_admission(
+    session_id: String,
+    members: Arc<RwLock<HashMap<String, SwarmMember>>>,
+    requested: Option<SpawnGrant>,
+    profile: Option<String>,
+) -> Arc<dyn RemoteAdmission> {
+    Arc::new(GrantAdmission {
+        session_id,
+        members,
+        requested,
+        profile,
+    })
+}
+
 impl RemoteAdmission for GrantAdmission {
     fn admit<'a>(
         &'a self,
@@ -62,9 +76,13 @@ impl RemoteAdmission for GrantAdmission {
             .await
             .map_err(admission_failure)?;
             let admitted = admitted_from_grant(grant.as_ref());
-            let tools = grant
-                .as_ref()
-                .map(|effective| restrict_placement_tools(&placement.tools, effective));
+            // The coordinator's own session can only delegate what it may use
+            // itself, whether or not this spawn carries an explicit grant.
+            let selected = restrict_tools_to_selection(&self.session_id, &placement.tools);
+            let tools = Some(match grant.as_ref() {
+                Some(effective) => restrict_placement_tools(&selected, effective),
+                None => selected,
+            });
             Ok(AdmittedRemote { tools, ..admitted })
         })
     }
@@ -105,6 +123,24 @@ pub(super) fn restrict_placement_tools(tools: &[String], grant: &SpawnGrant) -> 
                 .iter()
                 .any(|selector| crate::tool::tool_selector_covers(selector, name));
             allowed && !denied
+        })
+        .cloned()
+        .collect()
+}
+
+fn restrict_tools_to_selection(session_id: &str, tools: &[String]) -> Vec<String> {
+    let selection = super::granted_tools::spawner_tool_selection(session_id);
+    tools
+        .iter()
+        .filter(|name| {
+            selection.allowed_tools.as_ref().is_none_or(|allowed| {
+                allowed
+                    .iter()
+                    .any(|selector| crate::tool::tool_selector_covers(selector, name))
+            }) && !selection
+                .disabled_tools
+                .iter()
+                .any(|selector| crate::tool::tool_selector_covers(selector, name))
         })
         .cloned()
         .collect()
@@ -175,15 +211,13 @@ pub(super) async fn spawn_remote_worker(
         "Stopped sessions cannot spawn workers"
     );
     let unusable_limits = args.profile.is_some()
-        || args.grant.as_ref().is_some_and(|grant| {
-            grant.tools.is_some()
-                || !grant.exclude_tools.is_empty()
-                || !grant.modes.is_empty()
-                || grant.profile.is_some()
-        });
+        || args
+            .grant
+            .as_ref()
+            .is_some_and(|grant| !grant.modes.is_empty() || grant.profile.is_some());
     if unusable_limits {
         anyhow::bail!(
-            "Remote spawn supports only numeric limits; tools, exclude_tools, modes and profile need a local placement."
+            "Remote spawn supports only numeric limits; modes and profile need a local placement."
         );
     }
     if let Some(requested) = &args.grant {
@@ -199,19 +233,14 @@ pub(super) async fn spawn_remote_worker(
         .filter(|prompt| !prompt.trim().is_empty())
         .unwrap_or_else(|| args.label.clone());
     let budget = envelope_from_grant(args.grant.as_ref());
+    let request = placement_request(args.model, args.effort, args.grant.as_ref());
     let constraints = remote_constraints(req_session_id, swarm_members).await?;
-    let admission = Arc::new(GrantAdmission {
-        session_id: req_session_id.to_owned(),
-        members: Arc::clone(swarm_members),
-        requested: args.grant,
-        profile: args.profile,
-    });
-    let request = PlacementRequest {
-        model: args.model,
-        effort: args.effort,
-        required_tools: Vec::new(),
-        optional_tools: Vec::new(),
-    };
+    let admission = grant_admission(
+        req_session_id.to_owned(),
+        Arc::clone(swarm_members),
+        args.grant,
+        args.profile,
+    );
     let agents = crate::config::config().agents.clone();
     let owner = crate::server::harness_listener::federation::offers::OwnerPolicy::from_config()
         .map_err(|detail| anyhow::anyhow!("R host policy: {detail}"))?;
@@ -230,6 +259,23 @@ pub(super) async fn spawn_remote_worker(
         admission,
     )
     .await
+}
+
+pub(super) fn placement_request(
+    model: Option<String>,
+    effort: Option<String>,
+    grant: Option<&SpawnGrant>,
+) -> PlacementRequest {
+    let mut required_tools = Vec::new();
+    if let Some(tools) = grant.and_then(|grant| grant.tools.clone()) {
+        required_tools = tools;
+    }
+    PlacementRequest {
+        model,
+        effort,
+        required_tools,
+        optional_tools: Vec::new(),
+    }
 }
 
 pub(super) fn refuse_unenforced_remote_caps(limits: &SpawnLimits) -> anyhow::Result<()> {
@@ -255,6 +301,33 @@ fn refuse_missing_requests(limits: &SpawnLimits) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn placement_request_carries_grant_tools_as_required_selectors() {
+        let grant = SpawnGrant {
+            tools: Some(vec!["read".into(), "mcp__files".into()]),
+            exclude_tools: vec!["write".into()],
+            ..Default::default()
+        };
+        let request = placement_request(
+            Some("openai-compatible:fake-model".into()),
+            Some("low".into()),
+            Some(&grant),
+        );
+        assert_eq!(
+            request.model.as_deref(),
+            Some("openai-compatible:fake-model")
+        );
+        assert_eq!(request.effort.as_deref(), Some("low"));
+        assert_eq!(
+            request.required_tools,
+            vec!["read".to_string(), "mcp__files".to_string()]
+        );
+        assert!(request.optional_tools.is_empty());
+        let none = placement_request(None, None, None);
+        assert!(none.required_tools.is_empty());
+        assert!(none.optional_tools.is_empty());
+    }
 
     #[tokio::test]
     async fn remote_spawn_rejects_todo_lane_tasks_before_admission() {

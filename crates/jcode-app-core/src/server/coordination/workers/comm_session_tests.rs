@@ -1088,6 +1088,58 @@ async fn remote_spawn_refuses_a_profile_through_the_tool_entry() {
         "{message}"
     );
     assert!(message.contains("profile"), "{message}");
+    assert!(message.contains("modes"), "{message}");
+    assert!(
+        !message.contains("tools"),
+        "the refusal no longer names the tool grant: {message}"
+    );
+}
+
+#[tokio::test]
+async fn remote_spawn_refuses_modes_through_the_tool_entry() {
+    let sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let grant = jcode_session_types::SpawnGrant {
+        modes: vec!["swarm".into()],
+        limits: jcode_session_types::SpawnLimits {
+            requests: Some(5),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let message = remote_spawn_refusal_through_tool_entry("modes-refusal", None, Some(grant)).await;
+    assert!(sandbox.root().exists());
+    assert!(
+        message.contains("Remote spawn supports only numeric limits"),
+        "{message}"
+    );
+    assert!(message.contains("modes"), "{message}");
+    assert!(message.contains("profile"), "{message}");
+    assert!(!message.contains("tools"), "{message}");
+}
+
+#[tokio::test]
+async fn remote_spawn_accepts_a_tool_grant_through_the_tool_entry() {
+    let sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let grant = jcode_session_types::SpawnGrant {
+        tools: Some(vec!["read".into()]),
+        exclude_tools: vec!["write".into()],
+        limits: jcode_session_types::SpawnLimits {
+            requests: Some(5),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let message =
+        remote_spawn_refusal_through_tool_entry("tool-grant-accepted", None, Some(grant)).await;
+    assert!(sandbox.root().exists());
+    assert!(
+        !message.contains("Remote spawn supports only numeric limits"),
+        "the tool grant must pass admission: {message}"
+    );
+    assert!(
+        !message.contains("exclude_tools"),
+        "the tool grant must pass admission: {message}"
+    );
 }
 
 #[tokio::test]
