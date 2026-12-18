@@ -28,6 +28,7 @@ mod list_models;
 #[path = "comm_session/remote_spawn.rs"]
 mod remote_spawn;
 pub(in crate::server) use list_models::handle_comm_list_models;
+#[cfg(test)]
 pub(in crate::server) use remote_spawn::grant_admission;
 #[path = "comm_session/owner_grant.rs"]
 pub(in crate::server) mod owner_grant;

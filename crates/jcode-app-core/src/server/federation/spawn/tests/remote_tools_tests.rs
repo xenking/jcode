@@ -653,5 +653,5 @@ fn a_placement_for_200_tools_keeps_the_observe_binding_line_bounded() {
         "one bounded line carries 200 tools: {}",
         lines[0].len()
     );
-    assert!(lines[0].split_whitespace().count() == 7);
+    assert_eq!(lines[0].split_whitespace().count(), 7);
 }

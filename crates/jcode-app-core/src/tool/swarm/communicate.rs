@@ -38,9 +38,7 @@ use command::{AssignTask, Cleanup, Command, CommunicateInput, WorkerSpawn};
 
 #[path = "communicate/reasoning.rs"]
 mod reasoning;
-use reasoning::{
-    Spawned, append_notes, external_dm_output, queued_cold_output, spawn_result, wake,
-};
+use reasoning::{Spawned, external_dm_output, queued_cold_output, spawn_result, wake};
 
 fn prepare_spawn_lane(
     session_id: &str,
