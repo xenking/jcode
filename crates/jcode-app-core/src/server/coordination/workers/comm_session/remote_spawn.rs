@@ -61,7 +61,11 @@ impl RemoteAdmission for GrantAdmission {
             )
             .await
             .map_err(admission_failure)?;
-            Ok(admitted_from_grant(grant.as_ref()))
+            let admitted = admitted_from_grant(grant.as_ref());
+            let tools = grant
+                .as_ref()
+                .map(|effective| restrict_placement_tools(&placement.tools, effective));
+            Ok(AdmittedRemote { tools, ..admitted })
         })
     }
 }
@@ -71,6 +75,7 @@ pub(super) fn admitted_from_grant(grant: Option<&SpawnGrant>) -> AdmittedRemote 
         return AdmittedRemote {
             runtime_secs: None,
             budget: None,
+            tools: None,
         };
     };
     let requests = u64::from(grant.limits.requests.unwrap_or(0));
@@ -82,7 +87,27 @@ pub(super) fn admitted_from_grant(grant: Option<&SpawnGrant>) -> AdmittedRemote 
             runtime_quanta: 0,
             currency_micros: 0,
         }),
+        tools: None,
     }
+}
+
+pub(super) fn restrict_placement_tools(tools: &[String], grant: &SpawnGrant) -> Vec<String> {
+    tools
+        .iter()
+        .filter(|name| {
+            let allowed = grant.tools.as_ref().is_none_or(|allowed| {
+                allowed
+                    .iter()
+                    .any(|selector| crate::tool::tool_selector_covers(selector, name))
+            });
+            let denied = grant
+                .exclude_tools
+                .iter()
+                .any(|selector| crate::tool::tool_selector_covers(selector, name));
+            allowed && !denied
+        })
+        .cloned()
+        .collect()
 }
 
 fn admission_failure(error: anyhow::Error) -> SpawnFailure {

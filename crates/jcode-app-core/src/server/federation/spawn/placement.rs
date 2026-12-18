@@ -17,12 +17,15 @@ use super::remote::{SpawnFailure, Transport};
 use crate::config::AgentsConfig;
 
 /// What R's admission decided for the seat once its placement is known.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AdmittedRemote {
     pub runtime_secs: Option<u64>,
     /// The effective budget R admits and sends; absent falls back to the
     /// caller's requested envelope (tests and legacy admissions).
     pub budget: Option<Envelope>,
+    /// The placement's tools intersected with the effective grant selection;
+    /// absent keeps the placement's resolved tool set.
+    pub tools: Option<Vec<String>>,
 }
 
 /// The admission half of a remote spawn, called after R resolves the placement

@@ -622,7 +622,23 @@ impl Hosted {
             .lifecycle
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        for seat in self.committed_seats() {
+        let seats = match self.store.all_seats() {
+            Ok(seats) => seats,
+            Err(error) => {
+                crate::logging::warn(&format!("federation spawn runtime seats: {error:#}"));
+                return;
+            }
+        };
+        for seat in seats.into_iter().filter_map(|body| match body {
+            SeatBody::Host(seat) => Some(seat),
+            SeatBody::Coordinator(_) => None,
+        }) {
+            if self.current_generation(seat.attempt.seat) != Some(seat.attempt.generation) {
+                continue;
+            }
+            if !matches!(seat.state, HostState::Committed | HostState::Stopping) {
+                continue;
+            }
             if seat.session.is_none()
                 || seat.runtime_secs.is_none()
                 || !self.runtime.runtime_exhausted(&seat)
@@ -637,19 +653,24 @@ impl Hosted {
         let Some(session) = seat.session.clone() else {
             return;
         };
-        let op = super::store::fresh_op();
-        let mut stopping = seat.clone();
-        stopping.state = HostState::Stopping;
-        stopping.stop_op = Some(op);
-        self.commit_logged(|tx| {
-            self.store.save_seat(
-                tx,
-                stopping.attempt.seat,
-                stopping.attempt.generation,
-                &SeatBody::Host(stopping.clone()),
-            )?;
-            Ok(())
-        });
+        let op = seat.stop_op.unwrap_or_else(super::store::fresh_op);
+        let stopping = if seat.state == HostState::Stopping {
+            seat
+        } else {
+            let mut stopping = seat;
+            stopping.state = HostState::Stopping;
+            stopping.stop_op = Some(op);
+            self.commit_logged(|tx| {
+                self.store.save_seat(
+                    tx,
+                    stopping.attempt.seat,
+                    stopping.attempt.generation,
+                    &SeatBody::Host(stopping.clone()),
+                )?;
+                Ok(())
+            });
+            stopping
+        };
         let sessions = match self.runtime.stop_tree(&session, true) {
             Ok(sessions) => sessions,
             Err(error) => {

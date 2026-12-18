@@ -16,6 +16,7 @@ use jcode_federation_types::{
     },
 };
 
+use super::super::store::HostState;
 use super::*;
 use crate::server::harness_listener::federation::offers::{
     GrantConstraints, OwnerPolicy, PlacementInput, PlacementRequest, resolve_placement,
@@ -369,6 +370,53 @@ async fn coordinator_reserves_and_sends_the_admitted_effective_budget() {
     let seat = seats.values().next().expect("one seat");
     assert_eq!(seat.prepare.budget.requests, 3);
     assert_eq!(seat.prepare.budget.tool_calls, 4);
+    assert_eq!(seat.prepare.placement.tools, vec!["read".to_string()]);
+    assert_eq!(
+        runtime.seats.lock().unwrap()[0].tools.as_deref(),
+        Some(["read".to_string()].as_slice())
+    );
+}
+
+#[tokio::test]
+async fn runtime_stop_retries_after_cleanup_failure() {
+    let (_temp, home_r, home_w) = peer_env();
+    let runtime = Arc::new(FakeRuntime::default());
+    let host = hosted(&home_w, Arc::clone(&runtime));
+    let (coord, _transport) = coordinator(&home_r, HashMap::from([(W, Arc::clone(&host))]));
+    let spawned = coord
+        .spawn(spec_with(
+            "session_root",
+            "fox",
+            W,
+            budget(20),
+            PlacementRequest::default(),
+            GrantConstraints::open(),
+            Some(2),
+        ))
+        .await
+        .expect("the seat spawns with a runtime cap");
+    let session = spawned.session.clone();
+    runtime.exhaust(spawned.attempt.seat);
+    runtime.fail_next_stops(1);
+    host.enforce_runtime();
+    let seats = Store::new(&home_w).all_seats().unwrap();
+    let SeatBody::Host(seat) = seats.into_iter().next().expect("hosted seat") else {
+        panic!("expected a hosted seat");
+    };
+    assert_eq!(seat.state, HostState::Stopping);
+    let stop_op = seat.stop_op.expect("the stop op is kept for retry");
+    assert!(runtime.stopped.lock().unwrap().is_empty());
+    host.enforce_runtime();
+    let seats = Store::new(&home_w).all_seats().unwrap();
+    let SeatBody::Host(seat) = seats.into_iter().next().expect("hosted seat") else {
+        panic!("expected a hosted seat");
+    };
+    assert_eq!(seat.state, HostState::Stopped);
+    assert_eq!(seat.stop_op, Some(stop_op));
+    assert_eq!(
+        runtime.stopped.lock().unwrap().as_slice(),
+        &[session.to_string()]
+    );
 }
 
 #[test]
@@ -447,6 +495,7 @@ impl RemoteAdmission for FixedBudgetAdmission {
                     tool_calls: 4,
                     ..Envelope::ZERO
                 }),
+                tools: Some(vec!["read".into()]),
             })
         })
     }
@@ -462,6 +511,7 @@ impl RemoteAdmission for RecordingAdmission {
             Ok(AdmittedRemote {
                 runtime_secs: Some(7),
                 budget: None,
+                tools: None,
             })
         })
     }

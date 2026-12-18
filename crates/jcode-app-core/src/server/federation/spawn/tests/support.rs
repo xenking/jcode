@@ -56,6 +56,7 @@ impl RemoteAdmission for OpenAdmission {
             Ok(AdmittedRemote {
                 runtime_secs: self.runtime_secs,
                 budget: None,
+                tools: None,
             })
         })
     }
@@ -68,6 +69,7 @@ pub(super) struct FakeRuntime {
     pub(super) starts: Mutex<Vec<String>>,
     pub(super) offers: Arc<Mutex<OfferTable>>,
     pub(super) exhausted: Mutex<HashSet<SeatId>>,
+    pub(super) stop_failures: Mutex<u32>,
     pub(super) grandchild: bool,
 }
 
@@ -80,6 +82,7 @@ impl Default for FakeRuntime {
             starts: Mutex::new(Vec::new()),
             offers: Arc::new(Mutex::new(default_offer_table())),
             exhausted: Mutex::new(HashSet::new()),
+            stop_failures: Mutex::new(0),
             grandchild: false,
         }
     }
@@ -101,6 +104,10 @@ impl FakeRuntime {
 
     pub(super) fn exhaust(&self, seat: SeatId) {
         self.exhausted.lock().unwrap().insert(seat);
+    }
+
+    pub(super) fn fail_next_stops(&self, count: u32) {
+        *self.stop_failures.lock().unwrap() = count;
     }
 }
 
@@ -132,6 +139,13 @@ impl WorkerRuntime for FakeRuntime {
     }
 
     fn stop_tree(&self, session: &SessionKey, _subtree: bool) -> anyhow::Result<Vec<SessionKey>> {
+        {
+            let mut failures = self.stop_failures.lock().unwrap();
+            if *failures > 0 {
+                *failures -= 1;
+                anyhow::bail!("stop tree failed");
+            }
+        }
         self.stopped.lock().unwrap().push(session.to_string());
         let mut out = vec![session.clone()];
         if self.grandchild {

@@ -176,7 +176,7 @@ impl Coordinator {
                 format!("address {address} is already in use; choose a different label"),
             ));
         }
-        let resolved = placement::resolve_placement_against(
+        let mut resolved = placement::resolve_placement_against(
             self.transport.as_ref(),
             spec.placement.peer,
             &spec.agents,
@@ -186,6 +186,9 @@ impl Coordinator {
         )
         .await?;
         let admitted = spec.admission.admit(&resolved).await?;
+        if let Some(tools) = admitted.tools.clone() {
+            resolved.tools = tools;
+        }
         let budget = admitted.budget.unwrap_or(spec.budget);
         if budget == Envelope::ZERO {
             return Err(SpawnFailure::new(

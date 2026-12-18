@@ -907,6 +907,25 @@ async fn remote_admission_budget_uses_effective_request_and_tool_caps() {
     assert_eq!(admitted.runtime_secs, Some(600));
 }
 
+#[test]
+fn admitted_tools_intersect_effective_grant_selection() {
+    let grant = jcode_session_types::SpawnGrant {
+        tools: Some(vec!["read".into()]),
+        exclude_tools: vec!["mcp__files__write".into()],
+        ..Default::default()
+    };
+    let placement_tools = vec![
+        "read".to_string(),
+        "write".to_string(),
+        "mcp__files__read".to_string(),
+        "mcp__files__write".to_string(),
+    ];
+    assert_eq!(
+        super::remote_spawn::restrict_placement_tools(&placement_tools, &grant),
+        vec!["read".to_string()]
+    );
+}
+
 #[tokio::test]
 async fn federation_budget_allows_unbound_spawn_in_a_home_with_a_store() {
     let _env = crate::storage::lock_test_env();
