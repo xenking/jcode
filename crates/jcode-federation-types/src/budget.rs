@@ -52,12 +52,29 @@ pub struct UsageCheckpoint {
     pub unknown: Envelope,
 }
 
+/// The requester's own meter at the moment it asks, so the coordinator wakes
+/// with the real usage and current limits.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MeterSnapshot {
+    pub usage_requests: u64,
+    pub usage_tool_calls: u64,
+    pub usage_runtime_quanta: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_requests: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_tool_calls: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_runtime_quanta: Option<u64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum BudgetOperation {
     RequestBudget {
         seat: SeatId,
         amount: Envelope,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        meter: Option<MeterSnapshot>,
     },
     /// A hosted worker asks its coordinator for more budget. The operation ID
     /// is the request ID the coordinator names in grant_budget/deny_budget.
@@ -66,6 +83,8 @@ pub enum BudgetOperation {
         extra: Envelope,
         reason: String,
         remaining_work: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        meter: Option<MeterSnapshot>,
     },
     /// One extension refused; the requester's worker wakes with this reason.
     ExtensionDenied {

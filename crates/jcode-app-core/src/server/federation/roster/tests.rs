@@ -473,13 +473,17 @@ fn a_parked_bound_seat_keeps_its_running_roster_lifecycle_across_a_grant() {
             let Request::Command(command) = sent.request.clone() else {
                 panic!("parked admission did not send a budget command");
             };
-            assert_eq!(
-                command.body,
+            match &command.body {
                 Operation::Budget(BudgetOperation::RequestBudget {
-                    seat,
-                    amount: Envelope::REQUEST,
-                })
-            );
+                    seat: requested_seat,
+                    amount,
+                    ..
+                }) => {
+                    assert_eq!(*requested_seat, seat);
+                    assert_eq!(*amount, Envelope::REQUEST);
+                }
+                other => panic!("parked admission sent {other:?}"),
+            }
             sent.reply
                 .send(Ok(Reply::Refused(Refusal::new(
                     RefusalKind::NotVisible,

@@ -12,7 +12,7 @@ use std::{collections::HashSet, path::Path, time::Duration};
 use anyhow::{Result, ensure};
 use jcode_federation_types::{
     DaemonId, OpId,
-    budget::{BudgetOperation, Credit, CreditId, Envelope, SeatId},
+    budget::{BudgetOperation, Credit, CreditId, Envelope, MeterSnapshot, SeatId},
 };
 use jcode_session_types::budget::{
     BudgetDecision, BudgetDelta, BudgetMeter, BudgetRequest, BudgetWake,
@@ -349,8 +349,8 @@ pub(super) fn mark_denied_from_peer(
     )?;
     ensure!(updated == 1, "no pending extension request");
     db.execute(
-        "UPDATE bindings SET pending=NULL WHERE seat=?1 AND pending=?2",
-        params![seat.0.to_string(), request.to_string()],
+        "UPDATE bindings SET pending=NULL,denied=?2 WHERE seat=?1",
+        params![seat.0.to_string(), reason],
     )?;
     Ok(())
 }
@@ -375,7 +375,6 @@ pub(crate) fn submit_worker_request(
         store.initialize()?;
     }
     store.ensure_extensions()?;
-    let meter = session_meter(session);
     store.commit(|db| {
         if let Some(existing) = by_seat(db, seat, "worker")?
             && existing.status == "pending"
@@ -383,6 +382,8 @@ pub(crate) fn submit_worker_request(
             return Ok(existing.budget_request());
         }
         let request_id = outbox::fresh_id();
+        let snapshot = hosted_meter_snapshot(db, seat, session)?;
+        let meter = meter_from_snapshot(snapshot);
         insert_new(
             db,
             seat,
@@ -397,7 +398,7 @@ pub(crate) fn submit_worker_request(
             &meter,
         )?;
         db.execute(
-            "UPDATE bindings SET pending=?2 WHERE seat=?1",
+            "UPDATE bindings SET pending=?2,denied=NULL WHERE seat=?1",
             params![seat.0.to_string(), request_id.to_string()],
         )?;
         outbox::enqueue(
@@ -410,6 +411,7 @@ pub(crate) fn submit_worker_request(
                 extra: envelope_from_delta(extra),
                 reason: reason.clone(),
                 remaining_work: remaining_work.clone(),
+                meter: Some(snapshot),
             },
         )?;
         Ok(BudgetRequest {
@@ -432,6 +434,7 @@ pub(super) fn record_auto_park(
     session: &str,
     request_id: OpId,
     amount: Envelope,
+    snapshot: &MeterSnapshot,
 ) -> Result<()> {
     let Some(hosted) =
         crate::server::harness_listener::federation::spawn::hosted_budget_seat(home, session)
@@ -441,7 +444,7 @@ pub(super) fn record_auto_park(
     if hosted.address.is_empty() {
         return Ok(());
     }
-    let meter = session_meter(session);
+    let meter = meter_from_snapshot(*snapshot);
     insert_new(
         db,
         seat,
@@ -455,6 +458,52 @@ pub(super) fn record_auto_park(
         AUTO_PARK_REMAINING,
         &meter,
     )
+}
+
+pub(super) fn hosted_meter_snapshot(
+    db: &Connection,
+    seat: SeatId,
+    session: &str,
+) -> Result<MeterSnapshot> {
+    let mut query = db.prepare("SELECT amount,usage FROM credits WHERE seat=?1 ORDER BY rowid")?;
+    let rows = query.query_map([seat.0.to_string()], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    let (mut limit_requests, mut limit_tool_calls) = (0u64, 0u64);
+    let (mut used_requests, mut used_tool_calls) = (0u64, 0u64);
+    for row in rows {
+        let (amount, usage) = row?;
+        let amount: Envelope = serde_json::from_str(&amount)?;
+        let usage: jcode_federation_types::budget::UsageCheckpoint = serde_json::from_str(&usage)?;
+        limit_requests = limit_requests.saturating_add(amount.requests);
+        limit_tool_calls = limit_tool_calls.saturating_add(amount.tool_calls);
+        used_requests = used_requests.saturating_add(usage.debited.requests);
+        used_tool_calls = used_tool_calls.saturating_add(usage.debited.tool_calls);
+    }
+    let runtime = session_meter(session);
+    Ok(MeterSnapshot {
+        usage_requests: used_requests,
+        usage_tool_calls: used_tool_calls,
+        usage_runtime_quanta: runtime.usage.runtime_secs,
+        limit_requests: Some(limit_requests),
+        limit_tool_calls: Some(limit_tool_calls),
+        limit_runtime_quanta: runtime.runtime_secs_limit,
+    })
+}
+
+pub(super) fn meter_from_snapshot(snapshot: MeterSnapshot) -> BudgetMeter {
+    BudgetMeter {
+        usage: BudgetDelta {
+            requests: u32::try_from(snapshot.usage_requests).unwrap_or(u32::MAX),
+            tool_calls: snapshot.usage_tool_calls,
+            runtime_secs: snapshot.usage_runtime_quanta,
+        },
+        request_limit: snapshot
+            .limit_requests
+            .map(|limit| u32::try_from(limit).unwrap_or(u32::MAX)),
+        tool_call_limit: snapshot.limit_tool_calls,
+        runtime_secs_limit: snapshot.limit_runtime_quanta,
+    }
 }
 
 pub(super) fn auto_park_reason() -> (&'static str, &'static str) {

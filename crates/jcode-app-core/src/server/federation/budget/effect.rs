@@ -48,6 +48,9 @@ impl Effect {
                 Ok::<_, anyhow::Error>(match admission {
                     Admission::Unbound => Some(None),
                     Admission::Parked => None,
+                    Admission::Denied(reason) => {
+                        anyhow::bail!("coordinator denied the budget extension: {reason}")
+                    }
                     Admission::Debited(id) => Some(Some(Permit {
                         store: db,
                         id: Some(id),

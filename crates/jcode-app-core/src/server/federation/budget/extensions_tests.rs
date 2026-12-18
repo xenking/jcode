@@ -225,6 +225,10 @@ fn request_arrives_once_when_sent_twice_and_wakes_with_the_local_item() {
     assert_eq!(json["request"]["extra"]["runtime_secs"], 30);
     assert_eq!(json["request"]["reason"], "tests remain");
     assert_eq!(json["request"]["remaining_work"], "finish the checks");
+    assert_eq!(json["request_limit"], 2);
+    assert_eq!(json["tool_call_limit"], 2);
+    assert_eq!(json["runtime_secs_limit"], 10);
+    assert_eq!(json["usage"]["tool_calls"], 0);
     assert!(content.contains("swarm grant_budget"));
     let _keep = &world.sandbox;
 }
@@ -253,6 +257,13 @@ fn grant_raises_each_of_the_three_limits_by_the_exact_amount_and_applies_once() 
 
     let request = world.request(delta(1, 2, 30));
     assert!(matches!(world.deliver_w_to_r(), Reply::BudgetReceipt(_)));
+    let wake_content = pending_wake_for_test(&world.home_r, SEAT).unwrap();
+    let wake: Value = serde_json::from_str(wake_content.lines().next().unwrap()).unwrap();
+    assert_eq!(wake["usage"]["tool_calls"], 1);
+    assert!(wake["usage"]["requests"].is_null());
+    assert_eq!(wake["tool_call_limit"], 1);
+    assert_eq!(wake["request_limit"], 1);
+    assert_eq!(wake["runtime_secs_limit"], 100);
     let decision = BudgetDecision::Grant {
         extra: delta(1, 2, 30),
     };
@@ -495,6 +506,56 @@ fn deny_reaches_the_worker_with_its_reason() {
     // A new request after a denial is a new pending request.
     let next = world.request(delta(1, 0, 0));
     assert_ne!(next.id, request.id);
+    let _keep = &world.sandbox;
+}
+
+#[test]
+fn denial_reaches_a_parked_effect_once_and_does_not_loop() {
+    let world = World::new(envelope(10, 10, 200), envelope(1, 1, 100), Some(100));
+    let store = Store::new(&world.home_w);
+    assert!(matches!(
+        journal::admit(&store, SESSION, Envelope::TOOL_CALL).unwrap(),
+        journal::Admission::Debited(_)
+    ));
+    assert_eq!(
+        journal::admit(&store, SESSION, Envelope::TOOL_CALL).unwrap(),
+        journal::Admission::Parked
+    );
+    assert!(matches!(world.deliver_w_to_r(), Reply::BudgetReceipt(_)));
+    let pending = extensions::coordinator_pending(
+        &Store::new(&world.home_r).connect().unwrap(),
+        ADDRESS,
+        COORDINATOR,
+    )
+    .unwrap()
+    .expect("the automatic request reached R");
+    decide_remote(
+        &world.home_r,
+        ADDRESS,
+        COORDINATOR,
+        &pending.request_id.to_string(),
+        &BudgetDecision::Deny {
+            reason: "no more tools for this task".into(),
+        },
+    )
+    .unwrap();
+    let command = world.last_r_command(is_answer);
+    assert!(matches!(
+        world.deliver_r_to_w(command),
+        Reply::BudgetReceipt(_)
+    ));
+    match journal::admit(&store, SESSION, Envelope::TOOL_CALL).unwrap() {
+        journal::Admission::Denied(reason) => {
+            assert_eq!(reason, "no more tools for this task");
+        }
+        other => panic!("the parked effect must see the denial: {other:?}"),
+    }
+    // The denial was consumed once; a later paid effect starts a fresh request
+    // instead of replaying the old denial.
+    assert_eq!(
+        journal::admit(&store, SESSION, Envelope::TOOL_CALL).unwrap(),
+        journal::Admission::Parked
+    );
     let _keep = &world.sandbox;
 }
 

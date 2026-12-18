@@ -1,4 +1,6 @@
-use jcode_federation_types::budget::{Credit, CreditId, Envelope, SeatId, UsageCheckpoint};
+use jcode_federation_types::budget::{
+    Credit, CreditId, Envelope, MeterSnapshot, SeatId, UsageCheckpoint,
+};
 use jcode_federation_types::{Request, decode_frame, encode_frame};
 use rusqlite::params;
 
@@ -107,12 +109,18 @@ fn federation_budget_wire_round_trips_all_operations() {
         BudgetOperation::RequestBudget {
             seat: credit.seat,
             amount: Envelope::REQUEST,
+            meter: Some(MeterSnapshot {
+                usage_requests: 1,
+                limit_requests: Some(2),
+                ..MeterSnapshot::default()
+            }),
         },
         BudgetOperation::ExtensionRequest {
             seat: credit.seat,
             extra: Envelope::TOOL_CALL,
             reason: "more checks".into(),
             remaining_work: "finish the checks".into(),
+            meter: Some(MeterSnapshot::default()),
         },
         BudgetOperation::ExtensionDenied {
             seat: credit.seat,

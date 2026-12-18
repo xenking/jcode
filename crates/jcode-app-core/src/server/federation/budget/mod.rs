@@ -139,11 +139,18 @@ fn apply_action(
             }
             BudgetResult::GrantChanged
         }
-        BudgetOperation::RequestBudget { seat, amount } => {
+        BudgetOperation::RequestBudget {
+            seat,
+            amount,
+            meter,
+        } => {
             let mut tree = store::tree(db)?;
             tree.request(peer, seat, op, amount)?;
             if let Some(metadata) = &metadata {
                 let (reason, remaining_work) = extensions::auto_park_reason();
+                let meter = meter
+                    .map(extensions::meter_from_snapshot)
+                    .unwrap_or(metadata.meter);
                 extensions::insert_request(
                     db,
                     seat,
@@ -155,7 +162,7 @@ fn apply_action(
                     extensions::delta_from_envelope(amount),
                     reason,
                     remaining_work,
-                    &metadata.meter,
+                    &meter,
                 )?;
             }
             store::save_tree(db, &tree)?;
@@ -166,10 +173,14 @@ fn apply_action(
             extra,
             reason,
             remaining_work,
+            meter,
         } => {
             let metadata = metadata.context("no such hosted seat for this coordinator")?;
             let mut tree = store::tree(db)?;
             tree.request(peer, seat, op, extra)?;
+            let meter = meter
+                .map(extensions::meter_from_snapshot)
+                .unwrap_or(metadata.meter);
             extensions::insert_request(
                 db,
                 seat,
@@ -181,7 +192,7 @@ fn apply_action(
                 extensions::delta_from_envelope(extra),
                 &reason,
                 &remaining_work,
-                &metadata.meter,
+                &meter,
             )?;
             store::save_tree(db, &tree)?;
             BudgetResult::BudgetBlocked
@@ -385,7 +396,7 @@ pub(super) fn spawn_bind(home: &Path, seat: SeatId, session: &str, root: DaemonI
                 [seat.0.to_string()],
             )?;
             db.execute(
-                "UPDATE bindings SET session=?2, root=?3, pending=NULL WHERE seat=?1",
+                "UPDATE bindings SET session=?2, root=?3, pending=NULL, denied=NULL WHERE seat=?1",
                 rusqlite::params![seat.0.to_string(), session, root.to_string()],
             )?;
             return Ok(());
