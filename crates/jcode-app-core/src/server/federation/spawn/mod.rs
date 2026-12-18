@@ -69,10 +69,7 @@ pub(in crate::server) fn coordinator_budget_metadata(
         coordinator: coordinator.coordinator.to_string(),
         meter: jcode_session_types::budget::BudgetMeter {
             usage: jcode_session_types::budget::BudgetDelta::default(),
-            request_limit: match u32::try_from(limits.requests) {
-                Ok(limit) => Some(limit),
-                Err(_) => None,
-            },
+            request_limit: Some(u32::try_from(limits.requests).unwrap_or(u32::MAX)),
             tool_call_limit: Some(limits.tool_calls),
             runtime_secs_limit: coordinator.prepare.runtime_secs,
         },
