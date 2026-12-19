@@ -81,13 +81,13 @@ pub(super) struct Guest;
 pub(super) async fn fixture() -> Result<Box<dyn Stream>> {
     // The test harness creates a disposable key and an internal-only bridge.
     // Production admission must continue to reject such destinations.
-    let ip: Ipv4Addr = std::env::var("JCODE_TEST_GUEST_IP")?.parse()?;
+    let ip: Ipv4Addr = jcode_env::var("JCODE_TEST_GUEST_IP")?.parse()?;
     ensure!(ip.is_private());
     let address = SocketAddrV4::new(ip, 22);
-    let key = Arc::new(PrivateKey::from_openssh(std::fs::read(std::env::var(
+    let key = Arc::new(PrivateKey::from_openssh(std::fs::read(jcode_env::var(
         "JCODE_TEST_GUEST_KEY",
     )?)?)?);
-    let pin = Pin(PublicKey::from_openssh(&std::env::var(
+    let pin = Pin(PublicKey::from_openssh(&jcode_env::var(
         "JCODE_TEST_GUEST_PIN",
     )?)?);
     ensure!(

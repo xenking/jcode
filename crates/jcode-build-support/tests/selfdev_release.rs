@@ -1,7 +1,7 @@
 use jcode_build_support::{SelfDevRelease, current_source_state, linux_prerelease_candidate};
 use jcode_env::EnvVarGuard;
 use serde_json::{Value, json};
-use std::{fs, path::Path, sync::Mutex};
+use std::{fs, path::Path};
 
 const ORIGIN: &str = "https://github.com/1jehuang/jcode.git";
 const BUILD: &str = "selfdev-build-0123456789abcdef0123456789abcdef";
@@ -21,8 +21,7 @@ fn git(repo: &Path, args: &[&str]) {
 }
 
 fn with_repo(test: impl FnOnce(&Path, &Path)) {
-    static ENV: Mutex<()> = Mutex::new(());
-    let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let _env_lock = jcode_env::test_lock::lock();
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path();
     let _home = EnvVarGuard::set("JCODE_HOME", home);

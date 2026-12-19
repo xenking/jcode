@@ -646,7 +646,7 @@ fn an_empty_policy_effort_intersection_omits_the_route() {
     agents
         .swarm_pool
         .insert("opencode-go:gpt-5.5".into(), vec!["high".into()]);
-    let offers = build_offers(&[route.clone()], &host, &agents, [1; 32]).unwrap();
+    let offers = build_offers(std::slice::from_ref(&route), &host, &agents, [1; 32]).unwrap();
     assert_eq!(offers.len(), 1);
     assert_eq!(offers[0].efforts, vec!["high"]);
     agents

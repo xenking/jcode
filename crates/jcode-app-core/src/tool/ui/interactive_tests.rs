@@ -692,8 +692,11 @@ async fn a_workers_open_ask_reaches_its_owner_even_with_a_worker_tab_attached() 
 
     assert_eq!(next(&mut owner_rx).await.request_id, id);
     assert!(worker_rx.try_recv().is_err());
-    assert_eq!(owner_tab.pending_ask_ids(), [id.clone()]);
-    assert_eq!(ask::worker_question_ids(worker, owner), [id.clone()]);
+    assert_eq!(owner_tab.pending_ask_ids(), std::slice::from_ref(&id));
+    assert_eq!(
+        ask::worker_question_ids(worker, owner),
+        std::slice::from_ref(&id)
+    );
     assert_eq!(ask::pending_for(owner)[0].3, worker);
     assert!(ask::pending_for("unrelated-ask-session").is_empty());
     assert!(matches!(

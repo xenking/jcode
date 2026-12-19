@@ -7,8 +7,17 @@ use std::time::Duration;
 
 // Keep this in its own test binary: the real signal handlers and environment
 // overlay are process-wide. No signal is sent to an existing companion.
-#[tokio::test]
-async fn unix_socket_lifetime() {
+#[test]
+fn unix_socket_lifetime() {
+    let _env = jcode_base::storage::lock_test_env();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(exercise_socket_lifetime());
+}
+
+async fn exercise_socket_lifetime() {
     let root = tempfile::tempdir_in("/tmp").unwrap();
     let runtime = root.path().join("run");
     let socket = runtime.join("companion.sock");

@@ -1,8 +1,10 @@
 use super::*;
+use crate::agent::Agent;
 use crate::message::{Message, ToolDefinition};
 use crate::provider::Provider;
 use crate::session::Session;
 use crate::tool::Registry;
+use anyhow::Result;
 use tokio::sync::mpsc;
 
 struct GatewayOnlyProvider;

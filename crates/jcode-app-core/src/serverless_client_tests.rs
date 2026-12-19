@@ -1,9 +1,17 @@
 use super::*;
 
-#[tokio::test]
-async fn feedback_invitation_only_contacts_explicit_gateway() {
+#[test]
+fn feedback_invitation_only_contacts_explicit_gateway() {
+    let _env = crate::storage::lock_test_env();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(check_feedback_invitation());
+}
+
+async fn check_feedback_invitation() {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-    let _lock = crate::storage::lock_test_env();
     let _unset = jcode_env::EnvVarGuard::remove(SERVERLESS_URL_ENV);
     assert!(!claim_feedback_invitation("feedback-fixture").await.unwrap());
 

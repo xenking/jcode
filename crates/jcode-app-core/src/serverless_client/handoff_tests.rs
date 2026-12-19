@@ -252,9 +252,17 @@ async fn malformed_or_unterminated_sse_cannot_authorize_recovery() {
     }
 }
 
-#[tokio::test]
-async fn late_vault_conflict_cannot_replay_earlier_tools() {
-    let _lock = crate::storage::lock_test_env();
+#[test]
+fn late_vault_conflict_cannot_replay_earlier_tools() {
+    let _env = crate::storage::lock_test_env();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(check_late_vault_conflict());
+}
+
+async fn check_late_vault_conflict() {
     let home = tempfile::tempdir().unwrap();
     let _env = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
     let end = json!({"type":"end", "status":"409 Conflict", "body":"turn execution or persistence failed: selected serverless account is not in the uploaded vault"});

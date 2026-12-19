@@ -21,6 +21,7 @@ jcode-sys = { path = "../jcode-sys" }
 libc = "0.2"
 
 [dev-dependencies]
+jcode-env = { path = "../jcode-env", features = ["test-support"] }
 tempfile = "3"
 
 [lints]

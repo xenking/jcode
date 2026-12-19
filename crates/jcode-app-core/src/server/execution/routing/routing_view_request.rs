@@ -32,23 +32,23 @@ pub(super) async fn apply_multiplier(
     id: u64,
     account: String,
     multiplier: Option<f64>,
-) -> Result<impl Future<Output = ServerEvent> + Send + 'static, ServerEvent> {
+) -> Result<impl Future<Output = ServerEvent> + Send + 'static, Box<ServerEvent>> {
     let written = tokio::task::spawn_blocking(move || {
         jcode_base::routing_accounts::set_multiplier(&account, multiplier)
     })
     .await;
     match written {
         Ok(Ok(())) => Ok(reply(id)),
-        Ok(Err(error)) => Err(ServerEvent::Error {
+        Ok(Err(error)) => Err(Box::new(ServerEvent::Error {
             id,
             message: error.to_string(),
             retry_after_secs: None,
-        }),
-        Err(error) => Err(ServerEvent::Error {
+        })),
+        Err(error) => Err(Box::new(ServerEvent::Error {
             id,
             message: format!("Routing multiplier failed: {error}"),
             retry_after_secs: None,
-        }),
+        })),
     }
 }
 
@@ -123,7 +123,9 @@ mod tests {
         assert!(!text.contains("multiplier"), "{text}");
 
         let unknown = apply_multiplier(3, "claude:missing".into(), Some(5.0)).await;
-        assert!(matches!(unknown, Err(ServerEvent::Error { id: 3, .. })));
+        assert!(
+            matches!(unknown, Err(error) if matches!(*error, ServerEvent::Error { id: 3, .. }))
+        );
 
         match previous {
             Some(value) => crate::env::set_var("JCODE_HOME", value),

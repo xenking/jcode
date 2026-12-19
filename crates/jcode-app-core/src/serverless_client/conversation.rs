@@ -222,18 +222,24 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn provider_complete_forwards_native_context() {
+    #[test]
+    fn provider_complete_forwards_native_context() {
         let _lock = crate::storage::lock_test_env();
-        for (automatic, enabled) in [(false, true), (true, true), (true, false)] {
-            let _setting = jcode_env::EnvVarGuard::set(
-                "JCODE_SAME_PROVIDER_ACCOUNT_FAILOVER",
-                enabled.to_string(),
-            );
-            for feedback in [false, true] {
-                check_native_context(automatic, enabled, feedback).await;
-            }
-        }
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                for (automatic, enabled) in [(false, true), (true, true), (true, false)] {
+                    let _setting = jcode_env::EnvVarGuard::set(
+                        "JCODE_SAME_PROVIDER_ACCOUNT_FAILOVER",
+                        enabled.to_string(),
+                    );
+                    for feedback in [false, true] {
+                        check_native_context(automatic, enabled, feedback).await;
+                    }
+                }
+            });
     }
 
     async fn check_native_context(automatic: bool, enabled: bool, feedback: bool) {

@@ -1,7 +1,6 @@
 //! Runtime-local ownership protects acceptance, execution and publication.
 use super::InterruptSignal;
 use crate::protocol::{MAX_COMM_SUMMARY_TOOL_CALLS, ToolCallSummary, TurnIdentity};
-use anyhow::Result;
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use tokio::sync::{Mutex, OwnedMutexGuard};
 

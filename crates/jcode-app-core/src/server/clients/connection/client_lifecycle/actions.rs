@@ -1076,7 +1076,7 @@ impl<'a> ActionCx<'a> {
                     ),
                     Err(error) => send_client_event_best_effort(
                         self.client_event_tx,
-                        error,
+                        *error,
                         "client_lifecycle: routing multiplier",
                     ),
                 }
