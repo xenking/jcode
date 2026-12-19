@@ -33,10 +33,12 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+#[cfg(test)]
+use jcode_federation_types::governance::Command;
 use jcode_federation_types::{
     Cursor, FrameError, OpId, decode_frame,
     governance::{
-        Command, HEARTBEAT, Position, Refusal, ReplayItem, Reply, Request, Seat, SeatId, Snapshot,
+        HEARTBEAT, Position, Refusal, ReplayItem, Reply, Request, Seat, SeatId, Snapshot,
         SubmitOutcome, SwarmId,
     },
 };

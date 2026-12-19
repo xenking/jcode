@@ -4,7 +4,7 @@
 //! roots here and never enter this log.
 
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque, hash_map::Entry},
     sync::atomic::{AtomicU64, Ordering},
     sync::{Mutex, PoisonError},
 };
@@ -134,13 +134,21 @@ impl RemoteSeats {
         counter: &AtomicU64,
     ) {
         let mut state = self.lock();
-        if !state.members.contains_key(&swarm) {
-            state.members.insert(swarm, sessions.clone());
+        let first = match state.members.entry(swarm) {
+            Entry::Vacant(entry) => {
+                entry.insert(sessions.clone());
+                true
+            }
+            Entry::Occupied(mut entry) => {
+                entry.insert(sessions.clone());
+                false
+            }
+        };
+        if first {
             let visible = visible(&state, &swarm);
             state.shown.insert(swarm, visible);
             return;
         }
-        state.members.insert(swarm, sessions.clone());
         let changed = reconcile(&mut state, swarm, epoch, counter);
         drop(state);
         if changed && self.wake.send(()).is_err() {
@@ -209,7 +217,15 @@ fn visible(state: &State, swarm: &SwarmId) -> HashMap<SeatId, Present> {
 
 fn reconcile(state: &mut State, swarm: SwarmId, epoch: Epoch, counter: &AtomicU64) -> bool {
     let current = visible(state, &swarm);
-    let previous = state.shown.get(&swarm).cloned().unwrap_or_default();
+    let previous = match state.shown.get(&swarm) {
+        Some(previous) => previous.clone(),
+        None => {
+            // Callers seed `shown` when membership first records a swarm;
+            // if a key is ever missing, treat it as that first silent sighting.
+            state.shown.insert(swarm, current);
+            return false;
+        }
+    };
     let mut changes: Vec<(SeatId, RemoteEntryKind)> = Vec::new();
     for (seat, present) in &current {
         if previous.get(seat) != Some(present) {
