@@ -292,8 +292,9 @@ fn onboarding_golden_walks_every_phase() {
             "no subscription pill: {text}"
         );
         assert!(text.contains("Import less"), "import-less pill: {text}");
-        assert!(!text.contains("Telemetry"), "no telemetry button: {text}");
-        assert_eq!(text.matches('◖').count(), 2, "two summary actions: {text}");
+        assert!(text.contains("Telemetry"), "privacy information: {text}");
+        assert!(text.contains("Serverless runtime: Off"), "{text}");
+        assert_eq!(text.matches('◖').count(), 4, "four summary actions: {text}");
         assert!(
             text.contains('\u{25D6}') && text.contains('\u{25D7}'),
             "pill rounded end caps: {text}"
@@ -578,6 +579,22 @@ fn onboarding_import_happy_path_images() {
             import: Some(review),
         });
         write_onboarding_svg(&output_dir, "login-import-choose.svg", &app, width, height);
+    }
+
+    {
+        let mut review = ImportReview::new(many_candidates()).unwrap();
+        review.focus_summary_pill(crate::tui::app::onboarding_flow::SummaryPill::Telemetry);
+        review.handle_key(KeyCode::Enter);
+        let app = app_in_phase(OnboardingPhase::Login {
+            import: Some(review),
+        });
+        write_onboarding_svg(
+            &output_dir,
+            "login-import-telemetry.svg",
+            &app,
+            width,
+            height,
+        );
     }
 
     // ---- import committed, async import running (transient progress card) ----
