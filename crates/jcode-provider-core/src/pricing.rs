@@ -64,6 +64,10 @@ pub fn anthropic_api_pricing_with_tier(
     model: &str,
     service_tier: Option<&str>,
 ) -> Option<RouteCheapnessEstimate> {
+    // A Fast request without a speed receipt cannot be priced as standard.
+    if service_tier.is_some_and(|tier| tier.trim().eq_ignore_ascii_case("unknown")) {
+        return None;
+    }
     if service_tier.is_some_and(|tier| tier.trim().eq_ignore_ascii_case("fast")) {
         return anthropic_api_fast_pricing(model).or_else(|| anthropic_api_pricing(model));
     }
@@ -531,6 +535,7 @@ mod tests {
             assert_eq!(fast.input_price_per_mtok_micros, Some(input));
             assert_eq!(fast.output_price_per_mtok_micros, Some(output));
             assert_eq!(fast.cache_read_price_per_mtok_micros, Some(cached));
+            assert!(anthropic_api_pricing_with_tier(model, Some("unknown")).is_none());
             for tier in ["auto", "priority", "standard_only"] {
                 assert_eq!(
                     anthropic_api_pricing_with_tier(model, Some(tier)),

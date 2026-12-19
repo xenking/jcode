@@ -101,7 +101,7 @@ async fn check_persistent_ws_long_tool_wait(peer: IdlePeer) {
         }
     });
     let outcome = tokio::time::timeout(Duration::from_secs(5), async {
-        prefix_test_complete(&provider, &[first], "resp_tool").await;
+        prefix_test_complete(&provider, &[first], "resp_tool", PrefixTurn::Initial).await;
         {
             let mut slot = provider.persistent_ws.lock().await;
             let state = slot.as_mut().unwrap();
@@ -109,7 +109,7 @@ async fn check_persistent_ws_long_tool_wait(peer: IdlePeer) {
             state.last_response_completed_at = idle_since;
             state.last_activity_at = idle_since;
         }
-        prefix_test_complete(&provider, &history, "resp_done").await;
+        prefix_test_complete(&provider, &history, "resp_done", PrefixTurn::Loopback).await;
     })
     .await;
     if outcome.is_err() {

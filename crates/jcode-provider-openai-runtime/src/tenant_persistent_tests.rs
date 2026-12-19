@@ -96,7 +96,7 @@ fn persistent_compaction_starts_a_new_window_and_replays_its_native_deadline() {
     // Without a recorded activation, the visible answer blocks initial
     // Persistent and the compaction blocks a tool update.
     history.remove(3);
-    let (resumed, fallback) = api.request_for(&api.model(), &history, &tools, "");
+    let (resumed, _, fallback) = api.request_for(&api.model(), &history, &tools, "");
     assert!(fallback.is_none());
     assert_eq!(resumed["reasoning"]["effort"], "max");
     assert!(!persistent_reasoning::enabled(&resumed));
@@ -211,7 +211,7 @@ async fn persistent_switch_survives_sse_snapshot_and_followup() {
     let snapshot = serde_json::to_vec(&assistant(saved.interleave(&text))).unwrap();
     history.push(serde_json::from_slice(&snapshot).unwrap());
     history.push(ChatMessage::user("next"));
-    let (replay, repair) = api.request_for(&api.model(), &history, &[], "");
+    let (replay, _, repair) = api.request_for(&api.model(), &history, &[], "");
     let items = replay["input"].as_array().unwrap();
     assert_eq!(&items[..items.len() - 1], &expected);
     assert_eq!(items.last().unwrap()["role"], "user");
@@ -241,7 +241,7 @@ async fn persistent_switch_survives_sse_snapshot_and_followup() {
 fn persistent_failover_after_tool_output_does_not_change_the_call() {
     let history = post_tool_history(false);
     let api = astra(false);
-    let (mut request, repair) = api.request_for(&api.model(), &history, &[], "");
+    let (mut request, _, repair) = api.request_for(&api.model(), &history, &[], "");
     let mut expected = build_responses_input(&history);
     expected.push(update());
     assert_eq!(request["input"], json!(expected));
@@ -310,7 +310,7 @@ async fn persistent_native_clock_never_claims_the_local_clock_namespace_in_histo
             expected.push(update());
         }
         assert_eq!(wire["input"], json!(expected));
-        let (mut replay, repair) = api.request_for(&api.model(), &history, &tools, "");
+        let (mut replay, _, repair) = api.request_for(&api.model(), &history, &tools, "");
         assert_eq!(wire, replay);
         repair.unwrap().apply(&mut replay);
         assert_eq!(replay["input"], local["input"]);

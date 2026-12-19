@@ -370,7 +370,7 @@ mod tests {
         for speed in ["standard", "fast"] {
             let usage = serde_json::from_value(serde_json::json!({"service_tier":"priority","speed":speed,"cache_creation":{"ephemeral_1h_input_tokens":400}})).unwrap();
             update_usage(&mut state, usage);
-            assert_eq!(state.speed.as_deref(), Some(speed));
+            assert_eq!(state.served_speed.map(speed_tag), Some(speed));
             assert_eq!(creation_tokens(&state), Some(400));
         }
     }

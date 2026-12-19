@@ -397,7 +397,7 @@ async fn assert_delta_wire_excludes_saved_response_output(empty_completion: bool
                         _ => {}
                     }
                 }
-                assert_eq!(completed_calls, ["call_wire"]);
+                assert_eq!(completed_calls, ["call_wire", "call_second"]);
                 assert_eq!(stops, [None]);
                 assert_eq!(
                     state

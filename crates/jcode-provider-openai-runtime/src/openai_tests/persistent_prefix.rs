@@ -190,7 +190,7 @@ async fn replacement_provider_does_not_inherit_live_websocket_chain() {
         let old = prefix_test_provider().await;
         let mut slots = vec![Arc::downgrade(&old.persistent_ws)];
         assert_eq!(response_socket_retry_after(&mut slots), None);
-        prefix_test_complete(&old, &[user], "resp_fixture").await;
+        prefix_test_complete(&old, &[user], "resp_fixture", PrefixTurn::Initial).await;
         assert!(response_socket_retry_after(&mut slots).is_some());
         assert!(live_response_socket_retry_after().is_some());
         let mut guard = old.persistent_ws.lock().await;
@@ -385,12 +385,18 @@ async fn assert_codex_parity_verified_empty_delta(stale: bool) {
         .set_speed_mode(jcode_provider_core::SpeedMode::Fast)
         .unwrap();
     let result = tokio::time::timeout(Duration::from_secs(5), async {
-        prefix_test_complete(&provider, &[user], "resp_fixture").await;
+        prefix_test_complete(&provider, &[user], "resp_fixture", PrefixTurn::Initial).await;
         if stale {
-            prefix_test_complete(&provider, &replay, "resp_recovered").await;
+            prefix_test_complete(&provider, &replay, "resp_recovered", PrefixTurn::Loopback).await;
         } else {
-            prefix_test_complete(&provider, &replay, "resp_continued").await;
-            prefix_test_complete(&provider, &compacted, "resp_compacted").await;
+            prefix_test_complete(&provider, &replay, "resp_continued", PrefixTurn::Loopback).await;
+            prefix_test_complete(
+                &provider,
+                &compacted,
+                "resp_compacted",
+                PrefixTurn::Loopback,
+            )
+            .await;
         }
     })
     .await;
@@ -436,6 +442,8 @@ async fn prefix_test_output(socket: &mut PrefixTestSocket, id: &str, output: Opt
 
 enum PrefixTurn<'a> {
     Initial,
+    // The loopback peer checks the actual socket reuse, response ID and payload.
+    Loopback,
     Append(&'a WireInput),
     Changed {
         previous: &'a WireInput,
@@ -485,6 +493,7 @@ async fn prefix_test_stream(
     assert_eq!(wire.system, Some(stable_hash_json(instructions)));
     assert_eq!(wire.tools, Some(stable_hash_json(&build_tools(tools))));
     match turn {
+        PrefixTurn::Loopback => assert!(!connections.is_empty(), "missing connection event"),
         PrefixTurn::Initial => {
             assert_eq!(connections, ["websocket/persistent-fresh"]);
             assert!(resets.is_empty(), "unexpected initial reset: {resets:?}");
@@ -687,7 +696,13 @@ async fn websocket_reuses_chain_for_final_answer_after_whitespace_only_output() 
         assert_eq!(text, " \n\t");
         // The agent omits whitespace-only assistant messages from history.
         messages.push(ChatMessage::user(prompt));
-        prefix_test_complete(&provider, &messages, "resp_public_answer").await;
+        prefix_test_complete(
+            &provider,
+            &messages,
+            "resp_public_answer",
+            PrefixTurn::Initial,
+        )
+        .await;
     })
     .await;
     if result.is_err() && !server.is_finished() {
