@@ -504,10 +504,9 @@ pub(super) async fn handle_live_turn(
         && let Some(method) = context.route.as_ref().and_then(|r| r.api_method.as_deref())
         && jcode_provider_core::oauth_account_label(method).is_some()
         && let Some(key) = jcode_provider_core::route_pool_key(method)
+        && active.progress.renewal_account.set(key).is_err()
     {
-        if active.progress.renewal_account.set(key).is_err() {
-            eprintln!("turn renewal account was already set");
-        }
+        eprintln!("turn renewal account was already set");
     }
     if resumed.is_some() {
         active.progress.snapshot().committed = true;

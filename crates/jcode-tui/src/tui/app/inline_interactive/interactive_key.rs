@@ -272,15 +272,15 @@ impl App {
                 }
                 let idx = picker.filtered[picker.selected];
                 let mut entry = picker.entries[idx].clone();
-                if picker.kind == PickerKind::Model && entry.effort.is_none() {
-                    if let Some(level) = model_filter::requested_effort(&picker.filter)
-                        && entry.active_option().is_some_and(|route| {
-                            model_picker_stage::route_efforts(&entry.name, &route.api_method)
-                                .contains(&level)
-                        })
-                    {
-                        entry.effort = Some(level.to_string());
-                    }
+                if picker.kind == PickerKind::Model
+                    && entry.effort.is_none()
+                    && let Some(level) = model_filter::requested_effort(&picker.filter)
+                    && entry.active_option().is_some_and(|route| {
+                        model_picker_stage::route_efforts(&entry.name, &route.api_method)
+                            .contains(&level)
+                    })
+                {
+                    entry.effort = Some(level.to_string());
                 }
 
                 if crate::tui::is_ssh_remote()

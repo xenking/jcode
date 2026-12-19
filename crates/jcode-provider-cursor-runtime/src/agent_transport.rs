@@ -870,17 +870,32 @@ pub(crate) fn resolve_native_tool_name(
     }
 }
 
-pub async fn run_agent_turn(
+#[derive(Clone, Copy)]
+pub(super) struct TurnRequest<'a> {
+    pub prompt: &'a str,
+    pub images: &'a [crate::CursorImage],
+    pub model: &'a str,
+    pub fast_override: Option<bool>,
+    pub model_catalog: &'a [String],
+    pub logical_session_id: Option<&'a str>,
+    pub stream_uuid: &'a str,
+    pub tools: &'a [jcode_message_types::ToolDefinition],
+    pub system: &'a str,
+}
+
+pub(super) async fn run_agent_turn(
     access_token: &str,
-    prompt: &str,
-    images: &[crate::CursorImage],
-    model: &str,
-    fast_override: Option<bool>,
-    model_catalog: &[String],
-    logical_session_id: Option<&str>,
-    stream_uuid: &str,
-    tools: &[jcode_message_types::ToolDefinition],
-    system: &str,
+    TurnRequest {
+        prompt,
+        images,
+        model,
+        fast_override,
+        model_catalog,
+        logical_session_id,
+        stream_uuid,
+        tools,
+        system,
+    }: TurnRequest<'_>,
     tool_result_rx: &mut mpsc::Receiver<jcode_provider_core::NativeToolResult>,
     tx: mpsc::Sender<Result<StreamEvent>>,
 ) -> Result<()> {
@@ -1018,9 +1033,11 @@ async fn read_response(
     let result = read_frames(
         response.into_body(),
         &mut send_stream,
-        stream_uuid,
-        model,
-        tools,
+        FrameContext {
+            stream_uuid,
+            model,
+            tools,
+        },
         tool_result_rx,
         tx,
         &mut thinking,
@@ -1041,12 +1058,20 @@ async fn read_response(
     .await
 }
 
+struct FrameContext<'a> {
+    stream_uuid: &'a str,
+    model: &'a str,
+    tools: &'a [jcode_message_types::ToolDefinition],
+}
+
 async fn read_frames(
     mut body: h2::RecvStream,
     send_stream: &mut h2::SendStream<Bytes>,
-    stream_uuid: &str,
-    model: &str,
-    tools: &[jcode_message_types::ToolDefinition],
+    FrameContext {
+        stream_uuid,
+        model,
+        tools,
+    }: FrameContext<'_>,
     tool_result_rx: &mut mpsc::Receiver<jcode_provider_core::NativeToolResult>,
     tx: &mpsc::Sender<Result<StreamEvent>>,
     thinking: &mut ThinkingStream,

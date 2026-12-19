@@ -1170,17 +1170,20 @@ async fn run_native_text_command(
     // paced bidirectional Connect/HTTP2 stream. The old
     // `ChatService/StreamUnifiedChatWithTools` endpoint was decommissioned for
     // API-key / CLI tokens and now returns "Update Required"/payment errors.
-    let first_result = crate::agent_transport::run_agent_turn(
-        &tokens.access_token,
+    let request = agent_transport::TurnRequest {
         prompt,
         images,
         model,
         fast_override,
         model_catalog,
-        resume_session_id,
+        logical_session_id: resume_session_id,
         stream_uuid,
         tools,
         system,
+    };
+    let first_result = agent_transport::run_agent_turn(
+        &tokens.access_token,
+        request,
         &mut tool_result_rx,
         tx.clone(),
     )
@@ -1194,17 +1197,9 @@ async fn run_native_text_command(
                 .with_context(|| {
                     format!("Cursor token was rejected and refresh also failed after: {err:#}")
                 })?;
-            crate::agent_transport::run_agent_turn(
+            agent_transport::run_agent_turn(
                 &refreshed.access_token,
-                prompt,
-                images,
-                model,
-                fast_override,
-                model_catalog,
-                resume_session_id,
-                stream_uuid,
-                tools,
-                system,
+                request,
                 &mut tool_result_rx,
                 tx,
             )
