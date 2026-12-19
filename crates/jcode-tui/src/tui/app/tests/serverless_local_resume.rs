@@ -215,7 +215,10 @@ fn local_resume_409_f2_renders_and_continues_saved_work_once_without_sending_dra
         assert!(app.awaiting_local_history());
         assert!(!remote.has_loaded_history());
         let history = || serde_json::from_value(local_resume_history(&id)).unwrap();
-        app.handle_server_event(history(), &mut remote);
+        let mut bootstrap = local_resume_history(&id);
+        bootstrap["server_has_update"] = true.into();
+        app.handle_server_event(serde_json::from_value(bootstrap).unwrap(), &mut remote);
+        assert!(!app.pending_server_reload);
         rt.block_on(remote::process_remote_followups(&mut app, &mut remote));
         assert!(app.is_processing, "{:?}", app.status_notice);
         assert!(!app.is_serverless_session());
@@ -233,16 +236,23 @@ fn local_resume_409_f2_renders_and_continues_saved_work_once_without_sending_dra
         assert!(crate::tui::serverless_runtime_label().is_none());
         assert!(app.rate_limit_pending_message.is_none());
         assert!(render_and_snap(&app, &mut terminal).contains("Switched to local execution"));
-        let mut line = String::new();
-        rt.block_on(async {
-            tokio::time::timeout(Duration::from_secs(2), peer.read_line(&mut line))
-                .await
-                .unwrap()
-                .unwrap();
+        let wire = rt.block_on(async {
+            tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    let mut line = String::new();
+                    assert_ne!(peer.read_line(&mut line).await.unwrap(), 0);
+                    assert!(!line.contains("private") && !line.contains("finish the report"));
+                    let frame: serde_json::Value = serde_json::from_str(&line).unwrap();
+                    if frame["type"] == "message" {
+                        break frame;
+                    }
+                }
+            })
+            .await
+            .unwrap()
         });
-        let wire: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(wire["id"], app.current_message_id.unwrap());
         assert_eq!(wire["content"], "");
-        assert!(!line.contains("private") && !line.contains("finish the report"));
         let reminder = wire["system_reminder"].as_str().unwrap();
         for expected in [
             "Continue the user's latest request",
@@ -268,7 +278,8 @@ fn local_resume_409_f2_renders_and_continues_saved_work_once_without_sending_dra
         assert!(!app.is_processing && !app.has_queued_followups());
         assert_eq!(app.input, "private draft [image 1]");
         assert_eq!(app.pending_images, hosted.pending_images);
-        // Only an actual new reload can create a new interruption directive.
+        assert!(app.scheduled_reload_recoveries.is_empty());
+        // The daemon owns the continuation. Repeated History must not send another one.
         app.handle_server_event(
             crate::protocol::ServerEvent::Reloading {
                 new_socket: None,
@@ -277,7 +288,39 @@ fn local_resume_409_f2_renders_and_continues_saved_work_once_without_sending_dra
             &mut remote,
         );
         app.handle_server_event(history(), &mut remote);
-        assert_eq!(app.hidden_queued_system_messages.len(), 1);
+        assert!(
+            app.status_notice
+                .as_ref()
+                .unwrap()
+                .0
+                .contains("continuing in the daemon")
+        );
+        app.handle_server_event(history(), &mut remote);
+        assert_eq!(app.scheduled_reload_recoveries.len(), 1);
+        assert!(app.hidden_queued_system_messages.is_empty());
+        assert!(!app.has_queued_followups());
+    });
+}
+
+#[test]
+fn local_resume_requires_credential_from_local_history_not_cached_identity() {
+    with_temp_jcode_home(|| {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let mut app = local_resume_client(&rt);
+        let id = app.session.id().to_owned();
+        app.bind_remote_session(&id);
+        app.remote_resolved_credential = Some(jcode_provider_core::ResolvedCredential::Oauth);
+
+        let mut history = local_resume_history(&id);
+        history["resolved_credential"] = serde_json::Value::Null;
+        let mut remote = crate::tui::backend::RemoteConnection::dummy();
+        app.handle_server_event(serde_json::from_value(history).unwrap(), &mut remote);
+        rt.block_on(remote::process_remote_followups(&mut app, &mut remote));
+
+        assert!(app.remote_resolved_credential.is_none());
+        assert!(!app.is_processing && app.current_message_id.is_none());
+        assert!(app.status_notice.unwrap().0.contains("was not confirmed"));
     });
 }
 

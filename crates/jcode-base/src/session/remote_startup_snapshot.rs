@@ -31,6 +31,7 @@ pub(super) struct RemoteStartupSessionSnapshot {
     pub(super) messages: Vec<StoredMessage>,
     #[serde(default)]
     pub(super) replay_events: Vec<StoredReplayEvent>,
+    #[serde(default)]
     pub(super) omitted_response_after: BTreeSet<String>,
     #[serde(default)]
     pub(super) compaction: Option<std::sync::Arc<StoredCompactionState>>,

@@ -377,7 +377,7 @@ pub(super) fn handle_history_event(
     if upstream_provider.is_some() {
         app.upstream_provider = upstream_provider;
     }
-    if session_changed || resolved_credential.is_some() {
+    if session_changed || resolved_credential.is_some() || app.awaiting_local_history() {
         app.remote_resolved_credential = resolved_credential;
     }
     if session_changed || connection_type.is_some() {
@@ -481,7 +481,10 @@ pub(super) fn handle_history_event(
     app.workspace_client
         .sync_after_history(&session_id, &app.remote_sessions);
 
-    if !crate::tui::is_ssh_remote() && server_has_update == Some(true) && !app.pending_server_reload
+    if !crate::tui::is_ssh_remote()
+        && server_has_update == Some(true)
+        && !app.awaiting_local_history()
+        && !app.pending_server_reload
     {
         app.pending_server_reload = true;
         app.set_status_notice("Server update available");
