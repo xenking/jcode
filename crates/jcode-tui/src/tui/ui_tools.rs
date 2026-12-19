@@ -1389,7 +1389,7 @@ pub(super) fn tool_header(
 #[path = "ui_tools/token_pair.rs"]
 mod token_pair;
 use token_pair::subcall_token_badge;
-pub(super) use token_pair::{fitted_tool_usage_label, tool_token_pair, tool_token_pair_label};
+pub(super) use token_pair::{tool_token_pair, tool_token_pair_label};
 
 pub(super) fn render_batch_subcall_line(
     tool: &ToolCall,

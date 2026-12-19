@@ -305,7 +305,6 @@ struct ModelPickerBuildContext {
     remote_provider_name: Option<String>,
     current_api_method: Option<String>,
     serverless_account_key: Option<String>,
-    current_effort: Option<String>,
     recent_authenticated_provider: Option<String>,
 }
 

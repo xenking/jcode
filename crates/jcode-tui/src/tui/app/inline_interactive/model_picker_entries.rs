@@ -16,7 +16,6 @@ impl App {
             remote_provider_name,
             current_api_method,
             serverless_account_key,
-            current_effort: _,
             recent_authenticated_provider,
         } = ctx;
         // UI preferences may be local, but provider defaults must not be.
@@ -167,32 +166,11 @@ impl App {
         }
 
         let timestamp_started = std::time::Instant::now();
-        let openrouter_created_timestamps =
-            crate::provider::openrouter::load_model_timestamp_index();
+        let releases = model_release::model_releases(
+            &model_order,
+            &crate::provider::openrouter::load_model_timestamp_index(),
+        );
         let timestamp_ms = timestamp_started.elapsed().as_millis();
-        let openrouter_created_timestamp = |model: &str| {
-            crate::provider::openrouter::model_created_timestamp_from_index(
-                model,
-                &openrouter_created_timestamps,
-            )
-        };
-
-        let latest_recommended_ts: Option<u64> = RECOMMENDED_MODELS
-            .iter()
-            .filter_map(|m| openrouter_created_timestamp(m))
-            .max();
-        let old_threshold_secs = latest_recommended_ts
-            .map(|ts| ts.saturating_sub(30 * 86400))
-            .unwrap_or(0);
-
-        fn format_created(ts: u64) -> String {
-            use chrono::{TimeZone, Utc};
-            if let Some(dt) = Utc.timestamp_opt(ts as i64, 0).single() {
-                dt.format("%b %Y").to_string()
-            } else {
-                String::new()
-            }
-        }
 
         let recent_auth_provider = recent_authenticated_provider.as_deref();
 
@@ -230,9 +208,8 @@ impl App {
             // (Enter on a model opens them, see `model_picker_stage`), so a
             // model appears once however many levels its route accepts.
             {
-                let or_created = openrouter_created_timestamp(name);
-                let is_old = old_threshold_secs > 0
-                    && or_created.map(|t| t < old_threshold_secs).unwrap_or(false);
+                let release = &releases[name.as_str()];
+                let created_date = release.created_date();
                 for route in entry_routes {
                     let is_recommended = model_picker_route_is_recommended(name, &route);
                     let is_current = if let Some(account) = &serverless_account_key {
@@ -258,8 +235,8 @@ impl App {
                         recommended: is_recommended,
                         recommendation_rank: model_picker_recommendation_rank(name),
                         usage_score: model_picker_usage_score(&usage_store, name, &route, None),
-                        old: is_old,
-                        created_date: or_created.map(format_created),
+                        old: release.old,
+                        created_date: created_date.clone(),
                         effort: None,
                         is_default,
                         is_favorite: model_picker_is_favorite(&favorites_store, name, &route, None),

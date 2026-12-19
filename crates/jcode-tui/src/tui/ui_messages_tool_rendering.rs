@@ -146,6 +146,7 @@ fn render_swarm_tool(msg: &DisplayMessage, width: u16) -> Option<Vec<Line<'stati
     Some(lines)
 }
 
+#[cfg(test)]
 pub(crate) fn render_tool_message(
     msg: &DisplayMessage,
     width: u16,
@@ -175,8 +176,6 @@ pub(crate) fn render_tool_message_with_status(
     if !output_failed && let Some(lines) = render_scheduled_tool_message(msg, width) {
         return lines;
     }
-
-    let centered = markdown::center_code_blocks();
 
     // A restored or remotely mirrored transcript can occasionally retain the
     // todo result while losing its paired ToolCall metadata. Recognize the

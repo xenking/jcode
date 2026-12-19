@@ -937,7 +937,6 @@ impl App {
     /// Rebuild current session into a new one without tool calls
     pub(super) fn recover_session_without_tools(&mut self) {
         let old_session = self.session.clone();
-        let old_messages = old_session.cloned_messages();
 
         let new_session_id = format!("session_recovery_{}", id::new_id("rec"));
         let mut new_session =

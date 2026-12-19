@@ -25,22 +25,6 @@ pub(in crate::tui) fn tool_token_pair_label(arguments: usize, result: usize) -> 
     )
 }
 
-/// The paired usage label, or the result alone when the pair would push the
-/// tool name (`name_width` cells) off a row of `row_width` cells.
-pub(in crate::tui) fn fitted_tool_usage_label(
-    (arguments, result): (usize, usize),
-    name_width: usize,
-    row_width: usize,
-    usage: impl Fn(&str) -> String,
-) -> String {
-    let pair = usage(&tool_token_pair_label(arguments, result));
-    if name_width + " · ".width() + pair.width() <= row_width {
-        pair
-    } else {
-        usage(&crate::util::format_approx_token_count(result))
-    }
-}
-
 /// Label and severity color for a batch subcall row that starts with `prefix`.
 pub(super) fn subcall_token_badge(
     tool: &ToolCall,

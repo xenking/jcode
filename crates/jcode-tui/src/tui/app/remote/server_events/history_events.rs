@@ -127,8 +127,6 @@ pub(super) fn handle_history_event(
         .rev()
         .find_map(|message| message.response_stats.as_ref()?.prompt_tokens);
     let prev_session_id = app.remote_session_id.clone();
-    app.remote_provider_oauth_email = provider_oauth_email.clone();
-    app.remote_provider_oauth_account_label = provider_oauth_account_label;
     let history_message_count = messages.len();
     let history_mcp_count = mcp_servers.len();
     let history_model = provider_model.clone();
@@ -224,6 +222,27 @@ pub(super) fn handle_history_event(
     if app.remote_session_id.as_ref() != Some(&session_id) {
         app.remote_compaction_threshold = None;
     }
+    // A catalog refresh can predate the last confirmed inference. A busy
+    // hosted session replays its live account after History.
+    let session_changed = prev_session_id.as_deref() != Some(session_id.as_str());
+    let authoritative = session_changed || carries_server_identity;
+    let hosted = provider_name
+        .as_deref()
+        .map_or_else(|| app.is_serverless_session(), |name| name == "serverless");
+    let busy_hosted = hosted && (local_busy || app.remote_turn_fence.has_active_turn());
+    if busy_hosted && session_changed {
+        app.clear_hosted_account();
+    }
+    let apply_identity = !busy_hosted
+        && (authoritative
+            || !app.same_hosted_route(provider_name.as_deref(), provider_model.as_deref()));
+    if apply_identity {
+        app.remote_serverless_account_confirmed &= !session_changed
+            && app.remote_provider_oauth_account_label == provider_oauth_account_label
+            && app.remote_resolved_credential == resolved_credential;
+        app.remote_provider_oauth_email = provider_oauth_email;
+        app.remote_provider_oauth_account_label = provider_oauth_account_label;
+    }
     app.remote_context_meter_request = remote.request_context_meter(&session_id);
     app.bind_remote_session(&session_id);
     history_laps.push(("pre_set_session", history_lap.elapsed().as_millis()));
@@ -234,7 +253,6 @@ pub(super) fn handle_history_event(
     } else {
         app.note_client_session_only();
     }
-    let session_changed = prev_session_id.as_deref() != Some(session_id.as_str());
     if session_changed {
         // Drop the previous session's snapshot and polling deadlines.
         // Otherwise attach can inherit a 1s local / 2s SSH todo delay.
@@ -377,7 +395,9 @@ pub(super) fn handle_history_event(
     if upstream_provider.is_some() {
         app.upstream_provider = upstream_provider;
     }
-    if session_changed || resolved_credential.is_some() || app.awaiting_local_history() {
+    if apply_identity
+        && (session_changed || resolved_credential.is_some() || app.awaiting_local_history())
+    {
         app.remote_resolved_credential = resolved_credential;
     }
     if session_changed || connection_type.is_some() {
@@ -398,7 +418,6 @@ pub(super) fn handle_history_event(
     // applying optional snapshots so its empty defaults cannot erase
     // restored panels or their retained images. Session switches and
     // full same-session History remain authoritative, including empties.
-    let authoritative = session_changed || carries_server_identity;
     if authoritative || !remote.has_loaded_history() {
         app.observe_hosted_history(history_message_count == 0);
     }

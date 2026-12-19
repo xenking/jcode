@@ -543,7 +543,7 @@ pub(super) fn handle_done_event(
                 });
             }
             app.push_turn_footer(duration);
-        } else if app.has_streaming_footer_stats() {
+        } else if app.has_streaming_footer_stats() || app.has_auto_pokes() {
             let duration = app.display_turn_duration_secs();
             app.push_turn_footer(duration);
         }

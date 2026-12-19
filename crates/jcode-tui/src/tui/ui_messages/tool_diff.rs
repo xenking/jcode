@@ -155,6 +155,7 @@ pub(super) fn compact_failure_line(summary: &str, width: usize, indent: usize) -
     )
 }
 
+#[cfg(test)]
 pub(super) fn render_tool_failure_reason(
     content: &str,
     width: usize,

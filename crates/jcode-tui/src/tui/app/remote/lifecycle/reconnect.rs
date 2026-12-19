@@ -1,9 +1,6 @@
 #[path = "../reconnect_input.rs"]
 mod input;
-use super::{
-    App, DisplayMessage, ProcessingStatus, handle_terminal_event_while_disconnected,
-    process_remote_followups,
-};
+use super::{App, DisplayMessage, process_remote_followups};
 use crate::bus::BusEvent;
 use crate::tool::selfdev::ReloadContext;
 use crate::tui::app::PendingReloadReconnectStatus;

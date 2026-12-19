@@ -915,7 +915,6 @@ impl App {
             remote_provider_name: signature.remote_provider_name.clone(),
             current_api_method: self.current_route_api_method(),
             serverless_account_key: signature.serverless_account_key.clone(),
-            current_effort: signature.reasoning_effort.clone(),
             recent_authenticated_provider: self
                 .recent_authenticated_provider
                 .as_ref()

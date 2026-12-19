@@ -412,7 +412,7 @@ impl App {
                 | OnboardingPhase::LoginOpenAi { .. }
                 | OnboardingPhase::ModelSelect
                 | OnboardingPhase::ContinuePrompt { .. },
-            ) if code == KeyCode::Esc => {
+            ) if code == KeyCode::Esc && !self.onboarding_telemetry_page_open() => {
                 self.inline_interactive_state.is_none()
                     && self.session_picker_overlay.is_none()
                     && self.login_picker_overlay.is_none()
