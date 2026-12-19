@@ -45,9 +45,16 @@ pub fn tool_result_for_display<'a>(
     if is_skill_load(name, input)
         && let Some(receipt) = content.strip_prefix(RESULT_RECEIPT_PREFIX)
     {
-        return SkillReceipt::parse(receipt)
-            .and_then(|receipt| receipt.load(session).ok())
-            .map_or(Cow::Borrowed(SKILL_UNAVAILABLE), Cow::Owned);
+        let Some(receipt) = SkillReceipt::parse(receipt) else {
+            return Cow::Borrowed(SKILL_UNAVAILABLE);
+        };
+        return match receipt.load(session) {
+            Ok(text) => Cow::Owned(text),
+            Err(_) => {
+                crate::logging::debug("Could not load skill snapshot for display");
+                Cow::Borrowed(SKILL_UNAVAILABLE)
+            }
+        };
     }
     if name == "todo" {
         match receipt_snapshot(content).and_then(|parts| {
@@ -80,7 +87,9 @@ struct SkillReceipt<'a> {
 impl<'a> SkillReceipt<'a> {
     fn parse(receipt: &'a str) -> Option<Self> {
         let (bytes, tail) = receipt.split_once(" bytes)")?;
-        let bytes = bytes.parse::<u64>().ok()?;
+        let Ok(bytes) = bytes.parse::<u64>() else {
+            return None;
+        };
         if !(1..=MAX_SNAPSHOT_BYTES).contains(&bytes) {
             return None;
         }
@@ -102,7 +111,9 @@ impl<'a> SkillReceipt<'a> {
             if json.len() > 4096 {
                 return None;
             }
-            let legacy: Legacy<'_> = serde_json::from_str(json).ok()?;
+            let Ok(legacy) = serde_json::from_str::<Legacy<'_>>(json) else {
+                return None;
+            };
             if legacy.bytes != bytes || legacy.kind != "text" {
                 return None;
             }
@@ -236,10 +247,13 @@ pub(in crate::session) fn link_inherited_snapshots(
                 ..
             } if !is_error.unwrap_or(false) => {
                 let digest = match calls.get(tool_use_id.as_str()) {
-                    Some(SnapshotKind::Todo) => receipt_snapshot(content)
-                        .ok()
-                        .flatten()
-                        .map(|(digest, _)| Cow::Owned(digest)),
+                    Some(SnapshotKind::Todo) => match receipt_snapshot(content) {
+                        Ok(parts) => parts.map(|(digest, _)| Cow::Owned(digest)),
+                        Err(_) => {
+                            crate::logging::debug("Could not decode inherited todo receipt");
+                            None
+                        }
+                    },
                     Some(SnapshotKind::Skill) => content
                         .strip_prefix(RESULT_RECEIPT_PREFIX)
                         .and_then(SkillReceipt::parse)

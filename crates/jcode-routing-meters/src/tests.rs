@@ -834,11 +834,38 @@ fn request_history_queries_match_julianday_lower_and_use_the_index() {
     let want = chrono::DateTime::parse_from_rfc3339(&old_earliest)
         .unwrap()
         .timestamp();
-    assert_eq!(crate::history::earliest_request(&db, &families), Some(want));
     assert_eq!(
-        crate::history::earliest_request(&db, &["nobody".to_string()]),
+        crate::history::earliest_request(&db, &families).unwrap(),
+        Some(want)
+    );
+    assert_eq!(
+        crate::history::earliest_request(&db, &["nobody".to_string()]).unwrap(),
         None
     );
+}
+
+#[test]
+fn request_history_reports_failed_reads_without_fabricating_demand() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static REPORTED_ERRORS: AtomicUsize = AtomicUsize::new(0);
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("request-usage-v1.sqlite3");
+    let providers = ["claude".to_string()];
+    let history = UsageHistory::at(&path).with_read_error_reporter(|_| {
+        REPORTED_ERRORS.fetch_add(1, Ordering::Relaxed);
+    });
+    assert_eq!(history.forecast_units_per_sec(&providers, NOW), None);
+    assert_eq!(REPORTED_ERRORS.load(Ordering::Relaxed), 0);
+
+    // An existing SQLite database without the ledger schema fails query preparation.
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("CREATE TABLE unrelated (id INTEGER)")
+        .unwrap();
+    drop(db);
+    assert_eq!(history.forecast_units_per_sec(&providers, NOW), None);
+    assert_eq!(REPORTED_ERRORS.load(Ordering::Relaxed), 1);
 }
 
 #[test]

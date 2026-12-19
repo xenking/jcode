@@ -21,15 +21,25 @@ pub fn stored_token_usage(
     let partial = counters.input_tokens.is_none()
         || counters.output_tokens.is_none()
         || pricing == Some(UsagePricingStatus::Partial);
-    let elapsed_ms = elapsed.as_millis();
+    // A mirror's elapsed time covers the remote loop, not this response.
+    let request_elapsed_ms = if response_only {
+        None
+    } else {
+        match u64::try_from(elapsed.as_millis()) {
+            Ok(ms) => Some(ms),
+            Err(_) => {
+                crate::logging::debug("Request elapsed time exceeds the stored counter range");
+                None
+            }
+        }
+    };
     Some(StoredTokenUsage {
         prompt_tokens: counters.input_tokens.and(prompt_tokens),
         input_tokens: counters.input_tokens.unwrap_or(0),
         output_tokens: counters.output_tokens.unwrap_or(0),
         cache_read_input_tokens: counters.cache_read_input_tokens,
         cache_creation_input_tokens: counters.cache_creation_input_tokens,
-        // A mirror's elapsed time covers the remote loop, not this response.
-        request_elapsed_ms: u64::try_from(elapsed_ms).ok().filter(|_| !response_only),
+        request_elapsed_ms,
         attempt_timings: Vec::new(),
         partial,
         response_only,

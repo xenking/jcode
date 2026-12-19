@@ -261,17 +261,14 @@ impl RoutingService {
             if let Some(until) = evicted.get(&account.id) {
                 let _ = write!(line, "  evicted for {}", span(minutes_left(*until, now)));
             }
-            let _ = write!(line, "  multiplier {}", number_text(capacity.multiplier));
-            let _ = write!(
-                line,
-                "  scale {} usd/% {}",
+            line.push_str(&format!(
+                "  multiplier {}  scale {} usd/% {}",
+                number_text(capacity.multiplier),
                 number_text(capacity.effective_scale),
                 capacity.scale_source.describe()
-            );
+            ));
             match capacity.room_units {
-                Some(room) => {
-                    let _ = write!(line, "  room {} units", number_text(room));
-                }
+                Some(room) => line.push_str(&format!("  room {} units", number_text(room))),
                 None => line.push_str("  room unknown"),
             }
             match (capacity.deadline, capacity.deadline_kind) {
@@ -281,7 +278,10 @@ impl RoutingService {
                         Some(DeadlineKind::Reset) => "reset",
                         None => "deadline",
                     };
-                    let _ = write!(line, "  deadline {kind} in {}", span(minutes_left(at, now)));
+                    line.push_str(&format!(
+                        "  deadline {kind} in {}",
+                        span(minutes_left(at, now))
+                    ));
                 }
                 (None, _) => line.push_str("  deadline unknown"),
             }

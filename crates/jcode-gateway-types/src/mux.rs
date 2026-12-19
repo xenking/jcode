@@ -235,9 +235,11 @@ fn spawn_channel<T: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         let mut read = BufReader::new(read);
         let receive = async {
             while let Some(message) = incoming.recv().await {
-                write.write_all(&message.frame[PREFIX..]).await?;
+                if write.write_all(&message.frame[PREFIX..]).await.is_err() {
+                    // There is no local reader left to drain to.
+                    break;
+                }
             }
-            Ok::<_, std::io::Error>(())
         };
         let send = async {
             loop {
@@ -278,10 +280,15 @@ fn spawn_channel<T: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         let pump = async {
             tokio::pin!(receive);
             tokio::select! {
-                _ = &mut receive => {},
+                () = &mut receive => {},
                 _ = send => {},
                 _ = remote_closed => {
-                    let _ = tokio::time::timeout(Duration::from_secs(5), receive).await;
+                    // Drain until EOF, a local write failure, or the close deadline.
+                    tokio::select! {
+                        biased;
+                        () = receive => {},
+                        () = tokio::time::sleep(Duration::from_secs(5)) => {},
+                    }
                 }
             }
         };

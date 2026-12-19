@@ -46,7 +46,10 @@ fn openrouter_prices_from_model(
         note,
     )?;
     let cache_write_usd_per_mtok = pricing.input_cache_write.as_deref().and_then(|price| {
-        let rate = price.parse::<f64>().ok()?;
+        let Ok(rate) = price.parse::<f64>() else {
+            crate::logging::debug("Ignoring an invalid OpenRouter cache write price");
+            return None;
+        };
         (rate.is_finite() && rate >= 0.0).then_some(rate * 1_000_000.0)
     });
     rates.cache_write_price_per_mtok_micros = cache_write_usd_per_mtok.map(usd_to_micros);

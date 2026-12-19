@@ -127,8 +127,9 @@ fn status(json: bool, now: i64) -> Result<()> {
     let policy = Policy::from_config(&routing, &config.egress);
     let snapshot = policy
         .as_ref()
-        .map(|policy| crate::routing_meters::snapshot(policy, now))
-        .unwrap_or_default();
+        .map_or_else(jcode_routing_policy::Snapshot::default, |policy| {
+            crate::routing_meters::snapshot(policy, now)
+        });
     let mut state = crate::routing_state::load();
     state.prune(now);
     let manual = !crate::auth::account_pool::AccountPool::load().auto_switch();

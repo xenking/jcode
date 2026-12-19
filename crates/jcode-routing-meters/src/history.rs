@@ -13,7 +13,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use jcode_routing_policy::config::Unit;
 use jcode_routing_policy::{AccountId, Reading};
-use rusqlite::{Connection, OpenFlags, params_from_iter};
+use rusqlite::{Connection, OpenFlags, params_from_iter, types::Type};
 
 /// A percent window must have moved at least this far before it refines the
 /// plan prior: smaller movements are too noisy to price a whole window.
@@ -24,28 +24,48 @@ const WEEK_SECS: i64 = 7 * 86_400;
 #[derive(Debug, Clone)]
 pub struct UsageHistory {
     path: PathBuf,
+    report_read_error: Option<fn(&rusqlite::Error)>,
 }
 
 impl UsageHistory {
     pub fn at(path: impl Into<PathBuf>) -> Self {
-        Self { path: path.into() }
+        Self {
+            path: path.into(),
+            report_read_error: None,
+        }
     }
 
     pub fn path(&self) -> &Path {
         &self.path
     }
 
-    fn open(&self) -> Option<Connection> {
+    /// Read failures leave history unknown. The caller can report them separately.
+    pub fn with_read_error_reporter(mut self, report: fn(&rusqlite::Error)) -> Self {
+        self.report_read_error = Some(report);
+        self
+    }
+
+    fn read<T>(&self, query: impl FnOnce(&Connection) -> rusqlite::Result<Option<T>>) -> Option<T> {
         if !self.path.exists() {
             return None;
         }
-        let db = Connection::open_with_flags(
+        let result = Connection::open_with_flags(
             &self.path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
-        .ok()?;
-        db.busy_timeout(Duration::from_secs(1)).ok()?;
-        Some(db)
+        .and_then(|db| {
+            db.busy_timeout(Duration::from_secs(1))?;
+            query(&db)
+        });
+        match result {
+            Ok(value) => value,
+            Err(error) => {
+                if let Some(report) = self.report_read_error {
+                    report(&error);
+                }
+                None
+            }
+        }
     }
 
     /// The owner's trailing 7-day spend on `providers` (all accounts of those
@@ -56,20 +76,20 @@ impl UsageHistory {
         if families.is_empty() {
             return None;
         }
-        let db = self.open()?;
-        let from = iso(now - WEEK_SECS);
-        let to = iso(now);
-        let placeholders = placeholders(3, families.len());
-        let mut stmt = db.prepare(&forecast_sql(&placeholders)).ok()?;
-        let mut params: Vec<String> = vec![from, to];
-        params.extend(families);
-        let (priced, micros): (i64, i64) = stmt
-            .query_row(params_from_iter(params.iter()), |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })
-            .ok()?;
-        // No priced history is unknown, never zero demand.
-        (priced > 0).then(|| micros.max(0) as f64 / 1_000_000.0 / WEEK_SECS as f64)
+        self.read(|db| {
+            let from = iso(now - WEEK_SECS);
+            let to = iso(now);
+            let placeholders = placeholders(3, families.len());
+            let mut stmt = db.prepare(&forecast_sql(&placeholders))?;
+            let mut params: Vec<String> = vec![from, to];
+            params.extend(families);
+            let (priced, micros): (i64, i64) = stmt
+                .query_row(params_from_iter(params.iter()), |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })?;
+            // No priced history is unknown, never zero demand.
+            Ok((priced > 0).then(|| micros.max(0) as f64 / 1_000_000.0 / WEEK_SECS as f64))
+        })
     }
 
     /// Measured scale in API-equivalent USD per percent: cost of the turns
@@ -81,52 +101,63 @@ impl UsageHistory {
         readings: &[Reading],
         now: i64,
     ) -> Option<f64> {
-        let db = self.open()?;
         let families = provider_filters(&[account.provider().to_string()]);
         if families.is_empty() {
             return None;
         }
-        let earliest = earliest_request(&db, &families)?;
-        let mut best: Option<(u64, f64, f64)> = None;
-        for reading in readings {
-            if reading.unit != Unit::Percent
-                || reading.model_class.is_some()
-                || !reading.used.is_finite()
-                || reading.used < MIN_CALIBRATION_PCT
-                || reading.used > 100.0
-            {
-                continue;
-            }
-            let Some(resets_at) = reading.resets_at.filter(|at| *at > now) else {
-                continue;
-            };
-            let span = reading.window.approx_secs();
-            let start = resets_at.saturating_sub(span as i64);
-            if start >= now {
-                continue;
-            }
-            // A window that began before recorded history cannot be priced
-            // from the part of it that was recorded.
-            if earliest > start {
-                continue;
-            }
-            let (total, priced, micros) = account_spend(&db, &families, account, start, now)?;
-            if total == 0 || priced != total || micros <= 0 {
-                continue;
-            }
-            let measured = micros as f64 / 1_000_000.0 / reading.used;
-            if !(measured.is_finite() && measured > 0.0) {
-                continue;
-            }
-            let better = best.is_none_or(|(best_span, best_used, _)| {
-                span > best_span || (span == best_span && reading.used > best_used)
-            });
-            if better {
-                best = Some((span, reading.used, measured));
-            }
-        }
-        best.map(|(_, _, measured)| measured)
+        self.read(|db| measured_scale(db, &families, account, readings, now))
     }
+}
+
+fn measured_scale(
+    db: &Connection,
+    families: &[String],
+    account: &AccountId,
+    readings: &[Reading],
+    now: i64,
+) -> rusqlite::Result<Option<f64>> {
+    let Some(earliest) = earliest_request(db, families)? else {
+        return Ok(None);
+    };
+    let mut best: Option<(u64, f64, f64)> = None;
+    for reading in readings {
+        if reading.unit != Unit::Percent
+            || reading.model_class.is_some()
+            || !reading.used.is_finite()
+            || reading.used < MIN_CALIBRATION_PCT
+            || reading.used > 100.0
+        {
+            continue;
+        }
+        let Some(resets_at) = reading.resets_at.filter(|at| *at > now) else {
+            continue;
+        };
+        let span = reading.window.approx_secs();
+        let start = resets_at.saturating_sub(span as i64);
+        if start >= now {
+            continue;
+        }
+        // A window that began before recorded history cannot be priced
+        // from the part of it that was recorded.
+        if earliest > start {
+            continue;
+        }
+        let (total, priced, micros) = account_spend(db, families, account, start, now)?;
+        if total == 0 || priced != total || micros <= 0 {
+            continue;
+        }
+        let measured = micros as f64 / 1_000_000.0 / reading.used;
+        if !(measured.is_finite() && measured > 0.0) {
+            continue;
+        }
+        let better = best.is_none_or(|(best_span, best_used, _)| {
+            span > best_span || (span == best_span && reading.used > best_used)
+        });
+        if better {
+            best = Some((span, reading.used, measured));
+        }
+    }
+    Ok(best.map(|(_, _, measured)| measured))
 }
 
 // `at` is compared as raw text: the writer stores `chrono::Utc::now().to_rfc3339()`
@@ -157,12 +188,6 @@ fn iso(now: i64) -> String {
     DateTime::<Utc>::from_timestamp(now, 0)
         .unwrap_or(DateTime::<Utc>::UNIX_EPOCH)
         .to_rfc3339()
-}
-
-fn parse_at(raw: &str) -> Option<i64> {
-    DateTime::parse_from_rfc3339(raw)
-        .ok()
-        .map(|at| at.timestamp())
 }
 
 pub(crate) fn placeholders(start: usize, count: usize) -> String {
@@ -204,24 +229,33 @@ pub(crate) fn provider_family(raw: &str) -> String {
     }
 }
 
-pub(crate) fn earliest_request(db: &Connection, families: &[String]) -> Option<i64> {
+pub(crate) fn earliest_request(
+    db: &Connection,
+    families: &[String],
+) -> rusqlite::Result<Option<i64>> {
     // One indexed MIN probe per family; a combined IN + ORDER BY would sort every row.
     let mut earliest: Option<String> = None;
     for family in families {
-        let raw: Option<String> = db
-            .query_row(
-                "SELECT MIN(at) FROM requests WHERE provider COLLATE NOCASE = ?1",
-                [family],
-                |row| row.get(0),
-            )
-            .ok()?;
+        let raw: Option<String> = db.query_row(
+            "SELECT MIN(at) FROM requests WHERE provider COLLATE NOCASE = ?1",
+            [family],
+            |row| row.get(0),
+        )?;
         if let Some(raw) = raw
             && earliest.as_ref().is_none_or(|best| raw < *best)
         {
             earliest = Some(raw);
         }
     }
-    parse_at(&earliest?)
+    earliest
+        .map(|raw| {
+            DateTime::parse_from_rfc3339(&raw)
+                .map(|at| at.timestamp())
+                .map_err(|error| {
+                    rusqlite::Error::FromSqlConversionFailure(0, Type::Text, Box::new(error))
+                })
+        })
+        .transpose()
 }
 
 /// `(total requests, priced requests, cost micros)` attributed to `account`
@@ -232,7 +266,7 @@ fn account_spend(
     account: &AccountId,
     from: i64,
     to: i64,
-) -> Option<(usize, usize, i64)> {
+) -> rusqlite::Result<(usize, usize, i64)> {
     let label = account.label();
     let start = if label.is_some() { 4 } else { 3 };
     let placeholders = placeholders(start, families.len());
@@ -241,7 +275,7 @@ fn account_spend(
     } else {
         "AND instr(r.api_method, '@') = 0"
     };
-    let mut stmt = db.prepare(&spend_sql(filter, &placeholders)).ok()?;
+    let mut stmt = db.prepare(&spend_sql(filter, &placeholders))?;
     let mut params: Vec<String> = vec![iso(from), iso(to)];
     if let Some(label) = label {
         params.push(label.to_string());
@@ -250,9 +284,8 @@ fn account_spend(
     let (total, priced, micros): (i64, i64, i64) = stmt
         .query_row(params_from_iter(params.iter()), |row| {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-        })
-        .ok()?;
-    Some((
+        })?;
+    Ok((
         usize::try_from(total.max(0)).unwrap_or(usize::MAX),
         usize::try_from(priced.max(0)).unwrap_or(usize::MAX),
         micros.max(0),

@@ -113,7 +113,7 @@ impl BridgeState {
         Some(ServerFrame::reply(
             api_id,
             ApiEvent::AgentMessageSent {
-                session_id: self.session_id.clone().unwrap_or_default(),
+                session_id: self.session_id.as_deref().unwrap_or("").to_owned(),
                 queued,
             },
         ))

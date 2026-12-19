@@ -38,9 +38,26 @@ pub fn ledger() -> Option<Ledger> {
 /// The request ledger that already records every completed turn's timestamp,
 /// route and API-equivalent cost, when the home has one.
 pub fn usage_history() -> Option<UsageHistory> {
-    let dir = crate::storage::jcode_dir().ok()?;
+    let Ok(dir) = crate::storage::jcode_dir() else {
+        crate::logging::debug("Routing history unavailable: could not resolve the Jcode home");
+        return None;
+    };
     let path = dir.join("request-usage-v1.sqlite3");
-    path.exists().then(|| UsageHistory::at(path))
+    match path.try_exists() {
+        Ok(true) => Some(UsageHistory::at(path).with_read_error_reporter(|error| {
+            crate::logging::debug_lazy(|| match error.sqlite_error_code() {
+                Some(code) => format!("Could not read routing history: SQLite {code:?}"),
+                None => "Could not read routing history: invalid data".into(),
+            });
+        })),
+        Ok(false) => None,
+        Err(error) => {
+            crate::logging::debug_lazy(|| {
+                format!("Could not check routing history: {:?}", error.kind())
+            });
+            None
+        }
+    }
 }
 
 /// Meters read from caches only.

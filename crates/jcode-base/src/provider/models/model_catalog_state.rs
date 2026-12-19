@@ -582,10 +582,10 @@ pub fn populate_anthropic_models_for_scope(scope: &str, slugs: Vec<String>) {
 }
 
 fn log_available_models(family: &str, scope: &str, service: &ModelCatalogService) {
-    crate::logging::info(&format!(
-        "{family} available models [{scope}]: {}",
-        service.model_ids(scope).unwrap_or_default().join(", ")
-    ));
+    let ids = service
+        .model_ids(scope)
+        .map_or_else(String::new, |ids| ids.join(", "));
+    crate::logging::info(&format!("{family} available models [{scope}]: {ids}"));
 }
 
 /// Refresh the OpenAI model catalog in the background.

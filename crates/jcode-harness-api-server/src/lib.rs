@@ -766,7 +766,7 @@ where
                 // Older TUI daemons ignore require_live. Probe the exact socket
                 // with a fresh control connection, never cached or persisted sessions.
                 if state.require_live && !live_attach_supported && request["req"] == "attach_session" {
-                    let target = request["session_id"].as_str().unwrap_or_default();
+                    let target = request["session_id"].as_str().unwrap_or("");
                     let presence = DaemonControl::default().user_connections(&legacy_socket).await;
                     if !presence.session_ids.contains(target) {
                         write_json_line(&mut write_half, &ServerFrame::reply(

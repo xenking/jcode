@@ -469,27 +469,17 @@ pub fn account_capacity(
 ) -> Capacity {
     let state = snapshot.accounts.get(&account.id);
     let readings: Vec<&Reading> = state
-        .map(|state| {
-            state
-                .readings
-                .iter()
-                .filter(|reading| {
-                    reading.model_class.is_none() || reading.model_class.as_deref() == model_class
-                })
-                .collect()
+        .into_iter()
+        .flat_map(|state| &state.readings)
+        .filter(|reading| {
+            reading.model_class.is_none() || reading.model_class.as_deref() == model_class
         })
-        .unwrap_or_default();
+        .collect();
     let grants: Vec<&Grant> = state
-        .map(|state| {
-            state
-                .grants
-                .iter()
-                .filter(|grant| {
-                    grant.model_class.is_none() || grant.model_class.as_deref() == model_class
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+        .into_iter()
+        .flat_map(|state| &state.grants)
+        .filter(|grant| grant.model_class.is_none() || grant.model_class.as_deref() == model_class)
+        .collect();
     capacity_of(
         account,
         state,
