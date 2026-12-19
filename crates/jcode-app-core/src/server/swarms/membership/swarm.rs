@@ -657,3 +657,7 @@ fn parse_swarm_tasks(text: &str) -> Vec<SwarmTaskSpec> {
 #[cfg(test)]
 #[path = "swarm_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "swarm_live_status_tests.rs"]
+mod live_status_tests;

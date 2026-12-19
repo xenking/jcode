@@ -1,0 +1,199 @@
+use super::tests::swarm_member;
+use super::update_member_status;
+use crate::protocol::ServerEvent;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::RwLock;
+
+#[tokio::test]
+async fn live_status_fanout_projects_worker_events_into_broadcast() {
+    let sid = "live-status-projection-worker";
+    let (worker, mut rx) = swarm_member(sid, "agent", true);
+    let members = Arc::new(RwLock::new(HashMap::from([(sid.to_string(), worker)])));
+    let swarms = Arc::new(RwLock::new(HashMap::from([(
+        "swarm-1".into(),
+        HashSet::from([sid.to_string()]),
+    )])));
+    update_member_status(sid, "running", None, &members, &swarms, None, None, None).await;
+    for event in [
+        ServerEvent::ConnectionType {
+            connection: "sse".into(),
+        },
+        ServerEvent::ConnectionPhase {
+            phase: "streaming".into(),
+        },
+        ServerEvent::TokenUsage {
+            output_tps_milli: None,
+            input: 123,
+            output: 45,
+            cache_read_input: Some(999),
+            cache_creation_input: None,
+            effective_budget: None,
+        },
+        ServerEvent::ToolStart {
+            id: "call".into(),
+            name: "bash".into(),
+        },
+        ServerEvent::ToolInput {
+            id: Some("call".into()),
+            delta: r#"{"intent":"Check telemetry"}"#.into(),
+        },
+        ServerEvent::ToolExec {
+            id: "call".into(),
+            name: "bash".into(),
+        },
+    ] {
+        super::super::fanout_session_event(&members, sid, event).await;
+    }
+    super::broadcast_swarm_status_now(vec![sid.into()], &members).await;
+    let mut projected = None;
+    while let Ok(event) = rx.try_recv() {
+        if let ServerEvent::SwarmStatus { members } = event {
+            projected = members[0].runtime.live_status.clone();
+        }
+    }
+    let live = projected.expect("live status included in actual wire event");
+    assert_eq!(live.phase, "running_tool");
+    assert_eq!(live.input_tokens, Some(123));
+    assert_eq!(live.output_tokens, Some(45));
+    assert_eq!(live.connection_type.as_deref(), Some("sse"));
+    assert_eq!(live.tool_intent.as_deref(), Some("Check telemetry"));
+    let heartbeat_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let monitor = tokio::spawn(super::monitor_wait_status(members.clone(), swarms.clone()));
+    // Consume the initial timer snapshot, then require a usage transition
+    // to publish before the next five-second heartbeat refresh.
+    tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    super::super::fanout_session_event(
+        &members,
+        sid,
+        ServerEvent::TokenUsage {
+            output_tps_milli: None,
+            input: 124,
+            output: 46,
+            cache_read_input: None,
+            cache_creation_input: None,
+            effective_budget: None,
+        },
+    )
+    .await;
+    loop {
+        if let Some(ServerEvent::SwarmStatus { members }) = rx.recv().await
+            && members[0]
+                .runtime
+                .live_status
+                .as_ref()
+                .and_then(|s| s.input_tokens)
+                == Some(124)
+        {
+            break;
+        }
+    }
+    assert!(
+        tokio::time::Instant::now() < heartbeat_deadline,
+        "usage change broadcasts immediately rather than waiting for heartbeat"
+    );
+    monitor.abort();
+    update_member_status(
+        sid,
+        "stopped",
+        Some("User requested stop".into()),
+        &members,
+        &swarms,
+        None,
+        None,
+        None,
+    )
+    .await;
+    let stopped = super::super::live_status::snapshot(sid).unwrap();
+    assert_eq!(stopped.phase, "stopped");
+    assert_eq!(stopped.stop_reason.as_deref(), Some("User requested stop"));
+    assert!(stopped.tool_name.is_none());
+    update_member_status(
+        sid,
+        "stopped",
+        Some("Owner intervention needed".into()),
+        &members,
+        &swarms,
+        None,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        super::super::live_status::snapshot(sid)
+            .unwrap()
+            .stop_reason
+            .as_deref(),
+        Some("Owner intervention needed")
+    );
+    // Late queued events cannot revive the finished turn.
+    super::super::fanout_session_event(
+        &members,
+        sid,
+        ServerEvent::TextDelta {
+            text: "late".into(),
+        },
+    )
+    .await;
+    assert_eq!(
+        super::super::live_status::snapshot(sid).unwrap().phase,
+        "stopped"
+    );
+    super::super::live_status::begin(sid);
+    let restarted = super::super::live_status::snapshot(sid).unwrap();
+    assert!(restarted.connection_type.is_none());
+    assert!(restarted.input_tokens.is_none());
+    let mut todos = crate::bus::TodoEvent {
+        session_id: sid.into(),
+        todos: vec![crate::todo::TodoItem {
+            id: "login".into(),
+            content: "Authenticate".into(),
+            status: "pending".into(),
+            requires_user_auth: Some(crate::todo::TodoUserAuth {
+                reason: "Required data is permanently unavailable".into(),
+            }),
+            ..Default::default()
+        }],
+    };
+    super::super::background_tasks::dispatch_swarm_todo_progress(&todos, &members, &swarms).await;
+    update_member_status(sid, "ready", None, &members, &swarms, None, None, None).await;
+    super::broadcast_swarm_status_now(vec![sid.into()], &members).await;
+    let latest = std::iter::from_fn(|| rx.try_recv().ok())
+        .filter_map(|event| match event {
+            ServerEvent::SwarmStatus { members } => Some(members[0].runtime.clone()),
+            _ => None,
+        })
+        .last()
+        .unwrap();
+    assert!(
+        latest
+            .wait_reason
+            .as_deref()
+            .unwrap()
+            .contains("Required data is permanently unavailable")
+    );
+    assert_eq!(latest.todo_statuses, vec!["requires_user_auth"]);
+    todos.todos.push(crate::todo::TodoItem {
+        id: "independent".into(),
+        content: "Run tests".into(),
+        status: "in_progress".into(),
+        ..Default::default()
+    });
+    super::super::background_tasks::dispatch_swarm_todo_progress(&todos, &members, &swarms).await;
+    update_member_status(sid, "running", None, &members, &swarms, None, None, None).await;
+    super::broadcast_swarm_status_now(vec![sid.into()], &members).await;
+    let latest = std::iter::from_fn(|| rx.try_recv().ok())
+        .filter_map(|event| match event {
+            ServerEvent::SwarmStatus { members } => Some(members[0].runtime.clone()),
+            _ => None,
+        })
+        .last()
+        .unwrap();
+    assert!(latest.wait_reason.is_none());
+    assert_eq!(latest.live_status.unwrap().phase, "sending");
+    super::super::live_status::forget(sid);
+}
