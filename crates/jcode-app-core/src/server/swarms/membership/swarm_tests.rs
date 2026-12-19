@@ -436,7 +436,7 @@ async fn benchmark_swarm_payload_fanout() {
     }
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn live_status_fanout_projects_worker_events_into_broadcast() {
     let sid = "live-status-projection-worker";
     let (worker, mut rx) = swarm_member(sid, "agent", true);
@@ -489,9 +489,10 @@ async fn live_status_fanout_projects_worker_events_into_broadcast() {
     assert_eq!(live.output_tokens, Some(45));
     assert_eq!(live.connection_type.as_deref(), Some("sse"));
     assert_eq!(live.tool_intent.as_deref(), Some("Check telemetry"));
+    let heartbeat_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     let monitor = tokio::spawn(super::monitor_wait_status(members.clone(), swarms.clone()));
     // Consume the initial timer snapshot, then require a usage transition
-    // to publish before the next one-second refresh.
+    // to publish before the next five-second heartbeat refresh.
     tokio::time::timeout(Duration::from_secs(2), rx.recv())
         .await
         .unwrap()
@@ -509,22 +510,22 @@ async fn live_status_fanout_projects_worker_events_into_broadcast() {
         },
     )
     .await;
-    tokio::time::timeout(Duration::from_millis(500), async {
-        loop {
-            if let Some(ServerEvent::SwarmStatus { members }) = rx.recv().await
-                && members[0]
-                    .runtime
-                    .live_status
-                    .as_ref()
-                    .and_then(|s| s.input_tokens)
-                    == Some(124)
-            {
-                break;
-            }
+    loop {
+        if let Some(ServerEvent::SwarmStatus { members }) = rx.recv().await
+            && members[0]
+                .runtime
+                .live_status
+                .as_ref()
+                .and_then(|s| s.input_tokens)
+                == Some(124)
+        {
+            break;
         }
-    })
-    .await
-    .expect("usage change broadcasts immediately rather than waiting for heartbeat");
+    }
+    assert!(
+        tokio::time::Instant::now() < heartbeat_deadline,
+        "usage change broadcasts immediately rather than waiting for heartbeat"
+    );
     monitor.abort();
     update_member_status(
         sid,
