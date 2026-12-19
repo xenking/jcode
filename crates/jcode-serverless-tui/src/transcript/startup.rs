@@ -21,7 +21,9 @@ pub(super) fn gateway_host(endpoint: &str) -> Option<&str> {
         .next()?;
     let host = match addr.rsplit_once(':') {
         Some((host, port)) if !addr.ends_with(']') => {
-            if !port.bytes().all(|c| c.is_ascii_digit()) || port.parse::<u16>().ok()? == 0 {
+            if !port.bytes().all(|c| c.is_ascii_digit())
+                || port.parse::<std::num::NonZeroU16>().is_err()
+            {
                 return None;
             }
             host
@@ -29,7 +31,9 @@ pub(super) fn gateway_host(endpoint: &str) -> Option<&str> {
         _ => addr,
     };
     if let Some(ip) = host.strip_prefix('[') {
-        ip.strip_suffix(']')?.parse::<std::net::Ipv6Addr>().ok()?;
+        if ip.strip_suffix(']')?.parse::<std::net::Ipv6Addr>().is_err() {
+            return None;
+        }
     } else if host.len() > 253
         || !host.split('.').all(|label| {
             (1..=63).contains(&label.len())
@@ -58,7 +62,8 @@ const PROVIDERS: [&str; 4] = ["openai", "anthropic", "gemini", "openrouter"];
 fn slot_provider(slot: &str) -> Option<&'static str> {
     let provider = match slot.split_once('#') {
         Some((provider, n))
-            if n.bytes().all(|c| c.is_ascii_digit()) && n.parse::<u16>().ok()? >= 2 =>
+            if n.bytes().all(|c| c.is_ascii_digit())
+                && n.parse::<u16>().is_ok_and(|index| index >= 2) =>
         {
             provider
         }
@@ -116,7 +121,9 @@ fn served(key: &str) -> Option<(&'static str, Option<&'static str>)> {
         "openai" | "openai-api" => "openai",
         _ => return None,
     };
-    let oauth = account_oauth_mode(provider, key).ok()?;
+    let Ok(oauth) = account_oauth_mode(provider, key) else {
+        return None;
+    };
     Some((provider, Some(if oauth { "oauth" } else { "api_key" })))
 }
 

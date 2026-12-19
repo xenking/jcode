@@ -78,11 +78,20 @@ fn timestamp(value: &Value) -> Option<u64> {
             .contains(&seconds)
             .then_some(seconds as u64);
     }
-    DateTime::parse_from_rfc3339(value.as_str()?)
-        .ok()?
-        .timestamp()
-        .try_into()
-        .ok()
+    let Ok(time) = DateTime::parse_from_rfc3339(value.as_str()?) else {
+        return None;
+    };
+    let seconds = time.timestamp();
+    (0..253_402_300_800)
+        .contains(&seconds)
+        .then_some(seconds as u64)
+}
+
+fn task_number(raw: &str) -> Option<u32> {
+    match raw.parse() {
+        Ok(number) => Some(number),
+        Err(_) => None,
+    }
 }
 
 fn parse(task: &Value) -> Read<Task> {
@@ -110,7 +119,7 @@ fn parse(task: &Value) -> Read<Task> {
     let revision = task["definition"]
         .as_str()
         .and_then(|arn| arn.rsplit_once(":task-definition/jcode-execution:"))
-        .and_then(|(_, revision)| revision.parse().ok());
+        .and_then(|(_, revision)| task_number(revision));
     let code = [
         "TaskFailedToStart",
         "EssentialContainerExited",
@@ -126,12 +135,15 @@ fn parse(task: &Value) -> Read<Task> {
         phase,
         status,
         revision,
-        cpu: task["cpu"].as_str().and_then(|s| s.parse().ok()),
-        memory: task["memory"].as_str().and_then(|s| s.parse().ok()),
+        cpu: task["cpu"].as_str().and_then(task_number),
+        memory: task["memory"].as_str().and_then(task_number),
         created: timestamp(&task["created"]),
         started: timestamp(&task["started"]),
         stopped: timestamp(&task["stopped"]),
-        exit: task["exit"].as_i64().and_then(|n| n.try_into().ok()),
+        exit: task["exit"]
+            .as_i64()
+            .filter(|&n| i32::try_from(n).is_ok())
+            .map(|n| n as i32),
         code,
     })
 }

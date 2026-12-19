@@ -165,7 +165,7 @@ fn display_rows(saved: StoredTranscript) -> Vec<Row> {
         .filter(|h| !h.is_empty())
         .or(saved.relay_history.filter(|h| !h.is_empty()));
     let legacy = native.is_none();
-    let (tail, compacted) = native.map(native_rows).unwrap_or_default();
+    let (tail, compacted) = native.map_or_else(|| (Vec::new(), false), native_rows);
     // Compaction replaces the prefix with a private model summary. Recover
     // preceding display pairs only where the retained tail has a clear start.
     let prefix = if legacy || (compacted && tail.is_empty()) {

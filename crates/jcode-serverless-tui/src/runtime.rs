@@ -497,7 +497,7 @@ fn print_logs(gateway_url: &str, admin_token: Option<&str>, follow: bool) -> Res
                         .format("%m-%d %H:%M:%S")
                         .to_string()
                 })
-                .unwrap_or_default();
+                .unwrap_or_else(|| format!("unix:{}", l.at_unix_s));
             println!("{at}  {}", l.line);
             after = l.seq;
         }

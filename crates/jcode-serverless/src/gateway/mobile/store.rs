@@ -359,14 +359,12 @@ fn candidates(store: &TenantStore, active: &TurnCancellations) -> Result<Vec<(i6
     let mut seen = std::collections::HashSet::new();
     let iter = rustix::fs::Dir::read_from(&dir).map_err(|_| anyhow!(UNAVAILABLE))?;
     for entry in iter.take(4096).flatten() {
-        let Some(id) = entry
-            .file_name()
-            .to_str()
-            .ok()
-            .and_then(|n| {
-                n.strip_suffix(".checkpoint.json")
-                    .or_else(|| n.strip_suffix(".json"))
-            })
+        let Ok(name) = entry.file_name().to_str() else {
+            continue;
+        };
+        let Some(id) = name
+            .strip_suffix(".checkpoint.json")
+            .or_else(|| name.strip_suffix(".json"))
             .filter(|id| valid(id))
         else {
             continue;

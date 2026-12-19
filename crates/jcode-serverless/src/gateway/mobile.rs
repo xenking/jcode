@@ -72,7 +72,9 @@ fn supported_effort(settings: &Settings, effort: &str) -> bool {
 
 fn route_spec(route: &ModelRouteInfo) -> Option<String> {
     let provider = route.api_method.strip_prefix("serverless:")?;
-    check_provider(provider).ok()?;
+    if check_provider(provider).is_err() {
+        return None;
+    }
     (route.available && !route.model.is_empty()).then(|| format!("{provider}:{}", route.model))
 }
 
