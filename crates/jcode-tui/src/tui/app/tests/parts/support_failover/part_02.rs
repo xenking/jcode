@@ -738,7 +738,7 @@ impl Provider for LoginSmokeModelProvider {
             crate::provider::ModelRoute {
                 speed_options: Vec::new(),
                 reasoning_efforts: None,
-                model: "deepseek/deepseek-v4-pro".to_string(),
+                model: "deepseek/deepseek-v4-flash".to_string(),
                 provider: "auto".to_string(),
                 api_method: "openrouter".to_string(),
                 available: true,
@@ -751,7 +751,7 @@ impl Provider for LoginSmokeModelProvider {
             crate::provider::ModelRoute {
                 speed_options: Vec::new(),
                 reasoning_efforts: None,
-                model: "deepseek/deepseek-v4-pro".to_string(),
+                model: "deepseek/deepseek-v4-flash".to_string(),
                 provider: "DeepSeek".to_string(),
                 api_method: "openrouter".to_string(),
                 available: true,

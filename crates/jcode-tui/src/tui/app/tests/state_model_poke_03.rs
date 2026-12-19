@@ -225,7 +225,7 @@ impl MixedModelRoutesProvider {
             crate::provider::ModelRoute {
                 speed_options: Vec::new(),
                 reasoning_efforts: None,
-                model: "deepseek/deepseek-v4-pro".to_string(),
+                model: "deepseek/deepseek-v4-flash".to_string(),
                 provider: "auto".to_string(),
                 api_method: "openrouter".to_string(),
                 available: true,
@@ -1310,7 +1310,7 @@ fn test_model_picker_state_space_preserves_provider_labels_after_route_hydration
             Some(&("Chutes".to_string(), "openai-compatible:chutes".to_string()))
         );
         assert_eq!(
-            routes_by_model.get("deepseek/deepseek-v4-pro"),
+            routes_by_model.get("deepseek/deepseek-v4-flash"),
             Some(&("auto".to_string(), "openrouter".to_string()))
         );
 
@@ -1962,7 +1962,7 @@ fn test_login_smoke_model_picker_renders_unstacked_provider_rows() {
     let openai_text = render_filtered(&mut app, "gpt-5.4");
     let comtegra_text = render_filtered(&mut app, "glm-51-nvfp4");
     let copilot_text = render_filtered(&mut app, "claude-opus-4.6");
-    let deepseek_text = render_filtered(&mut app, "deepseek/deepseek-v4-pro");
+    let deepseek_text = render_filtered(&mut app, "deepseek/deepseek-v4-flash");
     let kimi_text = render_filtered(&mut app, "moonshotai/kimi-k2.5");
     let openrouter_openai_text = render_filtered(&mut app, "openai/gpt-5.5");
 
@@ -2004,17 +2004,18 @@ fn test_login_smoke_model_picker_renders_unstacked_provider_rows() {
         copilot_text
     );
     assert!(
-        deepseek_text.contains("deepseek/deepseek-v4-pro") && deepseek_text.contains("openrouter"),
+        deepseek_text.contains("deepseek/deepseek-v4-flash")
+            && deepseek_text.contains("openrouter"),
         "OpenRouter route should be visible, got:\n{}",
         deepseek_text
     );
     let deepseek_auto_row = deepseek_text
         .lines()
-        .find(|line| line.contains("deepseek/deepseek-v4-pro") && line.contains("auto"))
+        .find(|line| line.contains("deepseek/deepseek-v4-flash") && line.contains("auto"))
         .unwrap_or("");
     let deepseek_provider_row = deepseek_text
         .lines()
-        .find(|line| line.contains("deepseek/deepseek-v4-pro") && line.contains("DeepSeek"))
+        .find(|line| line.contains("deepseek/deepseek-v4-flash") && line.contains("DeepSeek"))
         .unwrap_or("");
     assert!(
         !deepseek_auto_row.contains('★'),

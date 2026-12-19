@@ -376,6 +376,18 @@ fn test_loading_model_picker_waits_for_a_real_model_before_accepting_enter() {
         assert_eq!(picker.filter, "gpt-5.4");
         rt.block_on(app.handle_remote_key(KeyCode::Enter, KeyModifiers::NONE, &mut remote))
             .unwrap();
+        let efforts = app
+            .inline_interactive_state
+            .as_ref()
+            .expect("effort selection");
+        assert!(
+            efforts
+                .selected_entry()
+                .is_some_and(|entry| entry.effort.is_some())
+        );
+        assert!(app.pending_route_selection.is_none());
+        rt.block_on(app.handle_remote_key(KeyCode::Enter, KeyModifiers::NONE, &mut remote))
+            .unwrap();
         let route = app.pending_route_selection.as_ref().expect("real route");
         assert_eq!(route.model, "gpt-5.4");
         assert!(app.pending_model_switch.is_some());
