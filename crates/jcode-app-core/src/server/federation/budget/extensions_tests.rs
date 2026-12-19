@@ -56,7 +56,7 @@ impl World {
             runtime_secs,
         );
         let parent = PARENT;
-        spawn_reserve(&home_r, parent, SEAT, W, coordinator, initial).unwrap();
+        spawn_reserve(&home_r, COORDINATOR, parent, SEAT, W, coordinator, initial).unwrap();
         spawn_bind(&home_w, SEAT, SESSION, R).unwrap();
         crate::server::harness_listener::federation::spawn::save_host_seat_for_test(
             &home_w,
@@ -76,6 +76,9 @@ impl World {
             ..Default::default()
         };
         jcode_base::worker_budget::register_spawn(COORDINATOR, Some(&coordinator_grant)).unwrap();
+        let mut coordinator_session =
+            crate::session::Session::create_with_id(COORDINATOR.to_owned(), None, None);
+        coordinator_session.save_prepared().unwrap();
         if let Some(runtime_secs) = runtime_secs {
             let grant = SpawnGrant {
                 limits: SpawnLimits {

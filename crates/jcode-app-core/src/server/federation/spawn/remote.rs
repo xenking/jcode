@@ -210,6 +210,7 @@ impl Coordinator {
         let envelope = coordinator_envelope(&spec.coordinator);
         let credit = budget::spawn_reserve(
             &self.home,
+            spec.coordinator.as_str(),
             parent,
             seat,
             spec.placement.peer,

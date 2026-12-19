@@ -499,7 +499,11 @@ pub(super) fn denial_reason(
     }
 }
 
-pub(super) fn handle_rejected_command(db: &Connection, op: OpId, reason: &str) -> Result<()> {
+pub(super) fn handle_rejected_command(
+    db: &Connection,
+    op: OpId,
+    reason: &str,
+) -> Result<Option<CreditId>> {
     let body: Option<String> = db
         .query_row(
             "SELECT body FROM outbox WHERE op=?1",
@@ -508,14 +512,17 @@ pub(super) fn handle_rejected_command(db: &Connection, op: OpId, reason: &str) -
         )
         .optional()?;
     let Some(body) = body else {
-        return Ok(());
+        return Ok(None);
     };
     let command: Command = serde_json::from_str(&body)?;
     match command.body {
         Operation::Budget(BudgetOperation::Credit {
             credit,
             request: Some(request),
-        }) => refund_rejected_credit(db, credit, request, reason),
+        }) => {
+            refund_rejected_credit(db, credit, request, reason)?;
+            Ok(Some(credit.id))
+        }
         Operation::Budget(BudgetOperation::ExtensionRequest { seat, .. }) => {
             let denial_reason = format!("the coordinator's daemon cannot extend budgets: {reason}");
             let decision = BudgetDecision::Deny {
@@ -533,9 +540,9 @@ pub(super) fn handle_rejected_command(db: &Connection, op: OpId, reason: &str) -
                 "UPDATE bindings SET pending=NULL,denied=?3 WHERE seat=?1 AND pending=?2",
                 params![seat.0.to_string(), op.to_string(), denial_reason],
             )?;
-            Ok(())
+            Ok(None)
         }
-        _ => Ok(()),
+        _ => Ok(None),
     }
 }
 
@@ -700,7 +707,13 @@ pub(crate) fn decide_remote(
                     pending.worker
                 );
             }
-            grant_request(home, pending.seat, pending.request_id, *extra)?;
+            grant_request(
+                home,
+                &pending.coordinator,
+                pending.seat,
+                pending.request_id,
+                *extra,
+            )?;
         }
         BudgetDecision::Deny { reason } => {
             ensure!(
@@ -747,18 +760,26 @@ fn refuse_stopped_grant(home: &Path, seat: SeatId, request: OpId, stop: &str) ->
 
 pub(super) fn grant_request(
     home: &Path,
+    coordinator: &str,
     seat: SeatId,
     request: OpId,
     extra: BudgetDelta,
 ) -> Result<Credit> {
     let store = Store::new(home);
+    let _lock = super::NativeChargeLock::acquire(home)?;
     let credit_id = CreditId(outbox::fresh_id());
     let amount = envelope_from_delta(extra);
     let coordinator_envelope =
         crate::server::harness_listener::federation::spawn::coordinator_envelope_for_seat(
             home, seat,
         );
-    store.commit(|db| {
+    let native = jcode_base::worker_budget::charge_remote_grant(
+        coordinator,
+        &credit_id.0.to_string(),
+        extra,
+    )?;
+    let charged = matches!(native, jcode_base::worker_budget::RemoteCharge::Charged);
+    let result = store.commit(|db| {
         let mut tree = store::tree(db)?;
         if let Some(envelope) = coordinator_envelope {
             tree.refresh_parent_cap(seat, envelope)?;
@@ -779,7 +800,11 @@ pub(super) fn grant_request(
         )?;
         store::save_tree(db, &tree)?;
         Ok(credit)
-    })
+    });
+    if result.is_err() && charged {
+        super::rollback_native_charge(&credit_id.0.to_string());
+    }
+    result
 }
 
 pub(super) fn deny_request(home: &Path, seat: SeatId, request: OpId, reason: &str) -> Result<()> {

@@ -11,6 +11,7 @@ mod outbox;
 mod store;
 mod tree;
 
+use std::fs::File;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
@@ -46,6 +47,7 @@ impl Budget {
             store.ensure_extensions()?;
         }
         store.recover_once(|| journal::recover(&store))?;
+        reconcile_native_charges(&store)?;
         tokio::spawn(outbox::deliver_forever(store.clone(), requests));
         Ok(Self {
             store,
@@ -119,6 +121,29 @@ impl Budget {
             store::save_receipt(db, peer, &receipt)?;
             Ok(Reply::BudgetReceipt(receipt))
         })
+    }
+}
+
+/// One cross-process gate around a native charge and the federation commit
+/// that follows it. Another daemon sharing this home runs restart
+/// reconciliation under the same gate, so it cannot see a live writer's
+/// half-done pair and release its charge.
+struct NativeChargeLock {
+    _file: File,
+}
+
+impl NativeChargeLock {
+    fn acquire(home: &Path) -> Result<Self> {
+        let dir = home.join("federation");
+        std::fs::create_dir_all(&dir)?;
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(dir.join("native-charges.lock"))?;
+        file.lock()?;
+        Ok(Self { _file: file })
     }
 }
 
@@ -338,34 +363,49 @@ pub(crate) fn register_seat_for_test(
 /// commit succeeds and W has bound the seat to its session.
 pub(super) fn spawn_reserve(
     home: &Path,
+    coordinator: &str,
     parent: SeatId,
     child: SeatId,
     executor: DaemonId,
     coordinator_envelope: Envelope,
     amount: Envelope,
 ) -> Result<Credit> {
-    let store = Store::new(home);
-    if !store.exists()? {
-        store.initialize()?;
-    }
-    store.commit(|db| {
-        let mut tree = store::tree(db)?;
-        if tree.contains(parent) {
-            tree.check_parent_cap(parent, coordinator_envelope)?;
-        } else {
-            tree.add_seat(
-                parent,
-                None,
-                DaemonId::from_bytes([0; 32]),
-                coordinator_envelope,
-            )?;
+    let _lock = NativeChargeLock::acquire(home)?;
+    let op = outbox::fresh_id();
+    let credit_id = CreditId(op);
+    let native = jcode_base::worker_budget::charge_remote_grant(
+        coordinator,
+        &op.to_string(),
+        extensions::delta_from_envelope(amount),
+    )?;
+    let charged = matches!(native, jcode_base::worker_budget::RemoteCharge::Charged);
+    let result = (|| {
+        let store = Store::new(home);
+        if !store.exists()? {
+            store.initialize()?;
         }
-        tree.add_seat(child, Some(parent), executor, amount)?;
-        let op = outbox::fresh_id();
-        let credit = tree.reserve(CreditId(op), child, parent, amount, None)?;
-        store::save_tree(db, &tree)?;
-        Ok(credit)
-    })
+        store.commit(|db| {
+            let mut tree = store::tree(db)?;
+            if tree.contains(parent) {
+                tree.check_parent_cap(parent, coordinator_envelope)?;
+            } else {
+                tree.add_seat(
+                    parent,
+                    None,
+                    DaemonId::from_bytes([0; 32]),
+                    coordinator_envelope,
+                )?;
+            }
+            tree.add_seat(child, Some(parent), executor, amount)?;
+            let credit = tree.reserve(credit_id, child, parent, amount, None)?;
+            store::save_tree(db, &tree)?;
+            Ok(credit)
+        })
+    })();
+    if result.is_err() && charged {
+        rollback_native_charge(&op.to_string());
+    }
+    result
 }
 
 pub(super) fn spawn_send_credit(home: &Path, credit: Credit, executor: DaemonId) -> Result<()> {
@@ -386,15 +426,46 @@ pub(super) fn spawn_send_credit(home: &Path, credit: Credit, executor: DaemonId)
 
 pub(super) fn spawn_release_credit(home: &Path, credit: CreditId) -> Result<()> {
     let store = Store::new(home);
-    if !store.exists()? {
-        return Ok(());
+    if store.exists()? {
+        store.commit(|db| {
+            let mut tree = store::tree(db)?;
+            tree.seal_unused(credit)?;
+            store::save_tree(db, &tree)?;
+            Ok(())
+        })?;
     }
-    store.commit(|db| {
-        let mut tree = store::tree(db)?;
-        tree.seal_unused(credit)?;
-        store::save_tree(db, &tree)?;
-        Ok(())
-    })
+    jcode_base::worker_budget::release_remote_charge(&credit.0.to_string())?;
+    Ok(())
+}
+
+fn reconcile_native_charges(store: &Store) -> Result<()> {
+    let _lock = NativeChargeLock::acquire(store.home())?;
+    let keep = if store.exists()? {
+        let db = store.connect()?;
+        store::tree(&db)?.keep_native_charge_ids()
+    } else {
+        Vec::new()
+    };
+    let released = jcode_base::worker_budget::settle_remote_charges(&keep)?;
+    if released > 0 {
+        crate::logging::debug(&format!(
+            "federation budget restart returned {released} unused native charges"
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn rollback_native_charge(credit: &str) {
+    if let Err(error) = jcode_base::worker_budget::release_remote_charge(credit) {
+        crate::logging::warn(&format!(
+            "federation budget native charge rollback: {error:#}"
+        ));
+    }
+}
+
+#[cfg(test)]
+pub(super) fn reconcile_native_charges_for_test(home: &Path) -> Result<()> {
+    reconcile_native_charges(&Store::new(home))
 }
 
 /// Production entrance on W: bind the seat to its session before any credit
@@ -437,6 +508,10 @@ pub(super) fn spawn_bind(home: &Path, seat: SeatId, session: &str, root: DaemonI
         Ok(())
     })
 }
+
+#[cfg(test)]
+#[path = "native_ledger_tests.rs"]
+mod native_ledger_tests;
 
 #[cfg(test)]
 #[path = "extensions_tests.rs"]

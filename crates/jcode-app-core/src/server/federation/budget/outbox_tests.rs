@@ -24,7 +24,11 @@ fn temporary_refusals_retry_the_same_op_and_permanent_refusals_stop() {
             op,
             payload,
         );
-        record_delivery(&db, peer, op, retry, now).unwrap();
+        assert!(
+            record_delivery(&db, peer, op, retry, now)
+                .unwrap()
+                .is_none()
+        );
         assert!(due(&db, next - 1).unwrap().is_empty());
         assert_eq!(due(&db, next).unwrap(), vec![(peer, command.clone())]);
     }
@@ -33,7 +37,11 @@ fn temporary_refusals_retry_the_same_op_and_permanent_refusals_stop() {
         op,
         payload,
     );
-    record_delivery(&db, peer, op, refused, 1501).unwrap();
+    assert!(
+        record_delivery(&db, peer, op, refused, 1501)
+            .unwrap()
+            .is_none()
+    );
     assert!(due(&db, 100_000).unwrap().is_empty());
     let durable: String = db
         .query_row(
