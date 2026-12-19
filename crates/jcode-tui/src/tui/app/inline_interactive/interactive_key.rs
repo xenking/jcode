@@ -264,6 +264,13 @@ impl App {
                 self.toggle_selected_model_favorite();
             }
             KeyCode::Enter => {
+                if self
+                    .inline_interactive_state
+                    .as_ref()
+                    .is_some_and(|picker| picker.is_loading_model_picker())
+                {
+                    return Ok(());
+                }
                 let Some(ref mut picker) = self.inline_interactive_state else {
                     return Ok(());
                 };

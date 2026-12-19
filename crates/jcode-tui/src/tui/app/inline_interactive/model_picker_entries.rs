@@ -16,6 +16,7 @@ impl App {
             remote_provider_name,
             current_api_method,
             serverless_account_key,
+            current_effort,
             recent_authenticated_provider,
         } = ctx;
         // UI preferences may be local, but provider defaults must not be.
@@ -29,6 +30,21 @@ impl App {
         let config_default_provider = config.provider.default_provider.clone();
         let config_anthropic_effort = config.provider.anthropic_reasoning_effort.clone();
         let config_openai_effort = config.provider.openai_reasoning_effort.clone();
+
+        let is_current_route = |name: &str, route: &PickerOption| {
+            if let Some(key) = &serverless_account_key {
+                return name == current_model
+                    && jcode_provider_core::route_pool_key(&route.api_method).as_ref()
+                        == Some(key);
+            }
+            model_picker_route_is_current(
+                name,
+                route,
+                &current_model,
+                &current_provider,
+                current_api_method.as_deref(),
+            )
+        };
 
         let is_config_default = |name: &str, route: &PickerOption, effort: Option<&str>| -> bool {
             if !model_picker_route_is_default(
@@ -88,10 +104,11 @@ impl App {
             routes
         };
         let mut routes = crate::provider::dedupe_model_routes(routes);
+        routes.retain(|route| jcode_provider_core::is_listable_model_name(&route.model));
         if !is_remote {
             crate::model_usage::enrich_routes(&mut routes);
         }
-        let _shared_usage: HashMap<_, _> = routes
+        let shared_usage: HashMap<_, _> = routes
             .iter()
             .filter_map(|route| {
                 route.usage.clone().map(|usage| {
@@ -178,7 +195,12 @@ impl App {
         let usage_store = load_model_picker_usage_store();
         let favorites_store = load_model_picker_favorites_store();
         let mut entries: Vec<PickerEntry> = Vec::new();
+        let oauth_efforts = (!crate::tui::is_ssh_remote())
+            .then(crate::provider::cached_openai_reasoning_efforts)
+            .flatten();
         for name in &model_order {
+            let release = &releases[name.as_str()];
+            let created_date = release.created_date();
             let mut entry_routes = model_options.remove(name).unwrap_or_default();
             entry_routes.sort_by_key(route_sort_key);
             let recently_authenticated = recent_auth_provider
@@ -204,27 +226,77 @@ impl App {
                 }
             }
 
-            // One row per route. Reasoning levels are the picker's second step
-            // (Enter on a model opens them, see `model_picker_stage`), so a
-            // model appears once however many levels its route accepts.
-            {
-                let release = &releases[name.as_str()];
-                let created_date = release.created_date();
-                for route in entry_routes {
-                    let is_recommended = model_picker_route_is_recommended(name, &route);
-                    let is_current = if let Some(account) = &serverless_account_key {
-                        name == &current_model
-                            && jcode_provider_core::route_pool_key(&route.api_method).as_ref()
-                                == Some(account)
-                    } else {
-                        model_picker_route_is_current(
+            let mut effort_routes = Vec::new();
+            let mut plain_routes = Vec::new();
+            let mut model_efforts = Vec::new();
+            for route in entry_routes {
+                let efforts = if matches!(
+                    crate::provider::ModelRouteApiMethod::parse(&route.api_method),
+                    crate::provider::ModelRouteApiMethod::OpenAIOAuth
+                ) && let Some(levels) =
+                    oauth_efforts.as_ref().and_then(|m| m.get(name))
+                {
+                    jcode_provider_core::reasoning::openai_model_efforts(name, Some(levels))
+                } else if route_supports_reasoning_effort(&route.api_method) {
+                    inferred_reasoning_efforts(Some(&route.api_method), Some(name))
+                } else {
+                    Vec::new()
+                };
+                if efforts.is_empty() {
+                    plain_routes.push(route);
+                } else {
+                    for effort in &efforts {
+                        if !model_efforts.contains(effort) {
+                            model_efforts.push(*effort);
+                        }
+                    }
+                    effort_routes.push((route, efforts));
+                }
+            }
+            for effort in &model_efforts {
+                if crate::prompt::is_swarm_mode_effort(effort) {
+                    continue;
+                }
+                let label = if *effort == "medium" { "med" } else { effort };
+                let display_name = format!("{} ({})", name, label);
+                let effort_matches_current =
+                    *name == current_model && current_effort.as_deref() == Some(*effort);
+                for (route, route_efforts) in &effort_routes {
+                    if !route_efforts.contains(effort) {
+                        continue;
+                    }
+                    entries.push(PickerEntry {
+                        name: display_name.clone(),
+                        options: vec![route.clone()],
+                        action: PickerAction::Model,
+                        selected_option: 0,
+                        is_current: effort_matches_current && is_current_route(name, route),
+                        recommended: *effort == "high"
+                            && model_picker_route_is_recommended(name, route),
+                        recommendation_rank: model_picker_recommendation_rank(name),
+                        usage_score: model_picker_usage_score(
+                            &usage_store,
                             name,
-                            &route,
-                            &current_model,
-                            &current_provider,
-                            current_api_method.as_deref(),
-                        )
-                    };
+                            route,
+                            Some(effort),
+                        ),
+                        old: release.old,
+                        created_date: created_date.clone(),
+                        effort: Some(effort.to_string()),
+                        is_default: is_config_default(name, route, Some(effort)),
+                        is_favorite: model_picker_is_favorite(
+                            &favorites_store,
+                            name,
+                            route,
+                            Some(effort),
+                        ),
+                    });
+                }
+            }
+            {
+                for route in plain_routes {
+                    let is_recommended = model_picker_route_is_recommended(name, &route);
+                    let is_current = is_current_route(name, &route);
                     let is_default = is_config_default(name, &route, None);
                     entries.push(PickerEntry {
                         name: name.clone(),
@@ -245,27 +317,22 @@ impl App {
             }
         }
 
-        // Deterministic catalog order, shared with the Desktop picker: provider
-        // group, vendor, base release before `~latest`, newest release first,
-        // then family, with `:batch`-style variants behind their base. Usage
-        // never reorders, so a row stays where the eye expects it.
-        //
-        // What the session and the user already chose still leads: the running
-        // model, then favorites, then routes just authenticated. Those are
-        // affordances, not catalog order.
-        //
-        // Precompute every key once. The comparator used to rebuild an owned
-        // lookup key for both sides of every comparison, which dominated picker
-        // open time on large catalogs (~11k entries => ~1M allocations).
-        struct EntrySortKey {
-            prefix: (u8, u8, u8),
-            group: (bool, String, u8, String),
-            key: jcode_provider_core::picker_order::ModelKey,
-            rest: (u8, usize, u8),
+        struct EntrySortKey<'u, U> {
+            prefix: (bool, bool, bool, bool, model_release::ReleaseRank),
+            usage: Option<&'u U>,
+            rest: (std::cmp::Reverse<u32>, bool, usize),
         }
         let sort_keys: Vec<_> = entries
             .iter()
             .map(|entry| {
+                let name = helpers::model_entry_base_name_ref(entry);
+                let usage = entry.active_option().and_then(|route| {
+                    shared_usage.get(&(
+                        name.to_owned(),
+                        route.provider.clone(),
+                        route.api_method.clone(),
+                    ))
+                });
                 let recent = entry
                     .options
                     .iter()
@@ -273,22 +340,21 @@ impl App {
                 let avail = entry.options.first().map(|r| r.available).unwrap_or(false);
                 EntrySortKey {
                     prefix: (
-                        u8::from(!entry.is_current),
-                        u8::from(!entry.is_favorite),
-                        u8::from(!recent),
+                        !entry.is_current,
+                        !entry.is_favorite,
+                        !recent,
+                        !avail,
+                        releases[name].rank,
                     ),
-                    group: model_picker_group_sort_key(entry),
-                    key: jcode_provider_core::picker_order::model_key(&model_entry_base_name(
-                        entry,
-                    )),
+                    usage,
                     rest: (
-                        u8::from(!entry.recommended),
+                        std::cmp::Reverse(entry.usage_score),
+                        !entry.recommended,
                         if entry.recommended {
                             entry.recommendation_rank
                         } else {
                             usize::MAX
                         },
-                        u8::from(!avail),
                     ),
                 }
             })
@@ -299,8 +365,7 @@ impl App {
             let (a, b) = (&entries[ai], &entries[bi]);
             ka.prefix
                 .cmp(&kb.prefix)
-                .then_with(|| ka.group.cmp(&kb.group))
-                .then_with(|| ka.key.compare(&kb.key))
+                .then_with(|| jcode_provider_core::compare_model_usage(ka.usage, kb.usage))
                 .then_with(|| ka.rest.cmp(&kb.rest))
                 .then_with(|| a.name.cmp(&b.name))
                 .then_with(|| {

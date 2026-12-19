@@ -229,35 +229,6 @@ fn filter_routes_by_hidden_models(
     }
 }
 
-/// Provider group order, shared with the Desktop picker: provider name, then a
-/// signed-in account route before an API-key one, then the route id. Entries
-/// without route metadata trail everything.
-fn model_picker_group_sort_key(entry: &PickerEntry) -> (bool, String, u8, String) {
-    use crate::provider::ModelRouteApiMethod as Method;
-    let Some(route) = entry.active_option() else {
-        return (true, String::new(), 0, String::new());
-    };
-    let auth = match Method::parse(&route.api_method) {
-        Method::ClaudeOAuth
-        | Method::OpenAIOAuth
-        | Method::CodeAssistOAuth
-        | Method::Copilot
-        | Method::Cursor
-        | Method::Antigravity
-        | Method::GrokBuild => 0,
-        Method::JcodeSubscription => 1,
-        Method::AnthropicApiKey
-        | Method::OpenAIApiKey
-        | Method::OpenRouter
-        | Method::OpenAiCompatible { .. } => 2,
-        Method::Bedrock => 3,
-        Method::RemoteCatalog | Method::Current | Method::Other(_) => 4,
-    };
-    let provider = route.provider.to_ascii_lowercase();
-    let id = format!("{provider} · {}", route.api_method.to_ascii_lowercase());
-    (false, provider, auth, id)
-}
-
 fn model_picker_usage_key(model_name: &str, route: &PickerOption, effort: Option<&str>) -> String {
     format!(
         "{}\u{1f}{}\u{1f}{}\u{1f}{}",
@@ -915,6 +886,7 @@ impl App {
             remote_provider_name: signature.remote_provider_name.clone(),
             current_api_method: self.current_route_api_method(),
             serverless_account_key: signature.serverless_account_key.clone(),
+            current_effort: signature.reasoning_effort.clone(),
             recent_authenticated_provider: self
                 .recent_authenticated_provider
                 .as_ref()
