@@ -292,7 +292,17 @@ impl App {
     pub(in crate::tui::app) fn apply_inline_interactive_filter(
         picker: &mut InlineInteractiveState,
     ) {
-        if picker_is_runtime_model_picker(picker) {
+        let effort_step = !picker.entries.is_empty()
+            && picker.entries.iter().all(|entry| {
+                entry.effort.as_deref().is_some_and(|effort| {
+                    entry.name
+                        == model_picker_stage::effort_entry_name(
+                            model_entry_base_name_ref(entry),
+                            effort,
+                        )
+                })
+            });
+        if picker_is_runtime_model_picker(picker) && !effort_step {
             picker.filtered = model_filter::filtered_rows(&picker.entries, &picker.filter);
         } else if picker.filter.is_empty() {
             let collapsed_login = picker.kind == crate::tui::PickerKind::Login

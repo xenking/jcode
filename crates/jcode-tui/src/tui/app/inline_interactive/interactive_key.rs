@@ -264,13 +264,6 @@ impl App {
                 self.toggle_selected_model_favorite();
             }
             KeyCode::Enter => {
-                if self
-                    .inline_interactive_state
-                    .as_ref()
-                    .is_some_and(|picker| picker.is_loading_model_picker())
-                {
-                    return Ok(());
-                }
                 let Some(ref mut picker) = self.inline_interactive_state else {
                     return Ok(());
                 };
@@ -278,7 +271,17 @@ impl App {
                     return Ok(());
                 }
                 let idx = picker.filtered[picker.selected];
-                let entry = picker.entries[idx].clone();
+                let mut entry = picker.entries[idx].clone();
+                if picker.kind == PickerKind::Model && entry.effort.is_none() {
+                    if let Some(level) = model_filter::requested_effort(&picker.filter)
+                        && entry.active_option().is_some_and(|route| {
+                            model_picker_stage::route_efforts(&entry.name, &route.api_method)
+                                .contains(&level)
+                        })
+                    {
+                        entry.effort = Some(level.to_string());
+                    }
+                }
 
                 if crate::tui::is_ssh_remote()
                     && !matches!(

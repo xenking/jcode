@@ -134,16 +134,30 @@ fn test_model_picker_offline_orders_efforts_by_numeric_generation() {
         ];
         app.open_model_picker();
         let picker = app.inline_interactive_state.as_ref().unwrap();
-        let mut names: Vec<_> = picker
+        let names: Vec<_> = picker
             .entries
             .iter()
             .map(|entry| {
-                assert!(entry.effort.is_some());
-                entry.name.split_once(" (").unwrap().0
+                assert!(entry.effort.is_none());
+                entry.name.as_str()
             })
             .collect();
-        names.dedup();
         assert_eq!(names, ["gpt-7.10", "gpt-7.9", "gpt-7"]);
+        app.handle_inline_interactive_key(KeyCode::Enter, KeyModifiers::NONE)
+            .unwrap();
+        let picker = app.inline_interactive_state.as_ref().unwrap();
+        assert!(
+            picker
+                .entries
+                .iter()
+                .any(|entry| entry.effort.as_deref() == Some("high"))
+        );
+        assert!(
+            picker
+                .entries
+                .iter()
+                .all(|entry| entry.name.starts_with("gpt-7.10 ("))
+        );
     });
 }
 
@@ -194,7 +208,7 @@ fn test_model_picker_api_preview_shows_each_route_once_and_keeps_current_effort(
                 .count(),
             2
         );
-        assert!(rows.contains(&"gpt-6.3-astra (persistent)"));
+        assert!(rows.contains(&"gpt-6.3-astra"));
 
         app.inline_interactive_state = None;
         app.open_model_picker();
@@ -202,9 +216,20 @@ fn test_model_picker_api_preview_shows_each_route_once_and_keeps_current_effort(
         assert_eq!(picker.filtered.len(), 4, "keep OAuth and API key separate");
         let active = picker.selected_entry().unwrap();
         assert!(active.is_current);
-        assert_eq!(active.effort.as_deref(), Some("persistent"));
+        assert_eq!(active.effort, None);
         assert_eq!(active.options[0].api_method, "openai-api-key");
-        assert!(picker.entries.len() > picker.filtered.len());
+        assert_eq!(picker.entries.len(), picker.filtered.len());
+        app.handle_inline_interactive_key(KeyCode::Enter, KeyModifiers::NONE)
+            .unwrap();
+        let picker = app.inline_interactive_state.as_ref().unwrap();
+        assert_eq!(
+            picker.selected_entry().unwrap().effort.as_deref(),
+            Some("persistent")
+        );
+        assert_eq!(
+            picker.selected_entry().unwrap().options[0].api_method,
+            "openai-api-key"
+        );
 
         // The model and effort are unchanged, but a new serving account
         // must get the active row instead of reusing the old cached pin.
@@ -217,6 +242,16 @@ fn test_model_picker_api_preview_shows_each_route_once_and_keeps_current_effort(
         let picker = app.inline_interactive_state.as_ref().unwrap();
         let active = picker.selected_entry().unwrap();
         assert!(active.is_current);
+        assert_eq!(active.effort, None);
+        assert_eq!(active.options[0].api_method, "openai-oauth@work");
+        app.handle_inline_interactive_key(KeyCode::Enter, KeyModifiers::NONE)
+            .unwrap();
+        let active = app
+            .inline_interactive_state
+            .as_ref()
+            .unwrap()
+            .selected_entry()
+            .unwrap();
         assert_eq!(active.effort.as_deref(), Some("persistent"));
         assert_eq!(active.options[0].api_method, "openai-oauth@work");
     });
@@ -241,7 +276,7 @@ fn test_model_picker_effort_query_selects_exact_route_and_level_after_refresh() 
         let picker = app.inline_interactive_state.as_ref().unwrap();
         assert!(picker.preview);
         assert_eq!(picker.filter, "gpt-7.2 api medium");
-        assert_eq!(picker.selected_entry().unwrap().name, "gpt-7.2 (med)");
+        assert_eq!(picker.selected_entry().unwrap().name, "gpt-7.2");
         app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
         let route = app.pending_route_selection.as_ref().unwrap();
         assert_eq!(route.model, "gpt-7.2");

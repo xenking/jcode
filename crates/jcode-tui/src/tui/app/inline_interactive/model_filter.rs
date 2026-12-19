@@ -44,6 +44,13 @@ fn parse_query(filter: &str) -> Option<(String, Effort)> {
     Some((words.join(" "), effort))
 }
 
+pub(super) fn requested_effort(filter: &str) -> Option<&'static str> {
+    match parse_query(filter) {
+        Some((_, Effort::Only(level))) => Some(level),
+        _ => None,
+    }
+}
+
 fn compact_rows(entries: &[PickerEntry]) -> Vec<usize> {
     // Entries are already ranked, but variants of one route need not be
     // adjacent. Keep the route's position even if its saved effort comes later.

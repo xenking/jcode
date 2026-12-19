@@ -1462,16 +1462,9 @@ fn test_model_picker_waits_for_async_post_login_catalog_activation() {
         .inline_interactive_state
         .as_ref()
         .expect("loading model picker should be open");
-    assert_eq!(picker.entries.len(), 1);
-    assert!(
-        picker.entries[0].options[0]
-            .detail
-            .contains("updating model list")
-    );
-    // The single loading row labels the *current* model (which may legitimately
-    // still be the pre-import one until async activation lands), so check the
-    // route metadata: the stale pre-import catalog route must not be shown as a
-    // selectable ready entry.
+    assert!(picker.is_loading_model_picker());
+    assert!(picker.entries.is_empty());
+    // The stale pre-import catalog must not be shown as a selectable ready entry.
     assert!(
         !picker
             .entries
