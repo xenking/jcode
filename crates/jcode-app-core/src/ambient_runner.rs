@@ -90,6 +90,7 @@ fn ambient_allowed(status: &AmbientStatus) -> bool {
 #[derive(Clone)]
 pub struct AmbientRunnerHandle {
     inner: Arc<AmbientRunnerInner>,
+    delivery_gate: Option<&'static crate::runtime_activity::ActivityGate>,
 }
 
 struct AmbientRunnerInner {
@@ -114,6 +115,7 @@ struct AmbientRunnerInner {
 impl AmbientRunnerHandle {
     pub fn new(safety: Arc<SafetySystem>) -> Self {
         Self {
+            delivery_gate: None,
             inner: Arc::new(AmbientRunnerInner {
                 manager: Mutex::new(None),
                 paused_for_user: AtomicBool::new(false),
@@ -126,6 +128,14 @@ impl AmbientRunnerHandle {
                 active_cycle_queue: RwLock::new(None),
             }),
         }
+    }
+
+    pub(crate) fn with_delivery_gate(
+        mut self,
+        gate: Option<&'static crate::runtime_activity::ActivityGate>,
+    ) -> Self {
+        self.delivery_gate = gate;
+        self
     }
 
     fn with_manager<T>(
@@ -647,8 +657,10 @@ impl AmbientRunnerHandle {
         let mut next_safety_sweep = Instant::now();
         loop {
             let now = Utc::now();
-            let delivery =
-                crate::server::reserve_per_run_delivery(crate::runtime_activity::global()).await;
+            let delivery = match self.delivery_gate {
+                Some(gate) => Some(gate.enter_global().await),
+                None => None,
+            };
             let (status, ready_direct_items, next_queue_check) = match self.with_manager(|mgr| {
                 if let Err(e) = mgr.refresh_state() {
                     logging::warn(&format!("Ambient runner: failed to refresh state: {e:#}"));

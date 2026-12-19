@@ -12,22 +12,7 @@ pub use jcode_provider_copilot::{
 };
 pub use jcode_provider_core::PremiumMode;
 
-/// Cached picker IDs and legacy worker snapshots lack `/models` metadata.
-/// Never treat the offline list as an allowlist for future Copilot releases.
-pub fn is_selectable_model_id(model: &str) -> bool {
-    !is_retired_model(model) && !model.contains("[1m]") && super::is_listable_model_name(model)
-}
-
-/// Legacy workers can publish picker rows from before a Copilot retirement.
-/// Keep the same model on unrelated transports eligible for selection.
-pub(crate) fn selectable_route(route: &super::ModelRoute) -> bool {
-    let method = route.api_method.trim();
-    let copilot = method.eq_ignore_ascii_case("copilot")
-        || (matches!(method, "" | "current" | "remote-catalog")
-            && (route.provider.eq_ignore_ascii_case("copilot")
-                || route.provider.eq_ignore_ascii_case("GitHub Copilot")));
-    route.available && (!copilot || is_selectable_model_id(&route.model))
-}
+pub use crate::provider_catalog::is_selectable_copilot_model_id as is_selectable_model_id;
 
 /// Whether GitHub Copilot credentials are present (GitHub OAuth token).
 ///

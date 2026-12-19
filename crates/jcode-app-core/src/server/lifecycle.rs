@@ -435,14 +435,14 @@ fn reserve_temporary_shutdown(
 
 /// A claimed scheduled item is already removed from durable storage, but the
 /// turn that will deliver it may not have started yet. Protect that gap too.
-pub(crate) async fn reserve_per_run_delivery(
+pub(super) fn per_run_delivery_gate(
     gate: &crate::runtime_activity::ActivityGate,
-) -> Option<crate::runtime_activity::ActivityReservation> {
+) -> Option<&crate::runtime_activity::ActivityGate> {
     let owner = temporary_server_policy_from_env()?.owner_pid?;
     if !matches_run_owner(&super::socket_path(), owner) {
         return None;
     }
-    Some(gate.enter_global().await)
+    Some(gate)
 }
 
 pub(crate) fn spawn_temporary_lifecycle_monitor(
@@ -931,17 +931,17 @@ mod tests {
             .unwrap();
         runtime.block_on(async {
             crate::env::set_var("JCODE_SOCKET", "/tmp/custom.sock");
-            assert!(reserve_per_run_delivery(&gate).await.is_none());
+            assert!(per_run_delivery_gate(&gate).is_none());
             crate::env::set_var("JCODE_SOCKET", per_run_socket(4321));
-            let delivery = reserve_per_run_delivery(&gate).await.unwrap();
+            let delivery = per_run_delivery_gate(&gate).unwrap().enter_global().await;
             assert!(reserve_temporary_shutdown(&gate, 0, false, false).is_none());
             drop(delivery);
             let shutdown = reserve_temporary_shutdown(&gate, 0, false, false).unwrap();
-            let claim = reserve_per_run_delivery(&gate);
+            let claim = per_run_delivery_gate(&gate).unwrap().enter_global();
             tokio::pin!(claim);
             assert!(futures::poll!(&mut claim).is_pending());
             drop(shutdown);
-            assert!(claim.await.is_some());
+            drop(claim.await);
         });
     }
 
@@ -990,7 +990,8 @@ mod tests {
                 false,
                 false,
             )
-            .await;
+            .await
+            .unwrap();
         assert!(has_pending_session_work(&sessions, &manager, &[]));
         assert!(!has_pending_session_work(
             &["elsewhere".into()],

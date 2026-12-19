@@ -1,5 +1,5 @@
 use crate::protocol::{AuthChanged, CatalogNamespace, RuntimeProviderKey};
-use crate::provider::copilot::selectable_route;
+use crate::provider_catalog::selectable_route;
 use crate::provider_catalog::{
     globally_preferred_model_rank, newest_frontier_release, normalized_auth_provider_id,
     preferred_model_rank, provider_preferred_model_orders, ranked_flagship_for_provider,

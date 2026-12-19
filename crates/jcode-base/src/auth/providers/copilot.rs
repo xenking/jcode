@@ -892,7 +892,8 @@ pub struct CopilotModelSupports {
 
 impl CopilotModelInfo {
     pub fn is_selectable(&self) -> bool {
-        self.model_picker_enabled && crate::provider::copilot::is_selectable_model_id(&self.id)
+        self.model_picker_enabled
+            && crate::provider_catalog::is_selectable_copilot_model_id(&self.id)
     }
 
     /// Reasoning effort levels advertised in the catalog, lowercased.

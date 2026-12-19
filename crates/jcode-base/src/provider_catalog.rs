@@ -9,6 +9,25 @@ use std::collections::{HashMap, HashSet};
 pub mod antigravity;
 pub mod cursor;
 
+/// Cached picker IDs and legacy worker snapshots lack `/models` metadata.
+/// Never treat the offline list as an allowlist for future Copilot releases.
+pub fn is_selectable_copilot_model_id(model: &str) -> bool {
+    !jcode_provider_copilot::is_retired_model(model)
+        && !model.contains("[1m]")
+        && is_listable_model_name(model)
+}
+
+/// Legacy workers can publish picker rows from before a Copilot retirement.
+/// Keep the same model on unrelated transports eligible for selection.
+pub(crate) fn selectable_route(route: &jcode_provider_core::ModelRoute) -> bool {
+    let method = route.api_method.trim();
+    let copilot = method.eq_ignore_ascii_case("copilot")
+        || (matches!(method, "" | "current" | "remote-catalog")
+            && (route.provider.eq_ignore_ascii_case("copilot")
+                || route.provider.eq_ignore_ascii_case("GitHub Copilot")));
+    route.available && (!copilot || is_selectable_copilot_model_id(&route.model))
+}
+
 pub const OPENAI_COMPAT_LOCAL_ENABLED_ENV: &str = "JCODE_OPENAI_COMPAT_LOCAL_ENABLED";
 pub const MINIMAX_CHINA_API_BASE: &str = "https://api.minimaxi.com/v1";
 pub const MINIMAX_CHINA_SETUP_URL: &str = "https://platform.minimaxi.com/docs/llms.txt";

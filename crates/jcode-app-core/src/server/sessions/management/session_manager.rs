@@ -131,6 +131,7 @@ pub(crate) async fn remove_session_entry(
     session_id: &str,
 ) -> Option<AgentHandle> {
     let removed = sessions.remove(session_id).await;
+    sessions.forget_idle_unloaded(session_id);
     if removed.is_some() {
         if !another_daemon_owns_session(session_id) {
             crate::storage::unregister_active_pid(session_id);
