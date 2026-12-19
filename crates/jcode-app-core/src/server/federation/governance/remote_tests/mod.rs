@@ -142,13 +142,6 @@ async fn fixture(home: &Path, status: SeatLifecycle) -> Fixture {
     }
 }
 
-fn restore_home(previous: Option<std::ffi::OsString>) {
-    match previous {
-        Some(previous) => crate::env::set_var("JCODE_HOME", previous),
-        None => crate::env::remove_var("JCODE_HOME"),
-    }
-}
-
 async fn inspect_remote(fixture: &Fixture) -> (Snapshot, Seat) {
     let Reply::Snapshot(snapshot) = request(
         &fixture.gov,

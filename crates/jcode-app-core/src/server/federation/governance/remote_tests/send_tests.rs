@@ -1,5 +1,12 @@
 use super::*;
 
+fn restore_home(previous: Option<std::ffi::OsString>) {
+    match previous {
+        Some(previous) => crate::env::set_var("JCODE_HOME", previous),
+        None => crate::env::remove_var("JCODE_HOME"),
+    }
+}
+
 #[tokio::test]
 #[allow(clippy::await_holding_lock)]
 async fn unresolved_remote_retry_stays_unknown_when_link_or_seat_changes() {
