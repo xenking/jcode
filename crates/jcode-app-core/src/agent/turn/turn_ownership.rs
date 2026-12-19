@@ -1,5 +1,4 @@
 //! Runtime-local ownership protects acceptance, execution and publication.
-use super::Agent;
 use super::InterruptSignal;
 use crate::protocol::{MAX_COMM_SUMMARY_TOOL_CALLS, ToolCallSummary, TurnIdentity};
 use anyhow::Result;
