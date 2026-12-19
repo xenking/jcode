@@ -431,11 +431,12 @@ pub(super) fn list(
 
 #[cfg(unix)]
 #[test]
-fn settings_unlock_before_an_inherited_descriptor_closes() {
-    let file = tempfile::NamedTempFile::new().unwrap();
-    let lock = SettingsLock(file.reopen().unwrap());
-    lock.0.try_lock().unwrap();
-    let _inherited = lock.0.try_clone().unwrap();
+fn settings_unlock_before_an_inherited_descriptor_closes() -> Result<()> {
+    let file = tempfile::NamedTempFile::new()?;
+    let lock = SettingsLock(file.reopen()?);
+    lock.0.try_lock()?;
+    let _inherited = lock.0.try_clone()?;
     drop(lock);
-    file.reopen().unwrap().try_lock().unwrap();
+    file.reopen()?.try_lock()?;
+    Ok(())
 }
