@@ -187,7 +187,7 @@ impl CopilotApiProvider {
             github_token,
             bearer_token: Arc::new(tokio::sync::RwLock::new(None)),
             catalog: Arc::new(RwLock::new(
-                Self::load_persisted_catalog().unwrap_or_else(ModelCatalog::default),
+                Self::load_persisted_catalog().unwrap_or_default(),
             )),
             session_id: Uuid::new_v4().to_string(),
             machine_id: Self::get_or_create_machine_id(),
@@ -209,19 +209,24 @@ impl CopilotApiProvider {
     }
 
     fn get_or_create_machine_id() -> String {
-        let machine_id_path = jcode_env::home_dir()
-            .unwrap_or_default()
-            .join(".jcode")
-            .join("machine_id");
+        let Some(home) = jcode_env::home_dir() else {
+            return Uuid::new_v4().simple().to_string();
+        };
+        let directory = home.join(".jcode");
+        let machine_id_path = directory.join("machine_id");
         if let Ok(id) = std::fs::read_to_string(&machine_id_path) {
             let id = id.trim().to_string();
             if !id.is_empty() {
                 return id;
             }
         }
-        let id = Uuid::new_v4().to_string().replace('-', "");
-        let _ = std::fs::create_dir_all(machine_id_path.parent().unwrap_or(&machine_id_path));
-        let _ = std::fs::write(&machine_id_path, &id);
+        let id = Uuid::new_v4().simple().to_string();
+        if std::fs::create_dir_all(directory)
+            .and_then(|()| std::fs::write(machine_id_path, &id))
+            .is_err()
+        {
+            jcode_base::logging::debug("Copilot machine id is valid for this process only");
+        }
         id
     }
 

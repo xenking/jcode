@@ -759,12 +759,10 @@ fn worker_report_meta(
         "stopped" => WorkerOutcome::Stopped,
         _ => return None,
     };
-    let reported_at_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()?
-        .as_millis()
-        .try_into()
-        .ok()?;
+    let Ok(reported_at_ms) = chrono::Utc::now().timestamp_millis().try_into() else {
+        crate::logging::warn("Cannot timestamp worker report before Unix epoch");
+        return None;
+    };
     Some(crate::bus::WorkerReportMeta {
         worker_session_id: worker_session_id.to_owned(),
         reported_at_ms,

@@ -101,7 +101,10 @@ impl App {
                 _ => {}
             }
         }
-        self.current_route_api_method().unwrap_or_default()
+        self.current_route_api_method().unwrap_or_else(|| {
+            crate::logging::debug("No source API method available for failover");
+            String::new()
+        })
     }
 
     /// Stop this dispatch, not the user's poke preference for future turns.

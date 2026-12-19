@@ -60,7 +60,7 @@ impl ClientConnection {
         };
         let skill = self.prepare_skill_turn(&suggestion.skill, "").await?;
         let queued = crate::skill::advice::accept_after_enqueue(session_id, suggestion_id, || {
-            let _ = crate::turn_activity::global().resume(session_id);
+            crate::turn_activity::global().resume(session_id)?;
             self.session_control.enqueue_user_prompt_with_skill(
                 format!("skill-suggestion-{suggestion_id}"),
                 format!("/skill:{}", suggestion.skill),

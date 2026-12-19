@@ -309,13 +309,18 @@ pub(super) async fn respond_to_waiters(
     summary: String,
 ) {
     for (request_id, client_event_tx) in runtime.take_waiters(key).await {
-        let _ = client_event_tx.send(ServerEvent::CommAwaitMembersResponse {
-            id: request_id,
-            completed,
-            members: members.clone(),
-            summary: summary.clone(),
-            background_started: false,
-        });
+        if client_event_tx
+            .send(ServerEvent::CommAwaitMembersResponse {
+                id: request_id,
+                completed,
+                members: members.clone(),
+                summary: summary.clone(),
+                background_started: false,
+            })
+            .is_err()
+        {
+            crate::logging::debug("Swarm waiter disconnected before completion");
+        }
     }
     runtime.clear_active(key).await;
 }

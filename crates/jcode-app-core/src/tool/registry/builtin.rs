@@ -6,6 +6,15 @@
 
 use super::*;
 
+fn notify_mcp(
+    tx: &tokio::sync::mpsc::UnboundedSender<crate::protocol::ServerEvent>,
+    event: crate::protocol::ServerEvent,
+) {
+    if tx.send(event).is_err() {
+        crate::logging::debug("MCP registration observer disconnected");
+    }
+}
+
 fn insert_tool<T: Tool + 'static>(tools: &mut HashMap<String, Arc<dyn Tool>>, name: &str, tool: T) {
     tools.insert(name.into(), Arc::new(tool));
 }
@@ -347,9 +356,12 @@ impl Registry {
                         .map(|(name, _)| format!("{}:0", name))
                         .collect()
                 };
-                let _ = tx.send(crate::protocol::ServerEvent::McpStatus {
-                    servers: server_names,
-                });
+                notify_mcp(
+                    tx,
+                    crate::protocol::ServerEvent::McpStatus {
+                        servers: server_names,
+                    },
+                );
             }
 
             // Advertise-early: register proxy tools for each configured server
@@ -409,7 +421,7 @@ impl Registry {
                             .into_iter()
                             .map(|(name, count)| format!("{}:{}", name, count))
                             .collect();
-                        let _ = tx.send(crate::protocol::ServerEvent::McpStatus { servers });
+                        notify_mcp(tx, crate::protocol::ServerEvent::McpStatus { servers });
                     }
                 }
             }
@@ -549,24 +561,30 @@ impl Registry {
                             .iter()
                             .map(|(name, count)| format!("{}:{}", name, count))
                             .collect();
-                        let _ = tx.send(crate::protocol::ServerEvent::McpStatus { servers });
+                        notify_mcp(tx, crate::protocol::ServerEvent::McpStatus { servers });
                     }
                 }
                 if let (Some(tx), Some(session_id)) = (event_tx, session_id) {
                     failed_servers.sort();
-                    let _ = tx.send(crate::protocol::ServerEvent::McpReady {
-                        session_id,
-                        tool_count: server_counts.values().sum(),
-                        failed_servers,
-                    });
+                    notify_mcp(
+                        &tx,
+                        crate::protocol::ServerEvent::McpReady {
+                            session_id,
+                            tool_count: server_counts.values().sum(),
+                            failed_servers,
+                        },
+                    );
                 }
             });
         } else if let (Some(tx), Some(session_id)) = (event_tx, session_id) {
-            let _ = tx.send(crate::protocol::ServerEvent::McpReady {
-                session_id,
-                tool_count: 0,
-                failed_servers: Vec::new(),
-            });
+            notify_mcp(
+                &tx,
+                crate::protocol::ServerEvent::McpReady {
+                    session_id,
+                    tool_count: 0,
+                    failed_servers: Vec::new(),
+                },
+            );
         }
     }
 

@@ -48,15 +48,14 @@ pub(super) fn feedback_gateway_configured() -> bool {
     use crate::serverless_client::{SERVERLESS_RUNTIME_ENV, SERVERLESS_URL_ENV};
 
     jcode_env::var(SERVERLESS_RUNTIME_ENV).is_ok_and(|runtime| runtime == "serverless")
-        && jcode_env::var(SERVERLESS_URL_ENV)
-            .ok()
-            .and_then(|raw| url::Url::parse(raw.trim()).ok())
-            .is_some_and(|url| {
+        && jcode_env::var(SERVERLESS_URL_ENV).is_ok_and(|raw| {
+            url::Url::parse(raw.trim()).is_ok_and(|url| {
                 matches!(url.scheme(), "http" | "https")
                     && url.host_str().is_some()
                     && url.username().is_empty()
                     && url.password().is_none()
             })
+        })
 }
 
 impl Survey {
@@ -89,12 +88,13 @@ impl Survey {
     }
 
     pub(super) fn take_invitation(&mut self) -> Option<String> {
-        let result = self.pending.as_ref()?.try_recv();
-        if matches!(result, Err(mpsc::TryRecvError::Empty)) {
-            return None;
-        }
+        let invitation = match self.pending.as_ref()?.try_recv() {
+            Ok(session) => Some(session),
+            Err(mpsc::TryRecvError::Empty) => return None,
+            Err(mpsc::TryRecvError::Disconnected) => None,
+        };
         self.pending = None;
-        result.ok()
+        invitation
     }
 }
 

@@ -37,7 +37,9 @@ use jcode_federation_types::{
     },
 };
 use rusqlite::{OptionalExtension, params};
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(debug_assertions)]
+use serde_json::json;
 use tokio::sync::oneshot;
 
 use super::{Links, budget, request::Outbox};

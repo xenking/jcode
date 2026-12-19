@@ -72,9 +72,10 @@ fn read_startup<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<ReplayStartup>, D::Error> {
     let value = <serde_json::Value as serde::Deserialize>::deserialize(deserializer)?;
-    Ok(serde_json::from_value::<ReplayStartup>(value)
-        .ok()
-        .filter(|s| s.accounts.len() <= 16))
+    Ok(match serde_json::from_value::<ReplayStartup>(value) {
+        Ok(startup) if startup.accounts.len() <= 16 => Some(startup),
+        _ => None,
+    })
 }
 
 // A newer dashboard can know surfaces or commands this viewer doesn't. Treat

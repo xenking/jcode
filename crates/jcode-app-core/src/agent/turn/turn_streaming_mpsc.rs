@@ -267,6 +267,18 @@ impl Agent {
                 )
             };
             let mut reported_identity = serving_identity();
+            let publish_upstream = |provider, model, auth_method| {
+                if event_tx
+                    .send(ServerEvent::UpstreamProvider {
+                        provider,
+                        model,
+                        auth_method,
+                    })
+                    .is_err()
+                {
+                    crate::logging::debug("Serving route observer disconnected");
+                }
+            };
             let publish_identity = |model, identity| {
                 let (
                     resolved_credential,
@@ -1148,16 +1160,20 @@ impl Agent {
                                 }
                             }
                             let budget = self.effective_context_budget().await;
-                            last_published_usage =
-                                Some((usage.pricing(), budget, cache_write_ttls));
-                            let _ = event_tx.send(
-                                usage.live_event(
-                                    budget,
-                                    usage.counters()[1]
-                                        .and_then(|output| attempt.output_tps_milli(output)),
-                                    cache_write_ttls,
-                                ),
-                            );
+                            if event_tx
+                                .send(
+                                    usage.live_event(
+                                        budget,
+                                        usage.counters()[1]
+                                            .and_then(|output| attempt.output_tps_milli(output)),
+                                        cache_write_ttls,
+                                    ),
+                                )
+                                .is_ok()
+                            {
+                                last_published_usage =
+                                    Some((usage.pricing(), budget, cache_write_ttls));
+                            }
                         }
                     }
                     StreamEvent::CacheObservation(observation) => {
@@ -1219,13 +1235,11 @@ impl Agent {
                         if jcode_provider_core::core_provider_for_model(&selected).is_none()
                             && let Some(family) = provider.serving_provider()
                         {
-                            let _ = event_tx.send(ServerEvent::UpstreamProvider {
-                                provider: family,
-                                auth_method: None,
-                                model: Some(
-                                    provider.serving_model().unwrap_or_else(|| selected.clone()),
-                                ),
-                            });
+                            publish_upstream(
+                                family,
+                                Some(provider.serving_model().unwrap_or_else(|| selected.clone())),
+                                None,
+                            );
                         }
                         reported_identity = serving_identity();
                         publish_identity(selected, reported_identity.clone());
@@ -1238,13 +1252,13 @@ impl Agent {
                         // Only a provider's response model can refine usage.
                         // The accepted request is for display, never a pin.
                         if let Some(model) = jcode_provider_core::display_response_model(model) {
-                            let _ = event_tx.send(ServerEvent::UpstreamProvider {
-                                provider: provider
+                            publish_upstream(
+                                provider
                                     .serving_provider()
                                     .unwrap_or_else(|| provider.display_name()),
-                                model: Some(model.to_owned()),
-                                auth_method: serving_auth,
-                            });
+                                Some(model.to_owned()),
+                                serving_auth,
+                            );
                         }
                         if let StreamEvent::ResolvedModel { model } = event {
                             reported_model = Some(model.clone());
@@ -1427,11 +1441,7 @@ impl Agent {
                     }
                     StreamEvent::UpstreamProvider { provider } => {
                         self.last_upstream_provider = Some(provider.clone());
-                        let _ = event_tx.send(ServerEvent::UpstreamProvider {
-                            provider,
-                            model: None,
-                            auth_method: None,
-                        });
+                        publish_upstream(provider, None, None);
                     }
                     // prepare_stream_item normalizes both error representations.
                     StreamEvent::Error {

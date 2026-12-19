@@ -105,7 +105,7 @@ impl Offers {
                 }
             }
         }
-        let _ = self.tools.set(entries);
+        self.tools.get_or_init(|| entries);
         Ok(())
     }
 
@@ -197,12 +197,8 @@ fn availability(
             .iter()
             .map(|offer| offer.route.clone())
             .collect(),
-        owner_allowlist: owner
-            .map(|owner| owner.model_allowlist.clone())
-            .unwrap_or_default(),
-        grant_allowlists: grant
-            .map(|grant| grant.route_allowlists.clone())
-            .unwrap_or_default(),
+        owner_allowlist: owner.map_or_else(Vec::new, |owner| owner.model_allowlist.clone()),
+        grant_allowlists: grant.map_or_else(Vec::new, |grant| grant.route_allowlists.clone()),
         offered_tools: table
             .tools()
             .entries()
@@ -446,9 +442,8 @@ fn offered_efforts(
         _ => pool.map(|levels| levels.iter().map(String::as_str).collect()),
     };
     let restricted_by_list = policy_levels.is_some();
-    let declared = policy_levels.unwrap_or_default();
     let mut levels = Vec::new();
-    for level in declared {
+    for level in policy_levels.into_iter().flatten() {
         let level = level.trim().to_ascii_lowercase();
         if level.is_empty() || levels.contains(&level) {
             continue;
@@ -510,7 +505,7 @@ fn price_bounds(route: &ModelRoute) -> Option<wire::PriceBounds> {
 }
 
 fn hidden_account(route: &ModelRoute) -> String {
-    let mut hidden = route.account.clone().unwrap_or_default();
+    let mut hidden = route.account.as_deref().unwrap_or("").to_owned();
     if let Some((_, label)) = route.api_method.split_once('@') {
         hidden.push('\0');
         hidden.push_str(label);

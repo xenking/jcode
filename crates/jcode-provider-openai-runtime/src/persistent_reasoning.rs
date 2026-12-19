@@ -15,10 +15,13 @@ pub(super) fn deadline_update(event: &StreamEvent) -> Option<PersistentTurnState
     if provider != PROVIDER_NATIVE_OPENAI || item["type"] != "reasoning_deadline" {
         return None;
     }
-    let deadline = item["deadline"]
+    let Ok(deadline) = item["deadline"]
         .as_str()?
         .parse::<chrono::DateTime<chrono::Utc>>()
-        .ok()?;
+    else {
+        jcode_base::logging::debug("Ignored malformed persistent reasoning deadline");
+        return None;
+    };
     let started_at = deadline.checked_sub_signed(chrono::Duration::hours(BUDGET_HOURS))?;
     Some(PersistentTurnState::Persistent {
         started_at,

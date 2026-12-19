@@ -24,6 +24,12 @@ fn switches() -> MutexGuard<'static, HashMap<String, Pending>> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+fn notify(events: &mpsc::UnboundedSender<ServerEvent>, event: ServerEvent) {
+    if events.send(event).is_err() {
+        crate::logging::debug("Model switch observer disconnected");
+    }
+}
+
 fn cancelled(request_id: u64, entry: Option<&Pending>) -> ServerEvent {
     ServerEvent::ModelChangeCancelled {
         id: request_id,
@@ -51,12 +57,15 @@ pub(crate) fn enqueue(
             apply: Box::new(apply),
         },
     ) {
-        let _ = previous.events.send(cancelled(request_id, Some(&previous)));
+        notify(&previous.events, cancelled(request_id, Some(&previous)));
     }
-    let _ = events.send(ServerEvent::ModelChangePending {
-        id: request_id,
-        model,
-    });
+    notify(
+        events,
+        ServerEvent::ModelChangePending {
+            id: request_id,
+            model,
+        },
+    );
     drop(pending);
     publish(session_id);
     generation
@@ -64,7 +73,7 @@ pub(crate) fn enqueue(
 
 pub(crate) fn supersede(session_id: &str, request_id: u64) {
     if let Some(previous) = switches().remove(session_id) {
-        let _ = previous.events.send(cancelled(request_id, Some(&previous)));
+        notify(&previous.events, cancelled(request_id, Some(&previous)));
         publish(session_id);
     }
 }
@@ -80,9 +89,9 @@ pub(crate) fn cancel(
     if let Some(previous) = &previous
         && !previous.events.same_channel(events)
     {
-        let _ = previous.events.send(event.clone());
+        notify(&previous.events, event.clone());
     }
-    let _ = events.send(event);
+    notify(events, event);
     drop(pending);
     if previous.is_some() {
         publish(session_id);
@@ -123,7 +132,7 @@ pub(crate) fn apply_deferred(agent: &mut Agent, session_id: &str, generation: u6
         .is_some_and(|entry| entry.generation == generation)
         && let Some(previous) = pending.remove(session_id)
     {
-        let _ = previous.events.send(cancelled(0, Some(&previous)));
+        notify(&previous.events, cancelled(0, Some(&previous)));
         drop(pending);
         publish(session_id);
     }

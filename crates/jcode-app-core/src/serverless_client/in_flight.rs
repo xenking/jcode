@@ -21,7 +21,7 @@ impl HostedTurnKey {
 
     pub fn for_session(session: &str) -> Self {
         let url = super::optional_serverless_env(super::SERVERLESS_URL_ENV);
-        Self::new(url.as_deref().unwrap_or_default(), session)
+        Self::new(url.as_deref().unwrap_or(""), session)
     }
 
     fn acquire(&self) -> Result<Guard, TryLockError> {

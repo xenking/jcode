@@ -598,7 +598,12 @@ impl Agent {
                                     _ => None,
                                 })
                             })
-                            .unwrap_or_default();
+                            .unwrap_or_else(|| {
+                                crate::logging::debug(
+                                    "Tool finished without a matching display result",
+                                );
+                                String::new()
+                            });
                         let _ = event_tx.send(ServerEvent::ToolDone {
                             codemode,
                             ask,

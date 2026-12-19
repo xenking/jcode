@@ -21,7 +21,9 @@ pub(super) fn spawn_reply(
     tx: tokio::sync::mpsc::UnboundedSender<ServerEvent>,
 ) {
     crate::runtime_activity::spawn(async move {
-        let _ = tx.send(build.await);
+        if tx.send(build.await).is_err() {
+            crate::logging::debug("Routing view client disconnected before reply");
+        }
     });
 }
 

@@ -146,7 +146,8 @@ async fn send(
     };
     usage_recording::update_usage(&mut state, response.usage);
     if let Some(label) = label {
-        let _ = usage_recording::record(true, Some(label), &request.model, &state).await;
+        // Keepalive has no foreground stream to receive a usage event.
+        let _usage_event = usage_recording::record(true, Some(label), &request.model, &state).await;
     }
     anyhow::ensure!(
         state.served_model.as_deref() == Some(&request.model),
