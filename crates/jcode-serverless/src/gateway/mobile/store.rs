@@ -31,9 +31,13 @@ fn valid(id: &str) -> bool {
 }
 
 fn milliseconds(time: SystemTime) -> i64 {
-    time.duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as i64
+    match time.duration_since(UNIX_EPOCH) {
+        Ok(duration) => duration.as_millis() as i64,
+        Err(_) => {
+            eprintln!("session timestamp predates the Unix epoch");
+            0
+        }
+    }
 }
 
 fn open(store: &TenantStore, path: &str) -> Result<Option<File>> {
@@ -305,10 +309,17 @@ fn summary(store: &TenantStore, id: &str, limit: u64) -> Result<Summary> {
                 .take(120)
                 .collect()
         });
+    let updated = match meta.modified() {
+        Ok(time) => Some(milliseconds(time)),
+        Err(_) => {
+            eprintln!("failed to read session modification time");
+            None
+        }
+    };
     Ok(Summary {
         title,
         bytes: meta.len(),
-        updated: meta.modified().ok().map(milliseconds),
+        updated,
     })
 }
 

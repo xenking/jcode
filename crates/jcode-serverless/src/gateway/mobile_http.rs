@@ -74,7 +74,7 @@ impl MobileWorkspace {
             429 => anyhow::bail!("The sandbox startup limit was reached. Try again later."),
             _ => return Err(unavailable()),
         }
-        let value = bounded_json(response).await.ok_or_else(unavailable)?;
+        let value = bounded_json(response).await.map_err(|_| unavailable())?;
         match (status, value["state"].as_str()) {
             (202, Some("starting")) => Ok(None),
             (200, Some("ready")) => Ok(Some(value)),
@@ -83,45 +83,41 @@ impl MobileWorkspace {
     }
 }
 
-async fn bounded_json(mut response: reqwest::Response) -> Option<serde_json::Value> {
+async fn bounded_json(mut response: reqwest::Response) -> Result<serde_json::Value> {
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.ok()? {
+    while let Some(chunk) = response.chunk().await? {
         if bytes.len() + chunk.len() > 64 * 1024 {
-            return None;
+            anyhow::bail!("response exceeds size limit");
         }
         bytes.extend_from_slice(&chunk);
     }
-    serde_json::from_slice(&bytes).ok()
+    Ok(serde_json::from_slice(&bytes)?)
 }
 
-async fn primary_slots(ctx: &TenantContext) -> Option<Vec<String>> {
+async fn primary_slots(ctx: &TenantContext) -> Result<Vec<String>> {
     let CredentialTransport::AuthProxy { endpoint, grant } = ctx.transport() else {
-        return None;
+        return Ok(Vec::new());
     };
     let host = endpoint.strip_prefix("http://").unwrap_or(endpoint);
     let response = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(5))
-        .build()
-        .ok()?
+        .build()?
         .get(format!("http://{host}/v1/vault/providers"))
         .header(GRANT_HEADER, grant.expose())
         .send()
-        .await
-        .ok()?
-        .error_for_status()
-        .ok()?;
+        .await?
+        .error_for_status()?;
     let value = bounded_json(response).await?;
-    Some(
-        value["providers"]
-            .as_array()?
-            .iter()
-            .filter_map(|s| s.as_str())
-            .filter(|s| matches!(*s, "anthropic" | "openai"))
-            .map(str::to_owned)
-            .collect(),
-    )
+    Ok(value["providers"]
+        .as_array()
+        .ok_or_else(|| anyhow::anyhow!("missing providers array"))?
+        .iter()
+        .filter_map(|s| s.as_str())
+        .filter(|s| matches!(*s, "anthropic" | "openai"))
+        .map(str::to_owned)
+        .collect())
 }
 
 pub(super) async fn handle(
@@ -178,7 +174,13 @@ pub(super) async fn handle(
                 | ApiRequest::SetModel { .. }
                 | ApiRequest::ListModels { .. }
         ) {
-            primary_slots(ctx).await.unwrap_or_default()
+            match primary_slots(ctx).await {
+                Ok(slots) => slots,
+                Err(_) => {
+                    eprintln!("failed to retrieve hosted provider slots");
+                    Vec::new()
+                }
+            }
         } else {
             Vec::new()
         };
@@ -254,7 +256,14 @@ pub(super) async fn handle(
     }
     // A tenant grant and a workspace entitlement must never be spliced across
     // two accounts, even by the holder of both credentials.
-    if verify(account.expose().to_owned()).await.as_ref().ok() != Some(ctx.tenant_id()) {
+    let account_matches = match verify(account.expose().to_owned()).await {
+        Ok(tenant) => &tenant == ctx.tenant_id(),
+        Err(_) => {
+            eprintln!("cloud account verification failed");
+            false
+        }
+    };
+    if !account_matches {
         return respond(
             stream,
             "403 Forbidden",
