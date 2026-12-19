@@ -16,15 +16,22 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
+#[path = "mobile_runner_context.rs"]
+mod context;
 #[path = "mobile_runner_events.rs"]
 mod events;
 #[path = "mobile_runner_local.rs"]
 mod local;
+#[path = "mobile_runner_usage.rs"]
+mod usage;
+pub use context::{LiveSessionContext, MobileRuntime};
+pub use usage::LiveAccountUsage;
 #[cfg(test)]
 #[path = "mobile_runner_poll_tests.rs"]
 mod poll_tests;
 pub use local::{
-    LiveSession, LocalSessionHost, MAX_REPORTED_SESSIONS, run_local_once, spawn_local_runner,
+    LiveSession, LocalSessionAction, LocalSessionActions, LocalSessionHost, MAX_REPORTED_SESSIONS,
+    enabled as local_commands_enabled, run_local_once, spawn_local_runner,
 };
 #[path = "mobile_runner_process.rs"]
 mod process;
@@ -501,7 +508,8 @@ async fn run_turn(command: &MobileCommand, session_id: Option<&str>) -> Result<S
     let mut cmd = jcode_env::tokio_command(exe);
     // Inference belongs to the shared runtime even when the service itself is
     // a legacy local daemon. Gateway/auth failures must fail the command.
-    cmd.args(cloud_turn_args(std::env::args()));
+    cmd.args(cloud_turn_args(std::env::args()))
+        .env("JCODE_SERVERLESS_VAULT_READ_ONLY", "1");
     if matches!(command.kind.as_str(), "message" | "transfer") {
         let id = session_id.context("continuation without session")?;
         cmd.arg("--resume").arg(id);

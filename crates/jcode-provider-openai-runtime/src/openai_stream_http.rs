@@ -22,6 +22,7 @@ pub(crate) async fn stream_response(
         premium_route,
         None,
         None,
+        None,
     )
     .await
 }
@@ -43,6 +44,7 @@ pub(crate) async fn stream_response_explicit(
     premium_route: Option<&str>,
     tenant_endpoint: Option<&str>,
     video: Option<&video::Turn>,
+    mut persistent_fallback: Option<persistent_reasoning::Fallback>,
 ) -> Result<(), OpenAIStreamFailure> {
     let mut current = std::borrow::Cow::Borrowed(request);
     let mut detail = initial_status_detail;
@@ -64,7 +66,8 @@ pub(crate) async fn stream_response_explicit(
             tenant_endpoint,
             turn_state: &turn_state,
             video: exchange.as_mut(),
-            rejected_clock: false,
+            persistent_fallback: persistent_fallback.as_ref(),
+            persistent_rejection: None,
         };
         stream_one(
             client.clone(),
@@ -76,7 +79,11 @@ pub(crate) async fn stream_response_explicit(
             &mut round,
         )
         .await?;
-        if round.rejected_clock {
+        // Consume permission on the first round even on success. A subsequent
+        // video continuation already has provider output and must not replay.
+        if let (Some(reason), Some(fallback)) =
+            (round.persistent_rejection, persistent_fallback.take())
+        {
             if tx
                 .send(Ok(StreamEvent::PersistentTurn {
                     state: jcode_message_types::PersistentTurnState::FellBackToMax,
@@ -86,8 +93,31 @@ pub(crate) async fn stream_response_explicit(
             {
                 return Ok(());
             }
-            current = std::borrow::Cow::Owned(persistent_reasoning::without_clock(&current));
-            detail = "Persistent unavailable: OpenAI rejected clock. Retrying at Max.".into();
+            fallback.apply(current.to_mut());
+            // The rejected request did not write a cache entry. Replace its
+            // observation with the actual retry, which strips timing items and
+            // changes the tool list. Only this exceptional path needs to rehash.
+            if tenant_endpoint.is_none()
+                && video.is_none()
+                && let Some(input) = current["input"].as_array()
+            {
+                use jcode_provider_core::fingerprint::stable_hash_json;
+                let wire = jcode_message_types::cache::WireInput {
+                    system: current.get("instructions").map(stable_hash_json),
+                    tools: current.get("tools").map(stable_hash_json),
+                    items: crate::ws_input::persistent_ws_input_item_hashes(input),
+                };
+                if tx
+                    .send(Ok(StreamEvent::CacheObservation(CacheObservation::Input(
+                        wire,
+                    ))))
+                    .await
+                    .is_err()
+                {
+                    return Ok(());
+                }
+            }
+            detail = format!("Persistent unavailable: {reason}. Retrying at Max.");
             continue;
         }
         let (Some(turn), Some(state)) = (video, exchange.as_mut()) else {
@@ -112,7 +142,8 @@ struct Round<'a> {
     tenant_endpoint: Option<&'a str>,
     turn_state: &'a StdMutex<Option<String>>,
     video: Option<&'a mut video::Exchange>,
-    rejected_clock: bool,
+    persistent_fallback: Option<&'a persistent_reasoning::Fallback>,
+    persistent_rejection: Option<&'static str>,
 }
 
 async fn stream_one(
@@ -173,7 +204,7 @@ async fn stream_one(
             "OpenAI credentials changed before request, retrying"
         )));
     }
-    let mut usage_recorder = (!tenant).then(|| OAuthUsageRecorder::capture(&creds, request));
+    let mut usage_recorder = (!tenant).then(|| UsageRecorder::capture(&creds, request));
     let is_chatgpt_mode = !creds.refresh_token.is_empty() || creds.id_token.is_some();
     if is_chatgpt_mode && round.video.is_some() {
         return Err(OpenAIStreamFailure::Other(anyhow::anyhow!(
@@ -310,7 +341,7 @@ async fn stream_one(
         };
         // A stop can be in a sibling detail field that quota formatting or
         // request-shape recovery would discard. Never turn it into a retry.
-        if let Some(stop) = jcode_provider_core::recovery::turn_stop(&body) {
+        if let Some(stop) = jcode_provider_core::recovery::error_body_stop(&body) {
             return Err(OpenAIStreamFailure::Other(anyhow::anyhow!(
                 "{} OpenAI API error {status}: {body}",
                 stop.marker()
@@ -347,17 +378,13 @@ async fn stream_one(
             },
         );
 
-        // Some gateways reject the clock that the model requires for persistent
-        // reasoning. Only retry a pre-stream validation failure, never a live turn.
+        // Never infer replay permission from an SSE error or an outer hosted
+        // error string. This request was rejected before the stream started.
         if status == StatusCode::BAD_REQUEST
-            && persistent_reasoning::enabled(request)
-            && serde_json::from_str::<Value>(&body).is_ok_and(|error| {
-                error["detail"] == "Unsupported tool type: clock"
-                    || error["error"]["message"] == "Unsupported tool type: clock"
-            })
+            && let Some(fallback) = round.persistent_fallback
+            && let Some(reason) = fallback.rejection(&body)
         {
-            // Removing both forms of Persistent makes this strictly one-shot.
-            round.rejected_clock = true;
+            round.persistent_rejection = Some(reason);
             return Ok(());
         }
 
@@ -449,6 +476,20 @@ async fn stream_one(
         return Err(OpenAIStreamFailure::Other(error));
     }
 
+    // A tenant plan retry can accept a different model and then stream text
+    // without an SSE model field. Report the accepted wire model, never a
+    // rejected attempt, before the gateway commits the first output frame.
+    if tenant
+        && is_chatgpt_mode
+        && tx
+            .send(Ok(StreamEvent::ResolvedModel {
+                model: request_model.clone(),
+            }))
+            .await
+            .is_err()
+    {
+        return Ok(());
+    }
     emit_connection_phase(&tx, ConnectionPhase::WaitingForResponse).await;
 
     if tx
@@ -576,7 +617,7 @@ async fn stream_one(
                     return Ok(());
                 }
                 if let Some(recorder) = &mut usage_recorder {
-                    recorder.observe(&event).await;
+                    recorder.observe_and_send(&event, &tx).await;
                 }
                 if let Some(exchange) = round.video.as_deref_mut() {
                     exchange.observe(&mut event);

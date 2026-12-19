@@ -122,7 +122,7 @@ impl SourceHasher {
             }
             (start + offset).hash(self);
             matches!(message.role, Role::Assistant).hash(self);
-            message.has_context_display_role().hash(self);
+            crate::session::display_role(message).hash(self);
             message.timestamp.hash(self);
             for block in &message.content {
                 // Match every variant explicitly so a new wire-visible kind
@@ -180,6 +180,20 @@ impl SourceHasher {
 
 #[derive(Default)]
 pub(super) struct PrefixCache(VecDeque<Entry>);
+
+pub(super) struct Rendered {
+    pub messages: Vec<WireMessage>,
+    pub wire: DefaultHasher,
+    // Generated images can change without a snapshot or journal rewrite.
+    pub external_images: bool,
+}
+
+pub(super) fn external_images(messages: &[WireMessage]) -> bool {
+    messages
+        .iter()
+        .any(|message| message.role == "assistant" && message.text.contains("!["))
+}
+
 impl PrefixCache {
     fn remember(
         &mut self,
@@ -206,11 +220,17 @@ impl PrefixCache {
         }
     }
 
-    pub(super) fn messages(
+    #[cfg(test)]
+    fn messages(
         &mut self,
         session: &Session,
         progress: &SessionProgress,
     ) -> (Vec<WireMessage>, u64) {
+        let rendered = self.render(session, progress);
+        (rendered.messages, rendered.wire.finish())
+    }
+
+    fn render(&mut self, session: &Session, progress: &SessionProgress) -> Rendered {
         if progress.wire_version == WIRE_VERSION
             && progress.uploaded <= session.message_count()
             && let Some(entry) = self
@@ -232,40 +252,62 @@ impl PrefixCache {
                 for message in &messages {
                     message.hash(&mut wire);
                 }
-                let fingerprint = wire.finish();
                 let cacheable = source.extend(
                     session.iter_messages_from(progress.uploaded),
                     progress.uploaded,
                 );
-                self.remember(session, cacheable.then_some(source), wire);
-                return (messages, fingerprint);
+                self.remember(session, cacheable.then_some(source), wire.clone());
+                return Rendered {
+                    external_images: external_images(&messages),
+                    messages,
+                    wire,
+                };
             }
         }
-        let mut messages = wire_messages(session, 0);
-        let mut wire = std::collections::hash_map::DefaultHasher::new();
+        // A cold daemon (or a checkpoint rewrite) still has to verify the
+        // prefix. Hash it one message at a time instead of allocating a second
+        // copy of a potentially huge transcript just to drain it immediately.
+        let mut wire = DefaultHasher::new();
+        let mut external = false;
+        let mut start = 0;
+        if progress.wire_version == WIRE_VERSION
+            && progress.fingerprint.is_some()
+            && progress.uploaded <= session.message_count()
+        {
+            for message in
+                wire_payload::wire_range(session.iter_messages_before(progress.uploaded), 0)
+            {
+                message.hash(&mut wire);
+                external |= external_images(std::slice::from_ref(&message));
+            }
+            if progress.fingerprint == Some(wire.finish()) {
+                start = progress.uploaded;
+            } else {
+                wire = DefaultHasher::new();
+                external = false;
+            }
+        }
+        let messages = wire_messages(session, start);
         for message in &messages {
             message.hash(&mut wire);
         }
-        let fingerprint = wire.finish();
-        let unchanged_prefix = progress.wire_version == WIRE_VERSION
-            && progress.uploaded <= session.message_count()
-            && progress.fingerprint == Some(wire_fingerprint(&messages, progress.uploaded));
         let mut source = SourceHasher::default();
         let cacheable = source.extend(session.iter_messages(), 0);
-        self.remember(session, cacheable.then_some(source), wire);
-        if unchanged_prefix {
-            messages.retain(|message| message.seq >= progress.uploaded);
+        self.remember(session, cacheable.then_some(source), wire.clone());
+        Rendered {
+            external_images: external || external_images(&messages),
+            messages,
+            wire,
         }
-        (messages, fingerprint)
     }
 }
 
-pub(super) fn messages(session: &Session, progress: &SessionProgress) -> (Vec<WireMessage>, u64) {
+pub(super) fn render(session: &Session, progress: &SessionProgress) -> Rendered {
     // The sync pass is already serialized. Take the tiny cache out temporarily
     // so conversion never holds a global mutex during image decoding or I/O.
     let entries = std::mem::take(&mut *CACHE.lock().unwrap_or_else(|e| e.into_inner()));
     let mut cache = PrefixCache(entries);
-    let result = cache.messages(session, progress);
+    let result = cache.render(session, progress);
     *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = cache.0;
     result
 }

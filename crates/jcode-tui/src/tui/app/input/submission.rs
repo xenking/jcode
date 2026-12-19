@@ -81,6 +81,13 @@ impl App {
         let command = expand_paste_placeholders(self, &self.input)
             .trim()
             .to_string();
+        if self.pending_login.is_none()
+            && self.pending_account_input.is_none()
+            && let Some(warning) = crate::provider_catalog::chat_key_warning(&command)
+        {
+            self.reject_chat_key(warning);
+            return;
+        }
         if !super::super::commands_cloud::check_cloud_handoff_input(self, &command) {
             return;
         }
@@ -328,16 +335,9 @@ impl App {
         self.thinking_prefix_emitted = false;
         self.thinking_buffer.clear();
         self.streaming_tool_calls.clear();
-        self.streaming.streaming_input_tokens = 0;
-        self.streaming.streaming_output_tokens = 0;
-        self.streaming.streaming_cache_read_tokens = None;
-        self.streaming.streaming_cache_creation_tokens = None;
-        self.kv_cache.current_api_usage_recorded = false;
-        self.upstream_provider = None;
-        self.status_detail = None;
-        self.reset_stream_metrics();
+        self.begin_inline_turn_usage();
         self.processing_started = Some(Instant::now());
-        self.visible_turn_started = Some(Instant::now());
+        self.start_visible_turn();
         self.pending_turn = true;
         self.restore_stash_after_send();
     }
@@ -405,22 +405,9 @@ impl App {
             self.thinking_prefix_emitted = false;
             self.thinking_buffer.clear();
             self.streaming_tool_calls.clear();
-            self.streaming.streaming_input_tokens = 0;
-            self.streaming.streaming_output_tokens = 0;
-            self.streaming.streaming_cache_read_tokens = None;
-            self.streaming.streaming_cache_creation_tokens = None;
-            self.kv_cache.current_api_usage_recorded = false;
-            self.upstream_provider = None;
-            self.status_detail = None;
-            self.reset_stream_metrics();
+            self.begin_inline_turn_usage();
             self.processing_started = Some(Instant::now());
-            if has_combined {
-                if preserve_visible_turn {
-                    self.visible_turn_started.get_or_insert_with(Instant::now);
-                } else {
-                    self.visible_turn_started = Some(Instant::now());
-                }
-            }
+            self.start_queued_turn_timing(&messages);
             self.is_processing = true;
             self.status = ProcessingStatus::Sending;
 

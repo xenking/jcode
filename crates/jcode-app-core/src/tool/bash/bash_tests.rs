@@ -256,7 +256,7 @@ fn read_hints_are_rate_limited_and_ignore_mutating_shell() {
 
 #[cfg(not(windows))]
 #[test]
-fn bash_definition_prefers_repository_search_tools() {
+fn bash_definition_directs_searches_to_agentgrep() {
     let definition = BashTool::new().to_definition();
     assert_eq!(definition.name, "bash");
     assert!(

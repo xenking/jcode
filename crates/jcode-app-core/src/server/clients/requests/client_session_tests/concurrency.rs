@@ -67,6 +67,7 @@ async fn restore_for_concurrency_test(
         1,
         target_id.to_owned(),
         None,
+        false,
         None,
         false,
         None,

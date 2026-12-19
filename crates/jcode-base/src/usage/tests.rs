@@ -1,6 +1,89 @@
 use super::*;
 
 #[test]
+fn openai_credits_keep_the_workspace_reading_separate_from_resets_and_limits() {
+    let parsed = parse_openai_usage_payload(&serde_json::json!({
+        "plan_type": "team",
+        "rate_limit": {"allowed": false},
+        "credits": {"balance": "123456.7890123", "has_credits": true, "unlimited": false,
+                    "overage_limit_reached": false, "used_percent": 30},
+        "rate_limit_reset_credits": {"available_count": 2},
+        "spend_control": {"reached": false}
+    }));
+    assert!(parsed.hard_limit_reached);
+    assert!(parsed.limits.is_empty());
+    assert_eq!(parsed.available_reset_count, Some(2));
+    let reading = parsed.openai_credits.unwrap();
+    assert_eq!(reading.label(), "Workspace credits");
+    assert_eq!(reading.balance, Some(123456.7890123));
+    assert_eq!(reading.display_value(), "123,456.79 remaining");
+    assert_eq!(reading.spend_limit_reached, Some(false));
+    assert!(chrono::DateTime::parse_from_rfc3339(&reading.observed_at).is_ok());
+    let mut report = ProviderUsage {
+        openai_credits: Some(reading.clone()),
+        hard_limit_reached: true,
+        ..Default::default()
+    };
+    let mut cached = openai_usage_data_from_provider_report(&report);
+    assert!(cached.exhausted());
+    let restore =
+        |data: &OpenAIUsageData| provider_report_from_openai_usage_data("work".into(), data);
+    assert_eq!(restore(&cached).openai_credits, Some(reading));
+    cached.fetched_at = Some(Instant::now() - CACHE_DURATION - Duration::from_secs(1));
+    assert!(restore(&cached).openai_credits.is_none());
+    report.error = Some("unavailable".into());
+    assert!(
+        openai_usage_data_from_provider_report(&report)
+            .openai_credits
+            .is_none()
+    );
+}
+
+#[test]
+fn openai_credits_never_invent_zero_or_a_workspace_balance() {
+    use serde_json::json;
+    let read = |credits| {
+        parse_openai_usage_payload(&json!({"plan_type":"plus", "credits": credits})).openai_credits
+    };
+    assert!(read(json!(null)).is_none());
+    assert!(read(json!({"balance":"NaN"})).is_none());
+    for balance in [
+        json!(null),
+        json!(-1),
+        json!(true),
+        json!("NaN"),
+        json!("1e999"),
+        json!("not a number"),
+    ] {
+        let c = read(json!({"has_credits":true, "balance":balance})).unwrap();
+        assert_eq!(c.label(), "Codex credits");
+        assert_eq!(c.balance, None);
+        assert_eq!(c.display_value(), "available · balance not reported");
+    }
+    for balance in [json!(0), json!("0.0000")] {
+        let c = read(json!({"balance":balance})).unwrap();
+        assert_eq!(c.balance, Some(0.0));
+        assert_eq!(c.display_value(), "0.00 remaining");
+    }
+    assert_eq!(
+        read(json!({"balance": 0.001})).unwrap().display_value(),
+        "<0.01 remaining"
+    );
+    assert_eq!(
+        read(json!({"unlimited":true, "balance":null}))
+            .unwrap()
+            .display_value(),
+        "unlimited"
+    );
+    assert_eq!(
+        read(json!({"balance":15.5, "overage_limit_reached":true}))
+            .unwrap()
+            .display_value(),
+        "15.50 remaining · spending limit reached"
+    );
+}
+
+#[test]
 fn openrouter_rejected_key_is_reported_but_rate_limits_are_not_credentials() {
     use reqwest::StatusCode;
     let rejected =
@@ -569,6 +652,7 @@ fn test_usage_data_from_provider_report_maps_limits_and_extra_usage() {
         )],
         hard_limit_reached: false,
         openai_credit_overage: false,
+        openai_credits: None,
         openai_reset_credits: None,
         anthropic_limit_reset: None,
         anthropic_banked_resets: None,
@@ -938,8 +1022,12 @@ fn test_activity_sweeper_skips_sources_with_dedicated_reports() {
 
 #[test]
 fn attach_activity_refreshes_openai_oauth_totals_even_on_error() {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
     let label = "test-usage-summary-no-account";
     let mut report = ProviderUsage {
+        oauth_source_key: Some(format!("openai:oauth:{label}")),
         provider_name: "OpenAI".into(),
         error: Some("quota request unavailable".into()),
         extra_info: vec![("Plan".into(), "Plus".into())],
@@ -953,7 +1041,7 @@ fn attach_activity_refreshes_openai_oauth_totals_even_on_error() {
             .push((key.clone(), "stale cached value".into()));
     }
     for _ in 0..2 {
-        attach_activity(&mut report, &format!("openai:oauth:{label}"));
+        local_activity::Snapshot::read().attach(&mut report);
         for row in &expected {
             assert!(report.extra_info.contains(row));
             assert_eq!(
@@ -975,8 +1063,8 @@ fn attach_activity_refreshes_openai_oauth_totals_even_on_error() {
         assert!(report.extra_info.contains(&("Plan".into(), "Plus".into())));
         assert!(report.error.is_some());
     }
-    let mut api_report = ProviderUsage::default();
-    attach_activity(&mut api_report, "openai:api:test-key");
+    let mut api_report = sourced(ProviderUsage::default(), "openai:api:test-key");
+    local_activity::Snapshot::read().attach(&mut api_report);
     assert!(
         !api_report
             .extra_info
@@ -987,9 +1075,13 @@ fn attach_activity_refreshes_openai_oauth_totals_even_on_error() {
 
 #[test]
 fn attach_activity_refreshes_anthropic_oauth_totals_even_on_error() {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
     let label = "test-anthropic-summary-no-account";
     let expected = crate::provider_activity_oauth::anthropic_oauth_usage_summary(label);
     let mut report = ProviderUsage {
+        oauth_source_key: Some(format!("claude:oauth:{label}")),
         error: Some("quota unavailable".into()),
         extra_info: vec![
             ("Plan".into(), "Max".into()),
@@ -998,7 +1090,7 @@ fn attach_activity_refreshes_anthropic_oauth_totals_even_on_error() {
         ..Default::default()
     };
     for _ in 0..2 {
-        attach_activity(&mut report, &format!("claude:oauth:{label}"));
+        local_activity::Snapshot::read().attach(&mut report);
         for row in &expected {
             assert!(report.extra_info.contains(row));
             assert_eq!(
@@ -1020,8 +1112,8 @@ fn attach_activity_refreshes_anthropic_oauth_totals_even_on_error() {
         assert!(report.error.is_some());
         assert!(report.extra_info.contains(&("Plan".into(), "Max".into())));
     }
-    let mut api = ProviderUsage::default();
-    attach_activity(&mut api, "claude:api-key");
+    let mut api = sourced(ProviderUsage::default(), "claude:api-key");
+    local_activity::Snapshot::read().attach(&mut api);
     assert!(!api.extra_info.iter().any(|(key, _)| key == "Today"));
 }
 

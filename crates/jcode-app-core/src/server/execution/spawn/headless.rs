@@ -64,7 +64,6 @@ pub(in crate::server) async fn create_headless_session(
 ) -> Result<CreatedHeadlessSession> {
     let _runtime_activity = crate::runtime_activity::global().try_enter()?;
     let memory_enabled = crate::config::config().features.memory;
-    let swarm_enabled = crate::config::config().features.swarm;
 
     let working_dir = working_dir.map(Path::to_path_buf);
 
@@ -167,6 +166,73 @@ pub(in crate::server) async fn create_headless_session(
         }
     }
 
+    publish_headless_session(
+        sessions,
+        swarm_members,
+        swarms_by_id,
+        soft_interrupt_queues,
+        new_agent,
+        working_dir,
+        report_back_to_session_id,
+        Publication {
+            has_initial_turn,
+            spawn_grant,
+            isolation,
+        },
+    )
+    .await
+}
+
+#[derive(Default)]
+struct Publication {
+    has_initial_turn: bool,
+    spawn_grant: Option<jcode_session_types::SpawnGrant>,
+    isolation: jcode_session_types::WorkerIsolation,
+}
+
+/// Publish a ready agent without attaching a window, taking focus, or
+/// starting a turn. Only spawned workers report back to another session.
+pub(super) async fn register_headless_session(
+    sessions: &SessionAgents,
+    swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
+    swarms_by_id: &Arc<RwLock<HashMap<String, HashSet<String>>>>,
+    soft_interrupt_queues: &SessionInterruptQueues,
+    new_agent: Agent,
+    working_dir: Option<std::path::PathBuf>,
+    report_back_to_session_id: Option<String>,
+) -> Result<CreatedHeadlessSession> {
+    publish_headless_session(
+        sessions,
+        swarm_members,
+        swarms_by_id,
+        soft_interrupt_queues,
+        new_agent,
+        working_dir,
+        report_back_to_session_id,
+        Publication::default(),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn publish_headless_session(
+    sessions: &SessionAgents,
+    swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
+    swarms_by_id: &Arc<RwLock<HashMap<String, HashSet<String>>>>,
+    soft_interrupt_queues: &SessionInterruptQueues,
+    new_agent: Agent,
+    working_dir: Option<PathBuf>,
+    report_back_to_session_id: Option<String>,
+    publication: Publication,
+) -> Result<CreatedHeadlessSession> {
+    let Publication {
+        has_initial_turn,
+        spawn_grant,
+        isolation,
+    } = publication;
+    let client_session_id = new_agent.session_id().to_owned();
+    let selfdev_requested = new_agent.is_canary();
+    let swarm_enabled = crate::config::config().features.swarm;
     let agent = Arc::new(Mutex::new(new_agent));
     sessions
         .register_new(client_session_id.clone(), Arc::clone(&agent))

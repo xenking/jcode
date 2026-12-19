@@ -43,7 +43,7 @@ impl OpenAIProvider {
         let Ok((tier, premium_route)) = self.request_speed_tier(model, &credentials) else {
             return;
         };
-        let (request, _) = self.response_request_with_tier(
+        let (request, _, _) = self.response_request_with_tier(
             model,
             &[],
             tools,

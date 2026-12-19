@@ -19,97 +19,98 @@ mod tests;
 /// becomes at most one wire message; `seq` is the stored index so uploads are
 /// stable and idempotent.
 pub fn wire_messages(session: &Session, start: usize) -> Vec<WireMessage> {
-    session
-        .iter_messages()
-        .enumerate()
-        .skip(start)
-        .filter_map(|(seq, message)| {
-            // Match desktop history visibility, including images accompanying
-            // model-only generated-image visual context reminders.
-            if message
-                .content
-                .iter()
-                .find_map(|block| match block {
-                    ContentBlock::Text { text, .. } => Some(text.trim_start()),
-                    _ => None,
-                })
-                .is_some_and(|text| text.starts_with("<system-reminder>"))
-            {
-                return None;
+    wire_range(session.iter_messages_from(start), start).collect()
+}
+
+pub(super) fn wire_range<'a>(
+    messages: impl Iterator<Item = &'a crate::session::StoredMessage> + 'a,
+    offset: usize,
+) -> impl Iterator<Item = WireMessage> + 'a {
+    messages.enumerate().filter_map(move |(index, message)| {
+        // Match desktop history visibility, including images accompanying
+        // model-only generated-image visual context reminders.
+        if message
+            .content
+            .iter()
+            .find_map(|block| match block {
+                ContentBlock::Text { text, .. } => Some(text.trim_start()),
+                _ => None,
+            })
+            .is_some_and(|text| text.starts_with("<system-reminder>"))
+        {
+            return None;
+        }
+        let mut images = attached_images(&message.content);
+        let mut text = BoundedText::new(MAX_TEXT_CHARS);
+        let mut has_parts = false;
+        let mut is_tool_result = false;
+        for block in &message.content {
+            // Even after the text limit, later tool results change the role.
+            if matches!(block, ContentBlock::ToolResult { .. }) {
+                is_tool_result = true;
             }
-            let mut images = attached_images(&message.content);
-            let mut text = BoundedText::new(MAX_TEXT_CHARS);
-            let mut has_parts = false;
-            let mut is_tool_result = false;
-            for block in &message.content {
-                // Even after the text limit, later tool results change the role.
-                if matches!(block, ContentBlock::ToolResult { .. }) {
-                    is_tool_result = true;
+            if text.truncated {
+                continue;
+            }
+            let part = match block {
+                ContentBlock::Text { text, .. } if visible_wire_prose(text) => {
+                    std::borrow::Cow::Borrowed(text.as_str())
                 }
-                if text.truncated {
+                ContentBlock::ToolUse { name, input, .. } => {
+                    if has_parts {
+                        text.push("\n\n");
+                    }
+                    append_tool_summary(&mut text, name, input);
+                    has_parts = true;
                     continue;
                 }
-                let part = match block {
-                    ContentBlock::Text { text, .. } if visible_wire_prose(text) => {
-                        std::borrow::Cow::Borrowed(text.as_str())
-                    }
-                    ContentBlock::ToolUse { name, input, .. } => {
-                        if has_parts {
-                            text.push("\n\n");
-                        }
-                        append_tool_summary(&mut text, name, input);
-                        has_parts = true;
-                        continue;
-                    }
-                    ContentBlock::Video { .. } => std::borrow::Cow::Borrowed("[Video]"),
-                    ContentBlock::ToolResult { content, .. } => {
-                        std::borrow::Cow::Owned(wire_tool_result_text(content))
-                    }
-                    _ => continue,
-                };
-                if has_parts {
-                    text.push("\n\n");
+                ContentBlock::Video { .. } => std::borrow::Cow::Borrowed("[Video]"),
+                ContentBlock::ToolResult { content, .. } => {
+                    std::borrow::Cow::Owned(wire_tool_result_text(content))
                 }
-                text.push(&part);
-                has_parts = true;
-            }
-            if !has_parts && images.is_empty() {
-                return None;
-            }
-            let role = if is_tool_result {
-                "tool"
-            } else if message.has_context_display_role() {
-                "system"
-            } else {
-                match message.role {
-                    Role::User => "user",
-                    Role::Assistant => "assistant",
-                }
+                _ => continue,
             };
-            let structured = structured_tools(&message.content);
-            let (display_text, tool_calls, tool_results) = match structured {
-                Some((prose, calls, results)) => (Some(prose), calls, results),
-                None => (None, Vec::new(), Vec::new()),
-            };
-            if role == "assistant" && images.len() < 4 {
-                images.extend(
-                    generated_images(&text.text)
-                        .into_iter()
-                        .take(4 - images.len()),
-                );
+            if has_parts {
+                text.push("\n\n");
             }
-            Some(WireMessage {
-                seq,
-                role,
-                display_text,
-                tool_calls,
-                tool_results,
-                images,
-                text: text.text,
-                created_at: message.timestamp.map(|t| t.to_rfc3339()),
-            })
+            text.push(&part);
+            has_parts = true;
+        }
+        if !has_parts && images.is_empty() {
+            return None;
+        }
+        let role = if is_tool_result {
+            "tool"
+        } else {
+            match crate::session::display_role(message) {
+                "user" | "jarvis_user" => "user",
+                "assistant" => "assistant",
+                _ => "system",
+            }
+        };
+        let structured = structured_tools(&message.content);
+        let (display_text, tool_calls, tool_results) = match structured {
+            Some((prose, calls, results)) => (Some(prose), calls, results),
+            None => (None, Vec::new(), Vec::new()),
+        };
+        if role == "assistant" && images.len() < 4 {
+            images.extend(
+                generated_images(&text.text)
+                    .into_iter()
+                    .take(4 - images.len()),
+            );
+        }
+        Some(WireMessage {
+            seq: offset + index,
+            role,
+            display_text,
+            tool_calls,
+            tool_results,
+            images,
+            text: text.text,
+            created_at: message.timestamp.map(|t| t.to_rfc3339()),
         })
-        .collect()
+    })
 }
 
 pub(super) fn message_chunks(messages: &[WireMessage]) -> Vec<&[WireMessage]> {

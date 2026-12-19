@@ -55,27 +55,39 @@ impl App {
         }
 
         let baseline = self.kv_cache_baseline_for_current_session();
-        let baseline_messages_prefix_matches = baseline
-            .as_ref()
-            .and_then(|baseline| baseline.signature.as_ref())
-            .map(|previous| Self::kv_cache_signatures_prefix_match(&signature, previous));
         self.maybe_push_cold_cache_warning(
             turn_number,
             self.kv_cache.kv_cache_turn_call_index,
             baseline.as_ref(),
         );
         self.set_stream_output_counting(false);
+        self.streaming.streaming_output_tps_milli = None;
+        self.streaming.attempt_timing = None;
         self.kv_cache.current_api_usage_recorded = false;
         self.mark_stream_usage_call_boundary();
+        let ttl = crate::tui::cache_ttl_for_provider_model(
+            &self.kv_cache_provider_name(),
+            Some(&self.kv_cache_provider_model()),
+        );
+        self.stage_remote_cache_request(signature, ttl, baseline);
+    }
+
+    pub(super) fn stage_remote_cache_request(
+        &mut self,
+        signature: KvCacheRequestSignature,
+        cache_ttl_secs: Option<u64>,
+        baseline: Option<KvCacheBaseline>,
+    ) {
+        let baseline_messages_prefix_matches = baseline
+            .as_ref()
+            .and_then(|baseline| baseline.signature.as_ref())
+            .map(|previous| Self::kv_cache_signatures_prefix_match(&signature, previous));
         self.kv_cache.pending_kv_cache_request = Some(PendingKvCacheRequest {
             started_at: Some(Instant::now()),
             utc_day: crate::kv_cache_monitor::utc_day_now(),
-            turn_number,
+            turn_number: self.kv_cache.kv_cache_turn_number.unwrap_or(1),
             call_index: self.kv_cache.kv_cache_turn_call_index,
-            cache_ttl_secs: crate::tui::cache_ttl_for_provider_model(
-                &self.kv_cache_provider_name(),
-                Some(&self.kv_cache_provider_model()),
-            ),
+            cache_ttl_secs,
             provider: self.kv_cache_provider_name(),
             model: self.kv_cache_provider_model(),
             upstream_provider: self.upstream_provider.clone(),
@@ -229,7 +241,10 @@ impl App {
         // A request boundary intentionally retains the last context counters
         // until fresh usage arrives. Cancellation before that first report
         // must not bill or compare those previous-request counters again.
-        if self.streaming.streaming_usage_call_reset_pending {
+        if self.streaming.streaming_usage_call_reset_pending
+            || self.streaming.streaming_context_stale
+            || self.cost.remote_call.prompt_invalidated
+        {
             return false;
         }
         let has_cache_telemetry = self.streaming.streaming_cache_read_tokens.is_some()
@@ -247,18 +262,8 @@ impl App {
         let optimal_input_tokens = self.token_accounting.cache_next_optimal_input_tokens;
         // Context size includes the uncached tail, but the next cache-read
         // expectation must stop at the boundary actually read or written.
-        let effective_prompt_tokens = crate::tui::info_widget::effective_prompt_tokens(
-            &self.kv_cache_provider_name(),
-            self.streaming.streaming_input_tokens,
-            self.streaming.streaming_cache_read_tokens.unwrap_or(0),
-            self.streaming.streaming_cache_creation_tokens.unwrap_or(0),
-        );
-        let reusable_tokens = crate::compaction::reusable_cache_tokens_from_usage(
-            &self.kv_cache_provider_name(),
-            self.streaming.streaming_input_tokens,
-            self.streaming.streaming_cache_read_tokens,
-            self.streaming.streaming_cache_creation_tokens,
-        );
+        let effective_prompt_tokens = self.stream_prompt_tokens();
+        let reusable_tokens = self.stream_reusable_tokens();
         self.token_accounting.cache_next_optimal_input_tokens = Some(reusable_tokens);
 
         let request = self
@@ -295,35 +300,7 @@ impl App {
             return true;
         }
 
-        self.token_accounting.total_cache_prompt_tokens = self
-            .token_accounting
-            .total_cache_prompt_tokens
-            .saturating_add(effective_prompt_tokens);
-        self.token_accounting.last_cache_prompt_tokens = Some(effective_prompt_tokens);
-        self.token_accounting.total_cache_reported_input_tokens = self
-            .token_accounting
-            .total_cache_reported_input_tokens
-            .saturating_add(self.streaming.streaming_input_tokens);
-        if let Some(optimal) = optimal_input_tokens {
-            self.token_accounting.total_cache_optimal_input_tokens = self
-                .token_accounting
-                .total_cache_optimal_input_tokens
-                .saturating_add(optimal);
-        }
-        self.token_accounting.total_cache_read_tokens = self
-            .token_accounting
-            .total_cache_read_tokens
-            .saturating_add(self.streaming.streaming_cache_read_tokens.unwrap_or(0));
-        self.token_accounting.total_cache_creation_tokens = self
-            .token_accounting
-            .total_cache_creation_tokens
-            .saturating_add(self.streaming.streaming_cache_creation_tokens.unwrap_or(0));
-        self.token_accounting.last_cache_reported_input_tokens =
-            Some(self.streaming.streaming_input_tokens);
-        self.token_accounting.last_cache_read_tokens = self.streaming.streaming_cache_read_tokens;
-        self.token_accounting.last_cache_creation_tokens =
-            self.streaming.streaming_cache_creation_tokens;
-        self.token_accounting.last_cache_optimal_input_tokens = optimal_input_tokens;
+        self.add_cache_counters(Some(effective_prompt_tokens), optimal_input_tokens);
 
         self.log_kv_cache_usage_summary(&request, optimal_input_tokens, effective_prompt_tokens);
 
@@ -426,15 +403,11 @@ impl App {
             return;
         }
 
-        let prefix_tag = if matches!(
+        let agent_matched = matches!(
             reason,
             KvCacheMissReason::LowRead | KvCacheMissReason::ZeroRead
-        ) && Self::kv_cache_checked_prefix_unchanged(request)
-        {
-            " [checked fingerprints match]"
-        } else {
-            ""
-        };
+        ) && Self::kv_cache_checked_prefix_unchanged(request);
+        let prefix_tag = request.wire().tags(agent_matched);
         let measurement = match reason {
             KvCacheMissReason::ProviderSwitch => "uncached on the new provider",
             KvCacheMissReason::LowRead | KvCacheMissReason::ZeroRead => {
@@ -520,6 +493,9 @@ impl App {
             KvCacheMissReason::ZeroRead => M::ZeroRead,
             KvCacheMissReason::LowRead => M::LowRead,
         };
+        if let Some(detail) = request.wire().change_detail(shared) {
+            return detail.into();
+        }
         let baseline = request.baseline.as_ref();
         let first_changed_message = baseline
             .and_then(|baseline| baseline.signature.as_ref())
@@ -598,6 +574,13 @@ impl App {
             return KvCacheMissReason::Expired;
         }
 
+        use crate::kv_cache_monitor::MissReason;
+        match request.wire().changed() {
+            Some(MissReason::SystemChanged) => return KvCacheMissReason::HarnessSystemChanged,
+            Some(MissReason::ToolsChanged) => return KvCacheMissReason::HarnessToolsChanged,
+            Some(MissReason::PrefixChanged) => return KvCacheMissReason::HarnessPrefixChanged,
+            _ => {}
+        }
         if let (Some(previous), Some(current)) = (&baseline.signature, &request.signature) {
             if previous.system_static_hash != current.system_static_hash {
                 return KvCacheMissReason::HarnessSystemChanged;
@@ -671,6 +654,9 @@ impl App {
     /// OAuth account serving requests, so an account failover (e.g. after a
     /// 429) is attributed instead of looking like an unexplained eviction.
     pub(super) fn kv_cache_account(&self) -> Option<String> {
+        if self.is_serverless_session() {
+            return crate::tui::TuiState::startup_oauth_account_label(self);
+        }
         if self.is_remote
             && let Some(label) = self.remote_provider_oauth_account_label.as_deref()
             && !label.is_empty()

@@ -402,6 +402,101 @@ async fn handle_reload_marker_carries_the_id_the_new_daemon_confirms() -> Result
 }
 
 #[tokio::test]
+async fn hosted_reload_waits_for_background_activity_without_publishing_starting() -> Result<()> {
+    let _guard = crate::storage::lock_test_env();
+    let temp = tempfile::tempdir()?;
+    let _runtime = jcode_env::EnvVarGuard::set("JCODE_RUNTIME_DIR", temp.path());
+    let _hosted = jcode_env::EnvVarGuard::set(
+        crate::serverless_client::SERVERLESS_RUNTIME_ENV,
+        "serverless",
+    );
+    let gate = crate::runtime_activity::global();
+    let session = "session_test_reload";
+    // Dispatch holds its own reservation. A background worker can outlive
+    // the model turn and has no entry in the turn cancellation registry.
+    let _request = gate.try_enter_session(session)?;
+    let worker = gate.try_enter_global()?;
+    let mut signals = crate::server::subscribe_reload_signal_for_tests();
+    signals.borrow_and_update();
+    let agent = Arc::new(Mutex::new(build_test_agent(
+        Arc::new(MockProvider),
+        Registry::empty(),
+        Vec::new(),
+    )));
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let mut member = test_swarm_member(session, "ready");
+    member.event_txs.insert("conn".into(), tx.clone());
+    let members = Arc::new(RwLock::new(HashMap::from([(session.into(), member)])));
+
+    handle_reload(13, true, session, &agent, &members, &tx).await;
+    assert!(signals.has_changed()?);
+    assert!(!crate::server::reload_marker_exists());
+    assert!(
+        matches!(events.try_recv()?, ServerEvent::ReloadProgress { step, .. } if step == "deferred")
+    );
+    assert!(matches!(events.try_recv()?, ServerEvent::Done { id: 13 }));
+    assert!(events.try_recv().is_err());
+    assert!(gate.try_enter_session("peer").is_ok());
+
+    // Even an apparently idle request cannot publish Starting on behalf of
+    // the listener: a peer could start work before it acquires the idle gate.
+    drop(worker);
+    handle_reload(14, true, session, &agent, &members, &tx).await;
+    assert!(!crate::server::reload_marker_exists());
+    while let Ok(event) = events.try_recv() {
+        assert!(!matches!(event, ServerEvent::Reloading { .. }));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn forced_peer_reload_queues_without_interrupting_hosted_turn() -> Result<()> {
+    let _guard = crate::storage::lock_test_env();
+    let temp = tempfile::tempdir()?;
+    let _runtime = jcode_env::EnvVarGuard::set("JCODE_RUNTIME_DIR", temp.path());
+    let _hosted = jcode_env::EnvVarGuard::set(
+        crate::serverless_client::SERVERLESS_RUNTIME_ENV,
+        "serverless",
+    );
+    let mut signals = crate::server::subscribe_reload_signal_for_tests();
+    signals.borrow_and_update();
+    let interrupt = InterruptSignal::new();
+    // The active peer need not be present in this window's swarm snapshot.
+    let _peer = crate::turn_cancel_registry::register_active_turn("hosted-peer", interrupt.clone());
+    let agent = Arc::new(Mutex::new(build_test_agent(
+        Arc::new(MockProvider),
+        Registry::empty(),
+        Vec::new(),
+    )));
+    let _busy = agent.lock().await;
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let members = Arc::new(RwLock::new(HashMap::new()));
+    tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        handle_reload(12, true, "initiator", &agent, &members, &tx),
+    )
+    .await?;
+    assert!(
+        matches!(events.try_recv()?, ServerEvent::ReloadProgress { step, .. } if step == "deferred")
+    );
+    assert!(matches!(events.try_recv()?, ServerEvent::Done { id: 12 }));
+    assert!(events.try_recv().is_err());
+    assert!(!crate::server::reload_marker_exists());
+    assert!(!interrupt.is_set());
+    assert!(signals.has_changed()?);
+    assert_eq!(
+        signals
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .triggering_session
+            .as_deref(),
+        Some("initiator")
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn handle_reload_does_not_wait_for_busy_agent_lock() -> Result<()> {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().map_err(|e| anyhow!(e))?;

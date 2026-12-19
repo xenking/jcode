@@ -3,9 +3,9 @@ use super::*;
 mod todo_stages;
 pub(crate) use todo_stages::TodoCardAgent;
 pub(crate) use todo_stages::animate_lane_spinners;
-use todo_stages::{agent_roster_spans, push_stage_pips, render_todo_item_line};
+use todo_stages::{agent_roster_spans, render_todo_item_line};
 
-#[derive(serde::Deserialize)]
+#[derive(Clone, serde::Deserialize)]
 #[serde(untagged)]
 pub(super) enum TodoCardPayload {
     Current {
@@ -55,6 +55,7 @@ pub(super) const MAX_CACHED_TODO_PAYLOAD_BYTES: usize = 256 * 1024;
 #[derive(Default)]
 pub(super) struct TodoPayloadCache {
     pub(super) entry: Option<(String, Option<std::sync::Arc<TodoCardPayload>>)>,
+    pub(super) pinned: Option<pinned_card::PinnedCard>,
 }
 
 impl TodoPayloadCache {
@@ -67,6 +68,7 @@ impl TodoPayloadCache {
         let parsed = serde_json::from_str::<TodoCardPayload>(content)
             .ok()
             .map(std::sync::Arc::new);
+        self.pinned = None;
         self.entry = (content.len() <= MAX_CACHED_TODO_PAYLOAD_BYTES)
             .then(|| (content.to_owned(), parsed.clone()));
         parsed
@@ -74,8 +76,12 @@ impl TodoPayloadCache {
 }
 
 thread_local! {
-    static TODO_PAYLOAD_CACHE: std::cell::RefCell<TodoPayloadCache> =
+    pub(super) static TODO_PAYLOAD_CACHE: std::cell::RefCell<TodoPayloadCache> =
         std::cell::RefCell::new(TodoPayloadCache::default());
+}
+
+pub(in super::super) fn clear_todo_payload_cache() {
+    TODO_PAYLOAD_CACHE.with_borrow_mut(|cache| *cache = TodoPayloadCache::default());
 }
 
 pub(super) fn cached_todo_payload(content: &str) -> Option<std::sync::Arc<TodoCardPayload>> {
@@ -86,33 +92,6 @@ impl TodoCardPayload {
     pub(super) fn todos(&self) -> &[crate::todo::TodoItem] {
         match self {
             Self::Current { todos, .. } | Self::Legacy(todos) => todos,
-        }
-    }
-
-    pub(super) fn into_parts(
-        self,
-    ) -> (
-        Vec<crate::todo::TodoItem>,
-        crate::todo::TodoPlan,
-        Vec<crate::todo::TodoGoal>,
-        Vec<TodoCardAgent>,
-        Vec<TodoCardBackgroundTask>,
-    ) {
-        match self {
-            Self::Current {
-                todos,
-                plan,
-                goals,
-                agents,
-                background_tasks,
-            } => (todos, plan, goals, agents, background_tasks),
-            Self::Legacy(todos) => (
-                todos,
-                crate::todo::TodoPlan::default(),
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-            ),
         }
     }
 }
@@ -245,7 +224,7 @@ pub(crate) fn render_todos_message(
     width: u16,
     diff_mode: crate::config::DiffDisplayMode,
 ) -> Vec<Line<'static>> {
-    render_todos_message_with_cap(msg, width, diff_mode, true, false)
+    render_todos_message_with_cap(msg, width, diff_mode, true)
 }
 
 /// Dedicated composer chrome, one non-wrapping row per todo awaiting the
@@ -356,19 +335,10 @@ pub(crate) fn render_pinned_todos_message(
     width: u16,
     diff_mode: crate::config::DiffDisplayMode,
 ) -> Vec<Line<'static>> {
-    pinned_todo_rows(msg, width, diff_mode, false)
-}
-
-pub(in super::super) fn pinned_todo_rows(
-    msg: &DisplayMessage,
-    width: u16,
-    diff_mode: crate::config::DiffDisplayMode,
-    active_first: bool,
-) -> Vec<Line<'static>> {
-    render_todos_message_with_cap(msg, width, diff_mode, false, active_first)
-        .into_iter()
-        .map(|line| super::super::truncate_line_with_ellipsis_to_width(&line, usize::from(width)))
-        .collect()
+    pinned_card::fit_rows(
+        render_todos_message_with_cap(msg, width, diff_mode, false),
+        width,
+    )
 }
 
 pub(super) fn render_todos_message_with_cap(
@@ -376,13 +346,47 @@ pub(super) fn render_todos_message_with_cap(
     width: u16,
     diff_mode: crate::config::DiffDisplayMode,
     cap_width: bool,
-    active_first: bool,
 ) -> Vec<Line<'static>> {
     let Ok(payload) = serde_json::from_str::<TodoCardPayload>(&msg.content) else {
         return render_system_message(msg, width, diff_mode);
     };
-    let (todos, plan, goals, mut agents, background_tasks) = payload.into_parts();
-    todo_stages::assign_gateway_icons(&todos, &mut agents);
+    render_todo_card(&payload, width, cap_width, None)
+}
+
+pub(super) fn render_todo_card(
+    payload: &TodoCardPayload,
+    width: u16,
+    cap_width: bool,
+    overflow_budget: Option<usize>,
+) -> Vec<Line<'static>> {
+    let active_first = overflow_budget.is_some();
+    let default_plan;
+    let (todos, plan, goals, mut agents, background_tasks) = match payload {
+        TodoCardPayload::Current {
+            todos,
+            plan,
+            goals,
+            agents,
+            background_tasks,
+        } => (
+            todos.as_slice(),
+            plan,
+            goals.as_slice(),
+            agents.clone(),
+            background_tasks.as_slice(),
+        ),
+        TodoCardPayload::Legacy(todos) => {
+            default_plan = crate::todo::TodoPlan::default();
+            (
+                todos.as_slice(),
+                &default_plan,
+                &[][..],
+                Vec::new(),
+                &[][..],
+            )
+        }
+    };
+    todo_stages::assign_gateway_icons(todos, &mut agents);
 
     // Pinned todos are viewport chrome, not a centered transcript card. Using
     // the code-block preference here makes short plans float in the middle of
@@ -414,7 +418,7 @@ pub(super) fn render_todos_message_with_cap(
             .iter()
             .all(|todo| !crate::todo::is_incomplete_todo(todo))
     {
-        lines = render_finished_todo_summary(&todos, base_indent, inner_width, None);
+        lines = render_finished_todo_summary(todos, base_indent, inner_width, None);
         todo_summary::push_future_directions(
             &mut lines,
             &plan.future_work,
@@ -432,8 +436,8 @@ pub(super) fn render_todos_message_with_cap(
     }
     push_todo_plan_details(
         &mut lines,
-        &plan,
-        &goals,
+        plan,
+        goals,
         base_indent,
         inner_width,
         compact_details,
@@ -459,35 +463,34 @@ pub(super) fn render_todos_message_with_cap(
         };
         let has_groups = todos.iter().any(|t| group_of(t).is_some());
         let mut all_refs: Vec<&crate::todo::TodoItem> = todos.iter().collect();
-        if crate::todo::stages::has_stages(todos.iter()) {
+        let stages = todo_stages::ordered_layout(&all_refs);
+        lines.push(render_todo_stage_status_header(
+            &all_refs,
+            &agents,
+            &stages,
+            base_indent,
+            inner_width,
+        ));
+        if !stages.is_empty() {
             // Stage grid: groups become lanes inside each stage, so they are
             // drawn as column headers instead of goal sections.
-            lines.push(render_todo_stage_status_header(
-                &all_refs,
-                &agents,
-                base_indent,
-                inner_width,
-            ));
-            let goal = todo_card_goal_for_group(&goals, None);
+            let goal = todo_card_goal_for_group(goals, None);
             push_todo_goal_details(&mut lines, goal, base_indent, inner_width, compact_details);
             todo_stages::push_ordered_stage_lines(
                 &mut lines,
                 &all_refs,
                 &agents,
-                &background_tasks,
+                background_tasks,
                 base_indent,
                 inner_width,
-                active_first,
+                todo_stages::StageLayout {
+                    stages: &stages,
+                    overflow_budget,
+                },
             );
         } else if has_groups {
-            lines.push(render_todo_stage_status_header(
-                &all_refs,
-                &agents,
-                base_indent,
-                inner_width,
-            ));
             let mut groups: Vec<(Option<String>, Vec<&crate::todo::TodoItem>)> = Vec::new();
-            for todo in &todos {
+            for todo in todos {
                 let key = group_of(todo);
                 if let Some(entry) = groups.iter_mut().find(|(existing, _)| *existing == key) {
                     entry.1.push(todo);
@@ -504,7 +507,7 @@ pub(super) fn render_todos_message_with_cap(
             }
             for (group, items) in &groups {
                 let label = group.as_deref().unwrap_or("other");
-                let goal = todo_card_goal_for_group(&goals, group.as_deref());
+                let goal = todo_card_goal_for_group(goals, group.as_deref());
                 lines.push(todo_stages::render_group_header(
                     label,
                     items,
@@ -527,19 +530,13 @@ pub(super) fn render_todos_message_with_cap(
                     &mut lines,
                     items,
                     &agents,
-                    &background_tasks,
+                    background_tasks,
                     base_indent,
                     inner_width,
                 );
             }
         } else {
-            let goal = todo_card_goal_for_group(&goals, None);
-            lines.push(render_todo_stage_status_header(
-                &all_refs,
-                &agents,
-                base_indent,
-                inner_width,
-            ));
+            let goal = todo_card_goal_for_group(goals, None);
             if goal.is_some() {
                 push_todo_goal_details(&mut lines, goal, base_indent, inner_width, compact_details);
             }
@@ -550,7 +547,7 @@ pub(super) fn render_todos_message_with_cap(
                 &mut lines,
                 &all_refs,
                 &agents,
-                &background_tasks,
+                background_tasks,
                 base_indent,
                 inner_width,
             );
@@ -870,18 +867,19 @@ pub(super) fn push_todo_count_pips(
 pub(super) fn render_todo_stage_status_header(
     todos: &[&crate::todo::TodoItem],
     agents: &[TodoCardAgent],
+    stages: &[crate::todo::stages::TodoStage],
     base_indent: &str,
     inner_width: usize,
 ) -> Line<'static> {
     let mut spans = Vec::new();
     let roster = agent_roster_spans(todos, agents);
-    let blocked = todo_stages::blocked_phase_spans(todos, agents);
+    let blocked = todo_stages::blocked_layout_spans(todos, agents, stages);
     let side: usize = roster
         .iter()
         .chain(blocked.iter())
         .map(|span| span.content.width())
         .sum();
-    push_stage_pips(&mut spans, todos, inner_width.saturating_sub(side));
+    todo_stages::push_layout_pips(&mut spans, todos, stages, inner_width.saturating_sub(side));
     spans.extend(blocked);
     spans.extend(roster);
     todo_card_line(spans, base_indent, inner_width)

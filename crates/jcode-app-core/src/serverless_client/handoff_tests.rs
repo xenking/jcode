@@ -9,8 +9,103 @@ use serde_json::json;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
+#[path = "preflight_tests.rs"]
+mod preflight_tests;
 #[path = "receipt_tests.rs"]
 mod receipt_tests;
+
+#[tokio::test(start_paused = true)]
+async fn interleaves_wake_on_enqueue_without_a_timer_and_restore_unconfirmed_input() {
+    use jcode_agent_runtime::{InterruptSignal, SoftInterruptQueue, SoftInterruptSource};
+    let session = "interleave-signal";
+    let queue = SoftInterruptQueue::default();
+    let control = crate::server::SessionControlHandle::cancel_only(
+        session,
+        queue.clone(),
+        InterruptSignal::new(),
+    );
+    let fwd = InterleaveForwarder::new(queue.clone());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let client = build_client(&url, None).unwrap();
+    assert!(control.queue_soft_interrupt(
+        "other".into(),
+        vec![],
+        false,
+        SoftInterruptSource::System
+    ));
+    {
+        let run = fwd.run(&client, &url, session, "grant", "t");
+        tokio::pin!(run);
+        assert!(futures::poll!(&mut run).is_pending());
+        crate::wait_registry::notify_user_input("not-this-turn");
+        assert!(futures::poll!(&mut run).is_pending());
+        assert!(control.queue_soft_interrupt_with_id(
+            "course correction".into(),
+            vec![("image/png".into(), "data".into())],
+            false,
+            SoftInterruptSource::User,
+            Some("m1".into())
+        ));
+        assert!(futures::poll!(&mut run).is_pending());
+        assert_eq!(control.pending_soft_interrupt_count(), 1);
+        assert_eq!(fwd.sent.lock().unwrap()[0].content, "course correction");
+        // Dropping the forwarder in the middle of the request must not lose
+        // the message or reorder it behind a second unprocessed input.
+        assert!(control.queue_soft_interrupt(
+            "second".into(),
+            vec![],
+            false,
+            SoftInterruptSource::User
+        ));
+    }
+    fwd.restore_unconfirmed();
+    let first = fwd.take_user_message().unwrap();
+    assert_eq!(first.client_id.as_deref(), Some("m1"));
+    assert_eq!(first.images[0].1, "data");
+    assert_eq!(fwd.take_user_message().unwrap().content, "second");
+    assert!(fwd.take_user_message().is_none());
+    assert_eq!(queue.lock().unwrap()[0].content, "other");
+}
+
+#[test]
+fn interleave_confirmation_never_consumes_human_input_for_machine_notices() {
+    use jcode_agent_runtime::{SoftInterruptMessage, SoftInterruptSource as S};
+    let fwd = InterleaveForwarder::new(Default::default());
+    let text = crate::todo::SWARM_PARALLELISM_NUDGE_MESSAGE;
+    for (source, id) in [
+        (S::User, Some("first")),
+        (S::User, None),
+        (S::JarvisUser, None),
+    ] {
+        fwd.sent.lock().unwrap().push(SoftInterruptMessage {
+            content: text.into(),
+            images: vec![],
+            urgent: false,
+            source,
+            client_id: id.map(str::to_owned),
+            attachments: vec![],
+            system_reminder: None,
+            author: None,
+            active_skill: None,
+            editing_by: None,
+            mode: Default::default(),
+        });
+    }
+    for role in ["system", "background_task", "file_activity"] {
+        fwd.confirm(text, Some(role), &["first".into()]);
+    }
+    fwd.confirm(text, None, &[]);
+    assert_eq!(fwd.sent.lock().unwrap().len(), 3);
+    fwd.confirm(
+        &format!("{text}\n\n{text}"),
+        Some("user"),
+        &["first".into()],
+    );
+    fwd.restore_unconfirmed();
+    assert_eq!(fwd.take_user_message().unwrap().source, S::JarvisUser);
+    assert!(fwd.take_user_message().is_none());
+}
 
 #[test]
 fn only_unambiguous_terminal_200_can_authorize_resume() {
@@ -22,7 +117,12 @@ fn only_unambiguous_terminal_200_can_authorize_resume() {
         json!({"handoff":id,"response":"ambiguous"}).to_string(),
         format!(r#"{{"handoff":"{id}","handoff":"{id}"}}"#),
         r#"{"response":"first","response":"second"}"#.to_owned(),
+        r#"{"response":"ok","served_model":"first","served_model":"second"}"#.to_owned(),
         r#"{"response":"ok","handoff":null}"#.to_owned(),
+        r#"{"response":"ok","response_usage":{"input_tokens":1,"input_tokens":2}}"#.to_owned(),
+        r#"{"response":"ok","response_usage":{"metered_cost_nanos":0}}"#.to_owned(),
+        r#"{"response":"ok","response_usage":[1,2,null,null,true]}"#.to_owned(),
+        json!({"handoff":id,"response_usage":{}}).to_string(),
         r#"["response",null]"#.to_owned(),
         "{}".to_owned(),
     ] {
@@ -68,6 +168,7 @@ async fn after_submission(response: &[u8]) -> Result<String> {
     let server = async {
         let (mut socket, headers) = next_request(&listener).await;
         assert!(headers.starts_with("POST /v1/sessions/delivery/turn "));
+        assert!(!headers.contains(SUPERSEDE_STALE_TURN_HEADER));
         assert_eq!(
             header(&headers, CAPABILITIES_HEADER),
             "turns.v1,turns.recovery.v1"
@@ -243,7 +344,7 @@ async fn native_turn_reattaches_across_json_and_sse_handoffs() {
         grant: "grant".to_string(),
         grant_lifecycle: None,
         selection: std::sync::Mutex::new(exact_route::Selection::new("anthropic".into())),
-        served_account: Default::default(),
+        serving: Default::default(),
         interrupts: Default::default(),
         execution: exec_worker::ExecutionWorker::new(std::env::current_dir().unwrap()),
     };
@@ -277,6 +378,8 @@ async fn native_turn_reattaches_across_json_and_sse_handoffs() {
             }
             let (mut socket, headers) = next_request(&listener).await;
             assert_eq!(header(&headers, "x-jcode-handoff"), "v1");
+            assert_eq!(header(&headers, SERVING_MODEL_HEADER), "1");
+            assert_eq!(header(&headers, RESPONSE_USAGE_HEADER), "1");
             assert_eq!(
                 header(&headers, CAPABILITIES_HEADER),
                 "turns.v1,turns.recovery.v1"
@@ -306,10 +409,18 @@ async fn native_turn_reattaches_across_json_and_sse_handoffs() {
                 } else {
                     (
                         "after",
-                        json!({"response":"after!","served_account":"claude:test"}).to_string(),
+                        json!({"response":"after!","served_account":"claude:test", "served_model":"claude-final",
+                         "response_usage":{"input_tokens":7,"output_tokens":1,"cache_read_input_tokens":0,"input_includes_cache":false}}).to_string(),
                     )
                 };
-                let progress = json!({"type":"progress","events":[{"kind":"text","text":text}]});
+                let account = if stage == 1 {
+                    "anthropic-api"
+                } else {
+                    "claude:test"
+                };
+                let progress = json!({"type":"progress", "seq":1, "served_account":account,
+                    "served_model":"claude-live", "input_tokens":120, "output_tokens":55,
+                    "events":[{"kind":"text","text":text}]});
                 let end = json!({"type":"end","status":"200 OK","body":body});
                 reply(
                     &mut socket,
@@ -325,17 +436,48 @@ async fn native_turn_reattaches_across_json_and_sse_handoffs() {
             .complete(&[Message::user("hello")], &[], "", None)
             .await
             .unwrap();
-        for expected in ["before", "after", "!"] {
+        use jcode_provider_core::ResolvedCredential;
+        for (expected, account, credential) in [
+            ("before", "anthropic-api", ResolvedCredential::ApiKey),
+            ("after", "claude:test", ResolvedCredential::Oauth),
+        ] {
+            assert!(matches!(stream.next().await.unwrap().unwrap(),
+                StreamEvent::ServingAccount { account_key } if account_key == account));
+            assert_eq!(provider.serving_account_key().as_deref(), Some(account));
+            assert_eq!(provider.active_resolved_credential(), Some(credential));
+            assert_eq!(provider.serving_model(), None);
+            assert!(matches!(stream.next().await.unwrap().unwrap(),
+                StreamEvent::ResolvedModel { model } if model == "claude-live"));
+            assert_eq!(provider.serving_model().as_deref(), Some("claude-live"));
             assert!(
                 matches!(stream.next().await.unwrap().unwrap(),StreamEvent::TextDelta(text) if text == expected)
             );
         }
+        assert!(matches!(stream.next().await.unwrap().unwrap(),
+            StreamEvent::ResolvedModel { model } if model == "claude-final"));
+        assert_eq!(provider.serving_model().as_deref(), Some("claude-final"));
+        assert!(
+            matches!(stream.next().await.unwrap().unwrap(), StreamEvent::TextDelta(text) if text == "!")
+        );
+        assert!(matches!(
+            stream.next().await.unwrap().unwrap(),
+            StreamEvent::InputIncludesCache(false)
+        ));
+        assert!(matches!(
+            stream.next().await.unwrap().unwrap(),
+            StreamEvent::TokenUsage {
+                input_tokens: Some(7),
+                output_tokens: Some(1),
+                cache_read_input_tokens: Some(0),
+                cache_creation_input_tokens: None,
+            }
+        ));
         assert!(matches!(
             stream.next().await.unwrap().unwrap(),
             StreamEvent::MessageEnd { .. }
         ));
         assert_eq!(
-            provider.served_account.lock().unwrap().as_deref(),
+            provider.serving_account_key().as_deref(),
             Some("claude:test")
         );
     };
@@ -364,8 +506,9 @@ async fn stop_during_handoff_prevents_continuation_submission() {
             context: None,
         },
         native: None,
+        progress_mode: conversation::ProgressMode::Stream,
         vault_sync: Default::default(),
-        supersede_stale: false,
+        supersede_stale: None,
         cancel: cancellation::register(
             &build_client(&gateway, None).unwrap(),
             &gateway,
@@ -421,6 +564,8 @@ async fn next_lookup(listener: &TcpListener, session: &str, id: &str) -> BufRead
             continue;
         }
         assert!(headers.starts_with(&format!("{turn}/result ")));
+        assert_eq!(header(&headers, SERVING_MODEL_HEADER), "1");
+        assert_eq!(header(&headers, RESPONSE_USAGE_HEADER), "1");
         return socket;
     }
 }
@@ -527,7 +672,7 @@ async fn severed_result_body_retries_only_the_get_and_preserves_the_serving_acco
             .unwrap();
         drop(first);
         let mut second = next_lookup(&listener, session, &id).await;
-        let body = json!({"session_id":session, "turn_id":id, "response":"hello", "served_account":"work"});
+        let body = json!({"session_id":session, "turn_id":id, "response":"hello", "served_account":"work", "served_model":"claude-actual", "response_usage":{"input_tokens":0,"cache_creation_input_tokens":20,"input_includes_cache":false}});
         reply(&mut second, "application/json", &body.to_string()).await;
     };
     let ((), result) = tokio::time::timeout(Duration::from_secs(6), async {
@@ -538,9 +683,18 @@ async fn severed_result_body_retries_only_the_get_and_preserves_the_serving_acco
     })
     .await
     .unwrap();
+    let result = result.unwrap();
+    assert_eq!(result.response, "hello");
+    assert_eq!(result.served_account.as_deref(), Some("work"));
+    assert_eq!(result.served_model.as_deref(), Some("claude-actual"));
     assert_eq!(
-        result.unwrap(),
-        ("hello".to_owned(), Some("work".to_owned()))
+        result.native_usage("anthropic"),
+        Some(ResponseUsage {
+            input_tokens: Some(0),
+            cache_creation_input_tokens: Some(20),
+            input_includes_cache: Some(false),
+            ..Default::default()
+        })
     );
 }
 
@@ -550,7 +704,12 @@ async fn unverifiable_receipts_end_lookup_without_another_request() {
     for template in [
         r#"{"session_id":"other","turn_id":"ID","response":"wrong session"}"#,
         r#"{"session_id":"invalid-receipt","turn_id":"ID","response":"one","response":"two"}"#,
+        r#"{"session_id":"invalid-receipt","turn_id":"ID","response":"ok","served_model":"one","served_model":"two"}"#,
         r#"{"session_id":"invalid-receipt","turn_id":"ID","response":"one","handoff":"ID"}"#,
+        r#"{"session_id":"invalid-receipt","turn_id":"ID","response":"one","response_usage":{"output_tokens":1,"output_tokens":2}}"#,
+        r#"{"session_id":"invalid-receipt","turn_id":"ID","response":"one","response_usage":{"api_cost_usd":0}}"#,
+        r#"{"session_id":"invalid-receipt","turn_id":"ID","response":"one","response_usage":[1,2,3,4,true]}"#,
+        r#"{"session_id":"invalid-receipt","turn_id":"ID","response":"one","response_usage":{},"response_usage":{}}"#,
         r#"["invalid-receipt","ID","array",null]"#,
         r#"{"handoff":"ID"}"#,
         "not JSON",
@@ -592,6 +751,15 @@ async fn unverifiable_receipts_end_lookup_without_another_request() {
 
 #[tokio::test]
 async fn live_worker_can_repair_its_own_missing_route_without_reposting() -> Result<()> {
+    live_vault_repair(false).await
+}
+
+#[tokio::test]
+async fn live_relay_can_renew_before_inference_without_reposting() -> Result<()> {
+    live_vault_repair(true).await
+}
+
+async fn live_vault_repair(renewal: bool) -> Result<()> {
     use jcode_serverless::auth_proxy::{AuthProxyServer, TenantGrantSigner, TenantSecretVault};
     use jcode_serverless::gateway::{
         GatewayHandlers, LiveVaultSync, ServerlessGateway, TurnResult,
@@ -654,12 +822,17 @@ async fn live_worker_can_repair_its_own_missing_route_without_reposting() -> Res
                     // A scheduled worker may start before the first text/tool event.
                     let signal = LiveVaultSync::capture();
                     assert!(!signal.request());
-                    tokio::spawn(async move {
-                        signal.worker_dispatched();
-                        assert!(signal.request());
-                        assert!(signal.request());
-                    })
-                    .await?;
+                    if renewal {
+                        assert!(signal.request_renewal(&expected));
+                        assert!(!signal.request_renewal(&expected));
+                    } else {
+                        tokio::spawn(async move {
+                            signal.worker_dispatched();
+                            assert!(signal.request());
+                            assert!(signal.request());
+                        })
+                        .await?;
+                    }
                     let owner = ctx.tenant_id().as_key();
                     while observed.routing_snapshot(owner)["routing_revision"] == 0 {
                         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -686,7 +859,7 @@ async fn live_worker_can_repair_its_own_missing_route_without_reposting() -> Res
         grant: grant.expose().into(),
         grant_lifecycle: None,
         selection: std::sync::Mutex::new(exact_route::Selection::new("openai".into())),
-        served_account: Default::default(),
+        serving: Default::default(),
         interrupts: Default::default(),
         execution: exec_worker::ExecutionWorker::new(sandbox.root().to_owned()),
     };

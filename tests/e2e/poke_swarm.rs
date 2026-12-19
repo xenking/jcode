@@ -236,6 +236,7 @@ async fn run_scenario(assign_todo_to_worker: bool, await_worker: bool) -> Result
         client
             .send(serde_json::to_value(Request::Subscribe {
                 id: 1,
+                require_live: false,
                 system_prompt: None,
                 tool_allowlist: None,
                 followup_policy: None,

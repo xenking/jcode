@@ -549,8 +549,7 @@ pub(in super::super) fn handle_global_control_shortcuts(
 }
 
 pub(in super::super) fn handle_enter(app: &mut App) -> bool {
-    if app.pending_login.is_some() {
-        app.submit_input();
+    if app.intercept_login_or_chat_key() {
         return true;
     }
     promote_dropped_images(app);

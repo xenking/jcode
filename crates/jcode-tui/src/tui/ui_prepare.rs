@@ -4,6 +4,8 @@ use logical_lines::{map_display_lines_to_logical_lines, semantic_swarm_line_text
 
 #[path = "ui_prepare/assistant_aux.rs"]
 mod assistant_aux;
+#[path = "ui_prepare/live_rows.rs"]
+mod live_rows;
 use assistant_aux::*;
 
 use super::*;
@@ -139,9 +141,6 @@ fn todo_change_lines(
     msg: &DisplayMessage,
     width: u16,
 ) -> Vec<Line<'static>> {
-    if tools_ui::tool_output_looks_failed(&msg.content) {
-        return Vec::new();
-    }
     let Some(tc) = msg.tool_data.as_ref() else {
         return Vec::new();
     };
@@ -331,6 +330,68 @@ pub(super) fn active_batch_progress_hash(app: &dyn TuiState) -> u64 {
     hasher.finish()
 }
 
+fn swarm_members_signature(members: &[crate::protocol::SwarmMemberStatus]) -> u64 {
+    // Chat only renders a stable one-line identity/status summary. Excluding
+    // elapsed time, age, output tails, todos and tool progress
+    // prevents high-frequency live swarm updates from invalidating the entire
+    // transcript preparation cache.
+    let mut ordered: Vec<_> = members.iter().collect();
+    ordered.sort_by(|a, b| a.session_id.cmp(&b.session_id));
+    let mut hasher = DefaultHasher::new();
+    for member in ordered {
+        member.session_id.hash(&mut hasher);
+        member.friendly_name.hash(&mut hasher);
+        member.status.hash(&mut hasher);
+        member.task_label.hash(&mut hasher);
+        member.runtime.wait_reason.is_some().hash(&mut hasher);
+        member.runtime.model.hash(&mut hasher);
+        member.runtime.provider.hash(&mut hasher);
+        member.runtime.auth_method.hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+fn spawned_member_for_tool<'a>(
+    msg: &DisplayMessage,
+    members: &'a [crate::protocol::SwarmMemberStatus],
+) -> Option<&'a crate::protocol::SwarmMemberStatus> {
+    let tool = msg.tool_data.as_ref()?;
+    if tools_ui::canonical_tool_name(&tool.name) != "swarm" {
+        return None;
+    }
+
+    // Live remote tool output is decorated as `[swarm] Spawned new agent: …`.
+    // The completed ToolCall can also lose its parsed input across a reload or
+    // event race, so the server-issued session ID is the authoritative signal.
+    let session_id = msg
+        .content
+        .lines()
+        .find_map(|line| line.split_once("Spawned new agent: ").map(|(_, id)| id))
+        .map(str::trim);
+    if let Some(member) = session_id.and_then(|session_id| {
+        members
+            .iter()
+            .find(|member| member.session_id == session_id)
+    }) {
+        return Some(member);
+    }
+
+    // The server may publish the member snapshot before or after the tool result,
+    // and older/reformatted tool results may not retain the exact session-id line.
+    // The spawn label is copied into `task_label`, so use a unique label match as
+    // a safe fallback. Requiring uniqueness prevents an old spawn row from
+    // adopting a newer worker when labels are reused.
+    if tool.input.get("action").and_then(|value| value.as_str()) != Some("spawn") {
+        return None;
+    }
+    let label = tool.input.get("label").and_then(|value| value.as_str())?;
+    let mut matching = members
+        .iter()
+        .filter(|member| member.task_label.as_deref() == Some(label));
+    let member = matching.next()?;
+    matching.next().is_none().then_some(member)
+}
+
 fn prepare_active_batch_progress(
     app: &dyn TuiState,
     width: u16,
@@ -499,6 +560,7 @@ pub(super) fn prepare_messages(
         },
         inline_images_visible: app.inline_images_visible(),
         expanded_images_version: app.expanded_images_version(),
+        swarm_members_signature: swarm_members_signature(&app.swarm_members_for_transcript()),
         latex_rendering: crate::config::config().display.render_prefs().latex,
         show_link_urls: crate::config::config().display.show_link_urls,
         last_response_age_label: super::input_ui::last_response_age_for_footer(app),
@@ -551,23 +613,24 @@ pub(super) fn prepare_messages(
     prepared
 }
 
-/// Top padding used to vertically center the header on the initial empty
-/// screen. Derived only from the persistent header height (not suggestions)
-/// so the same value can be re-applied above the header once messages exist,
-/// keeping the header from jumping when the first prompt is sent.
-pub(crate) fn initial_header_pad_top(height: u16, header_lines: usize) -> usize {
-    // Input chrome plus the always-pinned session status line below it.
-    let input_reserve = 5;
-    let available = (height as usize).saturating_sub(input_reserve);
-    available.saturating_sub(header_lines) / 2
-}
-
-/// Build the lines that fill the top padding above the header. Unseen release
-/// notes (the "Updates" box) render inside this padding, bottom-aligned so any
-/// leftover space stays at the top. With no unseen updates this is just blank
-/// padding. The returned vec is always exactly `pad_top` lines tall so the
-/// header position never shifts.
-fn build_top_pad_lines(width: u16, pad_top: usize) -> Vec<Line<'static>> {
+/// Keep the live header in place across the first prompt. Replay opens at
+/// the top, so use only spare rows and never include local release notes.
+fn header_padding(
+    width: u16,
+    height: u16,
+    header_lines: usize,
+    replay_body: Option<usize>,
+) -> Vec<Line<'static>> {
+    // Reserve the input chrome and pinned session status line.
+    let available = usize::from(height).saturating_sub(5 + header_lines);
+    let pad_top = available / 2;
+    if let Some(body) = replay_body {
+        return if header_lines == 0 {
+            Vec::new()
+        } else {
+            vec![Line::default(); pad_top.min(available.saturating_sub(body))]
+        };
+    }
     let mut lines: Vec<Line<'static>> = Vec::with_capacity(pad_top);
     if pad_top == 0 {
         return lines;
@@ -589,7 +652,7 @@ fn build_top_pad_lines(width: u16, pad_top: usize) -> Vec<Line<'static>> {
 
 fn prepare_messages_inner(app: &dyn TuiState, width: u16, height: u16) -> PreparedChatFrame {
     let header_start = Instant::now();
-    let header_prepared = prepare_header_cached(app, width);
+    let (header_prepared, header_height) = prepare_header_cached(app, width);
     let header_ms = header_start.elapsed().as_secs_f64() * 1000.0;
 
     let body_start = Instant::now();
@@ -657,13 +720,26 @@ fn prepare_messages_inner(app: &dyn TuiState, width: u16, height: u16) -> Prepar
     };
     let streaming_ms = streaming_start.elapsed().as_secs_f64() * 1000.0;
 
+    let compose_start = Instant::now();
+    let replay_body = app.is_replay().then(|| {
+        body_prepared.wrapped_lines.len()
+            + inline_images_prepared.wrapped_lines.len()
+            + batch_progress_prepared.wrapped_lines.len()
+            + streaming_prepared.wrapped_lines.len()
+    });
+    let padding = header_padding(
+        width,
+        height,
+        header_prepared.wrapped_lines.len(),
+        replay_body,
+    );
+    let pad_top = padding.len();
     let is_initial_empty = app.onboarding_preview_mode()
         || (app.display_messages().is_empty()
             && !app.is_processing()
             && app.streaming_text().is_empty());
 
     if is_initial_empty {
-        let compose_start = Instant::now();
         let suggestions = app.suggestion_prompts();
         let is_centered = app.centered_mode();
         let suggestion_align = if is_centered {
@@ -718,18 +794,7 @@ fn prepare_messages_inner(app: &dyn TuiState, width: u16, height: u16) -> Prepar
             }
         }
 
-        // Vertically center the initial empty screen, but compute the padding
-        // from the header height alone so the exact same padding can be
-        // re-applied above the header once the conversation starts. That keeps
-        // the header at the same screen position when the first prompt
-        // arrives; the padding then simply scrolls away as the transcript
-        // grows instead of vanishing in one jump.
-        let pad_top = if app.is_replay() {
-            0
-        } else {
-            initial_header_pad_top(height, header_prepared.wrapped_lines.len())
-        };
-        let mut centered = build_top_pad_lines(width, pad_top);
+        let mut centered = padding;
         centered.reserve(wrapped_lines.len());
         centered.extend(wrapped_lines);
         let wrapped_lines = centered;
@@ -751,7 +816,8 @@ fn prepare_messages_inner(app: &dyn TuiState, width: u16, height: u16) -> Prepar
             message_boundaries: Vec::new(),
             mermaid_pending_epoch: None,
         });
-        let frame = PreparedChatFrame::from_single(prepared);
+        let mut frame = PreparedChatFrame::from_single(prepared);
+        frame.header_rows = pad_top..pad_top + header_height;
         super::note_full_prep_phase_metrics(super::FullPrepPhaseMetrics {
             header_ms,
             body_ms,
@@ -762,17 +828,8 @@ fn prepare_messages_inner(app: &dyn TuiState, width: u16, height: u16) -> Prepar
         return frame;
     }
 
-    let compose_start = Instant::now();
-    // Re-apply the initial-screen centering pad above the header so the
-    // transition from the empty screen to the first message does not shift
-    // anything. The pad scrolls off naturally as the transcript grows.
-    let pad_top = if app.is_replay() {
-        0
-    } else {
-        initial_header_pad_top(height, header_prepared.wrapped_lines.len())
-    };
     let padded_header = if pad_top > 0 {
-        let mut lines = build_top_pad_lines(width, pad_top);
+        let mut lines = padding;
         lines.reserve(header_prepared.wrapped_lines.len());
         lines.extend(header_prepared.wrapped_lines.iter().cloned());
         let count = lines.len();
@@ -796,7 +853,7 @@ fn prepare_messages_inner(app: &dyn TuiState, width: u16, height: u16) -> Prepar
     } else {
         header_prepared
     };
-    let frame = PreparedChatFrame::from_sections(vec![
+    let mut frame = PreparedChatFrame::from_sections(vec![
         (PreparedSectionKind::Header, padded_header),
         (PreparedSectionKind::Body, body_prepared),
         (PreparedSectionKind::InlineImages, inline_images_prepared),
@@ -808,6 +865,7 @@ fn prepare_messages_inner(app: &dyn TuiState, width: u16, height: u16) -> Prepar
             Arc::new(prepare_todo_blockers(app, width)),
         ),
     ]);
+    frame.header_rows = pad_top..pad_top + header_height;
     super::note_full_prep_phase_metrics(super::FullPrepPhaseMetrics {
         header_ms,
         body_ms,
@@ -861,7 +919,7 @@ const HEADER_PREP_CACHE_TTL: std::time::Duration = std::time::Duration::from_sec
 struct HeaderPrepCacheState {
     signature: u64,
     built_at: Instant,
-    prepared: Arc<PreparedMessages>,
+    prepared: (Arc<PreparedMessages>, usize),
 }
 
 fn header_prep_cache() -> &'static std::sync::Mutex<Option<HeaderPrepCacheState>> {
@@ -923,12 +981,11 @@ fn header_prep_signature(app: &dyn TuiState, width: u16) -> u64 {
     // unrelated field changed (or the 30s TTL lapsed), and a `git switch` did
     // not show in the header at all.
     app.git_branch().hash(&mut hasher);
-    // Credential changes alter the auth inventory lines. Hashing the auth
-    // generation (cheap atomic load) means `/login` and account edits repaint
-    // the header on the very next frame instead of waiting out the TTL, which
-    // is what lets the TTL itself be sized for slow background drift.
+    // Include live hosted identity: an API key and an unknown credential both
+    // have no OAuth label, but must not share an active marker or model tag.
     crate::auth::auth_status_generation().hash(&mut hasher);
     header::account_router_generation().hash(&mut hasher);
+    app.confirmed_serverless_account_key().hash(&mut hasher);
     app.startup_oauth_account_label().hash(&mut hasher);
     // The goal badge renders the focused side-panel page title when a goal
     // page is focused; keying on it keeps focus changes instant.
@@ -939,11 +996,16 @@ fn header_prep_signature(app: &dyn TuiState, width: u16) -> u64 {
     hasher.finish()
 }
 
-fn prepare_header_cached(app: &dyn TuiState, width: u16) -> Arc<PreparedMessages> {
+fn prepare_header_cached(app: &dyn TuiState, width: u16) -> (Arc<PreparedMessages>, usize) {
     let build = || {
         let (mut all_header_lines, secondary_lines) = header::build_header_sections(app, width);
+        let persistent = all_header_lines.len();
         all_header_lines.extend(secondary_lines);
-        Arc::new(wrap_lines(all_header_lines, &[], &[], &[], width))
+        let prepared = Arc::new(wrap_lines(all_header_lines, &[], &[], &[], width));
+        let rows = prepared
+            .wrapped_line_map
+            .partition_point(|line| line.raw_line < persistent);
+        (prepared, rows)
     };
 
     if app.is_replay() || prep_cache_bypassed() {
@@ -994,6 +1056,7 @@ fn prepare_body_cached(app: &dyn TuiState, width: u16) -> Arc<PreparedMessages> 
         inline_images_visible: app.inline_images_visible(),
         images_signature: app.side_pane_images_signature(),
         expanded_images_version: app.expanded_images_version(),
+        swarm_members_signature: swarm_members_signature(&app.swarm_members_for_transcript()),
         latex_rendering: crate::config::config().display.render_prefs().latex,
         show_link_urls: crate::config::config().display.show_link_urls,
         last_response_age_label: super::input_ui::last_response_age_for_footer(app),
@@ -1034,15 +1097,21 @@ fn prepare_body_cached(app: &dyn TuiState, width: u16) -> Arc<PreparedMessages> 
 
     drop(cache);
 
-    if let Some((base, _, _)) = incremental_base.as_ref() {
-        super::release_frame_refs_to_body(base);
+    if let Some(base) = incremental_base.as_ref() {
+        super::release_frame_refs_to_body(&base.prepared);
     }
 
     let build_start = Instant::now();
     let (prepared, build_path) = match incremental_base {
-        Some((prev, prev_count, prev_prompt_offset)) => {
-            build_body_from_base(app, width, prev, prev_count, prev_prompt_offset, msg_count)
-        }
+        Some(base) if key.live_rows_changed(&base.key) => live_rows::refresh(app, &key, base),
+        Some(base) => build_body_from_base(
+            app,
+            width,
+            base.prepared,
+            base.msg_count,
+            base.prompt_offset,
+            msg_count,
+        ),
         None => (Arc::new(prepare_body(app, width, false)), "full"),
     };
 
@@ -1060,6 +1129,7 @@ fn prepare_body_cached(app: &dyn TuiState, width: u16) -> Arc<PreparedMessages> 
         prepared_bytes,
         msg_count,
         app.compacted_hidden_user_prompts(),
+        app.display_user_message_count() + input_ui::pending_prompt_count(app),
     );
     prepared
 }
@@ -1098,6 +1168,7 @@ pub(super) fn prepare_body(
         anchored_images,
         inline_images_visible: app.inline_images_visible(),
         messages,
+        swarm_members: app.swarm_members_for_transcript(),
     };
     let ctx_ms = images_start.elapsed().as_millis() - images_ms;
 
@@ -1160,18 +1231,7 @@ pub(super) fn prepare_body(
 
     let render_ms = render_start.elapsed().as_millis();
     let wrap_start = Instant::now();
-    let mut prepared = wrap_lines_with_map(
-        acc.lines,
-        &acc.raw_plain_lines,
-        &acc.line_raw_overrides,
-        &acc.line_copy_offsets,
-        &acc.user_line_indices,
-        &acc.user_prompt_texts,
-        width,
-        &acc.edit_tool_line_ranges,
-        &acc.copy_targets,
-        &acc.segments,
-    );
+    let mut prepared = acc.wrap(width);
     let wrap_ms = wrap_start.elapsed().as_millis();
     if images_ms + ctx_ms + render_ms + wrap_ms >= 100 {
         crate::logging::info(&format!(

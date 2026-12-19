@@ -23,6 +23,39 @@ enum ConnectAttempt {
     Wait(Arc<Notify>),
 }
 
+type Connecting = Arc<Mutex<HashMap<String, Arc<Notify>>>>;
+
+/// Lazy first calls have a deadline. Cancelling the leader must release its
+/// slot and wake followers, even if the MCP process never replies.
+struct ConnectingGuard {
+    connecting: Connecting,
+    name: String,
+    notify: Option<Arc<Notify>>,
+}
+
+impl Drop for ConnectingGuard {
+    fn drop(&mut self) {
+        let Some(notify) = self.notify.take() else {
+            return;
+        };
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let connecting = self.connecting.clone();
+        let name = std::mem::take(&mut self.name);
+        runtime.spawn(async move {
+            let mut slots = connecting.lock().await;
+            if slots
+                .get(&name)
+                .is_some_and(|current| Arc::ptr_eq(current, &notify))
+            {
+                slots.remove(&name);
+                notify.notify_waiters();
+            }
+        });
+    }
+}
+
 /// Global shared pool of MCP server processes.
 ///
 /// Only one pool exists per jcode daemon. It owns the child processes
@@ -35,7 +68,7 @@ pub struct SharedMcpPool {
     /// stable across reloads because the daemon may serve sessions in many dirs.
     config_dir: Option<std::path::PathBuf>,
     ref_counts: Mutex<HashMap<String, usize>>,
-    connecting: Arc<Mutex<HashMap<String, Arc<Notify>>>>,
+    connecting: Connecting,
 }
 
 impl SharedMcpPool {
@@ -374,13 +407,12 @@ impl SharedMcpPool {
                 }
             }
             ConnectAttempt::Leader(notify) => {
-                let mut abandoned = AbandonedLeader {
-                    connecting: Arc::clone(&self.connecting),
+                let mut guard = ConnectingGuard {
                     name: name.clone(),
-                    notify: Arc::clone(&notify),
-                    armed: true,
+                    connecting: self.connecting.clone(),
+                    notify: Some(notify.clone()),
                 };
-                let result = McpClient::connect(name.clone(), &config).await;
+                let result = McpClient::connect_pooled(name.clone(), &config).await;
                 let outcome = match &result {
                     Ok(_) => Ok(true),
                     Err(error) => {
@@ -395,7 +427,7 @@ impl SharedMcpPool {
                     }
                 };
                 self.finish_connect(&name, notify, result).await;
-                abandoned.armed = false;
+                guard.notify = None;
                 outcome
             }
         }
@@ -431,43 +463,6 @@ impl SharedMcpPool {
             return None;
         }
         failure_ledger::backoff(name)
-    }
-}
-
-/// Dropped with its connect future when an outer timeout or cancellation abandons the leader before
-/// `finish_connect` ran: it removes only its own `connecting` entry and wakes the waiters, so a later
-/// attempt can lead instead of waiting on a leader that no longer exists. the connect call defuses it once the handshake returns.
-struct AbandonedLeader {
-    connecting: Arc<Mutex<HashMap<String, Arc<Notify>>>>,
-    name: String,
-    notify: Arc<Notify>,
-    armed: bool,
-}
-
-impl Drop for AbandonedLeader {
-    fn drop(&mut self) {
-        if !self.armed {
-            return;
-        }
-        let (connecting, name, notify) = (
-            Arc::clone(&self.connecting),
-            std::mem::take(&mut self.name),
-            Arc::clone(&self.notify),
-        );
-        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            return;
-        };
-        runtime.spawn(async move {
-            let mut connecting = connecting.lock().await;
-            if connecting
-                .get(&name)
-                .is_some_and(|current| Arc::ptr_eq(current, &notify))
-            {
-                connecting.remove(&name);
-            }
-            drop(connecting);
-            notify.notify_waiters();
-        });
     }
 }
 
@@ -560,6 +555,30 @@ mod tests {
         };
 
         assert!(Arc::ptr_eq(&first_notify, &second_notify));
+    }
+
+    #[tokio::test]
+    async fn cancelling_connection_leader_wakes_waiters_and_releases_slot() {
+        let pool = SharedMcpPool::new(McpConfig::default());
+        let ConnectAttempt::Leader(notify) = pool.begin_connect("slow").await else {
+            panic!("first call must lead");
+        };
+        let guard = super::ConnectingGuard {
+            name: "slow".into(),
+            connecting: pool.connecting.clone(),
+            notify: Some(notify.clone()),
+        };
+        let waiting = pool.wait_for_connect("slow", &notify, std::time::Duration::from_secs(30));
+        tokio::pin!(waiting);
+        assert!(futures::poll!(&mut waiting).is_pending());
+        drop(guard);
+        tokio::time::timeout(std::time::Duration::from_secs(1), waiting)
+            .await
+            .unwrap();
+        assert!(matches!(
+            pool.begin_connect("slow").await,
+            ConnectAttempt::Leader(_)
+        ));
     }
 
     #[tokio::test]

@@ -3,6 +3,7 @@ use super::*;
 use unicode_width::UnicodeWidthStr;
 
 mod accounts;
+pub(super) mod order;
 
 pub(super) fn account_age(now: u64, created: Option<u64>) -> String {
     match created
@@ -80,16 +81,6 @@ pub(super) fn age_color(age: &str) -> ratatui::style::Color {
 
 /// Closed sessions are gray when they ended normally, red when the last turn
 /// failed or prompts were accepted but no turn ever completed.
-pub(super) fn is_onboarding_session(
-    snap: &GatewayStatusSnapshot,
-    tenant: &str,
-    session: &str,
-) -> bool {
-    snap.onboarding
-        .iter()
-        .any(|o| o.tenant_id == tenant && o.onboarding_sessions.iter().any(|s| s == session))
-}
-
 pub(super) fn closed_status_color(
     usage: Option<&jcode_serverless::gateway::SessionUsageSnapshot>,
 ) -> ratatui::style::Color {
@@ -249,7 +240,7 @@ impl Columns {
         prompt_count: Option<u64>,
         version_colors: [ratatui::style::Color; 2],
     ) -> Line<'static> {
-        let mut spans = Vec::new();
+        let mut spans = Vec::with_capacity(48);
         let show_age = self.0[1] >= 19;
         for i in ORDER {
             let (size, value) = (self.0[i], cells[i]);
@@ -534,7 +525,7 @@ fn freshness(raw: Option<&str>, baseline: Option<&str>) -> ratatui::style::Color
 
 /// Newest stable release any session observed, used when a session's own
 /// baseline is unknown (gateway had no fresh release info at the time).
-fn newest_baseline(snap: &GatewayStatusSnapshot) -> Option<&str> {
+pub(super) fn newest_baseline(snap: &GatewayStatusSnapshot) -> Option<&str> {
     snap.session_usage
         .iter()
         .filter_map(|u| u.stable_version_at_use.as_deref())
@@ -775,7 +766,7 @@ pub(super) fn session_lines(
     now: u64,
 ) -> Vec<Line<'static>> {
     render_session_rows(
-        snap,
+        &Snapshot::prepare(snap.clone()),
         width,
         height,
         cursor,
@@ -784,6 +775,7 @@ pub(super) fn session_lines(
         SessionPage::Activity,
         None,
     )
+    .0
 }
 
 #[cfg(test)]
@@ -796,7 +788,7 @@ pub(super) fn account_lines(
     now: u64,
 ) -> Vec<Line<'static>> {
     render_session_rows(
-        snap,
+        &Snapshot::prepare(snap.clone()),
         width,
         height,
         cursor,
@@ -805,51 +797,18 @@ pub(super) fn account_lines(
         SessionPage::Accounts,
         None,
     )
-}
-
-type SessionKey<'a> = (&'a str, &'a str);
-
-/// Row order shared by rendering and Enter: live sessions, then most recently closed.
-fn session_order(
-    snap: &GatewayStatusSnapshot,
-) -> (
-    std::collections::BTreeSet<SessionKey<'_>>,
-    Vec<(SessionKey<'_>, Option<u64>)>,
-) {
-    let live = live_sessions(snap);
-    // Old gateways only report recent turns. They establish session identity, not time of closure.
-    let mut offline = std::collections::BTreeMap::new();
-    for t in &snap.recent_turns {
-        offline.insert((t.tenant_id.as_str(), t.session_id.as_str()), None);
-    }
-    for c in &snap.closed_sessions {
-        offline.insert(
-            (c.tenant_id.as_str(), c.session_id.as_str()),
-            c.closed_at_unix_s,
-        );
-    }
-    offline.retain(|key, _| !live.contains(key));
-    let mut offline: Vec<_> = offline.into_iter().collect();
-    offline.sort_by_key(|(_, ended)| std::cmp::Reverse(*ended));
-    (live, offline)
+    .0
 }
 
 /// `(tenant, session)` of the row under `cursor` on the session pages.
-pub(super) fn selected_session(
-    snap: &GatewayStatusSnapshot,
-    cursor: usize,
-) -> Option<(String, String)> {
-    let (live, offline) = session_order(snap);
-    let count = live.len() + offline.len();
-    let (t, s) = live
-        .into_iter()
-        .chain(offline.into_iter().map(|(key, _)| key))
-        .nth(cursor.min(count.checked_sub(1)?))?;
-    Some((t.to_owned(), s.to_owned()))
+pub(super) fn selected_session(snap: &Snapshot, cursor: usize) -> Option<(String, String)> {
+    let rows = &snap.rows;
+    let row = rows.get(cursor).or_else(|| rows.last())?;
+    Some((row.tenant.to_owned(), row.session.to_owned()))
 }
 
 pub(super) fn render_session_rows(
-    snap: &GatewayStatusSnapshot,
+    snap: &Snapshot,
     width: usize,
     height: usize,
     cursor: usize,
@@ -857,7 +816,7 @@ pub(super) fn render_session_rows(
     now: u64,
     page: SessionPage,
     host: Option<&AwsHostStatus>,
-) -> Vec<Line<'static>> {
+) -> (Vec<Line<'static>>, bool) {
     let columns = match page {
         SessionPage::Activity => Columns::new(width),
         SessionPage::Accounts => Columns::accounts(width),
@@ -896,19 +855,13 @@ pub(super) fn render_session_rows(
         None,
         [MUTED; 2],
     )];
-    let (live, offline) = session_order(snap);
-    let count = live.len() + offline.len();
-    if count == 0 {
+    let rows = &snap.rows;
+    if rows.is_empty() {
         lines.push(fit_line(vec![s("No sessions recorded.", MUTED)], width));
-        return lines;
+        return (lines, false);
     }
-    let selected = cursor.min(count - 1);
-    let last_error = |tenant: &str, session: &str| {
-        snap.session_usage
-            .iter()
-            .find(|u| u.tenant_id == tenant && u.session_id == session)
-            .and_then(|u| u.last_error.as_ref())
-    };
+    let selected = cursor.min(rows.len() - 1);
+    let target = &rows[selected];
     let feedback = |tenant: &str| {
         if !matches!(page, SessionPage::Accounts) {
             return None;
@@ -916,132 +869,106 @@ pub(super) fn render_session_rows(
         accounts::feedback(snap, tenant)
     };
     let selected_feedback = if focused && height >= 2 && matches!(page, SessionPage::Accounts) {
-        live.iter()
-            .chain(offline.iter().map(|(key, _)| key))
-            .nth(selected)
-            .and_then(|(t, _)| feedback(t))
+        feedback(&target.tenant)
     } else {
         None
     };
     // Selecting a row reveals a full-width preview, also available on narrow screens.
     let detail = (focused && matches!(page, SessionPage::Activity) && height >= 2)
         .then(|| {
-            live.iter()
-                .chain(offline.iter().map(|(key, _)| key))
-                .nth(selected)
+            target
+                .usage
+                .and_then(|i| snap.session_usage[i].last_error.as_ref())
         })
-        .flatten()
-        .and_then(|(t, s)| last_error(t, s));
+        .flatten();
     let height =
         height.saturating_sub(usize::from(detail.is_some() || selected_feedback.is_some()));
     let first = (selected + 1).saturating_sub(height);
-    for (idx, ((tenant, session), status, age)) in live
-        .into_iter()
-        .map(|key| (key, "live", "-".into()))
-        .chain(offline.into_iter().map(|(key, ended)| match ended {
-            Some(ts) => (key, "closed", fmt_uptime(now.saturating_sub(ts))),
-            None => (key, "offline", "unknown".into()),
-        }))
-        .enumerate()
-        .skip(first)
-        .take(height)
-    {
-        let (label, color) = match status {
-            "live"
-                if snap
-                    .working_sessions
-                    .iter()
-                    .flatten()
-                    .any(|(t, s)| t == tenant && s == session) =>
-            {
-                static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
-                let frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-                let frame = (START.get_or_init(Instant::now).elapsed().as_millis() / 150)
-                    % frames.len() as u128;
-                (format!("{} Working", frames[frame as usize]), GOOD)
-            }
-            "live" if snap.working_sessions.is_some() || snap.active_turns == 0 => {
-                (idle::label(snap, tenant, session, now), WARN)
-            }
-            "live" => ("● Connected".into(), INPUT_TINT),
-            "closed" => (
-                format!("Closed {age} ago"),
-                closed_status_color(
-                    snap.session_usage
-                        .iter()
-                        .find(|u| u.tenant_id == tenant && u.session_id == session),
-                ),
-            ),
-            _ if width < 72 => ("Offline (?)".into(), BAD),
-            _ => ("Offline · unknown".into(), BAD),
-        };
+    let allocation = if columns.0[13] > 0 {
+        cost::allocation(snap, host)
+    } else {
+        None
+    };
+    let mut animated = false;
+    for (idx, row) in rows.iter().enumerate().skip(first).take(height) {
+        animated |= columns.0[0] != 0 && row.animated();
+        let (tenant, session) = (row.tenant.as_str(), row.session.as_str());
+        let (label, color) = row.status(snap, now, width);
         // Gateway-proven onboarding session (tenant had never completed a turn).
         // Marked on the email so the status column keeps its full width.
-        let email = if is_onboarding_session(snap, tenant, session) {
-            format!("◆ {}", tenant_email(snap, tenant))
+        let email = if row.background && columns.0[0] == 0 {
+            format!("BG {}", snap.email(tenant))
+        } else if row.onboarding {
+            format!("◆ {}", snap.email(tenant))
         } else {
-            tenant_email(snap, tenant).to_owned()
+            snap.email(tenant).to_owned()
         };
-        let usage = snap
-            .session_usage
-            .iter()
-            .find(|u| u.tenant_id == tenant && u.session_id == session);
-        let provider = if let Some(usage) = usage {
+        let usage = row.usage.map(|i| &snap.session_usage[i]);
+        let provider = if columns.0[5] == 0 {
+            None
+        } else if let Some(usage) = usage {
             usage.provider.as_deref()
         } else {
-            snap.recent_turns
-                .iter()
-                .filter(|t| t.tenant_id == tenant && t.session_id == session)
-                .max_by_key(|t| t.at_unix_s)
-                .map(|t| t.provider.as_str())
+            row.turn.map(|i| snap.recent_turns[i].provider.as_str())
         };
-        let route = match (provider, usage.and_then(|u| u.model.as_deref())) {
-            (Some(p), Some(m)) => format!("{m}{ROUTE_SEP}{p}"),
-            (Some(p), None) => format!("-{ROUTE_SEP}{p}"),
-            (None, Some(m)) => format!("{m}{ROUTE_SEP}-"),
-            _ => format!("-{ROUTE_SEP}-"),
+        let route = if columns.0[5] > 0 {
+            let model = usage.and_then(|u| u.model.as_deref()).unwrap_or("-");
+            format!("{model}{ROUTE_SEP}{}", provider.unwrap_or("-"))
+        } else {
+            String::new()
         };
-        let tokens = token_pair(
-            usage.and_then(|u| u.input_tokens),
-            usage.and_then(|u| u.output_tokens),
-            usage.and_then(|u| u.tokens),
-        );
-        let cost = usage.and_then(|u| u.api_cost_usd).map(cost);
-        let dir = snap
-            .active_workers
-            .iter()
-            .filter(|w| w.tenant_id == tenant && w.session_id == session)
-            .max_by_key(|w| w.connected_at_unix_s)
-            .and_then(|w| w.workdir.as_deref())
+        let tokens = if columns.0[3] > 0 {
+            token_pair(
+                usage.and_then(|u| u.input_tokens),
+                usage.and_then(|u| u.output_tokens),
+                usage.and_then(|u| u.tokens),
+            )
+        } else {
+            String::new()
+        };
+        let cost = usage
+            .filter(|_| columns.0[4] > 0)
+            .and_then(|u| u.api_cost_usd)
+            .map(cost);
+        let dir = row
+            .worker
+            .and_then(|i| snap.active_workers[i].workdir.as_deref())
             .unwrap_or("-");
-        let baseline = usage
-            .and_then(|u| u.stable_version_at_use.as_deref())
-            .or_else(|| newest_baseline(snap));
-        let versions = version_pair(
-            usage.and_then(|u| u.runtime_version.as_deref()),
-            usage.and_then(|u| u.client_version.as_deref()),
-            columns.0[2],
-        );
-        let entitlement = snap
-            .tenant_entitlements
-            .iter()
-            .find(|e| e.tenant_id == tenant);
-        let quota = match entitlement.map(|e| (e.remaining_seconds, e.limit_seconds)) {
+        let runtime = usage.and_then(|u| u.runtime_version.as_deref());
+        let client = usage.and_then(|u| u.client_version.as_deref());
+        let (versions, version_colors) = if columns.0[2] > 0 {
+            let baseline = usage
+                .and_then(|u| u.stable_version_at_use.as_deref())
+                .or(snap.baseline.as_deref());
+            (
+                version_pair(runtime, client, columns.0[2]),
+                [freshness(runtime, baseline), freshness(client, baseline)],
+            )
+        } else {
+            (String::new(), [MUTED; 2])
+        };
+        let entitlement = snap.entitlement(tenant);
+        let quota = match entitlement
+            .filter(|_| columns.0[10] > 0)
+            .map(|e| (e.remaining_seconds, e.limit_seconds))
+        {
             Some((Some(left), Some(total))) => {
                 format!("{}/{}", quota_hours(left), quota_hours(total))
             }
             Some((None, Some(total))) => format!("-/{}", quota_hours(total)),
             _ => "-".into(),
         };
-        let hardware = if columns.0[13] > 0 {
-            cost::tenant_compute_usd_per_hour(snap, host, tenant)
-                .map(|v| format!("${v:.5}"))
-                .unwrap_or_else(|| "-".into())
+        let hardware = allocation
+            .as_ref()
+            .map(|rate| format!("${:.5}", rate(tenant)));
+        let resources = if columns.0[19] > 0 {
+            session_resources(snap, tenant, session)
         } else {
             String::new()
         };
-        let resources = session_resources(snap, tenant, session);
-        let env_name = usage.and_then(|u| u.execution_env.as_deref());
+        let env_name = usage
+            .filter(|_| columns.0[12] > 0)
+            .and_then(|u| u.execution_env.as_deref());
         let env_label = match (env_name, usage.and_then(|u| u.execution_env_local)) {
             (Some(name), Some(local)) => {
                 format!("[{}] {name}", if local { "local" } else { "remote" })
@@ -1050,6 +977,7 @@ pub(super) fn render_session_rows(
             (None, Some(_)) => "-".to_owned(),
         };
         let error_cell = usage
+            .filter(|_| columns.0[14] > 0)
             .and_then(|u| u.last_error.as_ref())
             .map(|e| format!("{} ago {}", error_age(now, e.at_unix_s), e.message));
         let mut line = columns.row(
@@ -1061,7 +989,11 @@ pub(super) fn render_session_rows(
                 &tokens,
                 cost.as_deref().unwrap_or("-"),
                 &route,
-                usage.and_then(|u| u.last_prompt.as_deref()).unwrap_or("-"),
+                if row.background {
+                    "Background · memory extraction"
+                } else {
+                    usage.and_then(|u| u.last_prompt.as_deref()).unwrap_or("-")
+                },
                 usage.and_then(|u| u.plan_title.as_deref()).unwrap_or("-"),
                 usage
                     .and_then(|u| u.client_os.as_deref())
@@ -1071,13 +1003,13 @@ pub(super) fn render_session_rows(
                 &quota,
                 entitlement.and_then(|e| e.plan.as_deref()).unwrap_or("-"),
                 &env_label,
-                &hardware,
+                hardware.as_deref().unwrap_or("-"),
                 error_cell.as_deref().unwrap_or("-"),
                 // Gateway sessions run here even when EXEC ENV points to a local worker.
                 "serverless",
-                &build_label(usage.and_then(|u| u.client_version.as_deref())),
-                client_flag(usage.and_then(|u| u.client_version.as_deref()), "main"),
-                client_flag(usage.and_then(|u| u.client_version.as_deref()), "au"),
+                &build_label(client.filter(|_| columns.0[16] > 0)),
+                client_flag(client.filter(|_| columns.0[17] > 0), "main"),
+                client_flag(client.filter(|_| columns.0[18] > 0), "au"),
                 &resources,
                 feedback(tenant).as_deref().unwrap_or("-"),
             ],
@@ -1096,11 +1028,10 @@ pub(super) fn render_session_rows(
                     ))
                 })
                 .unwrap_or(MUTED),
-            usage.and_then(|u| u.prompt_count),
-            [
-                freshness(usage.and_then(|u| u.runtime_version.as_deref()), baseline),
-                freshness(usage.and_then(|u| u.client_version.as_deref()), baseline),
-            ],
+            usage
+                .filter(|_| !row.background)
+                .and_then(|u| u.prompt_count),
+            version_colors,
         );
         if focused && idx == selected {
             line = line.style(Style::default().bg(SELECTION));
@@ -1126,7 +1057,7 @@ pub(super) fn render_session_rows(
             BAD,
         )));
     }
-    lines
+    (lines, animated)
 }
 
 /// Executor CPU share of the host over the last window, peak heap of the

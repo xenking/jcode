@@ -21,6 +21,12 @@ use tokio::sync::{Mutex, RwLock};
 
 const ATTACH_MODEL_PREFETCH_DEBOUNCE_SECS: u64 = 15;
 
+// An update hint makes the TUI defer applying History and request a forced
+// reload before attach. A new window must be able to join a busy daemon.
+fn advertise_reload() -> bool {
+    !super::reload::hosted_reload_busy() && server_has_newer_binary()
+}
+
 #[path = "history_timing.rs"]
 mod history_timing;
 use history_timing::Timing;
@@ -32,11 +38,11 @@ use crate::provider_identity::provider_oauth_masked_email;
 use crate::provider_identity::{mask_provider_email, selected_provider_oauth_email};
 
 fn optional_token_usage_totals(totals: TokenUsageTotals) -> Option<TokenUsageTotals> {
-    (totals.messages_with_token_usage > 0 || totals.unknown_attempts > 0).then_some(totals)
+    (totals.has_history() || totals.unknown_attempts > 0).then_some(totals)
 }
 
 fn optional_total_tokens(totals: TokenUsageTotals) -> Option<(u64, u64)> {
-    (totals.messages_with_token_usage > 0).then_some((totals.input_tokens, totals.output_tokens))
+    Some((totals.prompt_tokens()?, totals.output_tokens))
 }
 
 static LAST_ATTACH_MODEL_PREFETCH: LazyLock<StdMutex<HashMap<String, Instant>>> =
@@ -61,6 +67,9 @@ fn should_debounce_attach_model_prefetch(provider_name: &str) -> bool {
 #[path = "history_provider_label.rs"]
 mod history_provider_label;
 use history_provider_label::*;
+#[path = "../../history_serving.rs"]
+mod history_serving;
+use history_serving::{busy_provider, snapshot_model, write_history_snapshot};
 
 pub(super) async fn handle_get_state(
     id: u64,
@@ -272,7 +281,7 @@ async fn build_model_catalog(
                         provider.as_ref(),
                     );
                     (
-                        persisted_model.or_else(|| Some(provider.model())),
+                        Some(snapshot_model(provider.as_ref(), persisted_model)),
                         catalog.available_models,
                         catalog.model_routes,
                         provider.service_tier(),
@@ -660,10 +669,11 @@ async fn send_history_from_persisted_session(
         SessionControlHandle::provider_for_session(session_id).as_deref(),
         provider.as_ref(),
     );
-    let provider_model = session
-        .model()
-        .map(str::to_owned)
-        .or_else(|| Some(provider.model()));
+    let live_provider = busy_provider(session_id, provider);
+    let provider_model = Some(snapshot_model(
+        live_provider.as_ref(),
+        session.model().map(str::to_owned),
+    ));
     let subagent_model = session.subagent_model().map(str::to_owned);
     let pinned_skill = session.pinned_skill().map(str::to_owned);
     let pinned_skills = Some(session.pinned_skill_names().to_vec());
@@ -737,7 +747,7 @@ async fn send_history_from_persisted_session(
         server_version: Some(jcode_build_meta::version().to_string()),
         server_name: Some(server_name.to_string()),
         server_icon: Some(server_icon.to_string()),
-        server_has_update: Some(server_has_newer_binary()),
+        server_has_update: Some(advertise_reload()),
         was_interrupted,
         reload_recovery: history_reload_recovery_snapshot(session_id),
         connection_type: None,
@@ -771,16 +781,14 @@ async fn send_history_from_persisted_session(
     timing.stage("writer_lock");
     let mut writer_guard = writer.lock().await;
     timing.stage("write");
-    if supports_turn_identity && let Some(state) = history_turn_state(sessions, session_id) {
-        let sent = writer_guard
-            .write_all(encode_event(&state).as_bytes())
-            .await;
-        if sent.is_err() {
-            timing.result(&sent);
-        }
-        sent?;
-    }
-    let mut result = writer_guard.write_all(json.as_bytes()).await;
+    let mut result = write_history_snapshot(
+        &mut writer_guard,
+        &json,
+        sessions,
+        session_id,
+        supports_turn_identity,
+    )
+    .await;
     if result.is_ok()
         && let Some(occupancy_json) = occupancy_json.as_ref()
     {
@@ -1058,7 +1066,7 @@ async fn send_history_with_guard(
             let overrides = crate::session::Session::read_agent_model_overrides(session_id);
             let overrides_ms = t.elapsed().as_millis();
             let t = Instant::now();
-            let has_update = server_has_newer_binary();
+            let has_update = advertise_reload();
             let update_ms = t.elapsed().as_millis();
             let t = Instant::now();
             let recovery = history_reload_recovery_snapshot(session_id);
@@ -1148,16 +1156,14 @@ async fn send_history_with_guard(
     let writer_lock_ms = writer_lock_start.elapsed().as_millis();
     timing.stage("write");
     let write_start = Instant::now();
-    if supports_turn_identity && let Some(state) = history_turn_state(sessions, session_id) {
-        let sent = writer_guard
-            .write_all(encode_event(&state).as_bytes())
-            .await;
-        if sent.is_err() {
-            timing.result(&sent);
-        }
-        sent?;
-    }
-    let mut result = writer_guard.write_all(json.as_bytes()).await;
+    let mut result = write_history_snapshot(
+        &mut writer_guard,
+        &json,
+        sessions,
+        session_id,
+        supports_turn_identity,
+    )
+    .await;
     if result.is_ok()
         && let Some(occupancy_json) = occupancy_json.as_ref()
     {
@@ -1225,17 +1231,6 @@ pub(super) async fn session_activity_snapshot(
                 current_tool_name: None,
             },
         )
-    })
-}
-
-fn history_turn_state(sessions: &SessionAgents, session_id: &str) -> Option<ServerEvent> {
-    let observer = sessions.turn_observer(session_id)?;
-    let (latest_turn_id, active) = observer.snapshot();
-    Some(ServerEvent::TurnState {
-        session_id: session_id.to_string(),
-        runtime_generation: observer.runtime_generation().to_string(),
-        turn_id: active.map(|identity| identity.turn_id),
-        latest_turn_id,
     })
 }
 

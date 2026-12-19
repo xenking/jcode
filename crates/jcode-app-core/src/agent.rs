@@ -87,6 +87,7 @@ mod swarm_reminder_tests;
 mod tool_handoff;
 #[cfg(test)]
 pub(crate) use tool_handoff::execute_with_background_budget as execute_callback_tool_for_test;
+mod session_lease_check;
 #[path = "agent/tools/status_guidance.rs"]
 mod status_guidance;
 #[path = "agent/tools/tool_lock.rs"]
@@ -184,206 +185,7 @@ mod cache_request;
 mod tool_replay;
 use cache_request::kv_cache_request_event;
 
-impl Agent {
-    /// Cache-retention provider. Refine generic OpenAI only with a pinned credential mode.
-    fn kv_cache_provider_identity(&self) -> String {
-        let name = self.provider.name().to_string();
-        if !name.eq_ignore_ascii_case("openai") {
-            return name;
-        }
-        match self.provider.active_explicit_credential() {
-            Some(jcode_provider_core::ResolvedCredential::ApiKey) => "openai-api".into(),
-            Some(jcode_provider_core::ResolvedCredential::Oauth) => "openai-oauth".into(),
-            None => name,
-        }
-    }
-
-    /// Prompt caches are per OAuth account; attribute failover to the account, not an eviction.
-    fn kv_cache_account_identity(&self) -> Option<String> {
-        if self.provider.active_resolved_credential()
-            != Some(jcode_provider_core::ResolvedCredential::Oauth)
-        {
-            return None;
-        }
-        // An unbound runtime authenticates with the globally active account.
-        self.provider.oauth_account_label().or_else(|| {
-            match jcode_provider_core::parse_provider_hint(self.provider.name()) {
-                Some(jcode_provider_core::ActiveProvider::Claude) => {
-                    crate::auth::claude::active_account_label()
-                }
-                Some(jcode_provider_core::ActiveProvider::OpenAI) => {
-                    crate::auth::codex::active_account_label()
-                }
-                _ => None,
-            }
-        })
-    }
-
-    #[cfg(test)]
-    fn begin_kv_cache_monitor_request(&mut self, event: &ServerEvent, model: &str) {
-        self.begin_kv_cache_monitor_request_for(event, model, &[]);
-    }
-
-    /// Begin cache telemetry for a request whose exact provider messages are
-    /// known. A provider that appends an effort update reports it here; the
-    /// classifier never infers one from the stored transcript.
-    fn begin_kv_cache_monitor_request_for(
-        &mut self,
-        event: &ServerEvent,
-        model: &str,
-        messages: &[Message],
-    ) {
-        let ServerEvent::KvCacheRequest {
-            system_static_hash,
-            tools_hash,
-            messages_hash,
-            message_hashes,
-            message_count,
-            tool_count,
-            ..
-        } = event
-        else {
-            return;
-        };
-        let effort_plan = self.provider.responses_effort_wire_plan(messages);
-        let provider = self.kv_cache_provider_identity();
-        let route = crate::kv_cache_monitor::RequestRoute {
-            // Codex OAuth publishes no retention. The cold-cache estimate lets
-            // a long idle gap explain its miss instead of reading as unknown.
-            cache_ttl_secs: crate::provider::cache_ttl_for_provider_model(&provider, Some(model))
-                .or_else(|| {
-                    crate::provider::shake_cache_ttl_for_provider_model(&provider, Some(model))
-                }),
-            ttl_is_estimate: crate::provider::cache_ttl_is_estimate(&provider),
-            provider,
-            model: model.to_string(),
-            upstream_provider: self.last_upstream_provider.clone(),
-            account: self.kv_cache_account_identity(),
-            reasoning_effort: effort_plan.top_level,
-            appended_effort_update: effort_plan.appended_update.map(|update| {
-                jcode_base::kv_cache_monitor::EffortUpdate {
-                    from: update.from.unwrap_or_else(|| "default".to_owned()),
-                    to: update.to,
-                }
-            }),
-        };
-        let signature = crate::kv_cache_monitor::RequestSignature {
-            system_static_hash: *system_static_hash,
-            tools_hash: *tools_hash,
-            tool_count: *tool_count,
-            messages_hash: *messages_hash,
-            message_hashes: message_hashes.clone(),
-            message_count: *message_count,
-        };
-        self.kv_cache_monitor.begin_request(route, signature);
-    }
-
-    /// Classify the completed request's usage. Returns the event to send when
-    /// the request missed the KV cache.
-    #[cfg(test)]
-    fn finish_kv_cache_monitor_request(
-        &mut self,
-        input: u64,
-        cache_read: Option<u64>,
-        cache_creation: Option<u64>,
-    ) -> Option<ServerEvent> {
-        self.finish_kv_cache_monitor_request_with_reconnect(
-            input,
-            cache_read,
-            cache_creation,
-            false,
-        )
-    }
-
-    fn finish_kv_cache_monitor_request_with_reconnect(
-        &mut self,
-        input: u64,
-        cache_read: Option<u64>,
-        cache_creation: Option<u64>,
-        reconnected: bool,
-    ) -> Option<ServerEvent> {
-        let reusable = crate::compaction::reusable_cache_tokens_from_usage(
-            self.provider.name(),
-            input,
-            cache_read,
-            cache_creation,
-        );
-        // The whole prefix this request carried. A request can never read back
-        // more cache than the content it sent, so a materially smaller request
-        // is a content drop, not evidence that the provider evicted a prefix it
-        // never received.
-        let prefix = crate::compaction::effective_context_tokens_from_usage(
-            self.provider.name(),
-            input,
-            cache_read,
-            cache_creation,
-        );
-        let miss =
-            self.kv_cache_monitor
-                .finish_request_with_prefix(reusable, Some(prefix), cache_read);
-        if !self.session.is_ephemeral()
-            && reusable > 0
-            && let Err(error) = self.kv_cache_monitor.save_checkpoint(self.session.id())
-        {
-            logging::warn(&format!(
-                "Failed to save KV cache baseline for {}: {error}",
-                self.session.id()
-            ));
-        }
-        let miss = miss?;
-        let reconnected = reconnected
-            && miss.documented_cause.is_none()
-            && matches!(
-                miss.reason,
-                crate::kv_cache_monitor::MissReason::LowRead
-                    | crate::kv_cache_monitor::MissReason::ZeroRead
-            );
-        let expected_refresh = miss.reason.is_expected_rewrite();
-        let label = if expected_refresh {
-            "KV_CACHE_REFRESH"
-        } else {
-            "KV_CACHE_MISS"
-        };
-        let diagnostic = format!(
-            "{label} session={} reason={} harness_caused={} missed={} expected={} read={} documented={:?}{} detail={:?}",
-            self.session.id(),
-            miss.reason.id(),
-            miss.reason.harness_caused(),
-            miss.missed_tokens,
-            miss.expected_tokens,
-            miss.read_tokens,
-            miss.documented_cause,
-            if reconnected {
-                " reconnect_before_request=true"
-            } else {
-                ""
-            },
-            miss.detail,
-        );
-        if expected_refresh {
-            logging::info(&diagnostic);
-        } else {
-            logging::warn(&diagnostic);
-        }
-        Some(ServerEvent::KvCacheMiss {
-            reason: if reconnected {
-                "after_websocket_reconnect".into()
-            } else {
-                miss.reason.id().to_string()
-            },
-            harness_caused: miss.reason.harness_caused(),
-            missed_tokens: miss.missed_tokens,
-            expected_tokens: miss.expected_tokens,
-            read_tokens: miss.read_tokens,
-            message: if reconnected {
-                format!("{} [after WebSocket reconnect]", miss.message())
-            } else {
-                miss.message()
-            },
-            documented_cause: miss.documented_cause,
-        })
-    }
-}
+mod cache_monitor;
 
 /// Usage refresh clients need after a compaction shrinks the transcript.
 ///
@@ -399,6 +201,10 @@ pub(crate) fn compaction_context_usage_event(
 ) -> Option<ServerEvent> {
     let post_tokens = post_tokens?;
     Some(ServerEvent::TokenUsage {
+        prompt_tokens: None,
+        response_only: false,
+        pricing: None,
+        cache_write_ttls: None,
         output_tps_milli: None,
         input: post_tokens,
         output: 0,
@@ -414,6 +220,10 @@ pub struct TokenUsage {
     pub output_tokens: u64,
     pub cache_read_input_tokens: Option<u64>,
     pub cache_creation_input_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pricing: Option<crate::protocol::UsagePricingStatus>,
 }
 
 #[derive(Debug, Clone)]
@@ -450,6 +260,7 @@ pub struct Agent {
     registry: Registry,
     skills: Arc<SkillRegistry>,
     session: Session,
+    auto_poke_guard: crate::todo::AutoPokeGuard,
     active_skill: Option<String>,
     allowed_tools: Option<HashSet<String>>,
     disabled_tools: HashSet<String>,
@@ -637,6 +448,7 @@ impl Agent {
             registry,
             skills,
             session,
+            auto_poke_guard: Default::default(),
             active_skill: None,
             allowed_tools,
             disabled_tools,
@@ -1704,7 +1516,7 @@ impl Agent {
         self.tool_output_scan_index = 0;
     }
 
-    pub(crate) fn session_for_history(&self) -> &Session {
+    pub fn session_for_history(&self) -> &Session {
         &self.session
     }
 
@@ -1778,11 +1590,7 @@ impl Agent {
             return;
         }
         self.finish_concurrency_tracking();
-        self.persist_soft_interrupt_snapshot();
-        self.session.mark_closed();
-        if !self.session.has_no_messages() {
-            self.persist_session_best_effort("session close state");
-        }
+        self.persist_session_exit(SessionStatus::Closed);
         self.upload_transcript_telemetry(end_reason);
         // A deferred (never begun) session has nothing to end. Ending anyway
         // would close whichever session currently owns the process slot.
@@ -1831,11 +1639,7 @@ impl Agent {
             return;
         }
         self.finish_concurrency_tracking();
-        self.persist_soft_interrupt_snapshot();
-        self.session.mark_crashed(message);
-        if !self.session.has_no_messages() {
-            self.persist_session_best_effort("session crash state");
-        }
+        self.persist_session_exit(SessionStatus::Crashed { message });
         self.upload_transcript_telemetry(crate::telemetry::SessionEndReason::Unknown);
         crate::telemetry::record_crash(
             self.provider.name(),

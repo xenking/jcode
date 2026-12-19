@@ -184,6 +184,42 @@ fn agent_completion_wakes_never_become_user_prompts() {
 }
 
 #[test]
+fn agent_completion_wakes_do_not_acknowledge_identical_client_input() {
+    let mut app = create_test_app();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let mut remote = crate::tui::backend::RemoteConnection::dummy();
+    remote.mark_history_loaded();
+    let content = "Agent jaguar completed their work.\n\nFinal response:\nTests passed.";
+    for role in [None, Some("user")] {
+        app.pending_soft_interrupts.push(content.into());
+        handle_server_event(
+            &mut app,
+            soft_interrupt_injected(content, role),
+            &mut remote,
+        );
+        assert_eq!(app.display_messages().last().unwrap().role, "swarm");
+        assert_eq!(app.pending_soft_interrupts, [content]);
+
+        handle_server_event(
+            &mut app,
+            ServerEvent::SoftInterruptInjected {
+                author: None,
+                timestamp_ms: None,
+                content: content.into(),
+                display_role: role.map(str::to_owned),
+                point: "A".into(),
+                tools_skipped: None,
+                client_ids: vec!["client-paste".into()],
+            },
+            &mut remote,
+        );
+        assert_eq!(app.display_messages().last().unwrap().role, "user");
+        assert!(app.pending_soft_interrupts.is_empty());
+    }
+}
+
+#[test]
 fn lane_aware_completion_handoff_is_a_swarm_row() {
     let mut app = create_test_app();
     let rt = tokio::runtime::Runtime::new().unwrap();
@@ -319,14 +355,20 @@ fn cross_swarm_dm_receipt_and_injection_show_one_card_per_swarm() {
 fn restored_dm_with_an_image_is_a_swarm_row_not_a_user_prompt() {
     let plain = "DM from fox: status update";
     let marked = "DM from fox: before [#img_0123456789abcdef0123456789abcdef] after";
-    let mut rows = [crate::tui::DisplayMessage::system(plain.to_owned()),
-                    crate::tui::DisplayMessage::system(marked.to_owned()),
-                    crate::tui::DisplayMessage::user("Owner prompt")];
+    let mut rows = [
+        crate::tui::DisplayMessage::system(plain.to_owned()),
+        crate::tui::DisplayMessage::system(marked.to_owned()),
+        crate::tui::DisplayMessage::user("Owner prompt"),
+    ];
     crate::tui::app::remote_notifications::normalize_swarm_delivery_messages(&mut rows);
     assert_eq!(rows[0].role, "swarm");
     assert_eq!(rows[1].role, "swarm");
     assert_eq!(rows[1].title, rows[0].title);
-    assert!(rows[1].content.contains("[#img_0123456789abcdef0123456789abcdef]"));
+    assert!(
+        rows[1]
+            .content
+            .contains("[#img_0123456789abcdef0123456789abcdef]")
+    );
     assert_eq!(rows[2].role, "user");
 }
 

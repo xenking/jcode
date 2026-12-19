@@ -61,7 +61,11 @@ pub fn notify(session_id: &str) {
 /// Notify for `source`. Only user prompts wake waits. Notifications are
 /// delivered at the next safe point like before.
 pub fn notify_if_user(session_id: &str, source: SoftInterruptSource) {
-    if source == SoftInterruptSource::User {
+    if matches!(
+        source,
+        SoftInterruptSource::User | SoftInterruptSource::JarvisUser
+    ) {
+        crate::wait_registry::notify_user_input(session_id);
         notify(session_id);
     }
 }

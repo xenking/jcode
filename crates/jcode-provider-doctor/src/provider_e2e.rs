@@ -19,14 +19,12 @@
 //! over-credited in the ledger.
 
 use crate::live_provider_probes::{
-    fetch_live_openai_compatible_models, run_live_antigravity_native_reasoning_smoke,
-    run_live_antigravity_native_smoke, run_live_antigravity_native_stream_smoke,
-    run_live_antigravity_native_tool_smoke, run_live_claude_native_reasoning_smoke,
-    run_live_claude_native_smoke, run_live_claude_native_stream_smoke,
-    run_live_claude_native_tool_smoke, run_live_native_provider_reasoning_smoke,
-    run_live_native_provider_smoke, run_live_native_provider_stream_smoke,
-    run_live_native_provider_tool_smoke, run_live_openai_compatible_smoke,
-    run_live_openai_compatible_stream_smoke, run_live_openai_compatible_tool_smoke,
+    antigravity_native_reasoning_smoke, antigravity_native_smoke, antigravity_native_stream_smoke,
+    antigravity_native_tool_smoke, claude_native_reasoning_smoke, claude_native_smoke,
+    claude_native_stream_smoke, claude_native_tool_smoke, fetch_live_openai_compatible_models,
+    native_provider_reasoning_smoke, native_provider_smoke, native_provider_stream_smoke,
+    native_provider_tool_smoke, openai_compatible_smoke, openai_compatible_stream_smoke,
+    openai_compatible_tool_smoke,
 };
 use jcode_base::auth::lifecycle::{AuthActivationRequest, validate_catalog_invariants};
 use jcode_base::live_tests::{
@@ -144,100 +142,7 @@ pub struct DoctorReport {
     pub spend: DoctorSpend,
 }
 
-/// Tokens and (when the provider reports it) dollar cost spent by a doctor run.
-///
-/// Aggregated across every billable call in the run (non-streaming chat,
-/// streaming chat, and the tool-call round-trip on the `full` tier). Lighter
-/// tiers leave this empty/zeroed.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct DoctorSpend {
-    /// Number of billable API calls made.
-    pub billable_calls: usize,
-    pub prompt_tokens: u64,
-    pub completion_tokens: u64,
-    pub total_tokens: u64,
-    /// Sum of provider-reported `cost` (USD), when present. `None` if no call
-    /// reported a cost field.
-    pub reported_cost_usd: Option<f64>,
-    /// True when at least one billable call reported a token count.
-    pub has_token_data: bool,
-}
-
-impl DoctorSpend {
-    /// Fold one API response's `usage`/`cost` JSON into the running total.
-    fn accumulate(&mut self, usage: Option<&serde_json::Value>, cost: Option<&serde_json::Value>) {
-        self.billable_calls += 1;
-        if let Some(usage) = usage {
-            let prompt = usage
-                .get("prompt_tokens")
-                .or_else(|| usage.get("input_tokens"))
-                .and_then(serde_json::Value::as_u64);
-            let completion = usage
-                .get("completion_tokens")
-                .or_else(|| usage.get("output_tokens"))
-                .and_then(serde_json::Value::as_u64);
-            let total = usage
-                .get("total_tokens")
-                .and_then(serde_json::Value::as_u64)
-                .or_else(|| match (prompt, completion) {
-                    (Some(p), Some(c)) => Some(p + c),
-                    _ => None,
-                });
-            if let Some(prompt) = prompt {
-                self.prompt_tokens += prompt;
-                self.has_token_data = true;
-            }
-            if let Some(completion) = completion {
-                self.completion_tokens += completion;
-                self.has_token_data = true;
-            }
-            if let Some(total) = total {
-                self.total_tokens += total;
-                self.has_token_data = true;
-            }
-        }
-        if let Some(cost) = cost.and_then(serde_json::Value::as_f64) {
-            *self.reported_cost_usd.get_or_insert(0.0) += cost;
-        }
-    }
-
-    /// Serialize for persistence into the ledger event metadata.
-    pub fn to_json(&self) -> serde_json::Value {
-        serde_json::json!({
-            "billable_calls": self.billable_calls,
-            "prompt_tokens": self.prompt_tokens,
-            "completion_tokens": self.completion_tokens,
-            "total_tokens": self.total_tokens,
-            "reported_cost_usd": self.reported_cost_usd,
-            "has_token_data": self.has_token_data,
-        })
-    }
-
-    /// One-line, human-readable spend summary for the doctor output.
-    pub fn human_summary(&self) -> String {
-        if self.billable_calls == 0 {
-            return "no billable API calls (no balance spent)".to_string();
-        }
-        let calls = format!(
-            "{} billable API call{}",
-            self.billable_calls,
-            if self.billable_calls == 1 { "" } else { "s" }
-        );
-        let tokens = if self.has_token_data {
-            format!(
-                ", {} tokens ({} in + {} out)",
-                self.total_tokens, self.prompt_tokens, self.completion_tokens
-            )
-        } else {
-            ", token usage not reported by provider".to_string()
-        };
-        let cost = match self.reported_cost_usd {
-            Some(cost) => format!(", provider-reported cost ${cost:.6}"),
-            None => ", cost not reported by provider".to_string(),
-        };
-        format!("{calls}{tokens}{cost}")
-    }
-}
+pub use crate::doctor_spend::DoctorSpend;
 
 impl DoctorReport {
     pub fn first_failure(&self) -> Option<&DoctorCheck> {
@@ -355,11 +260,9 @@ fn reasoning_stage_detail(stage: &jcode_base::live_tests::LiveVerificationStage)
 fn push_reasoning_check(
     result: anyhow::Result<LiveVerificationStage>,
     checks: &mut Vec<DoctorCheck>,
-    spend: &mut DoctorSpend,
 ) {
     match result {
         Ok(stage) => {
-            spend.accumulate(stage.evidence.get("usage"), stage.evidence.get("cost"));
             let detail = reasoning_stage_detail(&stage);
             checks.push(DoctorCheck::passed(
                 checkpoints::REASONING_CAPABILITY,
@@ -871,9 +774,8 @@ async fn run_native_claude_api_checks(
     spend: &mut DoctorSpend,
 ) {
     // Non-streaming completion.
-    match run_live_claude_native_smoke(selected).await {
-        Ok(stage) => {
-            spend.accumulate(stage.evidence.get("usage"), stage.evidence.get("cost"));
+    match claude_native_smoke(spend.probe(), selected).await {
+        Ok(_) => {
             checks.push(DoctorCheck::passed(
                 checkpoints::NON_STREAMING_CHAT_COMPLETION,
                 label_for(checkpoints::NON_STREAMING_CHAT_COMPLETION),
@@ -888,9 +790,8 @@ async fn run_native_claude_api_checks(
     }
 
     // Streaming completion.
-    match run_live_claude_native_stream_smoke(selected).await {
-        Ok(stage) => {
-            spend.accumulate(stage.evidence.get("usage"), stage.evidence.get("cost"));
+    match claude_native_stream_smoke(spend.probe(), selected).await {
+        Ok(_) => {
             checks.push(DoctorCheck::passed(
                 checkpoints::STREAMING_CHAT_COMPLETION,
                 label_for(checkpoints::STREAMING_CHAT_COMPLETION),
@@ -905,9 +806,8 @@ async fn run_native_claude_api_checks(
     }
 
     // Tool call + derived execution/result/smoke checkpoints (one round-trip).
-    match run_live_claude_native_tool_smoke(selected).await {
-        Ok(stage) => {
-            spend.accumulate(stage.evidence.get("usage"), stage.evidence.get("cost"));
+    match claude_native_tool_smoke(spend.probe(), selected).await {
+        Ok(_) => {
             for checkpoint in [
                 checkpoints::TOOL_CALL_PARSE,
                 checkpoints::TOOL_EXECUTION_LOOP,
@@ -939,9 +839,8 @@ async fn run_native_claude_api_checks(
 
     // Reasoning capability (observe-only; never gates readiness).
     push_reasoning_check(
-        run_live_claude_native_reasoning_smoke(selected).await,
+        claude_native_reasoning_smoke(spend.probe(), selected).await,
         checks,
-        spend,
     );
 }
 
@@ -1214,9 +1113,8 @@ async fn run_native_antigravity_api_checks(
     spend: &mut DoctorSpend,
 ) {
     // Non-streaming completion.
-    match run_live_antigravity_native_smoke(selected).await {
-        Ok(stage) => {
-            spend.accumulate(stage.evidence.get("usage"), stage.evidence.get("cost"));
+    match antigravity_native_smoke(spend.probe(), selected).await {
+        Ok(_) => {
             checks.push(DoctorCheck::passed(
                 checkpoints::NON_STREAMING_CHAT_COMPLETION,
                 label_for(checkpoints::NON_STREAMING_CHAT_COMPLETION),
@@ -1231,9 +1129,8 @@ async fn run_native_antigravity_api_checks(
     }
 
     // Streaming completion.
-    match run_live_antigravity_native_stream_smoke(selected).await {
-        Ok(stage) => {
-            spend.accumulate(stage.evidence.get("usage"), stage.evidence.get("cost"));
+    match antigravity_native_stream_smoke(spend.probe(), selected).await {
+        Ok(_) => {
             checks.push(DoctorCheck::passed(
                 checkpoints::STREAMING_CHAT_COMPLETION,
                 label_for(checkpoints::STREAMING_CHAT_COMPLETION),
@@ -1248,9 +1145,8 @@ async fn run_native_antigravity_api_checks(
     }
 
     // Tool call + derived execution/result/smoke checkpoints (one round-trip).
-    match run_live_antigravity_native_tool_smoke(selected).await {
+    match antigravity_native_tool_smoke(spend.probe(), selected).await {
         Ok(stage) => {
-            spend.accumulate(stage.evidence.get("usage"), stage.evidence.get("cost"));
             let detail = tool_stage_detail(&stage);
             for checkpoint in [
                 checkpoints::TOOL_CALL_PARSE,
@@ -1283,9 +1179,8 @@ async fn run_native_antigravity_api_checks(
 
     // Reasoning capability (observe-only; never gates readiness).
     push_reasoning_check(
-        run_live_antigravity_native_reasoning_smoke(selected).await,
+        antigravity_native_reasoning_smoke(spend.probe(), selected).await,
         checks,
-        spend,
     );
 }
 
@@ -1489,9 +1384,7 @@ impl NativeProviderKind {
                 };
                 std::sync::Arc::new(runtime)
             }
-            Self::Bedrock => {
-                std::sync::Arc::new(jcode_base::provider::bedrock::BedrockProvider::new())
-            }
+            Self::Bedrock => std::sync::Arc::new(jcode_base::provider::bedrock::metered_provider()),
             Self::Jcode => std::sync::Arc::new(jcode_base::provider::jcode::JcodeProvider::new()),
             Self::Azure => {
                 // Azure OpenAI is the OpenRouter transport configured via Azure
@@ -1866,9 +1759,8 @@ async fn run_generic_native_api_checks(
     spend: &mut DoctorSpend,
 ) {
     // Non-streaming completion.
-    match run_live_native_provider_smoke(provider, selected, label).await {
-        Ok(stage) => {
-            spend.accumulate(stage.evidence.get("usage"), stage.evidence.get("cost"));
+    match native_provider_smoke(spend.probe(), provider, selected, label).await {
+        Ok(_) => {
             checks.push(DoctorCheck::passed(
                 checkpoints::NON_STREAMING_CHAT_COMPLETION,
                 label_for(checkpoints::NON_STREAMING_CHAT_COMPLETION),
@@ -1883,9 +1775,8 @@ async fn run_generic_native_api_checks(
     }
 
     // Streaming completion.
-    match run_live_native_provider_stream_smoke(provider, selected, label).await {
-        Ok(stage) => {
-            spend.accumulate(stage.evidence.get("usage"), stage.evidence.get("cost"));
+    match native_provider_stream_smoke(spend.probe(), provider, selected, label).await {
+        Ok(_) => {
             checks.push(DoctorCheck::passed(
                 checkpoints::STREAMING_CHAT_COMPLETION,
                 label_for(checkpoints::STREAMING_CHAT_COMPLETION),
@@ -1900,9 +1791,8 @@ async fn run_generic_native_api_checks(
     }
 
     // Tool call + derived execution/result/smoke checkpoints (one round-trip).
-    match run_live_native_provider_tool_smoke(provider, selected, label).await {
+    match native_provider_tool_smoke(spend.probe(), provider, selected, label).await {
         Ok(stage) => {
-            spend.accumulate(stage.evidence.get("usage"), stage.evidence.get("cost"));
             let detail = tool_stage_detail(&stage);
             for checkpoint in [
                 checkpoints::TOOL_CALL_PARSE,
@@ -1935,9 +1825,8 @@ async fn run_generic_native_api_checks(
 
     // Reasoning capability (observe-only; never gates readiness).
     push_reasoning_check(
-        run_live_native_provider_reasoning_smoke(provider, selected, label).await,
+        native_provider_reasoning_smoke(spend.probe(), provider, selected, label).await,
         checks,
-        spend,
     );
 }
 
@@ -2186,9 +2075,8 @@ async fn run_full_api_checks(
     spend: &mut DoctorSpend,
 ) {
     // Non-streaming completion.
-    match run_live_openai_compatible_smoke(profile, api_key, selected).await {
-        Ok(stage) => {
-            spend.accumulate(stage.evidence.get("usage"), stage.evidence.get("cost"));
+    match openai_compatible_smoke(spend.probe(), profile, api_key, selected).await {
+        Ok(_) => {
             checks.push(DoctorCheck::passed(
                 checkpoints::NON_STREAMING_CHAT_COMPLETION,
                 label_for(checkpoints::NON_STREAMING_CHAT_COMPLETION),
@@ -2203,9 +2091,8 @@ async fn run_full_api_checks(
     }
 
     // Streaming completion.
-    match run_live_openai_compatible_stream_smoke(profile, api_key, selected).await {
-        Ok(stage) => {
-            spend.accumulate(stage.evidence.get("usage"), stage.evidence.get("cost"));
+    match openai_compatible_stream_smoke(spend.probe(), profile, api_key, selected).await {
+        Ok(_) => {
             checks.push(DoctorCheck::passed(
                 checkpoints::STREAMING_CHAT_COMPLETION,
                 label_for(checkpoints::STREAMING_CHAT_COMPLETION),
@@ -2220,9 +2107,8 @@ async fn run_full_api_checks(
     }
 
     // Tool call + derived execution/result/smoke checkpoints (one round-trip).
-    match run_live_openai_compatible_tool_smoke(profile, api_key, selected).await {
-        Ok(stage) => {
-            spend.accumulate(stage.evidence.get("usage"), stage.evidence.get("cost"));
+    match openai_compatible_tool_smoke(spend.probe(), profile, api_key, selected).await {
+        Ok(_) => {
             for checkpoint in [
                 checkpoints::TOOL_CALL_PARSE,
                 checkpoints::TOOL_EXECUTION_LOOP,
@@ -2495,59 +2381,6 @@ mod tests {
     }
 
     #[test]
-    fn spend_accumulates_openai_style_usage_and_cost() {
-        let mut spend = DoctorSpend::default();
-        spend.accumulate(
-            Some(&serde_json::json!({
-                "prompt_tokens": 100,
-                "completion_tokens": 40,
-                "total_tokens": 140
-            })),
-            Some(&serde_json::json!(0.0012)),
-        );
-        spend.accumulate(
-            Some(&serde_json::json!({
-                "prompt_tokens": 10,
-                "completion_tokens": 5
-            })),
-            None,
-        );
-        assert_eq!(spend.billable_calls, 2);
-        assert_eq!(spend.prompt_tokens, 110);
-        assert_eq!(spend.completion_tokens, 45);
-        // Second call has no total_tokens, so it is derived as prompt+completion.
-        assert_eq!(spend.total_tokens, 155);
-        assert!(spend.has_token_data);
-        assert_eq!(spend.reported_cost_usd, Some(0.0012));
-        assert!(spend.human_summary().contains("155 tokens"));
-        assert!(spend.human_summary().contains("$0.001200"));
-    }
-
-    #[test]
-    fn spend_handles_missing_usage_and_anthropic_style_keys() {
-        let mut spend = DoctorSpend::default();
-        // No usage at all (e.g. provider that omits it).
-        spend.accumulate(None, None);
-        assert_eq!(spend.billable_calls, 1);
-        assert!(!spend.has_token_data);
-        assert!(
-            spend
-                .human_summary()
-                .contains("token usage not reported by provider")
-        );
-
-        // Anthropic-style input_tokens/output_tokens.
-        spend.accumulate(
-            Some(&serde_json::json!({"input_tokens": 7, "output_tokens": 3})),
-            None,
-        );
-        assert_eq!(spend.prompt_tokens, 7);
-        assert_eq!(spend.completion_tokens, 3);
-        assert_eq!(spend.total_tokens, 10);
-        assert!(spend.has_token_data);
-    }
-
-    #[test]
     fn native_doctor_supports_claude_and_antigravity() {
         assert!(native_doctor_supports_provider("claude"));
         assert!(native_doctor_supports_provider("anthropic"));
@@ -2702,10 +2535,9 @@ mod tests {
     #[test]
     fn push_reasoning_check_records_pass_for_clean_turn() {
         let mut checks = Vec::new();
-        let mut spend = DoctorSpend::default();
         let stage = LiveVerificationStage::passed(checkpoints::REASONING_CAPABILITY)
             .with_evidence("reasoning_capability", serde_json::json!("opaque"));
-        push_reasoning_check(Ok(stage), &mut checks, &mut spend);
+        push_reasoning_check(Ok(stage), &mut checks);
         assert_eq!(checks.len(), 1);
         assert_eq!(checks[0].checkpoint, checkpoints::REASONING_CAPABILITY);
         assert_eq!(checks[0].status, LiveVerificationStageStatus::Passed);
@@ -2717,12 +2549,7 @@ mod tests {
         // The observe-only reasoning checkpoint must never produce a failure that
         // could flip the tier to not-ready; a probe error is recorded as skipped.
         let mut checks = Vec::new();
-        let mut spend = DoctorSpend::default();
-        push_reasoning_check(
-            Err(anyhow::anyhow!("network blip")),
-            &mut checks,
-            &mut spend,
-        );
+        push_reasoning_check(Err(anyhow::anyhow!("network blip")), &mut checks);
         assert_eq!(checks.len(), 1);
         assert_eq!(checks[0].status, LiveVerificationStageStatus::Skipped);
         assert!(!checks[0].is_failure());

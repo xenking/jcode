@@ -4,6 +4,8 @@ use super::*;
 fn render_tool_message_shows_bash_output_when_enabled() {
     crate::tui::ui::tools_ui::tests_show_bash_output_override::set(true);
     let msg = DisplayMessage {
+        codemode: None,
+        ask: None,
         role: "tool".to_string(),
         content: "one\ntwo\nthree\nfour".to_string(),
         tool_calls: Vec::new(),
@@ -34,6 +36,8 @@ fn render_tool_message_shows_bash_output_when_enabled() {
 fn render_batch_tool_message_shows_flat_and_nested_subcall_intents() {
     crate::tui::ui::tools_ui::tests_tool_call_details_override::set(true);
     let msg = DisplayMessage {
+        codemode: None,
+        ask: None,
         role: "tool".to_string(),
         content: "--- [1] read ---\nflat output\n\n--- [2] read ---\nnested output\n\nCompleted: 2 succeeded, 0 failed".to_string(),
         tool_calls: Vec::new(),
@@ -85,6 +89,8 @@ fn render_batch_tool_message_shows_flat_and_nested_subcall_intents() {
 #[test]
 fn render_tool_message_hides_bash_output() {
     let msg = DisplayMessage {
+        codemode: None,
+        ask: None,
         role: "tool".to_string(),
         content: "<class 'zip'>\n[('p', 'b'), ('a', 'a'), ('l', 'l'), ('e', 'e')]".to_string(),
         tool_calls: Vec::new(),

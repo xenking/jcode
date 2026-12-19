@@ -94,11 +94,12 @@ pub use jcode_compaction_core::{
     COMPACTION_THRESHOLD, CRITICAL_THRESHOLD, CompactionAction, CompactionEvent, CompactionStats,
     DEFAULT_TOKEN_BUDGET, EMBED_MAX_CHARS_PER_MSG, EMBEDDING_HISTORY_WINDOW,
     EMERGENCY_IMAGE_MAX_CHARS, EMERGENCY_TOOL_RESULT_MAX_CHARS, IDLE_PRECOMPACTION_TRIGGER,
-    MANUAL_COMPACT_MIN_THRESHOLD, MIN_TURNS_TO_KEEP, OUTBOUND_IMAGE_TRIM_STEP_CHARS,
-    PAYLOAD_IMAGE_CHAR_BUDGET, RECENT_TURNS_TO_KEEP, SEMANTIC_EMBED_CACHE_CAPACITY, SUMMARY_PROMPT,
-    Summary, TOKEN_HISTORY_WINDOW, TOOL_IMAGE_DECAY_KEEP_CHARS, build_compaction_prompt,
-    build_emergency_summary_text, compacted_summary_text_block, content_token_estimate,
-    conversation_block_tokens, effective_context_tokens_from_usage, emergency_strip_large_images,
+    LocalCompactionReason, MANUAL_COMPACT_MIN_THRESHOLD, MIN_TURNS_TO_KEEP,
+    OUTBOUND_IMAGE_TRIM_STEP_CHARS, PAYLOAD_IMAGE_CHAR_BUDGET, RECENT_TURNS_TO_KEEP,
+    SEMANTIC_EMBED_CACHE_CAPACITY, SUMMARY_PROMPT, Summary, TOKEN_HISTORY_WINDOW,
+    TOOL_IMAGE_DECAY_KEEP_CHARS, build_compaction_prompt, checked_prompt_tokens,
+    compacted_summary_text_block, content_token_estimate, conversation_block_tokens,
+    effective_context_tokens_from_usage, emergency_strip_large_images,
     emergency_truncate_large_payloads, estimate_compaction_tokens, is_context_limit_error,
     is_image_rejection_error, is_request_payload_too_large_error, mean_embedding,
     message_token_estimate, reusable_cache_tokens_from_usage, safe_compaction_cutoff,
@@ -253,6 +254,7 @@ struct HardThresholdWait {
 #[derive(Debug, Clone, Default)]
 struct ActiveTokenEstimate {
     tokens: usize,
+    images: image_history::ImageWindow,
     dirty: bool,
     /// Family the cached value was measured in. A value measured for another
     /// family is stale: token counts differ per tokenizer.
@@ -265,6 +267,7 @@ impl ActiveTokenEstimate {
     /// before relying on it.
     fn value(&self) -> usize {
         self.tokens
+            .saturating_sub(self.images.omitted_tokens(self.family))
     }
 
     /// Whether the cached value is stale for `family` and must be recomputed
@@ -278,35 +281,46 @@ impl ActiveTokenEstimate {
         self.dirty = true;
     }
 
-    /// Record an exact, freshly computed estimate as the trusted value.
-    fn set_exact(&mut self, tokens: usize, family: TokenFamily) {
-        self.tokens = tokens;
-        self.dirty = false;
-        self.family = family;
+    fn from_contents<'a>(
+        family: TokenFamily,
+        contents: impl Iterator<Item = &'a [ContentBlock]>,
+    ) -> Self {
+        let mut estimate = Self {
+            family,
+            ..Self::default()
+        };
+        for blocks in contents {
+            estimate.append(blocks, family);
+        }
+        estimate
     }
 
     /// Extend a trusted estimate by a newly appended message's tokens.
     ///
-    /// Mirrors the append-only fast path: the prior value is assumed accurate,
-    /// so the running sum stays trusted (dirty cleared). A message measured in
-    /// another family than the cached sum cannot be added to it.
-    fn append_exact(&mut self, tokens: usize, family: TokenFamily) {
+    /// An append cannot make an unknown prefix trustworthy.
+    fn append(&mut self, blocks: &[ContentBlock], family: TokenFamily) {
         if self.family != family {
             self.dirty = true;
             return;
         }
-        self.tokens = self.tokens.saturating_add(tokens);
-        self.dirty = false;
+        self.tokens = self
+            .tokens
+            .saturating_add(content_token_estimate(family, blocks));
+        self.images.append(blocks);
     }
 
     /// Reset to zero after a restore/clamp. Stays dirty when there may be active
     /// messages whose tokens have not been measured yet.
     fn reset_pending(&mut self, maybe_has_active: bool, family: TokenFamily) {
-        self.tokens = 0;
-        self.dirty = maybe_has_active;
-        self.family = family;
+        *self = Self {
+            family,
+            dirty: maybe_has_active,
+            ..Self::default()
+        };
     }
 }
+mod image_history;
+pub use image_history::compact_request_images;
 
 /// Manages background compaction of conversation context.
 ///
@@ -769,8 +783,7 @@ impl CompactionManager {
     pub fn notify_message_added_blocks(&mut self, content: &[ContentBlock]) {
         self.total_turns += 1;
         self.suppress_compaction_until_new_message = false;
-        self.active_tokens
-            .append_exact(content_token_estimate(self.family, content), self.family);
+        self.active_tokens.append(content, self.family);
     }
 
     /// Backward-compatible alias for `notify_message_added`.
@@ -817,21 +830,23 @@ impl CompactionManager {
     pub fn seed_restored_messages_with(&mut self, all_messages: &[Message]) {
         self.total_turns = all_messages.len();
         self.suppress_compaction_until_new_message = !all_messages.is_empty();
-        let tokens = all_messages
-            .iter()
-            .map(|message| message_token_estimate(self.family, message))
-            .sum();
-        self.active_tokens.set_exact(tokens, self.family);
+        self.active_tokens = ActiveTokenEstimate::from_contents(
+            self.family,
+            all_messages
+                .iter()
+                .map(|message| message.content.as_slice()),
+        );
     }
 
     pub fn seed_restored_stored_messages_with(&mut self, session: &crate::session::Session) {
         self.total_turns = session.message_count();
         self.suppress_compaction_until_new_message = !session.has_no_messages();
-        let tokens = session
-            .iter_messages()
-            .map(|message| content_token_estimate(self.family, &message.content))
-            .sum();
-        self.active_tokens.set_exact(tokens, self.family);
+        self.active_tokens = ActiveTokenEstimate::from_contents(
+            self.family,
+            session
+                .iter_messages()
+                .map(|message| message.content.as_slice()),
+        );
     }
 
     /// Restore a previously persisted compacted view.
@@ -877,12 +892,12 @@ impl CompactionManager {
         all_messages: &[Message],
     ) {
         self.restore_persisted_state(state, all_messages.len());
-        let tokens = self
-            .active_messages(all_messages)
-            .iter()
-            .map(|message| message_token_estimate(self.family, message))
-            .sum();
-        self.active_tokens.set_exact(tokens, self.family);
+        self.active_tokens = ActiveTokenEstimate::from_contents(
+            self.family,
+            self.active_messages(all_messages)
+                .iter()
+                .map(|message| message.content.as_slice()),
+        );
     }
 
     pub fn restore_persisted_stored_state_with(
@@ -891,11 +906,12 @@ impl CompactionManager {
         session: &crate::session::Session,
     ) {
         self.restore_persisted_state(state, session.message_count());
-        let tokens = session
-            .iter_messages_from(self.compacted_count)
-            .map(|message| content_token_estimate(self.family, &message.content))
-            .sum();
-        self.active_tokens.set_exact(tokens, self.family);
+        self.active_tokens = ActiveTokenEstimate::from_contents(
+            self.family,
+            session
+                .iter_messages_from(self.compacted_count)
+                .map(|message| message.content.as_slice()),
+        );
     }
 
     /// Compare the persisted view exactly without cloning its potentially large
@@ -974,7 +990,7 @@ impl CompactionManager {
 
     /// Record the observed token count after a completed turn.
     ///
-    /// Called by the agent after `update_compaction_usage_from_stream`.
+    /// Called by the agent after validating the observed token count.
     /// Pushes the value into the rolling history window used by the proactive
     /// and semantic modes. Also increments the cooldown counter.
     pub fn push_token_snapshot(&mut self, tokens: u64) {
@@ -1260,7 +1276,7 @@ impl CompactionManager {
             self.observed_input_tokens,
         ));
         self.compacted_count = all_messages.len();
-        self.active_tokens.set_exact(0, self.family);
+        self.active_tokens.reset_pending(false, self.family);
         true
     }
 
@@ -1323,10 +1339,13 @@ impl CompactionManager {
         if self.active_tokens.is_dirty(self.family)
             || self.active_messages_count() != self.active_messages(all_messages).len()
         {
-            self.active_messages(all_messages)
-                .iter()
-                .map(|message| message_token_estimate(self.family, message))
-                .sum()
+            ActiveTokenEstimate::from_contents(
+                self.family,
+                self.active_messages(all_messages)
+                    .iter()
+                    .map(|message| message.content.as_slice()),
+            )
+            .value()
         } else {
             self.active_tokens.value()
         }
@@ -1573,6 +1592,11 @@ impl CompactionManager {
     /// numbers.
     pub fn update_observed_input_tokens(&mut self, tokens: u64) {
         self.observed_input_tokens = Some(tokens);
+        self.observed_estimate_tokens = None;
+    }
+
+    pub fn clear_observed_input_tokens(&mut self) {
+        self.observed_input_tokens = None;
         self.observed_estimate_tokens = None;
     }
 
@@ -2155,6 +2179,7 @@ impl CompactionManager {
         // drops history while the async summary is still being produced.
         let usage = self.hard_context_usage_with(all_messages);
         if usage >= CRITICAL_THRESHOLD {
+            let mut needs_hard_compact = true;
             if self.pending_task.is_some() {
                 crate::logging::warn(&format!(
                     "[compaction] Context at {:.1}% with background compaction in flight — waiting up to {}ms before hard compact",
@@ -2171,32 +2196,13 @@ impl CompactionManager {
                     post_wait_usage * 100.0,
                 ));
                 if post_wait_usage < CRITICAL_THRESHOLD {
-                    // We may still be above the soft threshold. Let the normal
-                    // path below decide whether another async compaction should
-                    // start, but avoid dropping context now that the hard
-                    // threshold has been cleared.
+                    // Let the normal soft-threshold path decide whether to start again.
+                    needs_hard_compact = false;
                 } else {
                     crate::logging::warn(&format!(
                         "[compaction] Context still at {:.1}% after waiting for in-flight compaction; escalating to hard compact",
                         post_wait_usage * 100.0,
                     ));
-                    match self.hard_compact_with(all_messages) {
-                        Ok(dropped) => {
-                            let post_usage = self.context_usage_with(all_messages);
-                            crate::logging::info(&format!(
-                                "[compaction] Hard compact dropped {} messages, context now at {:.1}%",
-                                dropped,
-                                post_usage * 100.0,
-                            ));
-                            return CompactionAction::HardCompacted(dropped);
-                        }
-                        Err(reason) => {
-                            crate::logging::error(&format!(
-                                "[compaction] Hard compact failed at critical threshold: {}",
-                                reason
-                            ));
-                        }
-                    }
                 }
             } else {
                 crate::logging::warn(&format!(
@@ -2204,7 +2210,9 @@ impl CompactionManager {
                     usage * 100.0,
                     CRITICAL_THRESHOLD * 100.0,
                 ));
-                match self.hard_compact_with(all_messages) {
+            }
+            if needs_hard_compact {
+                match self.compact_locally_with(all_messages, LocalCompactionReason::Critical) {
                     Ok(dropped) => {
                         let post_usage = self.context_usage_with(all_messages);
                         crate::logging::info(&format!(
@@ -2530,15 +2538,6 @@ impl CompactionManager {
                     self.observed_input_tokens
                         .unwrap_or_else(|| self.token_estimate_with(all_messages) as u64)
                 };
-                let compacted_tokens: usize = self
-                    .active_messages(all_messages)
-                    .iter()
-                    .take(self.pending_cutoff)
-                    .map(|message| message_token_estimate(self.family, message))
-                    .sum();
-                let remaining_tokens = self
-                    .active_message_tokens_with(all_messages)
-                    .saturating_sub(compacted_tokens);
                 let mut summary = Summary {
                     text: result.summary_text,
                     openai_encrypted_content: result.openai_encrypted_content.map(Into::into),
@@ -2562,7 +2561,12 @@ impl CompactionManager {
                 if !all_messages.is_empty() {
                     self.compacted_count = self.compacted_count.min(all_messages.len());
                 }
-                self.active_tokens.set_exact(remaining_tokens, self.family);
+                self.active_tokens = ActiveTokenEstimate::from_contents(
+                    self.family,
+                    self.active_messages(all_messages)
+                        .iter()
+                        .map(|message| message.content.as_slice()),
+                );
                 self.plan_context = None;
                 self.warned_missing_native_summary = false;
 
@@ -2667,6 +2671,20 @@ impl CompactionManager {
     }
 
     pub fn messages_for_api_with_vision(
+        &mut self,
+        all_messages: &[Message],
+        supports_image_input: bool,
+    ) -> Vec<Message> {
+        let mut messages = self.project_continuation(all_messages, supports_image_input);
+        compact_request_images(&mut messages);
+        messages
+    }
+
+    pub fn messages_for_continuation_with(&mut self, all_messages: &[Message]) -> Vec<Message> {
+        self.project_continuation(all_messages, true)
+    }
+
+    fn project_continuation(
         &mut self,
         all_messages: &[Message],
         supports_image_input: bool,
@@ -2968,23 +2986,36 @@ impl CompactionManager {
         self.take_compaction_event()
     }
 
-    /// Emergency hard compaction: drop old messages without summarizing.
-    /// Takes the caller's full message list to inspect content.
+    /// Emergency hard compaction after a context overflow.
+    pub fn hard_compact_with(&mut self, all_messages: &[Message]) -> Result<usize, String> {
+        self.compact_locally_with(all_messages, LocalCompactionReason::ContextOverflow)
+    }
+
+    /// Checkpoint older messages without inference. The reason only describes
+    /// the checkpoint in the summary, never how much history to retain.
     ///
     /// When the remaining turns (after keeping `RECENT_TURNS_TO_KEEP`) still
     /// exceed the token budget, progressively keeps fewer turns down to
     /// `MIN_TURNS_TO_KEEP`.
-    pub fn hard_compact_with(&mut self, all_messages: &[Message]) -> Result<usize, String> {
-        self.hard_compact_to(all_messages, self.token_budget, "hard_compact")
-    }
-
     pub fn hard_compact_for_route_switch(
         &mut self,
         all_messages: &[Message],
         target: usize,
     ) -> Result<usize, String> {
-        // Leave room for the emergency summary and prompt overhead.
-        self.hard_compact_to(all_messages, target / 2, ROUTE_SWITCH_COMPACTION_TRIGGER)
+        self.hard_compact_to(
+            all_messages,
+            target / 2,
+            ROUTE_SWITCH_COMPACTION_TRIGGER,
+            LocalCompactionReason::Threshold,
+        )
+    }
+
+    pub fn compact_locally_with(
+        &mut self,
+        all_messages: &[Message],
+        reason: LocalCompactionReason,
+    ) -> Result<usize, String> {
+        self.hard_compact_to(all_messages, self.token_budget, "hard_compact", reason)
     }
 
     fn hard_compact_to(
@@ -2992,6 +3023,7 @@ impl CompactionManager {
         all_messages: &[Message],
         tail_budget: usize,
         trigger: &str,
+        reason: LocalCompactionReason,
     ) -> Result<usize, String> {
         if self.clamp_compacted_count_to_messages(all_messages, "hard_compact_start") {
             self.log_compaction_state("hard_compact_clamped", "hard_compact", all_messages);
@@ -3009,40 +3041,27 @@ impl CompactionManager {
 
         let pre_tokens = self.effective_token_count_with(all_messages) as u64;
         self.log_compaction_state("hard_compact_start", trigger, all_messages);
-        let active_token_counts: Vec<usize> = active
-            .iter()
-            .map(|message| message_token_estimate(self.family, message))
-            .collect();
-        let mut remaining_suffix_tokens = vec![0usize; active_token_counts.len() + 1];
-        for idx in (0..active_token_counts.len()).rev() {
-            remaining_suffix_tokens[idx] =
-                remaining_suffix_tokens[idx + 1].saturating_add(active_token_counts[idx]);
-        }
-
         let mut turns_to_keep = RECENT_TURNS_TO_KEEP.min(active.len().saturating_sub(1));
-        let mut cutoff;
-        loop {
-            cutoff = active.len().saturating_sub(turns_to_keep);
-            cutoff = safe_compaction_cutoff(active, cutoff);
-
+        let (cutoff, remaining) = loop {
+            let cutoff = safe_compaction_cutoff(active, active.len() - turns_to_keep);
             if cutoff > 0 {
-                let remaining_tokens = remaining_suffix_tokens[cutoff];
-                if remaining_tokens <= tail_budget {
-                    break;
+                // The suffix gets its own image window, so its cost is not
+                // the difference between two unfiltered transcript lengths.
+                let estimate = ActiveTokenEstimate::from_contents(
+                    self.family,
+                    active[cutoff..]
+                        .iter()
+                        .map(|message| message.content.as_slice()),
+                );
+                if estimate.value() <= tail_budget || turns_to_keep <= MIN_TURNS_TO_KEEP {
+                    break (cutoff, estimate);
                 }
             }
-
             if turns_to_keep <= MIN_TURNS_TO_KEEP {
-                cutoff = active.len().saturating_sub(MIN_TURNS_TO_KEEP);
-                cutoff = safe_compaction_cutoff(active, cutoff);
-                break;
+                return Err("Cannot compact: would split tool call/result pairs".to_string());
             }
             turns_to_keep = (turns_to_keep / 2).max(MIN_TURNS_TO_KEEP);
-        }
-
-        if cutoff == 0 {
-            return Err("Cannot compact — would split tool call/result pairs".to_string());
-        }
+        };
 
         // This hard compact will advance `compacted_count` and supersede any
         // in-flight background (reactive/proactive/semantic) compaction. That
@@ -3055,14 +3074,14 @@ impl CompactionManager {
         self.cancel_pending_compaction();
 
         let dropped_count = cutoff;
-        let summary_text = build_emergency_summary_text(
+        let summary_text = jcode_compaction_core::build_local_summary_text(
             self.active_summary
                 .as_ref()
                 .map(|summary| summary.text.as_str()),
-            dropped_count,
+            &active[..cutoff],
+            reason,
             pre_tokens,
             self.token_budget,
-            &active[..cutoff],
         );
 
         let summary = Summary {
@@ -3080,8 +3099,7 @@ impl CompactionManager {
             .compacted_count
             .saturating_add(cutoff)
             .min(all_messages.len());
-        self.active_tokens
-            .set_exact(remaining_suffix_tokens[cutoff], self.family);
+        self.active_tokens = remaining;
         self.active_summary = Some(summary);
         self.plan_context = None;
         self.warned_missing_native_summary = false;

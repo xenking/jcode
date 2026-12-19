@@ -1829,6 +1829,7 @@ struct RunCommandReport {
     model: String,
     text: String,
     usage: crate::agent::TokenUsage,
+    run_usage: Option<RunUsage>,
 }
 
 #[derive(Debug, Default)]
@@ -1841,7 +1842,6 @@ struct NdjsonRunState {
     status_detail: Option<String>,
     requested_service_tier: Option<String>,
     served_service_tier: Option<String>,
-    usage: crate::agent::TokenUsage,
 }
 
 impl NdjsonRunState {
@@ -1987,7 +1987,9 @@ fn validate_server_reload_report(report: &ServerReloadReport) -> Result<()> {
     // running (`had_listener == false`), or the binary was already current
     // (`already_current`). Only the not-ready handoff, where the daemon is
     // genuinely not serving yet, reports failure.
-    if report.had_listener && !report.already_current && !report.handoff_ready {
+    // A queued hosted reload has not begun handoff. Its old daemon remains
+    // usable and the report must not claim a new binary is already serving.
+    if report.reloaded && !report.handoff_ready {
         anyhow::bail!(
             "jcode server reload was requested but the new server never became ready: {}",
             report.detail
@@ -2008,7 +2010,8 @@ fn validate_server_reload_report(report: &ServerReloadReport) -> Result<()> {
 ///   already on the newest binary reports "already up to date" and does
 ///   nothing, which keeps an installer from downgrading a newer/dev daemon or
 ///   re-entering the reload-loop family (#277).
-/// - With `force == true`, the server reloads unconditionally.
+/// - `force` bypasses the version check. A serverless daemon still waits
+///   for active work to finish before dropping its gateway connections.
 /// - If no server is running, this is a successful no-op so installers can call
 ///   it unconditionally.
 pub async fn run_server_reload_command(force: bool, emit_json: bool) -> Result<()> {
@@ -2112,6 +2115,17 @@ async fn run_server_reload_command_to(
             }
             Ok(ServerEvent::ReloadProgress { step, .. }) if step == "skip" => {
                 skipped = true;
+            }
+            Ok(ServerEvent::ReloadProgress { step, message, .. }) if step == "deferred" => {
+                return emit(ServerReloadReport {
+                    socket: socket.display().to_string(),
+                    had_listener: true,
+                    forced: force,
+                    reloaded: false,
+                    already_current: false,
+                    handoff_ready: false,
+                    detail: message,
+                });
             }
             Ok(ServerEvent::ReloadProgress { .. }) => {}
             Ok(ServerEvent::Done { id }) if id == request_id => break,
@@ -2389,6 +2403,7 @@ async fn run_single_message_with_agent(
                         model: provider.model(),
                         text,
                         usage: agent.last_usage_report(),
+                        run_usage: RunUsage::collect(agent, provider.as_ref(), start_index),
                     };
                     println!("{}", serde_json::to_string_pretty(&report)?);
                 }
@@ -2536,6 +2551,9 @@ async fn run_single_message_command_plain_with_auto_poke(
     let mut delivery_budget = todo_followup::RunDeliveryBudget::default();
     let mut incomplete_budget = crate::todo::IncompleteTodoBudget::default();
     loop {
+        agent.start_auto_poke_tracking(
+            turns_completed > 0 && crate::todo::is_auto_poke_message(&next_message),
+        );
         let messages_before = agent.message_count();
         agent
             .run_once_with_attachments(&next_message, std::mem::take(&mut prompt.attachments))
@@ -2544,6 +2562,10 @@ async fn run_single_message_command_plain_with_auto_poke(
             agent.iter_messages_since(messages_before),
         ));
         turns_completed += 1;
+        if agent.auto_poke_stopped() {
+            eprintln!("{}", crate::todo::TOOL_FREE_POKE_NOTICE);
+            break;
+        }
         let todos = run_todos(agent.session_id());
         if !run_command_auto_poke_enabled() {
             if todos.iter().any(crate::todo::is_incomplete_todo) {
@@ -2703,6 +2725,9 @@ async fn run_single_message_command_capture_with_auto_poke(
     let mut delivery_budget = todo_followup::RunDeliveryBudget::default();
     let mut incomplete_budget = crate::todo::IncompleteTodoBudget::default();
     loop {
+        agent.start_auto_poke_tracking(
+            turns_completed > 0 && crate::todo::is_auto_poke_message(&next_message),
+        );
         let messages_before = agent.message_count();
         outputs.push(
             agent
@@ -2716,6 +2741,10 @@ async fn run_single_message_command_capture_with_auto_poke(
             agent.iter_messages_since(messages_before),
         ));
         turns_completed += 1;
+        if agent.auto_poke_stopped() {
+            eprintln!("{}", crate::todo::TOOL_FREE_POKE_NOTICE);
+            break;
+        }
         let todos = run_todos(agent.session_id());
         if !run_command_auto_poke_enabled() {
             if todos.iter().any(crate::todo::is_incomplete_todo) {
@@ -2865,6 +2894,7 @@ async fn run_single_message_command_ndjson(
     mut prompt: RunPrompt,
 ) -> Result<()> {
     let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
+    let run_start = agent.message_count();
     let session_id = agent.session_id().to_string();
     let provider_name =
         run_report_provider_name(provider.as_ref(), agent.session_provider_key().as_deref());
@@ -2892,6 +2922,9 @@ async fn run_single_message_command_ndjson(
     let mut delivery_budget = todo_followup::RunDeliveryBudget::default();
     let mut incomplete_budget = crate::todo::IncompleteTodoBudget::default();
     loop {
+        agent.start_auto_poke_tracking(
+            turns_completed > 0 && crate::todo::is_auto_poke_message(&next_message),
+        );
         let messages_before = agent.message_count();
         let turn_result = {
             let mut run_future = std::pin::pin!(agent.run_once_streaming_mpsc(
@@ -2937,6 +2970,14 @@ async fn run_single_message_command_ndjson(
             agent.iter_messages_since(messages_before),
         ));
         turns_completed += 1;
+        if agent.auto_poke_stopped() {
+            write_json_line(
+                &mut stdout,
+                &serde_json::json!({"type":"auto_poke_stopped", "session_id":session_id,
+                    "reason":"no_tool_calls", "message":crate::todo::TOOL_FREE_POKE_NOTICE}),
+            )?;
+            break;
+        }
         let todos = run_todos(&session_id);
         if !run_command_auto_poke_enabled() {
             if todos.iter().any(crate::todo::is_incomplete_todo) {
@@ -3158,28 +3199,15 @@ async fn run_single_message_command_ndjson(
 
     match result {
         Ok(()) => {
-            write_json_line(
-                &mut stdout,
-                &serde_json::json!({
-                    "type": "done",
-                    "session_id": session_id,
-                    "provider": provider_name,
-                    "model": provider.model(),
-                    "text": state.text,
-                    "usage": state.usage,
-                    "upstream_provider": state.upstream_provider,
-                    "connection_type": state.connection_type,
-                    "connection_phase": state.connection_phase,
-                    "status_detail": state.status_detail,
-                    "requested_service_tier": state.requested_service_tier,
-                    "reported_service_tier": state.served_service_tier,
-                    "service_tier_report_status": state.service_tier_report_status(),
-                    // Retained for compatibility; this is provider-reported
-                    // metadata, not independently verified serving evidence.
-                    "served_service_tier": state.served_service_tier,
-                }),
-            )?;
-            Ok(())
+            let report = RunCommandReport {
+                session_id,
+                provider: provider_name,
+                model: provider.model(),
+                text: std::mem::take(&mut state.text),
+                usage: agent.last_usage_report(),
+                run_usage: RunUsage::collect(agent, provider.as_ref(), run_start),
+            };
+            state.write_done(&mut stdout, &report)
         }
         Err(err) => {
             write_json_line(

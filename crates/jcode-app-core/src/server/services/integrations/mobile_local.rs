@@ -12,14 +12,22 @@ use super::live_turn::{
 use super::session_control::queue_soft_interrupt_with_images_for_session;
 use super::state::fanout_live_client_event;
 use super::{SessionAgents, SessionInterruptQueues};
-use crate::mobile_runner::{LiveSession, LocalSessionHost};
+use crate::mobile_runner::{
+    LiveAccountUsage, LiveSession, LiveSessionContext, LocalSessionActions, LocalSessionHost,
+};
 use crate::protocol::ServerEvent;
 use anyhow::Result;
 use jcode_agent_runtime::SoftInterruptSource;
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
+
+#[path = "../../mobile_session_actions.rs"]
+mod actions;
+#[path = "../../mobile_context.rs"]
+mod context;
 
 /// How long an idle-looking session may hold its agent lock (history load,
 /// attach, save) before the message is queued instead of started.
@@ -27,6 +35,8 @@ const IDLE_START_WAIT: Duration = Duration::from_secs(4);
 const IDLE_START_RETRY: Duration = Duration::from_millis(100);
 
 pub(super) struct DaemonSessions {
+    pub provider: Arc<dyn crate::provider::Provider>,
+    pub mcp_pool: Arc<tokio::sync::OnceCell<Arc<crate::mcp::SharedMcpPool>>>,
     pub sessions: SessionAgents,
     pub soft_interrupt_queues: SessionInterruptQueues,
     pub swarm: LiveTurnSwarmContext,
@@ -149,8 +159,24 @@ impl DaemonSessions {
 type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 impl LocalSessionHost for DaemonSessions {
+    fn session_actions(&self) -> Option<&dyn LocalSessionActions> {
+        Some(self)
+    }
+
     fn live_sessions(&self) -> BoxFuture<'_, Vec<LiveSession>> {
         Box::pin(self.live())
+    }
+
+    fn live_contexts<'a>(
+        &'a self,
+        sessions: &'a [LiveSession],
+        machine: &'a str,
+    ) -> BoxFuture<'a, HashMap<String, LiveSessionContext>> {
+        Box::pin(context::collect(self, sessions, machine))
+    }
+
+    fn cached_account_usage(&self) -> LiveAccountUsage {
+        super::account_usage::cached_mobile_usage()
     }
 
     fn deliver<'a>(&'a self, session_id: &'a str, text: &'a str) -> BoxFuture<'a, Result<()>> {

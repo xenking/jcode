@@ -599,6 +599,7 @@ struct ObservedStreamUsage {
     provider: String,
     model: String,
     counters: [Option<u64>; 4],
+    input_includes_cache: Option<bool>,
 }
 
 #[derive(Default)]
@@ -843,7 +844,16 @@ impl ObservedStreamUsage {
         let estimate =
             attempt.metered_source.is_none() || source == "openai-compatible:opencode-go";
         let model = resolved_model.unwrap_or(&self.model);
-        let prompt = metered_prompt_tokens(source, input, cache_read, cache_write);
+        let prompt = self.input_includes_cache.map_or_else(
+            || metered_prompt_tokens(source, input, cache_read, cache_write),
+            |inclusive| {
+                if inclusive {
+                    input
+                } else {
+                    input.saturating_add(cache_read).saturating_add(cache_write)
+                }
+            },
+        );
         if self.counters[0].is_none() || self.counters[1].is_none() {
             return (prompt, output, SpawnAttemptCost::MissingUsage);
         }
@@ -883,12 +893,24 @@ impl<F: FnMut(&str, &str, &str, Option<&str>, [Option<u64>; 4])> StreamUsageReco
         self.rate.long_cache_writes = Some(tokens);
     }
 
+    #[cfg(test)]
     pub(super) fn observe(&mut self, provider: &str, model: &str, counters: [Option<u64>; 4]) {
+        self.observe_with_layout(provider, model, counters, None);
+    }
+
+    pub(super) fn observe_with_layout(
+        &mut self,
+        provider: &str,
+        model: &str,
+        counters: [Option<u64>; 4],
+        input_includes_cache: Option<bool>,
+    ) {
         if counters.iter().any(Option::is_some) {
             self.observed = Some(ObservedStreamUsage {
                 provider: provider.to_string(),
                 model: model.to_string(),
                 counters,
+                input_includes_cache,
             });
         }
     }

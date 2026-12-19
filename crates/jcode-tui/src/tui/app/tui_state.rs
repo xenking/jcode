@@ -374,13 +374,15 @@ impl crate::tui::TuiState for App {
     }
 
     fn streaming_tokens(&self) -> (u64, u64) {
-        (
-            self.streaming.streaming_input_tokens,
-            self.streaming.streaming_output_tokens,
-        )
+        App::streaming_tokens(self)
     }
 
     fn streaming_cache_tokens(&self) -> (Option<u64>, Option<u64>) {
+        if self.streaming.streaming_usage_call_reset_pending
+            || self.streaming.streaming_context_stale
+        {
+            return (None, None);
+        }
         (
             self.streaming.streaming_cache_read_tokens,
             self.streaming.streaming_cache_creation_tokens,
@@ -403,21 +405,7 @@ impl crate::tui::TuiState for App {
     }
 
     fn elapsed(&self) -> Option<std::time::Duration> {
-        if let Some(d) = self.replay_elapsed_override {
-            return Some(d);
-        }
-        if self.is_processing() {
-            let elapsed = self
-                .visible_turn_started
-                .or(self.processing_started)
-                .map(|t| t.elapsed());
-            if elapsed.is_some() {
-                return elapsed;
-            }
-        }
-        self.split_launch_in_flight()
-            .then(|| self.pending_split_started_at.map(|t| t.elapsed()))
-            .flatten()
+        App::elapsed(self)
     }
 
     fn status(&self) -> ProcessingStatus {
@@ -526,9 +514,12 @@ impl crate::tui::TuiState for App {
     }
 
     fn total_session_tokens(&self) -> Option<(u64, u64)> {
-        // In remote mode, use tokens from server
-        // Independent mode doesn't currently track total tokens
-        self.remote_total_tokens
+        let totals = self.checked_session_tokens()?;
+        (!self.cost.tokens_partial()
+            && (self.remote_total_tokens.is_some()
+                || self.cost.observed_tokens
+                || totals != (0, 0)))
+            .then_some(totals)
     }
 
     fn session_compaction_count(&self) -> usize {
@@ -557,6 +548,10 @@ impl crate::tui::TuiState for App {
 
     fn is_replay(&self) -> bool {
         self.is_replay
+    }
+
+    fn replay_snapshot(&self) -> Option<&super::ReplayFacts> {
+        self.replay_facts().filter(|f| self.is_replay && f.snapshot)
     }
 
     fn diff_mode(&self) -> crate::config::DiffDisplayMode {
@@ -1030,6 +1025,9 @@ impl crate::tui::TuiState for App {
                     provider: crate::tui::info_widget::UsageProvider::CostBased,
                     available: true,
                     total_cost: cost as f32,
+                    tokens_partial: self
+                        .replay_facts()
+                        .is_none_or(|f| f.input_tokens.is_none() || f.output_tokens.is_none()),
                     input_tokens: self
                         .replay_facts()
                         .and_then(|f| f.input_tokens)
@@ -1039,6 +1037,22 @@ impl crate::tui::TuiState for App {
                         .and_then(|f| f.output_tokens)
                         .unwrap_or(0),
                     ..Default::default()
+                })
+                .or_else(|| {
+                    let (input_tokens, output_tokens) = self.observed_session_tokens();
+                    (self.cost.priced
+                        || input_tokens > 0
+                        || output_tokens > 0
+                        || self.session_tokens_partial())
+                    .then(|| crate::tui::info_widget::UsageInfo {
+                        provider: crate::tui::info_widget::UsageProvider::CostBased,
+                        available: self.cost.priced && self.cost.price_available(),
+                        total_cost: self.cost.total_cost as f32,
+                        tokens_partial: self.session_tokens_partial(),
+                        input_tokens,
+                        output_tokens,
+                        ..Default::default()
+                    })
                 });
             return crate::tui::info_widget::InfoWidgetData {
                 model: self.session.model().map(str::to_owned),
@@ -1248,7 +1262,9 @@ impl crate::tui::TuiState for App {
         };
 
         let history_cache = self.remote_token_usage_totals;
-        let history_prompt = history_cache.map_or(Some(0), |usage| usage.cache_prompt_tokens);
+        let history_prompt = history_cache
+            .map_or(Some(0), |usage| usage.cache_prompt_tokens)
+            .filter(|_| !self.token_accounting.cache_prompt_incomplete);
         let history_read = history_cache.map_or(0, |usage| usage.cache_read_input_tokens);
         let history_write = history_cache.map_or(0, |usage| usage.cache_creation_input_tokens);
         let history_input = history_cache.map_or(0, |usage| usage.cache_reported_input_tokens);
@@ -1268,36 +1284,38 @@ impl crate::tui::TuiState for App {
         };
         let cache_hit_info = (self.token_accounting.total_cache_prompt_tokens > 0
             || history_cache.is_some())
-        .then(|| crate::tui::info_widget::CacheHitInfo {
-            prompt_tokens: history_prompt.map(|prompt| {
-                prompt.saturating_add(self.token_accounting.total_cache_prompt_tokens)
-            }),
-            last_prompt_tokens: self.token_accounting.last_cache_prompt_tokens,
-            reported_input_tokens: history_input
-                .saturating_add(self.token_accounting.total_cache_reported_input_tokens),
-            read_tokens: history_read.saturating_add(self.token_accounting.total_cache_read_tokens),
-            creation_tokens: history_write
-                .saturating_add(self.token_accounting.total_cache_creation_tokens),
-            optimal_input_tokens: if history_read == 0 {
-                self.token_accounting.total_cache_optimal_input_tokens
-            } else {
-                0
-            },
-            last_reported_input_tokens: self.token_accounting.last_cache_reported_input_tokens,
-            last_read_tokens: self.token_accounting.last_cache_read_tokens,
-            last_creation_tokens: self.token_accounting.last_cache_creation_tokens,
-            last_optimal_input_tokens: self.token_accounting.last_cache_optimal_input_tokens,
-            miss_attributions: attributions(false),
-            expected_rewrites: attributions(true),
-            last_was_rewrite: self
-                .kv_cache
-                .kv_cache_miss_samples
-                .last()
-                .is_some_and(|sample| {
-                    sample.reason.is_expected_rewrite()
-                        && Some(sample.turn_number) == self.kv_cache.kv_cache_turn_number
-                        && sample.call_index == self.kv_cache.kv_cache_turn_call_index
+        .then_some(())
+        .and_then(|()| {
+            Some(crate::tui::info_widget::CacheHitInfo {
+                prompt_tokens: history_prompt.and_then(|prompt| {
+                    prompt.checked_add(self.token_accounting.total_cache_prompt_tokens)
                 }),
+                last_prompt_tokens: self.token_accounting.last_cache_prompt_tokens,
+                reported_input_tokens: history_input
+                    .checked_add(self.token_accounting.total_cache_reported_input_tokens)?,
+                read_tokens: history_read
+                    .checked_add(self.token_accounting.total_cache_read_tokens)?,
+                creation_tokens: history_write
+                    .checked_add(self.token_accounting.total_cache_creation_tokens)?,
+                optimal_input_tokens: if history_read == 0 && history_prompt.is_some() {
+                    self.token_accounting.total_cache_optimal_input_tokens
+                } else {
+                    0
+                },
+                last_reported_input_tokens: self.token_accounting.last_cache_reported_input_tokens,
+                last_read_tokens: self.token_accounting.last_cache_read_tokens,
+                last_creation_tokens: self.token_accounting.last_cache_creation_tokens,
+                last_optimal_input_tokens: self.token_accounting.last_cache_optimal_input_tokens,
+                miss_attributions: attributions(false),
+                expected_rewrites: attributions(true),
+                last_was_rewrite: self.kv_cache.kv_cache_miss_samples.last().is_some_and(
+                    |sample| {
+                        sample.reason.is_expected_rewrite()
+                            && Some(sample.turn_number) == self.kv_cache.kv_cache_turn_number
+                            && sample.call_index == self.kv_cache.kv_cache_turn_call_index
+                    },
+                ),
+            })
         });
 
         // Get active mermaid diagrams - only for margin mode (pinned mode uses dedicated pane)
@@ -1528,11 +1546,47 @@ impl crate::tui::TuiState for App {
             return self.provider.serving_oauth_account_label();
         }
         // SSH must avoid host-local credentials, not daemon-reported identity.
+        if self.is_serverless_session()
+            && self.remote_resolved_credential
+                == Some(jcode_provider_core::ResolvedCredential::ApiKey)
+        {
+            return None;
+        }
         remote_oauth_account_label(
             self.remote_provider_oauth_account_label.as_deref(),
-            self.session.route_api_method(),
+            self.remote_credential_route_hint(),
         )
         .map(str::to_owned)
+    }
+
+    fn serving_route(&self) -> Option<(&str, &str, Option<jcode_provider_core::ServingAuth>)> {
+        let route = self.serving_route.as_ref()?;
+        Some((&route.provider, &route.model, route.auth_method))
+    }
+
+    fn confirmed_serverless_account_key(&self) -> Option<String> {
+        use jcode_provider_core::ResolvedCredential;
+        if self.is_replay || !self.is_serverless_session() {
+            return None;
+        }
+        if !self.is_remote {
+            return self.provider.serving_account_key();
+        }
+        if !self.remote_serverless_account_confirmed {
+            return None;
+        }
+        let family = self.hosted_family(self.remote_provider_model.as_deref())?;
+        match (family, self.remote_resolved_credential?) {
+            ("openai", ResolvedCredential::ApiKey) => Some("openai-api".into()),
+            ("claude", ResolvedCredential::ApiKey) => Some("anthropic-api".into()),
+            ("openai" | "claude", ResolvedCredential::Oauth) => {
+                Some(crate::auth::account_pool::account_key(
+                    family,
+                    Some(&self.startup_oauth_account_label()?),
+                ))
+            }
+            _ => None,
+        }
     }
 
     fn diagram_mode(&self) -> crate::config::DiagramDisplayMode {
@@ -1561,6 +1615,42 @@ impl crate::tui::TuiState for App {
 
     fn federated_roster_rows(&self) -> &[crate::protocol::swarm_roster::RosterRow] {
         self.roster_rows_for_session()
+    }
+
+    fn swarm_members_for_transcript(&self) -> Vec<crate::protocol::SwarmMemberStatus> {
+        if !self.swarm_enabled {
+            return Vec::new();
+        }
+
+        // Start with the ownership-scoped gallery members. Then recover any
+        // exact session IDs recorded by spawn tool results. The latter remains
+        // safe in shared-repository swarms and survives a missing/stale parent
+        // edge in the live member snapshot.
+        let mut members = self.inline_swarm_members();
+        let mut included: std::collections::HashSet<String> = members
+            .iter()
+            .map(|member| member.session_id.clone())
+            .collect();
+        let spawned_ids: std::collections::HashSet<&str> = self
+            .display_messages
+            .iter()
+            .filter_map(|message| message.tool_data.as_ref().map(|tool| (message, tool)))
+            .filter(|(_, tool)| tool.name.eq_ignore_ascii_case("swarm"))
+            .flat_map(|(message, _)| message.content.lines())
+            .filter_map(|line| {
+                line.split_once("Spawned new agent: ")
+                    .map(|(_, id)| id.trim())
+            })
+            .collect();
+
+        for member in &self.remote_swarm_members {
+            if spawned_ids.contains(member.session_id.as_str())
+                && included.insert(member.session_id.clone())
+            {
+                members.push(member.clone());
+            }
+        }
+        members
     }
 
     fn swarm_panel_selected(&self) -> usize {

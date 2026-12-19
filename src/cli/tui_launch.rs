@@ -138,6 +138,7 @@ mod turn_envelope_tests {
 #[derive(Default)]
 pub struct TuiLaunchOptions {
     pub resume_session: Option<String>,
+    pub local_resume_from: Option<u32>,
     pub startup_hints: Option<setup_hints::StartupHints>,
     pub server_spawning: bool,
     pub fresh_spawn: bool,
@@ -150,6 +151,7 @@ pub struct TuiLaunchOptions {
 pub async fn run_tui_client(options: TuiLaunchOptions) -> Result<()> {
     let TuiLaunchOptions {
         resume_session,
+        local_resume_from,
         startup_hints,
         server_spawning,
         fresh_spawn,
@@ -213,11 +215,15 @@ pub async fn run_tui_client(options: TuiLaunchOptions) -> Result<()> {
     }
     startup_profile::mark("terminal_title");
 
-    let mut app = tui::App::new_for_remote_with_initial_model(
-        resume_session.clone(),
-        fresh_spawn,
-        initial_model_spec,
-    );
+    let mut app = if let (Some(owner), Some(id)) = (local_resume_from, &resume_session) {
+        tui::App::new_for_local_resume(id.clone(), owner)
+    } else {
+        tui::App::new_for_remote_with_initial_model(
+            resume_session.clone(),
+            fresh_spawn,
+            initial_model_spec,
+        )
+    };
     if should_show_server_spawning(server_spawning).await {
         app.set_server_spawning();
     }

@@ -47,21 +47,28 @@ pub(super) async fn prepare_serverless_transport(
                 .or(configured.as_deref())
                 .filter(|url| !url.trim().is_empty())
                 .context("--serverless requires --serverless-url or JCODE_SERVERLESS_URL")?;
-            if crate::subscription_catalog::configured_api_key().is_none() {
+            let headless = matches!(args.command, Some(Command::Run { .. }));
+            #[cfg(unix)]
+            let mobile_relay = matches!(
+                &args.command,
+                Some(Command::ApiBridge {
+                    require_serverless_context: true,
+                    ..
+                })
+            );
+            #[cfg(not(unix))]
+            let mobile_relay = false;
+            let mobile_relay = mobile_relay
+                || (headless
+                    && optional_env("JCODE_SERVERLESS_VAULT_READ_ONLY").as_deref() == Some("1"));
+            if !mobile_relay && crate::subscription_catalog::configured_api_key().is_none() {
                 anyhow::bail!(
                     "No Jcode account token found. Sign in with `jcode login jcode` or set JCODE_API_KEY."
                 );
             }
             if !args.has_socket_override() {
-                let socket = std::env::temp_dir()
-                    .join(format!("jcode-serverless-{}.sock", std::process::id()));
-                server::set_socket_path(
-                    socket
-                        .to_str()
-                        .context("Serverless socket path is not UTF-8")?,
-                );
+                server::use_per_run_socket();
             }
-            let headless = matches!(args.command, Some(Command::Run { .. }));
             let announce = args.command.is_some();
             let provider = args.provider;
             let model = args.model.clone();
@@ -69,13 +76,14 @@ pub(super) async fn prepare_serverless_transport(
             let url = url.to_owned();
             let interactive_background_boot = args.command.is_none();
             let startup = async move {
-                let exchange = tokio::time::timeout(
-                    SERVERLESS_EXCHANGE_TIMEOUT,
-                    crate::serverless_client::bootstrap_serverless_tui_env(
-                        &url,
-                        provider.as_arg_value(),
-                    ),
-                )
+                let exchange = tokio::time::timeout(SERVERLESS_EXCHANGE_TIMEOUT, async {
+                    let provider = provider.as_arg_value();
+                    if mobile_relay {
+                        crate::serverless_client::bootstrap_mobile_relay(&url, provider).await
+                    } else {
+                        crate::serverless_client::bootstrap_serverless_tui_env(&url, provider).await
+                    }
+                })
                 .await
                 .map_err(|_| anyhow::anyhow!("timed out reaching {url}"))
                 .and_then(|result| result)

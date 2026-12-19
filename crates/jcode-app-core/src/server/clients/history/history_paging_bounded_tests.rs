@@ -364,6 +364,10 @@ async fn initial_history_page_replays_context_occupancy_but_scrollback_does_not(
             cache_creation_input_tokens: None,
             request_elapsed_ms: None,
             attempt_timings: Vec::new(),
+            partial: false,
+            response_only: false,
+            unpriced: false,
+            metered_cost_nanos: None,
         }),
     );
     session.save().unwrap();

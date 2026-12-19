@@ -165,20 +165,27 @@ const COMPACTED_HISTORY_MIN_RENDERABLE_TO_TRUNCATE: usize = 80;
 /// tool messages) is never cut off, and short multi-turn histories stay whole.
 const COMPACTED_HISTORY_MIN_TURNS_TO_TRUNCATE: usize = 5;
 
-/// A relayed wait is stored as a standalone user text block. Restore its
-/// display role before counting prompt ordinals for images and turn footers.
-fn is_hosted_swarm_wait(msg: &super::StoredMessage) -> bool {
-    msg.role == Role::User
-        && msg.display_role.is_none()
-        && matches!(
-            msg.content.as_slice(),
-            [ContentBlock::Text { text, .. }]
-                if crate::message::hosted_swarm_wait_outcome(text).is_some()
-        )
+/// Last human input actually delivered to the model. Background notifications,
+/// automatic continuations and tool results also use the provider's user role.
+pub fn last_user_prompt(messages: &[super::StoredMessage]) -> Option<&str> {
+    let message = messages
+        .iter()
+        .rev()
+        .find(|msg| response_stats::is_user_prompt(msg))?;
+    // An attachment-only prompt must not fall back to the previous question.
+    message.content.iter().find_map(|block| match block {
+        ContentBlock::Text { text, .. } if !is_attached_image_label_text(text) => {
+            let text = text
+                .trim_end_matches(crate::prompt::SWARM_USER_MESSAGE_REMINDER)
+                .trim();
+            (!text.is_empty()).then_some(text)
+        }
+        _ => None,
+    })
 }
 
 fn stored_message_is_user_turn(msg: &super::StoredMessage) -> bool {
-    if !matches!(msg.role, Role::User)
+    if !response_stats::is_user_prompt(msg)
         || msg
             .author
             .as_ref()
@@ -191,20 +198,7 @@ fn stored_message_is_user_turn(msg: &super::StoredMessage) -> bool {
     {
         return false;
     }
-    // Tool results use the provider's user role, but render as tool cards,
-    // not prompts. Join the visible text just as the renderer does, then use
-    // the same legacy-wake classification as DisplayMessage::effective_role.
-    let text: String = msg
-        .content
-        .iter()
-        .filter_map(|block| match block {
-            ContentBlock::Text { text, .. } if !is_attached_image_label_text(text) => {
-                Some(text.as_str())
-            }
-            _ => None,
-        })
-        .collect();
-    !text.is_empty() && !crate::message::is_background_task_notification_content(&text)
+    msg.content.iter().any(|block| matches!(block, ContentBlock::Text { text, .. } if !text.is_empty() && !is_attached_image_label_text(text)))
 }
 
 fn stored_user_turn_count(
@@ -665,13 +659,9 @@ fn render_messages_and_images_internal(
                 &wake_role
             }
             Some(role) => role.rendered_role(),
-            None if is_hosted_swarm_wait(msg) => "background_task",
             None if is_auto_poke_user_message(msg) => "system",
             None if super::is_scheduled_task_message(msg) => "system",
-            None => match msg.role {
-                Role::User => "user",
-                Role::Assistant => "assistant",
-            },
+            None => super::display_role(msg),
         };
         // Gate continuations are model-facing instructions naming specific
         // todos and fields. In the transcript the user only wants to know a

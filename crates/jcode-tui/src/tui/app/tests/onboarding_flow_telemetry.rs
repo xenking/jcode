@@ -1,4 +1,4 @@
-// Onboarding flow: telemetry settings page and recent-project prefetch.
+// Import onboarding must leave telemetry preferences to the /telemetry command.
 
 #[test]
 fn telemetry_page_is_informational_and_returns_to_summary() {

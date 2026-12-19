@@ -558,7 +558,7 @@ fn handle_background_task_completed(app: &mut App, task: BackgroundTaskCompleted
             if app.processing_started.is_none() {
                 app.processing_started = Some(std::time::Instant::now());
             }
-            app.visible_turn_started = Some(std::time::Instant::now());
+            app.start_visible_turn();
         }
     }
 }
@@ -627,7 +627,7 @@ fn handle_background_task_stalled(app: &mut App, task: crate::bus::BackgroundTas
             if app.processing_started.is_none() {
                 app.processing_started = Some(std::time::Instant::now());
             }
-            app.visible_turn_started = Some(std::time::Instant::now());
+            app.start_visible_turn();
         }
     }
 }
@@ -683,10 +683,7 @@ fn handle_input_shell_completed(app: &mut App, shell: InputShellCompleted) {
 
 pub(super) fn finish_turn(app: &mut App) {
     app.remember_terminal_title_work();
-    let turn_duration_secs = app.display_turn_duration_secs();
-    app.token_accounting.total_input_tokens += app.streaming.streaming_input_tokens;
-    app.token_accounting.total_output_tokens += app.streaming.streaming_output_tokens;
-    app.update_cost_impl();
+    let elapsed = app.visible_turn_elapsed();
     app.is_processing = false;
     app.status = ProcessingStatus::Idle;
     app.stream_message_ended = false;
@@ -714,12 +711,10 @@ pub(super) fn finish_turn(app: &mut App) {
     );
     let followup_scheduled =
         !stopped && app.schedule_turn_end_followups_after_response(final_response);
-    if !followup_scheduled {
-        app.clear_visible_turn_started();
-        if !app.pending_queued_dispatch && app.queued_messages.is_empty() {
-            app.maybe_offer_experience_feedback();
-            app.maybe_notify_turn_complete(turn_duration_secs);
-        }
+    app.finish_visible_turn(elapsed, followup_scheduled);
+    if !followup_scheduled && !app.pending_queued_dispatch && app.queued_messages.is_empty() {
+        app.maybe_offer_experience_feedback();
+        app.maybe_notify_turn_complete(elapsed.map(|d| d.as_secs_f32()));
     }
     let _ = super::commands::maybe_begin_pending_local_transfer(app);
 }

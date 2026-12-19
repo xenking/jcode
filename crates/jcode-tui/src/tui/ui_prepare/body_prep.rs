@@ -19,6 +19,25 @@ pub(super) struct BodyRenderCtx<'a> {
     pub(super) anchored_images: Arc<super::super::inline_image_ui::AnchoredInlineImages>,
     pub(super) inline_images_visible: bool,
     pub(super) messages: &'a [DisplayMessage],
+    pub(super) swarm_members: Vec<crate::protocol::SwarmMemberStatus>,
+}
+
+impl<'a> BodyRenderCtx<'a> {
+    pub(super) fn live(app: &'a dyn TuiState, width: u16) -> Self {
+        Self {
+            app: Some(app),
+            diff_mode: app.diff_mode(),
+            width,
+            centered: app.centered_mode(),
+            prompt_number_offset: app.compacted_hidden_user_prompts(),
+            total_prompts: app.display_user_message_count(),
+            pending_count: input_ui::pending_prompt_count(app),
+            anchored_images: super::super::inline_image_ui::resolve_anchored_items_cached(app),
+            inline_images_visible: app.inline_images_visible(),
+            messages: app.display_messages(),
+            swarm_members: app.swarm_members_for_transcript(),
+        }
+    }
 }
 
 /// Render saved history through the live dispatcher and wrapping pipeline.
@@ -91,6 +110,7 @@ pub(super) fn prepare_history_preview_bounded(
             anchored_images: Arc::new(Default::default()),
             inline_images_visible: false,
             messages,
+            swarm_members: Vec::new(),
         };
         let mut acc = BodyAcc::default();
         for (idx, msg) in messages.iter().enumerate() {
@@ -149,6 +169,21 @@ pub(super) struct BodyAcc {
 }
 
 impl BodyAcc {
+    pub(super) fn wrap(self, width: u16) -> PreparedMessages {
+        wrap_lines_with_map(
+            self.lines,
+            &self.raw_plain_lines,
+            &self.line_raw_overrides,
+            &self.line_copy_offsets,
+            &self.user_line_indices,
+            &self.user_prompt_texts,
+            width,
+            &self.edit_tool_line_ranges,
+            &self.copy_targets,
+            &self.segments,
+        )
+    }
+
     /// Push a fully-rendered display line whose raw selection text is the line
     /// itself (no logical-line mapping). Seeds a contiguous raw entry and an
     /// explicit full-width override so the body's `raw_plain_lines` stays
@@ -231,6 +266,7 @@ pub(in super::super) fn prepare_body_incremental(
         anchored_images,
         inline_images_visible: app.inline_images_visible(),
         messages,
+        swarm_members: app.swarm_members_for_transcript(),
     };
 
     let mut acc = BodyAcc {
@@ -581,6 +617,7 @@ pub(in super::super) fn prepare_body_prepended(
         anchored_images: super::super::inline_image_ui::resolve_anchored_items_cached(app),
         inline_images_visible: app.inline_images_visible(),
         messages,
+        swarm_members: app.swarm_members_for_transcript(),
     };
 
     // The head sits at the very top of the transcript, so it starts with the

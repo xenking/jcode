@@ -58,6 +58,10 @@ fn assistant_message(second: i64, prompt_tokens: u64) -> StoredMessage {
             cache_creation_input_tokens: None,
             request_elapsed_ms: None,
             attempt_timings: Vec::new(),
+            partial: false,
+            response_only: false,
+            unpriced: false,
+            metered_cost_nanos: None,
         }),
     }
 }

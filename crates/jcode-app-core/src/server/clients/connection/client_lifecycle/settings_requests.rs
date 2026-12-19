@@ -32,6 +32,7 @@ impl ClientConnection {
                 handle_set_premium_mode(id, mode, &self.agent, &self.client_event_tx).await;
             }
             Request::SetModel { id, model } => {
+                self.account_retry = Default::default();
                 let turn_running = self.turn_running();
                 handle_set_model(
                     id,
@@ -56,6 +57,7 @@ impl ClientConnection {
                 automatic_failover,
             } => {
                 let turn_running = self.turn_running();
+                self.account_retry.select(&selection, automatic_failover);
                 handle_set_route(
                     id,
                     selection,

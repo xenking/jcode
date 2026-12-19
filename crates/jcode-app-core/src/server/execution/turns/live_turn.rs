@@ -189,7 +189,9 @@ async fn spawn_tracked_live_turn(
             message,
             images: Vec::new(),
             system_reminder,
-            display_role,
+            // Only server wakes default to a system notice. Mobile sends
+            // bypass this wrapper and already fan out a PeerUserMessage.
+            display_role: Some(display_role.unwrap_or(crate::session::StoredDisplayRole::System)),
             status_detail,
             report: None,
         },
@@ -262,7 +264,7 @@ pub(super) async fn spawn_live_turn(
         let start_message_index = agent.message_count();
         let pending_queue = agent.soft_interrupt_queue();
         let outcome = futures::future::Abortable::new(catch_live_turn_panic(async {
-            if !input.images.is_empty() && delivery_id.is_none() {
+            if input.display_role.is_none() && delivery_id.is_none() {
                 return super::turn_failover::process_reserved_locked_message_with_server_failover(
                     &mut agent,
                     &turn_lease,
@@ -272,7 +274,7 @@ pub(super) async fn spawn_live_turn(
                     event_tx.clone(),
                 )
                 .await;
-            }
+            };
             process_reserved_locked_context_with_server_failover(
                 &mut agent,
                 &turn_lease,

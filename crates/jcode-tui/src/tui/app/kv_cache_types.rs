@@ -2,6 +2,7 @@ use super::*;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::tui::app) struct KvCacheRequestSignature {
+    pub(in crate::tui::app) wire: crate::kv_cache_monitor::RequestWire,
     pub(in crate::tui::app) system_static_hash: u64,
     pub(in crate::tui::app) tools_hash: u64,
     pub(in crate::tui::app) messages_hash: u64,

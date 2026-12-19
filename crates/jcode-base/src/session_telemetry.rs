@@ -142,6 +142,19 @@ pub fn save_context(
     }
 }
 
+/// The latest accepted response had no usable prompt. Invalidate only the
+/// derived resume preview, never the transcript or provider activity ledger.
+pub fn clear_context(session_id: &str) {
+    if let Some(path) = path(session_id)
+        && let Err(error) = std::fs::remove_file(path)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        crate::logging::warn(&format!(
+            "Could not clear obsolete session context: {error}"
+        ));
+    }
+}
+
 pub fn load_context(session: &Session) -> Option<SessionTelemetry> {
     read_context(session.id()).filter(|snapshot| snapshot.matches_session(session))
 }
@@ -270,6 +283,11 @@ mod tests {
             route_api_method: saved.route_api_method,
             ..session.route()
         });
+        clear_context(session.id());
+        assert!(load_context(&session).is_none());
+        clear_context(session.id());
+        save_context(&session, 0, None, "openai", None, None, None);
+        assert_eq!(load_context(&session).unwrap().context_tokens, 0);
         std::fs::write(path(session.id()).unwrap(), b"{broken").unwrap();
         assert!(load_context(&session).is_none());
     }

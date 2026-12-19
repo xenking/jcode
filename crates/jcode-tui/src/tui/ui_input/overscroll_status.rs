@@ -40,16 +40,31 @@ pub(in super::super) fn draw_overscroll_status(frame: &mut Frame, app: &dyn TuiS
     }
     let data = app.info_widget_data();
 
-    let model = data
-        .model
-        .clone()
-        .filter(|m| !m.is_empty())
-        .unwrap_or_else(|| app.provider_model());
-    let provider = data
-        .provider_name
-        .clone()
-        .filter(|p| !p.is_empty())
-        .unwrap_or_else(|| app.provider_name());
+    let (mut provider, model, method) = app.serving_route().map_or_else(
+        || {
+            let provider = data
+                .provider_name
+                .clone()
+                .filter(|p| !p.is_empty() && !p.eq_ignore_ascii_case("remote"))
+                .unwrap_or_else(|| app.provider_name());
+            let model = data
+                .model
+                .clone()
+                .filter(|m| !m.is_empty())
+                .unwrap_or_else(|| app.provider_model());
+            (provider, model, None)
+        },
+        |(provider, model, method)| (provider.to_owned(), model.to_owned(), method),
+    );
+    if provider.eq_ignore_ascii_case("openrouter")
+        && let Some(upstream) = app.upstream_provider()
+        && !upstream.trim().is_empty()
+        && upstream.len() <= 96
+        && !upstream.chars().any(char::is_control)
+        && !provider.eq_ignore_ascii_case(&upstream)
+    {
+        provider = format!("OpenRouter/{upstream}");
+    }
     let machine = app.remote_status_machine();
     let remote = machine.is_some();
     let (machine, serverless) = match machine {
@@ -75,9 +90,10 @@ pub(in super::super) fn draw_overscroll_status(frame: &mut Frame, app: &dyn TuiS
                 .or_else(|| overscroll_usage_windows(&data))
         },
         cache: app.cache_ttl_status(),
-        auth: overscroll_auth_label(data.auth_method),
-        provider: (!provider.is_empty() && !overscroll_is_runtime_placeholder(&provider))
-            .then(|| overscroll_provider_display(&provider)),
+        auth: method
+            .map(overscroll_serving_auth)
+            .or_else(|| overscroll_auth_label(data.auth_method)),
+        provider: overscroll_provider(&provider, &model),
         model: (!model.is_empty() && !overscroll_is_placeholder(&model))
             .then(|| session_facts::pretty_model(&model)),
         effort: data
@@ -94,7 +110,7 @@ pub(in super::super) fn draw_overscroll_status(frame: &mut Frame, app: &dyn TuiS
         Alignment::Right
     };
     let area = match serverless {
-        Some(label) => super::serverless_badge::render(frame, &label, area),
+        Some(label) => super::serverless_badge::render(frame, &label, area, facts.route_width()),
         None => area,
     };
     let (spans, _) = overscroll_fit_facts(&facts, usize::from(area.width));
@@ -179,7 +195,7 @@ pub(super) struct OverscrollFacts {
     pub(super) branch: Option<String>,
     pub(super) git: Option<crate::tui::info_widget::GitInfo>,
     pub(super) context: Option<(usize, usize)>,
-    pub(super) cost: Option<f32>,
+    pub(super) cost: Option<String>,
     /// Prompt-cache countdown, when the provider documents a retention window.
     pub(super) cache: Option<crate::tui::CacheTtlInfo>,
     pub(super) account_remaining: Option<u8>,
@@ -188,6 +204,22 @@ pub(super) struct OverscrollFacts {
     pub(super) provider: Option<String>,
     pub(super) model: Option<String>,
     pub(super) effort: Option<String>,
+}
+
+impl OverscrollFacts {
+    fn route_width(&self) -> usize {
+        use unicode_width::UnicodeWidthStr;
+        [
+            self.auth.map(|(label, _)| label),
+            self.provider.as_deref(),
+            self.model.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|s| s.width() + 1)
+        .sum::<usize>()
+        .saturating_sub(1)
+    }
 }
 
 /// Per-fact detail level. 0 is the fullest form. Higher levels are more
@@ -325,9 +357,9 @@ pub(super) fn overscroll_fact_spans(
     }
 
     if levels.provider == 0
-        && let Some(cost) = facts.cost
+        && let Some(cost) = &facts.cost
     {
-        out.push(vec![Span::styled(format!("${cost:.4}"), muted)]);
+        out.push(vec![Span::styled(cost.clone(), muted)]);
     }
 
     if levels.provider == 0 && levels.account_windows == 0 {
@@ -665,13 +697,55 @@ pub(super) fn overscroll_context_usage(
     Some((used_tokens, limit))
 }
 
-fn overscroll_cost(data: &crate::tui::info_widget::InfoWidgetData) -> Option<f32> {
-    let info = data.usage_info.as_ref()?;
-    (info.provider == crate::tui::info_widget::UsageProvider::CostBased
-        && info.available
-        && info.total_cost.is_finite()
-        && info.total_cost >= 0.0)
-        .then_some(info.total_cost)
+pub(super) fn overscroll_cost(data: &crate::tui::info_widget::InfoWidgetData) -> Option<String> {
+    let info = data.visible_usage()?;
+    if info.provider != crate::tui::info_widget::UsageProvider::CostBased {
+        return None;
+    }
+    if let Some(note) = info.token_caveat() {
+        return Some(note.to_owned());
+    }
+    // Even a complete token report is valued at estimated API rates. The
+    // extra tilde distinguishes a live preview including unreported output.
+    let live = if info.estimated_output_cost > 0.0 {
+        "~"
+    } else {
+        ""
+    };
+    let total = info.total_cost + info.estimated_output_cost;
+    if !total.is_finite() || total < 0.0 {
+        return None;
+    }
+    if total > 0.0 && total < 0.0001 {
+        Some(format!("{live}<$0.0001 est."))
+    } else {
+        Some(format!("{live}${total:.4} est."))
+    }
+}
+
+fn overscroll_provider(provider: &str, model: &str) -> Option<String> {
+    let provider = if provider.eq_ignore_ascii_case("serverless") {
+        crate::provider::provider_for_model(model)?
+    } else {
+        provider.trim()
+    };
+    (!provider.is_empty() && !overscroll_is_runtime_placeholder(provider))
+        .then(|| overscroll_provider_display(provider))
+}
+
+fn overscroll_serving_auth(method: jcode_provider_core::ServingAuth) -> (&'static str, Color) {
+    use jcode_provider_core::ServingAuth;
+    let neutral = rgb(180, 180, 190);
+    match method {
+        ServingAuth::Oauth => ("OAuth", rgb(100, 200, 180)),
+        ServingAuth::ApiKey => ("API key", neutral),
+        ServingAuth::NoAuth => ("No auth", neutral),
+        ServingAuth::Subscription => ("Subscription", neutral),
+        ServingAuth::EntraId => ("Entra ID", neutral),
+        ServingAuth::Oidc => ("OIDC", neutral),
+        ServingAuth::AwsSdk => ("AWS SDK", neutral),
+        ServingAuth::Unknown => ("Auth unknown", neutral),
+    }
 }
 
 /// The tightest subscription window determines the remaining account allowance.

@@ -11,17 +11,25 @@
 
 use anyhow::{Context, Result};
 use jcode_serverless::auth_proxy::GRANT_HEADER;
-use reqwest::StatusCode;
 use std::collections::HashMap;
-use std::fmt;
 use std::io::{self, Write};
 use std::time::Duration;
 
 mod cancellation;
+pub mod client_view;
 pub mod conversation;
 mod credential_lifecycle;
 use credential_lifecycle::reupload_local_vault;
+pub use credential_lifecycle::{
+    exchange_grant, exchange_grant_with_routing, is_retryable_grant_exchange_error,
+};
 mod exact_route;
+mod in_flight;
+pub use in_flight::HostedTurnKey;
+mod mobile_relay;
+pub use mobile_relay::bootstrap_mobile_relay;
+pub(crate) use mobile_relay::execution as mobile_execution;
+pub(crate) use mobile_relay::mobile_models;
 mod routing_capability;
 mod routing_catalog;
 mod routing_consent;
@@ -89,6 +97,9 @@ pub const SERVERLESS_SESSION_ENV: &[&str] = &[
     SERVERLESS_TENANT_ENV,
     SERVERLESS_STORED_PROVIDERS_ENV,
     SERVERLESS_VAULT_KEYS_ENV,
+    mobile_relay::READ_ONLY,
+    "JCODE_MOBILE_EXECUTION",
+    "JCODE_MOBILE_GRANT_B64",
     SERVERLESS_URL_ENV,
 ];
 
@@ -107,6 +118,7 @@ pub async fn bootstrap_serverless_tui_env(
     gateway_url: &str,
     provider_arg: &str,
 ) -> Result<GrantExchange> {
+    crate::env::remove_var(mobile_relay::READ_ONLY);
     let account_token = crate::subscription_catalog::configured_api_key().ok_or_else(|| {
         anyhow::anyhow!(
             "No Jcode account token found. Sign in with `jcode login jcode` (or set JCODE_API_KEY) first."
@@ -270,7 +282,8 @@ mod grant_cache_tests;
 
 mod exec_worker;
 mod handoff;
-use handoff::{NativeTurn, Progress, ProgressSender, TurnOutcome};
+mod preflight;
+use handoff::{NativeTurn, TurnOutcome};
 mod inference;
 pub(crate) use inference::bound_inference_provider;
 
@@ -284,8 +297,8 @@ pub struct ServerlessGatewayProvider {
     /// The upstream model and credential route are one atomic session-local selection.
     selection: std::sync::Mutex<exact_route::Selection>,
     execution: std::sync::Arc<exec_worker::ExecutionWorker>,
-    /// Vault account key the gateway reported for the latest turn.
-    served_account: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    /// Display-only identity of the latest inference. Never used to select a route.
+    serving: std::sync::Arc<std::sync::Mutex<live_relay::ServingState>>,
     /// The agent's soft interrupt queue, drained into the running remote turn.
     interrupts: std::sync::Mutex<Option<jcode_agent_runtime::SoftInterruptQueue>>,
 }
@@ -308,16 +321,17 @@ pub async fn claim_feedback_invitation(session: &str) -> Result<bool> {
         jcode_serverless::gateway::valid_session_id(session),
         "Invalid feedback request"
     );
+    let provider = jcode_env::var(SERVERLESS_PROVIDER_ENV)?;
     let lifecycle = credential_lifecycle::GrantLifecycle::new(
         url.clone(),
         jcode_env::var(SERVERLESS_GRANT_ENV)?,
-        jcode_env::var(SERVERLESS_PROVIDER_ENV)?,
+        provider.clone(),
         jcode_env::var(SERVERLESS_TENANT_ENV)?,
     );
     let request = build_client(&url, None)?
         .post(format!("{url}/v1/feedback/invite/{session}"))
         .timeout(Duration::from_secs(10))
-        .header(GRANT_HEADER, lifecycle.grant().await?);
+        .header(GRANT_HEADER, lifecycle.grant(&provider).await?);
     let response = request.send().await?.error_for_status()?;
     anyhow::ensure!(
         response.status().is_success(),
@@ -327,84 +341,10 @@ pub async fn claim_feedback_invitation(session: &str) -> Result<bool> {
 }
 
 impl ServerlessGatewayProvider {
-    fn bind_inference(&self, session: &str) -> Option<inference::Binding> {
-        self.inference
-            .as_ref()
-            .map(|local| inference::Binding::new(session, local))
-    }
-
-    fn completion_context(
-        &self,
-        messages: &[crate::message::Message],
-        system: &str,
-    ) -> Result<(String, jcode_serverless::gateway::TurnContext, String)> {
-        let selection = self.lock_selection().clone();
-        let (prompt, mut context) = conversation::prepare_turn(messages, system)?;
-        context.feedback_enabled =
-            feedback_gateway_matches(&self.gateway_url, configured_feedback_gateway().as_deref());
-        context.reasoning_effort = self.inference.as_ref().map_or_else(
-            || selection.effective_effort(),
-            |local| local.reasoning_effort(),
-        );
-        context.submitting_client_env = Some(self.execution.client_env.to_string());
-        if let Some(local) = &self.inference {
-            context.worker_owns_loop = local.owns_agent_loop();
-            context.worker_handles_tools = local.handles_tools_internally();
-            context.route = Some(jcode_serverless::gateway::TurnRoute {
-                model: local.model(),
-                api_method: local.active_route_api_method(),
-            });
-        } else {
-            context.route = selection.route;
-        }
-        context.allow_account_failover = selection.allow_account_failover
-            && crate::config::Config::load()
-                .provider
-                .same_provider_account_failover;
-        context.retry_recoverable_rate_limits = selection.provider == "openai"
-            || (selection.provider == "anthropic"
-                && crate::config::config()
-                    .provider
-                    .anthropic_retry_recoverable_rate_limits);
-        Ok((prompt, context, selection.provider))
-    }
-
-    pub fn from_env() -> Result<Self> {
-        let gateway_url = jcode_env::var(SERVERLESS_URL_ENV)
-            .ok()
-            .filter(|url| !url.trim().is_empty())
-            .context("JCODE_SERVERLESS_URL is not set")?;
-        let grant =
-            jcode_env::var(SERVERLESS_GRANT_ENV).context("JCODE_SERVERLESS_GRANT is not set")?;
-        let provider_name =
-            jcode_env::var(SERVERLESS_PROVIDER_ENV).unwrap_or_else(|_| "anthropic".to_string());
-        Ok(Self {
-            inference: None,
-            grant_lifecycle: Some(credential_lifecycle::GrantLifecycle::new(
-                gateway_url.clone(),
-                grant.clone(),
-                provider_name.clone(),
-                jcode_env::var(SERVERLESS_TENANT_ENV)
-                    .context("JCODE_SERVERLESS_TENANT is not set")?,
-            )),
-            gateway_url,
-            grant,
-            selection: std::sync::Mutex::new(routing_catalog::initial_selection(
-                &provider_name,
-                &Self::vault_provider_keys(),
-            )),
-            served_account: Default::default(),
-            interrupts: Default::default(),
-            execution: exec_worker::ExecutionWorker::new(
-                std::env::current_dir().context("cannot determine execution workspace")?,
-            ),
-        })
-    }
-
     /// Return the uploaded provider keys for this session from the environment.
     /// Each entry is a pool key like `claude`, `claude:label`, `openai`,
     /// `openai:label`, `anthropic-api`, `openai-api`, `openrouter`, `gemini`.
-    fn vault_provider_keys() -> Vec<String> {
+    pub(crate) fn vault_provider_keys() -> Vec<String> {
         optional_serverless_env(SERVERLESS_VAULT_KEYS_ENV)
             .as_deref()
             .unwrap_or("")
@@ -481,6 +421,9 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
     /// A login added or replaced a local account: push the new snapshot to the
     /// cloud vault now so the next turn does not hit a stale vault.
     fn on_auth_changed(&self) {
+        if mobile_relay::read_only() {
+            return;
+        }
         if let Some(local) = &self.inference {
             return local.on_auth_changed();
         }
@@ -506,28 +449,63 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         _resume_session_id: Option<&str>,
     ) -> Result<crate::provider::EventStream> {
         use crate::message::StreamEvent;
-        let (prompt, mut context, route_provider) = self.completion_context(messages, _system)?;
-        let grant = match &self.grant_lifecycle {
-            Some(lifecycle) => lifecycle.grant().await?,
-            None => self.grant.clone(),
+        let (prompt, mut context) = conversation::prepare_turn(messages, _system)?;
+        if let Some(local) = &self.inference {
+            context.route = Some(inference::worker_turn_route(local.as_ref())?);
+            context.reasoning_effort = local.reasoning_effort();
+        }
+        // Bind the stream to the selected route before any await. A later call
+        // or route switch can invalidate it even during grant/worker setup.
+        use live_relay::RelayItem;
+        let (tx, rx) = tokio::sync::mpsc::channel::<RelayItem>(128);
+        let (mut selection, stream, worker) = {
+            let selected = self.lock_selection();
+            if let Some(local) = &self.inference {
+                let (stream, models, measured) = live_relay::worker_stream(self, rx);
+                (selected.clone(), stream, Some((local, models, measured)))
+            } else {
+                let stream = live_relay::serving_stream(self, &selected.provider, rx);
+                (selected.clone(), stream, None)
+            }
         };
+        context.feedback_enabled =
+            feedback_gateway_matches(&self.gateway_url, configured_feedback_gateway().as_deref());
+        context.submitting_client_env = Some(self.execution.client_env.to_string());
+        context.worker_owns_loop = self.inference.as_ref().is_some_and(|p| p.owns_agent_loop());
+        context.worker_handles_tools = self
+            .inference
+            .as_ref()
+            .is_some_and(|p| p.handles_tools_internally());
+        let first_turn = !messages
+            .iter()
+            .any(|m| m.role == crate::message::Role::Assistant);
+        context.allow_account_failover = selection.allow_account_failover
+            && crate::config::Config::load()
+                .provider
+                .same_provider_account_failover;
+        if self.inference.is_none() && selection.provider == "openai" {
+            context.allow_model_fallback = Some(selection.allow_model_fallback);
+        }
+        context.retry_recoverable_rate_limits = selection.provider == "openai"
+            || (selection.provider == "anthropic"
+                && crate::config::config()
+                    .provider
+                    .anthropic_retry_recoverable_rate_limits);
+        let grant = self.grant.clone();
+        let grant_lifecycle = self.grant_lifecycle.clone();
         // Application affinity is bound by set_session_id. A provider resume token
         // is not a local session id and must never select an execution workspace.
         let execution = self.execution.clone();
-        let generation = execution.generation();
-        let sid = execution
-            .ensure_ready_for_turn(&self.gateway_url, &grant)
-            .await?;
+        let (sid, generation) = execution.session_binding();
         context.jarvis = crate::tool::sdk::config(&sid)
             .as_ref()
             .and_then(crate::jarvis_voice::mode);
-        let binding = self.bind_inference(&sid);
-        context.inference_binding = binding.as_ref().map(|b| b.0.clone());
-        // The gateway replies once the whole turn finishes. Stream live token
-        // counters polled from the gateway meanwhile, then the final reply.
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Result<StreamEvent>>();
+        let binding = worker.map(|(local, models, measured)| {
+            (inference::Binding::new(&sid, local, models), measured)
+        });
+        context.inference_binding = binding.as_ref().map(|(b, _)| b.0.clone());
+        // Stream turn events, with progress snapshots only for legacy gateways.
         let gateway_url = self.gateway_url.clone();
-        let served_account_slot = std::sync::Arc::clone(&self.served_account);
         let interleaves = self
             .interrupts
             .lock()
@@ -535,35 +513,66 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             .clone()
             .map(InterleaveForwarder::new);
         tokio::spawn(async move {
-            let _binding = binding;
+            let _heartbeat = mobile_relay::heartbeat();
             let interleaves_fwd = interleaves.clone();
-            let (progress_tx, mut progress_rx) = tokio::sync::mpsc::unbounded_channel();
+            let (progress_tx, mut progress_rx) = live_relay::progress_channel();
             let forward_tx = tx.clone();
             let streamed = std::sync::Arc::new(std::sync::Mutex::new(LiveRelay::default()));
             let streamed_fwd = std::sync::Arc::clone(&streamed);
+            let execution_fwd = std::sync::Arc::clone(&execution);
             let local_session = sid.clone();
             let forward = tokio::spawn(async move {
                 while let Some(p) = progress_rx.recv().await {
+                    execution_fwd.observe_execution(generation, &p);
+                    if matches!(p, Progress::Handoff)
+                        && forward_tx.send(RelayItem::Reset).await.is_err()
+                    {
+                        return;
+                    }
                     let events = streamed_fwd
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .progress(p, &local_session);
                     for event in events {
-                        if let (Some(fwd), StreamEvent::SoftInterruptRelayed { content, .. }) =
-                            (&interleaves_fwd, &event)
+                        if let (
+                            Some(fwd),
+                            StreamEvent::SoftInterruptRelayed {
+                                content,
+                                display_role,
+                                client_ids,
+                            },
+                        ) = (&interleaves_fwd, &event)
                         {
-                            fwd.confirm(content);
+                            fwd.confirm(content, display_role.as_deref(), client_ids);
                         }
-                        if forward_tx.send(Ok(event)).is_err() {
+                        if forward_tx.send(RelayItem::Event(Ok(event))).await.is_err() {
                             return;
                         }
                     }
                 }
             });
             let outcome = async {
+                if context.inference_binding.is_none() {
+                    routing_catalog::reconcile_openai_default(&mut selection, first_turn).await;
+                    if context.allow_account_failover
+                        && !mobile_relay::read_only()
+                        && routing_catalog::restrict_model_denials(
+                            &mut selection,
+                            &Self::vault_provider_keys(),
+                        )
+                    {
+                        context.allow_account_failover = false;
+                    }
+                    context.route = selection.route.take();
+                }
+                context.reasoning_effort = context
+                    .reasoning_effort
+                    .or_else(|| selection.effective_effort());
+                let route_provider = selection.provider.clone();
                 let native = NativeTurn {
                     execution: &execution,
                     generation,
+                    grant_lifecycle: grant_lifecycle.as_ref(),
                     progress: &progress_tx,
                     interleaves: interleaves.as_ref(),
                 };
@@ -583,13 +592,14 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                     // instead of asking the user to restart `jcode --serverless`.
                     Err(error)
                         if context.inference_binding.is_none()
+                            && !mobile_relay::read_only()
                             && is_missing_vault_account(&error) =>
                     {
-                        let _ = tx.send(Ok(StreamEvent::StatusDetail {
+                        let _ = tx.send(RelayItem::Event(Ok(StreamEvent::StatusDetail {
                             detail:
                                 "Message received. Checking the selected account before retrying…"
                                     .into(),
-                        }));
+                        }))).await;
                         crate::logging::warn(
                             "serverless: selected account missing from vault; checking local accounts",
                         );
@@ -601,9 +611,11 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                                 }
                                 reupload.context(format!("{MISSING_VAULT_ACCOUNT} Automatic account sync failed. Check /login before sending again."))
                             })?;
-                        let _ = tx.send(Ok(StreamEvent::StatusDetail {
-                            detail: "Account synced. Retrying your message once…".into(),
-                        }));
+                        let _ = tx
+                            .send(RelayItem::Event(Ok(StreamEvent::StatusDetail {
+                                detail: "Account synced. Retrying your message once…".into(),
+                            })))
+                            .await;
                         send_turn_detailed(
                             &gateway_url,
                             &sid,
@@ -621,7 +633,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             // Dropping the stream (Stop, shutdown) abandons the request, as
             // dropping the old awaited future did.
             let outcome = tokio::select! {
-                outcome = outcome => outcome,
+                biased;
                 _ = tx.closed() => {
                     forward.abort();
                     if let Some(fwd) = &interleaves {
@@ -629,6 +641,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                     }
                     return;
                 }
+                outcome = outcome => outcome,
             };
             drop(progress_tx);
             if forward.await.is_err() {
@@ -641,36 +654,28 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                 fwd.restore_unconfirmed();
             }
             match outcome {
-                Ok((reply, served_account)) => {
-                    *served_account_slot
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner()) = served_account;
-                    let rest = streamed
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .final_rest(reply);
-                    if !rest.is_empty() {
-                        let _ = tx.send(Ok(StreamEvent::TextDelta(rest)));
-                    }
-                    let _ = tx.send(Ok(StreamEvent::MessageEnd {
-                        stop_reason: Some("end_turn".to_string()),
-                    }));
+                Ok(result) => {
+                    live_relay::finish(&tx, result, &selection.provider, &streamed, binding).await;
                 }
                 Err(error) => {
-                    let _ = tx.send(Err(error));
+                    if tx.send(RelayItem::Event(Err(error))).await.is_err() {
+                        crate::logging::debug("Hosted turn stopped before error delivery");
+                    }
                 }
             }
         });
-        Ok(Box::pin(
-            tokio_stream::wrappers::UnboundedReceiverStream::new(rx),
-        ))
+        Ok(stream)
     }
 
     fn set_session_id(&self, session_id: &str) {
         if let Some(local) = &self.inference {
             local.set_session_id(session_id);
         }
-        self.execution.set_session_id(session_id);
+        // /clear and restore can reuse the provider. Preserve the user's
+        // selected route but never carry a different session's receipt.
+        if self.execution.set_session_id(session_id) {
+            self.lock_serving().reset();
+        }
     }
 
     fn set_soft_interrupt_queue(&self, queue: jcode_agent_runtime::SoftInterruptQueue) {
@@ -696,6 +701,10 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         "serverless"
     }
 
+    fn execution_machine(&self) -> Option<String> {
+        self.execution.machine()
+    }
+
     fn model(&self) -> String {
         if let Some(local) = &self.inference {
             return local.model();
@@ -713,22 +722,54 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             .unwrap_or_else(|| format!("{} ({host})", selection.provider))
     }
 
+    fn serving_model(&self) -> Option<String> {
+        // A bound provider may also be serving other sessions or swarm forks.
+        // Only this call's consumed observation can identify its response.
+        self.lock_serving().model.clone()
+    }
+
+    fn serving_auth_method(&self) -> Option<jcode_provider_core::ServingAuth> {
+        self.lock_serving().auth_method
+    }
+
+    fn serving_provider(&self) -> Option<String> {
+        if let Some(local) = &self.inference {
+            return Some(local.display_name());
+        }
+        let selected = self.lock_selection();
+        matches!(selected.provider.as_str(), "openai" | "anthropic")
+            .then(|| selected.provider.clone())
+    }
+
     fn set_model(&self, model: &str) -> anyhow::Result<()> {
         if let Some(local) = &self.inference {
-            return local.set_model(model);
+            local.set_model(model)?;
+            self.lock_serving().reset();
+            return Ok(());
         }
         let mut selection = self.lock_selection();
         let next = selection.select(model, &self.gateway_url)?;
         if selection.provider != next.provider
             || selection.route != next.route
             || selection.allow_account_failover != next.allow_account_failover
+            || selection.allow_model_fallback != next.allow_model_fallback
         {
-            *self
-                .served_account
-                .lock()
-                .unwrap_or_else(|e| e.into_inner()) = None;
+            self.lock_serving().reset();
         }
         *selection = next;
+        Ok(())
+    }
+
+    fn set_onboarding_route(&self, selection: &crate::provider::RouteSelection) -> Result<()> {
+        if let Some(local) = &self.inference {
+            // Routing through set_model would pin the login-time default before
+            // the worker has finished discovering models for this account.
+            local.set_onboarding_route(selection)?;
+            self.lock_serving().reset();
+        } else {
+            self.set_route_selection(selection)?;
+            self.set_automatic_model_fallback_for(&selection.model, Some(&selection.api_method));
+        }
         Ok(())
     }
 
@@ -743,10 +784,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         if let Some(local) = &self.inference {
             return local.serving_account_key();
         }
-        self.served_account
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+        self.lock_serving().account.clone()
     }
 
     /// The cloud may fail over to another vault account, so report the one
@@ -758,7 +796,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         let served = self.serving_account_key();
         match served.as_deref().and_then(served_oauth_label) {
             Some(label) => Some(label),
-            None if served.is_some() => None,
+            None if served.is_some() || self.lock_serving().started => None,
             None => self.oauth_account_label(),
         }
     }
@@ -775,6 +813,27 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
 
     fn automatic_account_failover(&self) -> bool {
         self.inference.is_none() && self.lock_selection().allow_account_failover
+    }
+
+    fn automatic_model_fallback(&self) -> bool {
+        if let Some(local) = &self.inference {
+            return local.automatic_model_fallback();
+        }
+        self.lock_selection().allow_model_fallback
+    }
+
+    fn set_automatic_model_fallback_for(&self, model: &str, method: Option<&str>) {
+        if let Some(local) = &self.inference {
+            return local.set_automatic_model_fallback_for(model, method);
+        }
+        let mut selected = self.lock_selection();
+        if selected
+            .route
+            .as_ref()
+            .is_some_and(|r| r.model == model && r.api_method.as_deref() == method)
+        {
+            selected.allow_model_fallback = true;
+        }
     }
 
     fn set_account_failover_for(&self, model: &str, method: &str, enabled: bool) -> bool {
@@ -839,6 +898,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                 Some(ResolvedCredential::Oauth)
             }
             Some(_) => None,
+            None if self.lock_serving().started => None,
             None => self.active_explicit_credential(),
         }
     }
@@ -858,6 +918,9 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
     fn model_routes(&self) -> Vec<crate::provider::ModelRoute> {
         if let Some(local) = &self.inference {
             return local.model_routes();
+        }
+        if mobile_relay::read_only() {
+            return mobile_relay::routes();
         }
         routing_catalog::routes(&Self::vault_provider_keys())
     }
@@ -891,7 +954,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             inference: self.inference.as_ref().map(|p| p.fork()),
             grant_lifecycle: self.grant_lifecycle.clone(),
             selection: std::sync::Mutex::new(self.lock_selection().clone()),
-            served_account: Default::default(),
+            serving: Default::default(),
             interrupts: Default::default(),
             execution: self.execution.fork(),
         })
@@ -899,7 +962,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
 }
 
 mod live_relay;
-use live_relay::LiveRelay;
+use live_relay::{LiveRelay, Progress, ProgressOffset, ProgressSender, served_oauth_label};
 
 fn is_raw_ip_https(url: &str) -> bool {
     let Some(rest) = url.strip_prefix("https://") else {
@@ -1055,9 +1118,8 @@ fn collect_local_byok_upload() -> (
     // API keys are collected separately and appended after OAuth account
     // slots: an API key must not shadow the user's subscription accounts.
     let api_keys = local_byok_api_keys();
-    // Saved multi-account logins: import a non-exhausted account as the
-    // primary slot and the rest as `<provider>#N` alternates the runtime
-    // rotates through on rate limits. Known-exhausted accounts go last.
+    // Keep the active login as the failover source even when it is exhausted.
+    // Only routing can check consent before choosing a healthier sibling.
     if let Ok(accounts) = crate::auth::claude::list_accounts() {
         let now_ms = chrono::Utc::now().timestamp_millis();
         let usable: Vec<(String, String)> = accounts
@@ -1072,12 +1134,6 @@ fn collect_local_byok_upload() -> (
             "claude",
             crate::auth::claude::active_account_label(),
             usable,
-            |label| {
-                crate::usage::account_known_exhausted(
-                    crate::usage::MultiAccountProviderKind::Anthropic,
-                    label,
-                )
-            },
         );
     }
     if let Ok(accounts) = crate::auth::codex::list_accounts() {
@@ -1096,12 +1152,6 @@ fn collect_local_byok_upload() -> (
             "openai",
             crate::auth::codex::active_account_label(),
             usable,
-            |label| {
-                crate::usage::account_known_exhausted(
-                    crate::usage::MultiAccountProviderKind::OpenAI,
-                    label,
-                )
-            },
         );
     }
     if !creds.contains_key("anthropic")
@@ -1112,8 +1162,10 @@ fn collect_local_byok_upload() -> (
         creds.insert("anthropic".to_string(), c.access_token);
         keys.insert("anthropic".to_string(), "claude".to_string());
     }
+    // The bare `openai` account key selects ChatGPT OAuth in the vault.
+    // The generic Codex loader can also return a metered platform key.
     if !creds.contains_key("openai")
-        && let Ok(c) = crate::auth::codex::load_credentials()
+        && let Ok(c) = crate::auth::codex::load_oauth_credentials()
         && oauth_upload_is_live(c.expires_at, chrono::Utc::now().timestamp_millis())
         && !c.access_token.trim().is_empty()
     {
@@ -1156,7 +1208,6 @@ fn collect_local_byok_upload() -> (
 fn local_byok_api_keys() -> Vec<(String, String)> {
     [
         ("anthropic", "ANTHROPIC_API_KEY", "anthropic.env"),
-        ("openai", "OPENAI_API_KEY", "openai.env"),
         ("openrouter", "OPENROUTER_API_KEY", "openrouter.env"),
         ("gemini", "GEMINI_API_KEY", "gemini.env"),
     ]
@@ -1165,6 +1216,13 @@ fn local_byok_api_keys() -> Vec<(String, String)> {
         crate::provider_catalog::load_api_key_from_env_or_config(env_key, file)
             .map(|key| (provider.to_string(), key))
     })
+    // Resolve a single OpenAI key from the environment, /login, or a
+    // consented Codex auth.json, always through the metered slot path.
+    .chain(
+        crate::auth::codex::load_api_key_credentials()
+            .ok()
+            .map(|c| ("openai".to_string(), c.access_token)),
+    )
     .collect()
 }
 
@@ -1207,27 +1265,17 @@ fn provider_hidden(slot: &str, hidden: &[String]) -> bool {
     })
 }
 
-/// Order saved accounts (active first unless known exhausted, exhausted
-/// last) and insert them as `provider`, `provider#2`, `provider#3`, ...
+/// Put the active login first if present, preserving saved order for all others.
 fn insert_account_slots(
     creds: &mut HashMap<String, String>,
     keys: &mut HashMap<String, String>,
     provider: &str,
     pool_provider: &str,
     active: Option<String>,
-    accounts: Vec<(String, String)>,
-    exhausted: impl Fn(&str) -> bool,
+    mut accounts: Vec<(String, String)>,
 ) {
-    let mut ordered: Vec<(bool, bool, String, String)> = accounts
-        .into_iter()
-        .map(|(label, secret)| {
-            let is_active = active.as_deref() == Some(label.as_str());
-            (exhausted(&label), !is_active, label, secret)
-        })
-        .collect();
-    // Stable: non-exhausted before exhausted, then active before others.
-    ordered.sort_by_key(|(ex, not_active, _, _)| (*ex, *not_active));
-    for (_, _, label, secret) in ordered {
+    accounts.sort_by_key(|(label, _)| active.as_ref() != Some(label));
+    for (label, secret) in accounts {
         let pool_key = crate::auth::account_pool::account_key(pool_provider, Some(&label));
         append_slot(creds, keys, provider, secret, pool_key);
     }
@@ -1236,154 +1284,6 @@ fn insert_account_slots(
 #[cfg(test)]
 #[path = "account_slot_tests.rs"]
 mod account_slot_tests;
-
-/// Exchange a Jcode account token (+ optional BYOK credentials) for a signed
-/// `X-Jcode-Tenant-Grant` from `POST /v1/auth/exchange`.
-pub async fn exchange_grant(
-    gateway_url: &str,
-    account_token: &str,
-    provider: &str,
-    credentials: HashMap<String, String>,
-) -> Result<GrantExchange> {
-    exchange_grant_with_routing(gateway_url, account_token, provider, credentials, None).await
-}
-
-/// Exchange credentials together with a local routing policy snapshot.
-pub async fn exchange_grant_with_routing(
-    gateway_url: &str,
-    account_token: &str,
-    provider: &str,
-    credentials: HashMap<String, String>,
-    routing: Option<jcode_provider_core::VaultRoutingManifest>,
-) -> Result<GrantExchange> {
-    jcode_serverless::gateway::validate_byok_snapshot(&credentials)?;
-    let client = build_http_client(gateway_url)?;
-    if routing.is_some() {
-        routing_capability::require_routing_capability(&client, gateway_url).await?;
-    }
-    let url = format!("{}/v1/auth/exchange", gateway_url.trim_end_matches('/'));
-    let mut body = serde_json::json!({
-        "account_token": account_token,
-        "provider": provider,
-        "credentials": credentials,
-    });
-    // Cosmetic operator metadata, never an authentication or routing input.
-    if let Some(email) = crate::provider_catalog::load_env_value_from_env_or_config(
-        crate::subscription_catalog::JCODE_ACCOUNT_EMAIL_ENV,
-        crate::subscription_catalog::JCODE_ENV_FILE,
-    )
-    .filter(|email| !email.trim().is_empty())
-    {
-        body["account_email"] = serde_json::Value::String(email.trim().to_owned());
-    }
-    if let Some(routing) = routing {
-        let oauth_credentials =
-            credential_lifecycle::collect_oauth_credentials(&credentials, &routing);
-        if !oauth_credentials.is_empty() {
-            body["oauth_credentials"] = serde_json::to_value(oauth_credentials)?;
-        }
-        body["routing"] = serde_json::to_value(routing)?;
-    }
-    let resp = client
-        .post(&url)
-        .json(&body)
-        .send()
-        .await
-        .with_context(|| format!("could not reach serverless gateway at {url}"))?;
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let body = resp
-            .text()
-            .await
-            .unwrap_or_else(|error| format!("<could not read error response: {error}>"));
-        return Err(GrantExchangeRejection { status, body }.into());
-    }
-    let body = resp
-        .bytes()
-        .await
-        .context("could not read response from /v1/auth/exchange")?;
-    serde_json::from_slice(&body).context("invalid JSON from /v1/auth/exchange")
-}
-
-#[derive(Debug)]
-struct GrantExchangeRejection {
-    status: StatusCode,
-    body: String,
-}
-
-impl fmt::Display for GrantExchangeRejection {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "auth exchange failed ({}): {}",
-            self.status,
-            self.body.trim()
-        )
-    }
-}
-
-impl std::error::Error for GrantExchangeRejection {}
-
-pub fn is_retryable_grant_exchange_error(error: &anyhow::Error) -> bool {
-    if let Some(rejection) = error.downcast_ref::<GrantExchangeRejection>() {
-        let status = rejection.status;
-        return match status {
-            StatusCode::REQUEST_TIMEOUT | StatusCode::TOO_MANY_REQUESTS => true,
-            StatusCode::NOT_IMPLEMENTED | StatusCode::HTTP_VERSION_NOT_SUPPORTED => false,
-            _ => status.is_server_error(),
-        };
-    }
-    // JSON is parsed separately, so reqwest decode errors here are body reads.
-    error
-        .downcast_ref::<reqwest::Error>()
-        .is_some_and(|error| error.is_request() || error.is_timeout() || error.is_decode())
-}
-
-/// Per-process count of hosted turns in flight, keyed by session.
-mod in_flight {
-    use std::collections::HashMap;
-    use std::sync::{Mutex, OnceLock};
-
-    fn map() -> &'static Mutex<HashMap<String, usize>> {
-        static MAP: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
-        MAP.get_or_init(Default::default)
-    }
-
-    pub(super) struct Guard(String);
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            let mut map = map().lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(count) = map.get_mut(&self.0) {
-                *count -= 1;
-                if *count == 0 {
-                    map.remove(&self.0);
-                }
-            }
-        }
-    }
-
-    /// Returns the guard and whether this is the only in-flight turn.
-    pub(super) fn enter(session_id: &str) -> (Guard, bool) {
-        let mut map = map().lock().unwrap_or_else(|e| e.into_inner());
-        let count = map.entry(session_id.to_string()).or_default();
-        *count += 1;
-        (Guard(session_id.to_string()), *count == 1)
-    }
-
-    #[cfg(test)]
-    mod tests {
-        #[test]
-        fn only_sole_in_flight_turn_may_supersede() {
-            let (first, sole) = super::enter("in-flight-test");
-            assert!(sole);
-            let (_second, sole) = super::enter("in-flight-test");
-            assert!(!sole);
-            drop(first);
-            drop(_second);
-            assert!(super::enter("in-flight-test").1);
-        }
-    }
-}
 
 /// Execute a single turn on `POST /v1/sessions/<session_id>/turn`.
 pub async fn send_turn(
@@ -1405,6 +1305,11 @@ pub async fn send_turn_with_context(
     prompt: &str,
     context: Option<jcode_serverless::gateway::TurnContext>,
 ) -> Result<String> {
+    // Only the native provider owns a live, session-bound inference worker.
+    anyhow::ensure!(
+        !provider.trim().eq_ignore_ascii_case("worker"),
+        jcode_provider_core::failover::MISSING_PROVIDER
+    );
     send_turn_detailed(
         gateway_url,
         session_id,
@@ -1415,17 +1320,7 @@ pub async fn send_turn_with_context(
         None,
     )
     .await
-    .map(|(reply, _)| reply)
-}
-
-/// OAuth label inside a vault account key (`claude:work` -> `work`). API-key
-/// and unlabeled slots carry no saved OAuth account.
-fn served_oauth_label(account_key: &str) -> Option<String> {
-    let (prefix, label) = account_key.split_once(':')?;
-    matches!(prefix, "claude" | "openai")
-        .then(|| label.trim())
-        .filter(|label| !label.is_empty())
-        .map(str::to_string)
+    .map(|result| result.response)
 }
 
 // Only explicit plan titles belong in turn metadata. Picker titles can fall
@@ -1456,8 +1351,8 @@ fn is_missing_vault_account(error: &anyhow::Error) -> bool {
     error.to_string().starts_with(MISSING_VAULT_ACCOUNT)
 }
 
-/// Like [`send_turn_with_context`], also returning the vault account key the
-/// gateway reports as having served the turn.
+/// Like [`send_turn_with_context`], also returning the gateway's display-only
+/// serving account and model, when available.
 async fn send_turn_detailed(
     gateway_url: &str,
     session_id: &str,
@@ -1466,7 +1361,7 @@ async fn send_turn_detailed(
     prompt: &str,
     context: Option<jcode_serverless::gateway::TurnContext>,
     native: Option<&NativeTurn<'_>>,
-) -> Result<(String, Option<String>)> {
+) -> Result<handoff::FinishedTurn> {
     let request = jcode_serverless::gateway::TurnRequest {
         prompt: prompt.to_string(),
         plan_title: turn_plan_title(session_id),
@@ -1479,13 +1374,12 @@ async fn send_turn_detailed(
 /// Read a streaming turn response: forward live progress, then return the
 /// terminal event's status and body, identical to a non-streaming reply.
 async fn read_turn_events(
-    resp: reqwest::Response,
+    body: impl futures::io::AsyncRead + Unpin,
     progress: Option<&ProgressSender>,
     observed: &mut bool,
     sync_vault: impl std::future::Future<Output = ()>,
     can_lookup: bool,
 ) -> Result<(reqwest::StatusCode, String)> {
-    use futures::TryStreamExt;
     use futures::io::{AsyncBufReadExt, BufReader};
 
     #[derive(serde::Deserialize)]
@@ -1493,6 +1387,11 @@ async fn read_turn_events(
     enum Event {
         Progress {
             text: Option<String>,
+            served_account: Option<String>,
+            served_model: Option<String>,
+            execution_machine: Option<String>,
+            #[serde(default)]
+            seq: u64,
             #[serde(default)]
             vault_sync_requested: bool,
             #[serde(default)]
@@ -1516,15 +1415,11 @@ async fn read_turn_events(
 
     // One data line per gateway frame. Wait for a complete blank-line
     // delimiter (LF or CRLF) before trusting an end event or handoff token.
-    let body = resp
-        .bytes_stream()
-        .map_err(io::Error::other)
-        .into_async_read();
     let mut reader = BufReader::new(body);
     let mut buffer = String::new();
     let mut pending = None;
     let mut sync_vault = Some(sync_vault);
-    let mut live = jcode_serverless::gateway::LiveTurnProgress::default();
+    let mut offset = ProgressOffset::default();
     loop {
         buffer.clear();
         // The gateway sends a heartbeat every 15s even during long tools.
@@ -1560,6 +1455,10 @@ async fn read_turn_events(
         match pending.take() {
             Some(Event::Progress {
                 text,
+                served_account,
+                served_model,
+                execution_machine,
+                seq,
                 vault_sync_requested,
                 silent_video_preview,
                 committed,
@@ -1568,28 +1467,37 @@ async fn read_turn_events(
                 input_tokens,
                 output_tokens,
             }) => {
-                live.committed |= committed;
-                live.silent_video_preview |= silent_video_preview;
+                // Keep counters for the work/replay fence, never settlement.
+                // A sparse delta may already describe the next request.
+                let mut frame = jcode_serverless::gateway::LiveTurnProgress {
+                    served_account,
+                    served_model,
+                    execution_machine,
+                    seq,
+                    committed,
+                    silent_video_preview,
+                    input_tokens,
+                    output_tokens,
+                    ..Default::default()
+                };
+                let workers_changed = worker_live.is_some();
                 if let Some(workers) = worker_live {
-                    live.worker_live = workers;
+                    frame.worker_live = workers;
                 }
                 if let Some(text) = text {
-                    live.text.push_str(&text);
+                    frame.text = text;
                 }
                 // A new or malformed display event may represent work the
                 // client cannot render. It is not permission to resubmit.
                 for item in events {
                     match serde_json::from_value(item) {
-                        Ok(event) => live.events.push(event),
+                        Ok(event) => frame.events.push(event),
                         Err(_) => *observed = true,
                     }
                 }
-                live.input_tokens = input_tokens.or(live.input_tokens);
-                live.output_tokens = output_tokens.or(live.output_tokens);
-                live.seq += 1;
-                *observed = *observed || live.observed_work();
+                *observed = *observed || frame.observed_work();
                 if let Some(progress) = progress {
-                    let _ = progress.send(Progress::Snapshot(live.clone()));
+                    let _ = progress.send(offset.delta(frame, workers_changed)).await;
                 }
                 // Only the live, fully delimited SSE frame can request sync.
                 // Receipts, polled progress, end events and tool text cannot.
@@ -1703,7 +1611,9 @@ impl InterleaveForwarder {
     fn take_user_message(&self) -> Option<jcode_agent_runtime::SoftInterruptMessage> {
         use jcode_agent_runtime::SoftInterruptSource as S;
         let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-        let index = queue.iter().position(|m| m.source == S::User)?;
+        let index = queue
+            .iter()
+            .position(|m| matches!(m.source, S::User | S::JarvisUser))?;
         Some(queue.remove(index))
     }
 
@@ -1718,11 +1628,38 @@ impl InterleaveForwarder {
     }
 
     /// Mark a forwarded message as injected by the remote loop.
-    fn confirm(&self, content: &str) {
+    fn confirm(&self, content: &str, display_role: Option<&str>, client_ids: &[String]) {
+        use jcode_agent_runtime::SoftInterruptSource as S;
+        let source =
+            match crate::agent::Agent::relayed_display_role(content, display_role, client_ids) {
+                None => S::User,
+                Some(crate::session::StoredDisplayRole::JarvisUser) => S::JarvisUser,
+                Some(_) => return,
+            };
         let mut sent = self.sent.lock().unwrap_or_else(|e| e.into_inner());
-        // The remote agent may merge several queued messages into one
-        // injection, so confirm every forwarded message it contains.
-        sent.retain(|m| !content.contains(m.content.as_str()));
+        // The remote agent can merge adjacent messages with a blank line.
+        // Consume each part only once, including id-less and image-only input.
+        let mut remaining = Some(content);
+        sent.retain(|m| {
+            if display_role.is_some() && m.source != source {
+                return true;
+            }
+            let identified = m.client_id.as_ref().map(|id| client_ids.contains(id));
+            if identified == Some(false) && (display_role.is_some() || !client_ids.is_empty()) {
+                return true;
+            }
+            if let Some(suffix) = remaining.and_then(|s| s.strip_prefix(&m.content)) {
+                if suffix.is_empty() {
+                    remaining = None;
+                    return false;
+                }
+                if let Some(rest) = suffix.strip_prefix("\n\n") {
+                    remaining = Some(rest);
+                    return false;
+                }
+            }
+            identified != Some(true)
+        });
     }
 
     fn restore_unconfirmed(&self) {
@@ -1744,10 +1681,10 @@ impl InterleaveForwarder {
             "{}/v1/sessions/{session_id}/turns/{turn_id}/interleave",
             gateway_url.trim_end_matches('/')
         );
-        let mut interval = tokio::time::interval(Duration::from_millis(150));
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
-            interval.tick().await;
+            // Subscribe before inspecting the queue. This also drains input
+            // queued before the turn started or while it was handing off.
+            let arrived = crate::wait_registry::user_input_arrived(session_id);
             while let Some(message) = self.take_user_message() {
                 let request = client
                     .post(&url)
@@ -1755,6 +1692,15 @@ impl InterleaveForwarder {
                     .timeout(Duration::from_secs(10))
                     .json(&jcode_serverless::gateway::InterleaveRequest {
                         content: message.content.clone(),
+                        display_role: Some(
+                            if message.source
+                                == jcode_agent_runtime::SoftInterruptSource::JarvisUser
+                            {
+                                "jarvis_user".into()
+                            } else {
+                                "user".into()
+                            },
+                        ),
                         images: message.images.clone(),
                         client_id: message.client_id.clone(),
                     });
@@ -1778,12 +1724,12 @@ impl InterleaveForwarder {
                     "SERVERLESS_INTERLEAVE_FORWARDED content_bytes={content_bytes}"
                 ));
             }
+            arrived.await;
         }
     }
 }
 
-/// Poll live token counters while the turn POST is open. Runs until the
-/// caller drops it. Older gateways without the endpoint are polled quietly.
+/// Compatibility for gateways that do not advertise streaming responses.
 async fn poll_turn_progress(
     client: &reqwest::Client,
     gateway_url: &str,
@@ -1806,6 +1752,7 @@ async fn poll_turn_progress(
         let response = client
             .get(&url)
             .header(GRANT_HEADER, grant)
+            .header(jcode_serverless::gateway::SERVING_MODEL_HEADER, "1")
             .timeout(Duration::from_secs(5))
             .send()
             .await;
@@ -1820,9 +1767,9 @@ async fn poll_turn_progress(
             Some(snapshot) => {
                 *observed = *observed || snapshot.observed_work();
                 misses = 0;
-                if snapshot.seq != last_seq {
+                if snapshot.seq > last_seq {
                     last_seq = snapshot.seq;
-                    if progress.send(Progress::Snapshot(snapshot)).is_err() {
+                    if progress.send(Progress::Snapshot(snapshot)).await.is_err() {
                         return;
                     }
                 }

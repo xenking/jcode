@@ -166,22 +166,29 @@ async fn begin_remote_send_with_attachments(
         app.cloud_recovery.clear_after_delivery();
     }
     app.current_message_id = Some(msg_id);
+    app.expire_local_resume_offer();
     app.deferred_stream_done_id = None;
     app.is_processing = true;
     app.reset_processing_interrupts();
     app.status = ProcessingStatus::Sending;
     app.status_detail = None;
     app.processing_started = Some(Instant::now());
-    if !content.is_empty() {
-        if is_system {
-            app.visible_turn_started.get_or_insert_with(Instant::now);
-        } else {
-            app.visible_turn_started = Some(Instant::now());
-        }
+    if !is_system {
+        app.start_visible_turn();
+    } else if !content.is_empty() {
+        app.visible_turn_started.get_or_insert_with(Instant::now);
     }
     app.last_stream_activity = Some(Instant::now());
     app.remote_resume_activity = None;
     app.reset_stream_metrics();
+    // A rejection can precede the first serving event. Preserve a control
+    // selection for failover, never the last response's observed identity.
+    app.hosted_failover_source =
+        if app.is_serverless_session() && !app.remote_serverless_account_confirmed {
+            app.serving_account()
+        } else {
+            None
+        };
     // New turn -> new API call: the next usage report must replace, not merge
     // into, the previous call's cache counters (issue #441). Newer servers
     // also emit KvCacheRequest per call, which re-arms this flag per call.
@@ -311,6 +318,23 @@ async fn submit_prepared_input(
         ));
         app.pending_prompt_before_history = Some(prepared);
         app.set_status_notice("Loading session...");
+        return Ok(());
+    }
+
+    // Enter can run outside the follow-up loop while an older hosted daemon
+    // still rejects messages. Keep its already-staged prompt and any newer
+    // composer separate rather than silently replacing one with the other.
+    if app.remote_server_has_update == Some(true)
+        && let Some(delay) = hosted_reload_delay(app, remote)
+    {
+        app.remote_queue_retry_not_before = Some(Instant::now() + delay);
+        if app.pending_prompt_before_history.is_some() || app.has_queued_followups() {
+            restore_prepared_remote_input(app, prepared);
+            app.set_status_notice("Server is reloading. Kept the new message as a draft");
+        } else {
+            app.pending_prompt_before_history = Some(prepared);
+            app.set_status_notice("Prompt queued until server reload finishes");
+        }
         return Ok(());
     }
 
@@ -502,12 +526,13 @@ pub(super) async fn submit_remote_input_shell(
     }
 
     let request_id = remote.send_input_shell(command.clone()).await?;
+    app.note_client_action(crate::serverless::gateway::client_view::Action::Shell);
     app.current_message_id = Some(request_id);
     app.is_processing = true;
     app.status = ProcessingStatus::Sending;
     app.status_detail = None;
     app.processing_started = Some(Instant::now());
-    app.visible_turn_started = Some(Instant::now());
+    app.start_visible_turn();
     app.last_stream_activity = Some(Instant::now());
     app.remote_resume_activity = None;
     app.reset_stream_metrics();

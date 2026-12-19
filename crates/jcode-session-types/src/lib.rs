@@ -48,7 +48,9 @@ pub use memory::{
     MemoryDisplay, MemoryDisplayAction, MemoryDisplayItem, StoredMemoryInjection,
     memory_injection_content, memory_injection_label,
 };
+pub mod transcript;
 mod transcription;
+mod usage;
 pub use title::{
     AUTO_LANE_START, DEFAULT_TITLE_MODELS, TITLE_CHAR_MAX, TITLE_SYSTEM_PROMPT, TITLE_WORD_MAX,
     TitleAction, TitleDecisionInput, TitleSkipReason, TitleStage, build_title_user_message,
@@ -65,6 +67,7 @@ pub use catalog::{
     SessionCatalogContext, SessionOrigin, SideQuestionTopic, legacy_agent_session,
     read_legacy_catalog_activity,
 };
+pub use usage::StoredTokenUsage;
 
 mod attachments;
 pub use attachments::{
@@ -382,25 +385,6 @@ impl UnknownSpendTotals {
             .saturating_add(estimated_input_tokens);
         self.last_reason = Some(reason);
     }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct StoredTokenUsage {
-    /// Full prompt size resolved per request, before provider identity can change.
-    /// Older records lack this and cannot safely reconstruct mixed-provider totals.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prompt_tokens: Option<u64>,
-    pub input_tokens: u64,
-    pub output_tokens: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cache_read_input_tokens: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cache_creation_input_tokens: Option<u64>,
-    /// Legacy elapsed time for the provider request that produced this usage.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub request_elapsed_ms: Option<u64>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub attempt_timings: Vec<AttemptTiming>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

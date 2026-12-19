@@ -2,8 +2,8 @@
 //!
 //! This fork collects, stores and sends nothing. The crate only keeps the API
 //! surface that upstream-owned call sites compile against, so upstream merges
-//! stay clean. Every function does nothing and returns a neutral value; there
-//! is no state, filesystem access, thread or network I/O here.
+//! stay clean. Recording is a no-op and status is always disabled. There is no
+//! stored telemetry state, filesystem access, thread or network I/O here.
 
 use serde_json::Value;
 
@@ -105,6 +105,39 @@ pub struct ProviderUsage {
     pub output_tokens: u64,
     pub cache_read_input_tokens: Option<u64>,
     pub cache_creation_input_tokens: Option<u64>,
+}
+
+impl From<[Option<u64>; 4]> for ProviderUsage {
+    fn from([input, output, read, write]: [Option<u64>; 4]) -> Self {
+        Self {
+            input_tokens: input.unwrap_or(0),
+            output_tokens: output.unwrap_or(0),
+            cache_read_input_tokens: read,
+            cache_creation_input_tokens: write,
+        }
+    }
+}
+
+impl From<ProviderUsage> for [Option<u64>; 4] {
+    fn from(usage: ProviderUsage) -> Self {
+        [
+            Some(usage.input_tokens),
+            Some(usage.output_tokens),
+            usage.cache_read_input_tokens,
+            usage.cache_creation_input_tokens,
+        ]
+    }
+}
+
+impl ProviderUsage {
+    pub fn record_observation(
+        _provider: &str,
+        _counters: [Option<u64>; 4],
+        _includes_cache: Option<bool>,
+    ) {
+    }
+
+    pub fn record_mirrored_session(self) {}
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -238,7 +271,17 @@ pub fn record_provider_usage_with_model_attribution(
     _requested_model: &str,
     _resolved_model: Option<&str>,
     _source: UsageSource,
-    _usage: ProviderUsage,
+    _usage: impl Into<[Option<u64>; 4]>,
+) {
+}
+pub fn record_response_usage(
+    _session_id: Option<&str>,
+    _provider: &str,
+    _requested_model: &str,
+    _resolved_model: Option<&str>,
+    _source: UsageSource,
+    _usage: impl Into<[Option<u64>; 4]>,
+    _includes_cache: Option<bool>,
 ) {
 }
 pub fn record_simple_completion_usage(

@@ -11,11 +11,13 @@
 //! be in countdown (automatic) mode.
 
 use super::provider_control::{automatic_switch_denial, automatic_target_allowed};
-use super::routing_turn::{self, error_wants_failover};
+use super::routing_turn;
+pub(super) use super::routing_turn::error_wants_failover;
 use super::turn_execution::MessageTurn;
 use crate::agent::Agent;
 use crate::protocol::ServerEvent;
 use crate::provider::RouteSelection;
+use jcode_provider_core::{ResolvedCredential, route_pool_key, route_pool_key_for_provider};
 use std::sync::Arc;
 use tokio::sync::{Mutex, mpsc};
 
@@ -67,9 +69,62 @@ fn describe_route(route: &crate::provider::ModelRoute) -> String {
     format!("{} via {} ({})", route.model, method, route.provider)
 }
 
+fn failover_source_key(agent: &Agent, method: &str) -> Option<String> {
+    let provider = agent.provider_handle();
+    let name = provider.name().to_ascii_lowercase();
+    let route_key = route_pool_key_for_provider(method, &agent.provider_name());
+    match (name.as_str(), provider.active_resolved_credential()) {
+        // A native model switch can leave an old session method behind.
+        // The live credential, not the saved method, backs this request.
+        ("openai", Some(ResolvedCredential::ApiKey)) => Some("openai-api".into()),
+        ("claude" | "anthropic", Some(ResolvedCredential::ApiKey)) => Some("anthropic-api".into()),
+        _ if route_key.is_some() => route_key,
+        ("openai", Some(ResolvedCredential::Oauth)) => provider
+            .oauth_account_label()
+            .or_else(crate::auth::codex::active_account_label)
+            .map(|label| format!("openai:{label}")),
+        ("claude" | "anthropic", Some(ResolvedCredential::Oauth)) => provider
+            .oauth_account_label()
+            .or_else(crate::auth::claude::active_account_label)
+            .map(|label| format!("claude:{label}")),
+        ("serverless", _) => {
+            let family = jcode_provider_core::AuthRoute::parse(method)?
+                .provider
+                .bare_model_prefix();
+            Some(format!("{family}:{}", provider.oauth_account_label()?))
+        }
+        _ => Some(name),
+    }
+}
+
+/// A catalog selection retains provider-specific methods (e.g. Antigravity
+/// ACP and compatible profiles). An off-catalog prompt only has its spec.
+fn target_pool_key(spec: &str, selection: Option<&RouteSelection>) -> Option<String> {
+    selection
+        .and_then(|route| match route.runtime_key {
+            // Legacy catalog methods such as `api-key` and `openai-key`
+            // resolve to the same metered keys as today's routed specs.
+            jcode_provider_core::RuntimeKey::AnthropicApiKey
+            | jcode_provider_core::RuntimeKey::OpenAIApiKey => {
+                route_pool_key(&route.runtime_key.stable_id())
+            }
+            _ => route_pool_key_for_provider(&route.api_method, &route.provider_label),
+        })
+        .or_else(|| route_pool_key(spec.split_once(':')?.0))
+}
+
 /// Pick the next pool-approved route for `agent` after `error`, or `None`
 /// when automatic switching is disabled or nothing eligible remains.
+#[cfg(test)]
 pub(super) fn pick_failover_target(agent: &Agent, error: &str) -> Option<FailoverTarget> {
+    pick_fresh_failover_target(agent, error, &mut std::collections::HashSet::new())
+}
+
+fn pick_fresh_failover_target(
+    agent: &Agent,
+    error: &str,
+    attempted: &mut std::collections::HashSet<String>,
+) -> Option<FailoverTarget> {
     if agent.provider_handle().speed_mode() != jcode_provider_core::SpeedMode::Standard {
         return None;
     }
@@ -87,6 +142,8 @@ pub(super) fn pick_failover_target(agent: &Agent, error: &str) -> Option<Failove
     if !super::provider_control::automatic_failover_source_is_pool_member(agent) {
         return None;
     }
+    let current_api_method = agent.session_route_api_method().unwrap_or_default();
+    attempted.extend(failover_source_key(agent, &current_api_method));
     let routes = agent.model_routes();
     let current_model = agent.provider_model();
     let prompt = crate::provider::parse_failover_prompt_message(error);
@@ -114,6 +171,7 @@ pub(super) fn pick_failover_target(agent: &Agent, error: &str) -> Option<Failove
         && !config.failover_model_excluded(spec)
         && (target_is_same_model(spec, &current_model)
             || crate::provider::model_subset::allows_automatic(spec, None))
+        && target_pool_key(spec, None).is_none_or(|key| !attempted.contains(&key))
         && automatic_target_allowed(agent, spec)
     {
         let route = route_for_spec(spec);
@@ -127,7 +185,6 @@ pub(super) fn pick_failover_target(agent: &Agent, error: &str) -> Option<Failove
     }
 
     // Otherwise use the same shared ranking the TUI uses.
-    let current_api_method = agent.session_route_api_method().unwrap_or_default();
     let source_key = jcode_provider_core::route_pool_key_for_provider(
         &current_api_method,
         &agent.provider_name(),
@@ -149,6 +206,8 @@ pub(super) fn pick_failover_target(agent: &Agent, error: &str) -> Option<Failove
         .find(|route| {
             let spec = RouteSelection::from_model_route(route).routed_model_spec();
             model_allowed(&route.model)
+                && target_pool_key(&spec, Some(&RouteSelection::from_model_route(route)))
+                    .is_none_or(|key| !attempted.contains(&key))
                 && automatic_target_allowed(agent, &spec)
                 && !config.failover_model_excluded(&route.model)
                 && jcode_provider_core::route_pool_key_for_provider(
@@ -212,6 +271,28 @@ fn worker_target_allowed(target: &FailoverTarget, allowed_models: &[String]) -> 
         ..Default::default()
     };
     agents.worker_may_use_model(&target.spec)
+}
+
+/// Both the client countdown and the daemon must recheck consent at dispatch.
+/// An automatically chosen login is not a manual `/model` account pin.
+pub(super) fn apply_automatic_switch(
+    agent: &mut Agent,
+    spec: &str,
+    selection: Option<&RouteSelection>,
+) -> anyhow::Result<()> {
+    if let Some(reason) = automatic_switch_denial(agent, spec) {
+        anyhow::bail!("Auto-switch canceled: {reason}.");
+    }
+    if agent.provider_handle().name() == "serverless"
+        && let Some((method, _)) = spec.split_once(':')
+        && jcode_provider_core::oauth_account_label(method).is_some()
+    {
+        return agent.set_hosted_automatic_failover_model(spec, method);
+    }
+    match selection {
+        Some(selection) => agent.set_route_selection(selection),
+        None => agent.set_model(spec),
+    }
 }
 
 /// Apply `target` to the agent and tell every attached client.
@@ -294,6 +375,7 @@ pub(super) async fn process_message_with_server_failover(
         system_reminder,
         event_tx,
         enabled,
+        false,
         None,
         None,
         None,
@@ -310,6 +392,7 @@ pub(super) async fn process_reserved_message_with_server_failover(
     system_reminder: Option<String>,
     event_tx: mpsc::UnboundedSender<ServerEvent>,
     enabled: bool,
+    reuse_input: bool,
     display_role: Option<crate::session::StoredDisplayRole>,
     queued_client_id: Option<Vec<String>>,
     attachment_data: Option<jcode_session_types::MessageAttachments>,
@@ -317,6 +400,14 @@ pub(super) async fn process_reserved_message_with_server_failover(
     let reminder = system_reminder.clone();
     let mut guard = agent.lock().await;
     let attempt_start = guard.message_count();
+    if reuse_input {
+        let result = guard
+            .continue_turn_after_failover(lease, system_reminder, event_tx)
+            .await;
+        let model = capture_transcript_model(&guard);
+        guard.finish_transcript_turn_observed(result.as_ref().err(), model);
+        return result;
+    }
     let (result, pending) = MessageTurn::new(content, images, system_reminder)
         .with_provenance(display_role, queued_client_id, attachment_data)
         .attempt(&mut guard, lease, event_tx.clone())
@@ -938,11 +1029,12 @@ pub(super) async fn run_reserved_followups(
     agent.validate_server_turn(lease)?;
     let session_id = agent.session_id().to_string();
     initialize_remote_session(&session_id, crate::config::config().features.auto_poke)?;
+    agent.start_auto_poke_tracking(false);
     // Bound retries by unchanged todo state, not total productive turns. A long
     // cloud campaign can legitimately make progress across hundreds of turns.
     // The persisted policy still limits no-progress retries and quality gates.
     loop {
-        if agent.graceful_shutdown_signal().is_set()
+        if lease.was_interrupted(&agent.graceful_shutdown_signal())
             || crate::turn_activity::session_is_stopped(&session_id)
         {
             return Ok(());
@@ -972,7 +1064,14 @@ pub(super) async fn run_reserved_followups(
         // The daemon has all dependency IDs. Do not treat unrelated workers or
         // awaits as a reason to skip an actionable todo.
         snapshot.pending_swarm_await = Some(false);
-        let decision = decide_followup(&session_id, &snapshot, reload_continuation)?;
+        let decision = if !reload_continuation && agent.auto_poke_stopped() {
+            crate::todo::followup::Decision {
+                notice: Some(crate::todo::TOOL_FREE_POKE_NOTICE.into()),
+                ..Default::default()
+            }
+        } else {
+            decide_followup(&session_id, &snapshot, reload_continuation)?
+        };
         if !decision.effects.mark_long_session_review_delivered {
             apply_effects(&session_id, &decision.effects)?;
         }
@@ -1044,6 +1143,7 @@ pub(super) async fn run_reserved_followups(
         ));
         // Persisted budgets are committed before the request. A daemon restart
         // cannot turn a failing continuation into an unlimited retry loop.
+        agent.start_auto_poke_tracking(true);
         let messages_before = agent.message_count();
         let (result, _) =
             super::turn_execution::MessageTurn::new(&followup.message, Vec::new(), None)
@@ -1103,6 +1203,7 @@ pub(super) async fn retry_turn_with_server_failover(
     };
     let agent = &mut *scope.agent;
     let mut attempts = 0;
+    let mut attempted_accounts = std::collections::HashSet::new();
     while let Err(error) = &result {
         if attempts >= MAX_SERVER_FAILOVERS
             || error.is::<super::route_pins::PinFailure>()
@@ -1140,7 +1241,8 @@ pub(super) async fn retry_turn_with_server_failover(
             }
             None => {}
         }
-        let Some(target) = pick_failover_target(agent, &message) else {
+        let Some(target) = pick_fresh_failover_target(agent, &message, &mut attempted_accounts)
+        else {
             if crate::provider::parse_failover_prompt_message(&message).is_none()
                 && error_wants_failover(&message)
                 && crate::config::Config::load()

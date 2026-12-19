@@ -14,6 +14,8 @@
 
 use jcode_provider_core::fingerprint::CanonicalInput;
 use std::time::{Duration, Instant, SystemTime};
+mod wire;
+pub use wire::{CacheEvidence, RequestWire, WireDiagnostics, notice_tags};
 
 /// Misses smaller than this are noise (provider cache block granularity).
 pub const MIN_MISSED_TOKENS: u64 = 1_024;
@@ -398,6 +400,8 @@ pub struct KvCacheMiss {
     /// First changed Responses input item outside the stable history.
     pub wire_suffix_change: Option<usize>,
     /// Prior reusable boundary, or the new provider's own input on a switch.
+    pub wire: WireDiagnostics,
+    /// Tokens expected to be served from cache (previous reusable boundary).
     pub expected_tokens: u64,
     /// Tokens the provider reported as read from cache.
     pub read_tokens: u64,
@@ -423,13 +427,15 @@ impl KvCacheMiss {
             );
         }
         let tokens = format_token_count(self.missed_tokens);
-        let prefix_tag = if self.wire_suffix_change.is_some() {
-            " [wire suffix changed]"
-        } else if self.prefix_unchanged {
-            " [checked fingerprints match]"
-        } else {
-            ""
-        };
+        let mut tags = self.wire.tags(self.prefix_unchanged);
+        if self.wire_suffix_change.is_some() {
+            tags.push_str(" [wire suffix changed]");
+        }
+        let usage = format!(
+            "{} cached / {} expected tokens",
+            format_token_count(self.read_tokens),
+            format_token_count(self.expected_tokens)
+        );
         let detail = if self.detail.is_empty() {
             self.reason.detail()
         } else {
@@ -440,21 +446,21 @@ impl KvCacheMiss {
                 format!("KV cache refresh [{cause}]: ~{tokens} tokens resent ({detail}).")
             }
             (None, true) => format!(
-                "KV cache miss [{}]: ~{tokens} tokens resent ({detail}). This is likely a harness bug.",
+                "KV cache miss [{}]{tags}: {usage}: ~{tokens} tokens resent ({detail}). This is likely a harness bug.",
                 self.reason.id()
             ),
             (None, false) => match self.reason {
                 MissReason::ProviderSwitch => format!(
-                    "KV cache miss [provider_switch]: ~{tokens} tokens uncached on the new provider ({detail})."
+                    "KV cache miss [provider_switch]: {usage}: ~{tokens} tokens uncached on the new provider ({detail})."
                 ),
                 MissReason::LowRead | MissReason::ZeroRead | MissReason::ProviderCachePartial => {
                     format!(
-                        "KV cache miss [{}]{prefix_tag}: ~{tokens} tokens below prior cache baseline ({detail}).",
+                        "KV cache miss [{}]{tags}: {usage}: ~{tokens} tokens below prior cache baseline ({detail}).",
                         self.reason.id()
                     )
                 }
                 _ => format!(
-                    "KV cache miss [{}]: ~{tokens} tokens resent ({detail}).",
+                    "KV cache miss [{}]{tags}: {usage}: ~{tokens} tokens resent ({detail}).",
                     self.reason.id()
                 ),
             },
@@ -669,6 +675,8 @@ struct Baseline {
     route: RequestRoute,
     signature: RequestSignature,
     canonical_input: Option<CanonicalInput>,
+    #[serde(skip)]
+    wire: RequestWire,
     reusable_cache_tokens: u64,
     #[serde(default)]
     read_tokens: Option<u64>,
@@ -685,6 +693,7 @@ struct Pending {
     route: RequestRoute,
     signature: RequestSignature,
     canonical_input: Option<CanonicalInput>,
+    wire: RequestWire,
     provider_compaction: bool,
     openai_ws_delta: bool,
     utc_day: i64,
@@ -854,6 +863,7 @@ impl KvCacheMonitor {
             canonical_input: None,
             provider_compaction: false,
             openai_ws_delta: false,
+            wire: RequestWire::default(),
             utc_day,
             started_at: Instant::now(),
             started_at_wall: SystemTime::now(),
@@ -870,6 +880,20 @@ impl KvCacheMonitor {
         if let Some(pending) = self.pending.as_mut() {
             pending.openai_ws_delta = true;
         }
+    }
+
+    pub fn observe_wire(&mut self, observation: jcode_message_types::cache::CacheObservation) {
+        if let Some(pending) = &mut self.pending {
+            pending
+                .wire
+                .observe(observation, self.baseline.as_ref().map(|b| &b.wire));
+        }
+    }
+
+    pub fn note_connection(&mut self, connection: &str) -> Option<CacheEvidence> {
+        let wire = &mut self.pending.as_mut()?.wire.diagnostics;
+        wire.connection(connection);
+        (wire.evidence != CacheEvidence::default()).then_some(wire.evidence)
     }
 
     /// Mark compaction evidenced by the completed provider stream, not by a
@@ -931,6 +955,7 @@ impl KvCacheMonitor {
                 miss = Some(KvCacheMiss {
                     reason: MissReason::Compaction,
                     prefix_unchanged: false,
+                    wire: pending.wire.diagnostics,
                     wire_suffix_change: None,
                     expected_tokens: before,
                     read_tokens: read,
@@ -963,6 +988,7 @@ impl KvCacheMonitor {
                 route: pending.route,
                 signature: pending.signature,
                 canonical_input: pending.canonical_input,
+                wire: pending.wire,
                 reusable_cache_tokens,
                 read_tokens,
                 completed_at: SystemTime::now(),
@@ -971,6 +997,10 @@ impl KvCacheMonitor {
             }));
             self.checkpoint_predates_compaction = false;
             self.checkpoint_dirty = true;
+        } else {
+            // A completed request supersedes the previous prefix. A missing
+            // or zero boundary cannot predict a later read or refresh its TTL.
+            self.baseline = None;
         }
         miss
     }
@@ -1005,6 +1035,10 @@ enum CanonicalChange {
 
 mod classification;
 use classification::classify;
+
+#[cfg(test)]
+#[path = "kv_cache_monitor/tests.rs"]
+mod wire_tests;
 
 #[cfg(test)]
 mod tests {

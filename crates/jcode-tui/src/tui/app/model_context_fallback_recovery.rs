@@ -3,6 +3,118 @@
 use super::*;
 
 impl App {
+    pub(super) fn exhausted_during_turn(&self, method: &str) -> bool {
+        jcode_provider_core::route_pool_key(method).is_some_and(|key| {
+            self.automatic_failover_targets
+                .iter()
+                .any(|attempt| attempt.exhausted_account.as_ref() == Some(&key))
+        })
+    }
+
+    pub(in super::super) const HOSTED_QUOTA_NOTICE: &str = concat!(
+        "Jcode received your message, but this account is out of quota. ",
+        "Check /account for the reset or use /model to choose a different account, not just a different model."
+    );
+    const ACCOUNT_RETRY_TITLE: &str = "Account failover";
+
+    fn failover_notice_index(&self, matches: impl Fn(&DisplayMessage) -> bool) -> Option<usize> {
+        self.display_messages
+            .iter()
+            .enumerate()
+            .rev()
+            .take_while(|(_, message)| message.role != "user")
+            .find_map(|(idx, message)| {
+                (message.role == "system" && matches(message)).then_some(idx)
+            })
+    }
+
+    /// Fold only the spent account's error into the switch notice.
+    fn take_failover_cause(&mut self) -> &'static str {
+        let end = self
+            .failover_notice_index(|message| {
+                message.content.starts_with("↪ Switching to ")
+                    && message.content.ends_with(" and retrying.")
+            })
+            .unwrap_or(self.display_messages.len());
+        if end < self.display_messages.len() {
+            self.remove_display_message(end);
+        }
+        if self.display_messages[..end].last().is_some_and(|message| {
+            message.role == "error"
+                && (message.content == Self::HOSTED_QUOTA_NOTICE
+                    || jcode_provider_core::is_definitive_usage_exhaustion(&message.content))
+        }) {
+            self.remove_display_message(end - 1);
+            "Usage limit reached. "
+        } else {
+            ""
+        }
+    }
+
+    pub(in super::super) fn confirm_serverless_account_failover(&mut self, account: &str) {
+        let cause = self.take_failover_cause();
+        self.push_display_message(
+            DisplayMessage::system(format!("✓ {cause}Switched to account {account}."))
+                .with_title(Self::ACCOUNT_RETRY_TITLE),
+        );
+    }
+
+    /// Only report retrying after the transport accepted the resend. Consume
+    /// the marker once so a later manual resend still gets its own notice.
+    pub(in super::super) fn finish_account_retry_notice(&mut self, sent: bool) -> bool {
+        if !self.is_serverless_session() || self.automatic_failover_targets.is_empty() {
+            return false;
+        }
+        let Some(idx) = self.failover_notice_index(|message| {
+            message.title.as_deref() == Some(Self::ACCOUNT_RETRY_TITLE)
+        }) else {
+            return false;
+        };
+        let mut content = self.display_messages[idx].content.clone();
+        if sent {
+            content.push_str(" Retrying.");
+        }
+        self.replace_display_message_title_and_content(idx, None, content)
+    }
+
+    /// The countdown line is only meaningful while the countdown runs. Once the
+    /// switch happens (or is canceled), drop it so the transcript keeps just the
+    /// outcome rather than how long we waited.
+    pub(super) fn fallback_source_method(&self, model: &str) -> String {
+        use jcode_provider_core::ResolvedCredential;
+        if self.is_remote
+            && self.is_serverless_session()
+            && !self.remote_session_facts_provisional
+            && let Some(family @ ("openai" | "claude")) = self.hosted_family(Some(model))
+        {
+            let (credential, label) = self.hosted_fallback_account();
+            match credential {
+                Some(ResolvedCredential::Oauth) => {
+                    if let Some(label) = label {
+                        let method = format!("{family}-oauth@{label}");
+                        if jcode_provider_core::oauth_account_label(&method).is_some() {
+                            return method;
+                        }
+                    }
+                }
+                Some(ResolvedCredential::ApiKey) => return format!("{family}-api"),
+                _ => {}
+            }
+        }
+        self.current_route_api_method().unwrap_or_default()
+    }
+
+    /// Stop this dispatch, not the user's poke preference for future turns.
+    pub(in super::super) fn stop_turn_resend(&mut self) {
+        self.cancel_pending_provider_failover("Automatic resend stopped");
+        self.clear_pending_fallback_offer();
+        self.restore_terminal_remote_retry_input();
+        self.clear_pending_remote_retry();
+        self.stop_timed_loop();
+        self.overnight_auto_poke = None;
+        crate::tui::app::commands::clear_queued_poke_messages(self);
+    }
+
     /// A terminal receipt outranks any quota or connection error in its detail.
     /// A missing vault login also stops resubmission, without a turn receipt.
     pub(in super::super) fn stop_hosted_resend(
@@ -10,23 +122,17 @@ impl App {
         stop: Option<crate::network_retry::HostedTurnStop>,
         cause: &str,
     ) {
-        use crate::network_retry::HostedTurnStop::*;
-        self.cancel_pending_provider_failover("Automatic resend stopped");
-        self.clear_pending_fallback_offer();
-        self.restore_terminal_remote_retry_input();
-        self.clear_pending_remote_retry();
-        self.stop_timed_loop();
-        self.overnight_auto_poke = None;
-        if matches!(stop, Some(RetryBudget | CommittedWork)) {
-            // End this dispatch, not the user's preference for future turns.
-            crate::tui::app::commands::clear_queued_poke_messages(self);
-        } else {
+        use crate::network_retry::{HostedTurnStop::*, SERVERLESS_RECONNECT_EXHAUSTED};
+        self.stop_turn_resend();
+        if !matches!(stop, Some(RetryBudget | CommittedWork)) {
             crate::tui::app::commands::disable_auto_poke(self);
         }
         let notice = match stop {
             Some(CommittedWork) => {
                 "The turn made progress. Check completed tools before continuing. The original prompt was not resent."
             }
+            // The error already explains that the turn was never submitted.
+            Some(RetryBudget) if cause.contains(SERVERLESS_RECONNECT_EXHAUSTED) => return,
             Some(RetryBudget) => {
                 "The runtime retried the provider. Check completed tools before resending the turn."
             }

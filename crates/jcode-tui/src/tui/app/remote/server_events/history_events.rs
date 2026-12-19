@@ -52,6 +52,11 @@ pub(super) fn handle_history_event(
     else {
         unreachable!("dispatched by variant")
     };
+    let carries_server_identity =
+        server_name.is_some() || server_version.is_some() || is_canary.is_some();
+    if app.awaiting_local_history() && !carries_server_identity {
+        return false;
+    }
     let full_history_payload = messages_base_count.is_none();
     if let Some(base_count) = messages_base_count {
         // Delta History: the server verified our advertised prefix and
@@ -127,8 +132,14 @@ pub(super) fn handle_history_event(
     let history_message_count = messages.len();
     let history_mcp_count = mcp_servers.len();
     let history_model = provider_model.clone();
+    let local_provider = app.awaiting_local_history().then(|| provider_name.clone());
+    let local_prompt = app.local_history_prompt(&messages);
+    let local_busy = activity
+        .as_ref()
+        .is_some_and(|snapshot| snapshot.is_processing);
 
-    if !crate::tui::is_ssh_remote()
+    if !app.awaiting_local_history()
+        && !crate::tui::is_ssh_remote()
         && should_defer_history_for_runtime_identity(server_has_update, server_version.as_deref())
     {
         if auto_reload_loop_guard_tripped() {
@@ -210,13 +221,11 @@ pub(super) fn handle_history_event(
     }
 
     remote.set_session_id(session_id.clone());
-    app.jarvis_session_changed(&session_id);
-    app.cloud_environment_session_changed(&session_id);
     if app.remote_session_id.as_ref() != Some(&session_id) {
         app.remote_compaction_threshold = None;
     }
     app.remote_context_meter_request = remote.request_context_meter(&session_id);
-    app.remote_session_id = Some(session_id.clone());
+    app.bind_remote_session(&session_id);
     history_laps.push(("pre_set_session", history_lap.elapsed().as_millis()));
     history_lap = Instant::now();
     crate::set_current_session(&session_id);
@@ -389,9 +398,10 @@ pub(super) fn handle_history_event(
     // applying optional snapshots so its empty defaults cannot erase
     // restored panels or their retained images. Session switches and
     // full same-session History remain authoritative, including empties.
-    let carries_server_identity =
-        server_name.is_some() || server_version.is_some() || is_canary.is_some();
     let authoritative = session_changed || carries_server_identity;
+    if authoritative || !remote.has_loaded_history() {
+        app.observe_hosted_history(history_message_count == 0);
+    }
     if authoritative || !side_panel.pages.is_empty() {
         app.set_side_panel_snapshot(side_panel);
     }
@@ -445,28 +455,17 @@ pub(super) fn handle_history_event(
         app.remote_server_icon = server_icon.clone();
         app.remote_server_has_update = server_has_update;
     }
-    let history_total_tokens = total_tokens
-        .or_else(|| token_usage_totals.map(|totals| (totals.input_tokens, totals.output_tokens)));
-    if session_changed || history_total_tokens.is_some() {
-        app.remote_total_tokens = history_total_tokens;
+    let rewound = app.pending_remote_rewind_notice.is_some();
+    if session_changed || rewound {
+        app.reset_session_usage();
+        remote.reset_call_output_tokens_seen();
     }
-    if session_changed || token_usage_totals.is_some() {
-        app.remote_token_usage_totals = token_usage_totals;
-    }
-    if let Some(totals) = token_usage_totals {
-        app.token_accounting.total_input_tokens = 0;
-        app.token_accounting.total_output_tokens = 0;
-        app.token_accounting.total_cache_reported_input_tokens = 0;
-        app.token_accounting.total_cache_prompt_tokens = 0;
-        app.token_accounting.total_cache_read_tokens = 0;
-        app.token_accounting.total_cache_creation_tokens = 0;
-        app.token_accounting.total_cache_optimal_input_tokens = 0;
-        // Token totals are restored from history above, but the dollar
-        // cost was never reconstructed, so resumed sessions showed `$0`
-        // in the cost widget until a new call happened. Price the
-        // restored totals once to seed the displayed cost.
-        app.seed_cost_from_history_totals(&totals);
-    }
+    app.apply_history_usage(
+        token_usage_totals,
+        total_tokens,
+        session_changed || rewound,
+        messages.iter().any(|message| message.role == "assistant"),
+    );
     if let Some(totals) = token_usage_totals {
         crate::logging::info(&format!(
             "Remote history token totals: session={} messages_with_usage={} input={} output={} cache_reported={} cache_read={} cache_write={}",
@@ -737,6 +736,23 @@ pub(super) fn handle_history_event(
     // welcome tip). Re-apply it so it stays visible on the idle screen
     // instead of flashing for a moment and disappearing.
     app.reapply_pending_startup_notice_if_cleared();
+
+    if let Some(provider) = local_provider {
+        app.confirm_local_history(
+            &session_id,
+            provider.as_deref(),
+            history_model.as_deref(),
+            local_prompt,
+            local_busy,
+        );
+    }
+    if app.handles_local_recovery(&session_id) {
+        if carries_server_identity && !local_busy && !app.remote_turn_fence.has_active_turn() {
+            app.finish_local_resume_if_idle();
+        }
+        app.pending_reload_reconnect_status = None;
+        return true;
+    }
 
     let should_consume_pending_reload_status = match app.pending_reload_reconnect_status.as_ref() {
         Some(PendingReloadReconnectStatus::AwaitingHistory {

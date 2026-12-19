@@ -13,6 +13,9 @@ pub(super) const CALLBACK_LIMIT: Duration = Duration::from_secs(15 * 60);
 pub(super) struct Mode {
     pub(super) owns_loop: bool,
     pub(super) handles_tools: bool,
+    /// Display scope only. Forks share the binding, not the coordinator's UI.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) coordinator: bool,
 }
 
 /// One provider instance exposes at most one active result channel. Each fork
@@ -29,9 +32,15 @@ impl Callbacks {
             mode: Mode {
                 owns_loop,
                 handles_tools,
+                coordinator: false,
             },
             ..Default::default()
         }
+    }
+    pub(crate) fn for_coordinator(owns_loop: bool, handles_tools: bool) -> Self {
+        let mut callbacks = Self::new(owns_loop, handles_tools);
+        callbacks.mode.coordinator = true;
+        callbacks
     }
     pub(crate) fn sender(&self) -> Option<NativeToolResultSender> {
         self.slot
@@ -103,9 +112,12 @@ pub(crate) async fn infer(
             let frame = request.recv(CALLBACK_LIMIT).await
                 .context("hosted turn outcome unknown: inference worker disconnected or silent")?;
             match frame {
-                Frame::InferEvent { event, .. } => {
+                Frame::InferEvent { event, input_includes_cache, .. } => {
                     if matches!(*event, StreamEvent::NativeToolCall { .. }) {
                         Err(anyhow::anyhow!("hosted turn outcome unknown: legacy worker cannot return native receipts"))?;
+                    }
+                    if let (StreamEvent::TokenUsage { .. }, Some(inclusive)) = (&*event, input_includes_cache) {
+                        yield StreamEvent::InputIncludesCache(inclusive);
                     }
                     yield *event;
                 }
@@ -145,6 +157,18 @@ mod tests {
     use futures::StreamExt;
     use tokio::io::{DuplexStream, duplex, split};
     use tokio::time::{Duration, timeout};
+
+    #[test]
+    fn legacy_callbacks_do_not_claim_coordinator_scope() {
+        let legacy = serde_json::json!({"owns_loop": false, "handles_tools": true});
+        let mode: Mode = serde_json::from_value(legacy.clone()).unwrap();
+        assert!(!mode.coordinator);
+        assert_eq!(
+            serde_json::to_value(Callbacks::new(false, true).mode).unwrap(),
+            legacy
+        );
+    }
+
     async fn infer(
         session: &str,
         client_env: &str,
@@ -246,6 +270,7 @@ mod tests {
             &mut peer,
             Frame::InferEvent {
                 id,
+                input_includes_cache: None,
                 event: Box::new(StreamEvent::TextDelta("hi".into())),
             },
         )

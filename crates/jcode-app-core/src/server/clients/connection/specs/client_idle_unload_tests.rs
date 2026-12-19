@@ -289,7 +289,7 @@ async fn check_idle_unload_dm(large_context: bool, status: &str) {
         status
     );
     if large_context {
-        crate::session_metrics::record_token_usage(worker, 950_000, 1);
+        crate::session_metrics::record_token_usage(worker, Some(949_999), Some(1), false);
     }
     let (tx, mut rx) = mpsc::unbounded_channel();
     provider.finish_first.notify_one();

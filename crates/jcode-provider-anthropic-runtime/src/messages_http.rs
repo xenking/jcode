@@ -270,6 +270,18 @@ pub(super) async fn stream_response(
             }
             let events = process_sse_event(&event, &mut sse_state, is_oauth);
             if event.event_type == "message_stop" {
+                if let (Some(replay), Some(touched_at)) = (replay, touched_at) {
+                    replay.capture(request, &sse_state, touched_at, usage_label);
+                }
+                if !direct_transport.tenant
+                    && (is_oauth || direct_transport.auth_mode != "none")
+                    && let Some(receipt) =
+                        usage_recording::record(is_oauth, usage_label, &request.model, &sse_state)
+                            .await
+                    && tx.send(Ok(receipt)).await.is_err()
+                {
+                    return Ok(sse_state.served_speed);
+                }
                 // Record the effort this request ran at with its response, so
                 // later requests replay a change at this exact position.
                 if let Some(record) = request.effort_record.clone()
@@ -285,10 +297,6 @@ pub(super) async fn stream_response(
                 {
                     return Ok(sse_state.served_speed);
                 }
-                if let (Some(replay), Some(touched_at)) = (replay, touched_at) {
-                    replay.capture(request, &sse_state, touched_at, usage_label);
-                }
-                usage_recording::record(usage_label, &request.model, &sse_state).await;
                 usage_recording::send_final_usage(&tx, &sse_state).await;
                 return Ok(sse_state.served_speed);
             }

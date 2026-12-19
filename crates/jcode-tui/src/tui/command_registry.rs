@@ -1,5 +1,10 @@
 //! The slash command table: names, one-line help, and which commands stay out of `/help`.
 
+#[cfg(target_os = "macos")]
+const EFFORT_HELP: &str = "Show/change reasoning effort (⌥+left/right)";
+#[cfg(not(target_os = "macos"))]
+const EFFORT_HELP: &str = "Show/change reasoning effort (Alt+left/right)";
+
 #[derive(Clone, Copy)]
 struct RegisteredCommand {
     name: &'static str,
@@ -105,7 +110,7 @@ const REGISTERED_COMMANDS: &[RegisteredCommand] = &[
     RegisteredCommand::public("/autojudge", "Show/toggle automatic end-of-turn judging"),
     RegisteredCommand::public("/review", "Launch a one-shot headed review session"),
     RegisteredCommand::public("/judge", "Launch a one-shot headed judge session"),
-    RegisteredCommand::public("/effort", crate::tui::keybind::EFFORT_HELP),
+    RegisteredCommand::public("/effort", EFFORT_HELP),
     RegisteredCommand::public("/fast", "Toggle fast mode"),
     RegisteredCommand::public("/transport", "Show/change connection transport"),
     RegisteredCommand::public("/alignment", "Show/change default text alignment"),

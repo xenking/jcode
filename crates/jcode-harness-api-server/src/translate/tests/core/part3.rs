@@ -988,14 +988,46 @@ fn history_image_boundaries_survive_loss_of_tool_data() {
 
 #[test]
 fn peer_user_message_is_forwarded_to_attached_client() {
+    let content = "  question from another window\n世界  ";
+    let peer = json!({"type":"peer_user_message", "content":content});
+    for scoped in [false, true] {
+        let mut state = state_with_session();
+        let identity = json!({"runtime_generation":"runtime", "turn_id":1});
+        if scoped {
+            state.legacy_event_to_api(&json!({"type":"turn_started", "identity":identity}));
+        }
+        state.legacy_event_to_api(&json!({"type":"session", "session_id":"elsewhere"}));
+        let frames = state.legacy_event_to_api(&peer);
+        assert_eq!(frames.len(), 1);
+        let event = serde_json::to_value(&frames[0].event).unwrap();
+        assert_eq!(event["ev"], "peer_user_message");
+        assert_eq!(event["session_id"], "s1");
+        assert_eq!(event["content"], content);
+
+        let mut done = json!({"type":"done", "id":42});
+        if scoped {
+            done = json!({"type":"turn_event", "identity":identity, "event":done});
+        }
+        assert!(matches!(
+            state.legacy_event_to_api(&done).as_slice(),
+            [ServerFrame { event: ApiEvent::TurnDone { session_id, .. }, .. }] if session_id == "s1"
+        ));
+        assert!(state.legacy_event_to_api(&done).is_empty());
+    }
+}
+
+#[test]
+fn peer_user_message_requires_content_and_an_unambiguous_attachment() {
+    let peer = json!({"type":"peer_user_message", "content":"hello"});
+    assert!(BridgeState::default().legacy_event_to_api(&peer).is_empty());
     let mut state = state_with_session();
-    let frames = state
-        .legacy_event_to_api(&json!({"type":"peer_user_message", "content":"external prompt"}));
-    assert_eq!(frames.len(), 1);
-    let event = serde_json::to_value(&frames[0].event).unwrap();
-    assert_eq!(event["ev"], "peer_user_message");
-    assert_eq!(event["session_id"], "s1");
-    assert_eq!(event["content"], "external prompt");
+    for content in [Value::Null, json!(42), json!(" \n")] {
+        let invalid = json!({"type":"peer_user_message", "content":content});
+        assert!(state.legacy_event_to_api(&invalid).is_empty());
+    }
+    state.api_request_to_legacy(&json!({"req":"attach_session", "session_id":"s2", "id":3}));
+    assert!(state.legacy_event_to_api(&peer).is_empty());
+    assert!(!state.observed_turn_active);
 }
 
 #[test]
@@ -1006,7 +1038,8 @@ fn history_response_stats_roundtrip_and_active_turn_suppression() {
         let Outbound::Legacy(request) = &out[0] else {
             panic!("expected history request")
         };
-        let stats = json!({"input_tokens":30,"output_tokens":4,"cache_read_tokens":6,"cache_creation_tokens":8,"tool_calls":1});
+        let stats = json!({"input_tokens":30,"output_tokens":4,"cache_read_tokens":6,
+            "cache_creation_tokens":8,"tool_calls":1,"prompt_tokens":37,"metered_cost_nanos":0});
         let frames = state.legacy_event_to_api(&json!({
             "type":"history", "id":request["id"], "session_id":"s1",
             "messages":[
@@ -1023,6 +1056,8 @@ fn history_response_stats_roundtrip_and_active_turn_suppression() {
         let previous = messages[1].response_stats.as_ref().unwrap();
         assert_eq!(previous.input_tokens, Some(30));
         assert_eq!(previous.output_tokens, Some(4));
+        assert_eq!(previous.prompt_tokens, Some(37));
+        assert_eq!(previous.metered_cost_nanos, Some(0));
         assert_eq!(previous.cache_read_tokens, Some(6));
         assert_eq!(previous.cache_creation_tokens, Some(8));
         assert_eq!(previous.tool_calls, Some(1));
@@ -1041,16 +1076,26 @@ fn history_response_stats_old_and_malformed_fields_are_optional() {
     let frames =
         state.legacy_event_to_api(&json!({"type":"history", "id":request["id"], "messages":[
             {"role":"assistant","content":"old"},
-            {"role":"assistant","content":"bad","response_stats":{"input_tokens":"oops"}}
+            {"role":"assistant","content":"bad","response_stats":{"input_tokens":"oops"}},
+            {"role":"assistant","content":"invalid extras","response_stats":{
+                "input_tokens":12,"output_tokens":0,"prompt_tokens":"0","metered_cost_nanos":-1}},
+            {"role":"assistant","content":"incomplete","response_stats":{
+                "output_tokens":3,"prompt_tokens":0,"metered_cost_nanos":0}}
         ]}));
     let ApiEvent::History { messages, .. } = &frames[0].event else {
         panic!("expected history")
     };
     assert!(
-        messages
+        messages[..2]
             .iter()
             .all(|message| message.response_stats.is_none())
     );
+    for (message, output) in messages[2..].iter().zip([0, 3]) {
+        let stats = message.response_stats.as_ref().unwrap();
+        assert_eq!(stats.output_tokens, Some(output));
+        assert_eq!(stats.prompt_tokens, None);
+        assert_eq!(stats.metered_cost_nanos, None);
+    }
 }
 
 #[test]
@@ -1059,7 +1104,12 @@ fn history_response_stats_cross_real_render_protocol_and_sdk_boundary() {
     session.replace_messages(serde_json::from_value(json!([
         {"id":"u","role":"user","timestamp":"2026-11-15T05:21:00Z","content":[{"type":"text","text":"question"}]},
         {"id":"a","role":"assistant","timestamp":"2026-11-15T05:21:14Z","content":[{"type":"text","text":"answer"}],
-            "token_usage":{"input_tokens":123,"output_tokens":45,"cache_read_input_tokens":7,"cache_creation_input_tokens":8}}
+            "token_usage":{"input_tokens":123,"output_tokens":45,"cache_read_input_tokens":7,"cache_creation_input_tokens":8,
+                "prompt_tokens":138,"metered_cost_nanos":u64::MAX}},
+        {"id":"u2","role":"user","timestamp":"2026-11-15T05:21:20Z","content":[{"type":"text","text":"remote question"}]},
+        {"id":"a2","role":"assistant","timestamp":"2026-11-15T05:21:24Z","content":[{"type":"text","text":"remote answer"}],
+            "token_usage":{"response_only":true,"input_tokens":8,"output_tokens":2,"cache_read_input_tokens":4,
+                "cache_creation_input_tokens":0,"prompt_tokens":12,"metered_cost_nanos":42}}
     ])).unwrap());
     let legacy: Vec<_> = jcode_base::session::render_messages(&session)
         .into_iter()
@@ -1081,18 +1131,28 @@ fn history_response_stats_cross_real_render_protocol_and_sdk_boundary() {
     };
     let frames = state.legacy_event_to_api(&json!({"type":"history", "id":request["id"],
         "messages":legacy,"activity":{"is_processing":false}}));
-    let ApiEvent::History { messages, .. } = &frames[0].event else {
+    let wire = serde_json::to_value(&frames[0]).unwrap();
+    assert_eq!(
+        wire["messages"][1]["response_stats"]["metered_cost_nanos"],
+        "18446744073709551615"
+    );
+    let decoded: ServerFrame = serde_json::from_value(wire).unwrap();
+    let ApiEvent::History { messages, .. } = &decoded.event else {
         panic!("expected history")
     };
     let stats = messages[1].response_stats.as_ref().unwrap();
     assert_eq!(stats.input_tokens, Some(123));
     assert_eq!(stats.output_tokens, Some(45));
+    assert_eq!(stats.prompt_tokens, Some(138));
+    assert_eq!(stats.metered_cost_nanos, Some(u64::MAX));
     assert_eq!(stats.cache_read_tokens, Some(7));
     assert_eq!(stats.cache_creation_tokens, Some(8));
     assert_eq!(stats.duration_secs, None);
     // Arrival times come from the stored record, not from when a client renders.
     assert_eq!(messages[0].timestamp_ms, Some(1_794_720_060_000));
     assert_eq!(messages[1].timestamp_ms, Some(1_794_720_074_000));
+    assert_eq!(messages[3].content, "remote answer");
+    assert!(messages[3].response_stats.is_none());
 }
 
 #[test]

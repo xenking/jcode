@@ -4,10 +4,11 @@ fn usd_to_micros(usd: f64) -> u64 {
     (usd * 1_000_000.0).round() as u64
 }
 
-fn usd_per_token_str_to_micros_per_mtok(raw: &str) -> Option<u64> {
+pub fn usd_per_token_str_to_micros_per_mtok(raw: &str) -> Option<u64> {
     raw.trim()
         .parse::<f64>()
         .ok()
+        .filter(|price| price.is_finite() && *price >= 0.0)
         .map(|usd_per_token| (usd_per_token * 1_000_000_000_000.0).round() as u64)
 }
 
@@ -33,18 +34,20 @@ fn anthropic_price(
 /// includes the full 1M context window at standard pricing for Fable 5,
 /// Opus 4.8/4.7/4.6 and Sonnet 4.6, so the suffix never changes the estimate.
 pub fn anthropic_api_pricing(model: &str) -> Option<RouteCheapnessEstimate> {
-    let base = model.strip_suffix("[1m]").unwrap_or(model);
+    let canonical = crate::model_id::canonical(model);
+    let base = canonical.strip_prefix("anthropic/").unwrap_or(&canonical);
     let exact = anthropic_price;
     match crate::model_id::strip_date_suffix(base) {
         "claude-opus-5-5" => exact(4.0, 20.0, 0.20, "Anthropic API pricing"),
         "claude-fable-5-2" | "claude-mythos-5-2" => exact(8.0, 40.0, 0.20, "Anthropic API pricing"),
-        "claude-fable-5-1" => exact(10.0, 50.0, 0.25, "Anthropic API pricing"),
-        "claude-fable-5" => exact(10.0, 50.0, 1.0, "Anthropic API pricing"),
+        "claude-fable-5-1" | "claude-mythos-5-1" => {
+            exact(10.0, 50.0, 0.25, "Anthropic API pricing")
+        }
+        "claude-fable-5" | "claude-mythos-5" => exact(10.0, 50.0, 1.0, "Anthropic API pricing"),
         "claude-opus-5" | "claude-opus-4-8" | "claude-opus-4-7" | "claude-opus-4-6"
         | "claude-opus-4-5" => exact(5.0, 25.0, 0.5, "Anthropic API pricing"),
-        // Sonnet 5 introductory pricing ($2/$10) runs through 2026-08-31,
-        // after which it moves to the standard Sonnet $3/$15 rates.
-        "claude-sonnet-5" => exact(2.0, 10.0, 0.2, "Anthropic API introductory pricing"),
+        "claude-opus-4-1" | "claude-opus-4" => exact(15.0, 75.0, 1.5, "Anthropic API pricing"),
+        "claude-sonnet-5" => exact(2.0, 10.0, 0.2, "Anthropic API pricing"),
         "claude-sonnet-4-6" | "claude-sonnet-4-5" | "claude-sonnet-4" => {
             exact(3.0, 15.0, 0.3, "Anthropic API pricing")
         }
@@ -59,15 +62,19 @@ pub fn anthropic_api_pricing(model: &str) -> Option<RouteCheapnessEstimate> {
 /// Standard list prices are estimates and do not describe a private commitment.
 pub fn anthropic_api_pricing_with_tier(
     model: &str,
-    _service_tier: Option<&str>,
+    service_tier: Option<&str>,
 ) -> Option<RouteCheapnessEstimate> {
+    if service_tier.is_some_and(|tier| tier.trim().eq_ignore_ascii_case("fast")) {
+        return anthropic_api_fast_pricing(model).or_else(|| anthropic_api_pricing(model));
+    }
     anthropic_api_pricing(model)
 }
 
 /// Published first-party Fast rates. Use only for estimates of an explicit
 /// Fast choice or for usage confirmed by the provider as Fast.
 pub fn anthropic_api_fast_pricing(model: &str) -> Option<RouteCheapnessEstimate> {
-    let base = model.strip_suffix("[1m]").unwrap_or(model);
+    let canonical = crate::model_id::canonical(model);
+    let base = canonical.strip_prefix("anthropic/").unwrap_or(&canonical);
     let (input, output, cache_read) = match crate::model_id::strip_date_suffix(base) {
         "claude-fable-5-2" | "claude-mythos-5-2" => (16.0, 80.0, 0.40),
         "claude-opus-5-5" => (8.0, 40.0, 0.40),
@@ -133,45 +140,89 @@ pub fn anthropic_oauth_pricing(model: &str, subscription: Option<&str>) -> Route
     }
 }
 
-/// Published OpenAI API pricing (https://developers.openai.com/api/docs/pricing).
-///
-/// Standard tier, short-context prices. GPT-5.4+/5.5 bill a higher tier for
-/// requests over ~272k input tokens; per-call estimates here use the standard
-/// tier since jcode cannot see the per-request tier split.
-pub fn openai_api_pricing(model: &str) -> Option<RouteCheapnessEstimate> {
-    openai_api_pricing_with_tier(model, None)
-}
-
-fn openai_price_model(model: &str) -> &str {
-    let model = model.strip_suffix("[1m]").unwrap_or(model);
+fn openai_base(canonical: &str) -> &str {
+    let model = canonical.strip_prefix("openai/").unwrap_or(canonical);
+    if model == "gpt-5.4-1m" {
+        return "gpt-5.4";
+    }
+    // Only strip a snapshot date, never an arbitrary model variant.
     if let Some((base, date)) = model.split_at_checked(model.len().saturating_sub(11))
-        && date.as_bytes().iter().enumerate().all(|(i, byte)| {
+        && date.len() == 11
+        && date.bytes().enumerate().all(|(i, c)| {
             if matches!(i, 0 | 5 | 8) {
-                *byte == b'-'
+                c == b'-'
             } else {
-                byte.is_ascii_digit()
+                c.is_ascii_digit()
             }
         })
-        && date.len() == 11
     {
         return base;
     }
     model
 }
 
-/// OpenAI's rates for the whole request above 272K input tokens.
-/// See https://developers.openai.com/api/docs/models/gpt-6.2-sol.
+// Standard short-context input, output, cache read in USD per million.
+// https://developers.openai.com/api/docs/pricing (2026-12-19). These models
+// have distinct cache-write rates and long-context pricing on all speeds.
+fn openai_cache_write_models(base: &str) -> Option<(f64, f64, f64)> {
+    Some(match base {
+        "gpt-6.3-astra" | "gpt-6.2-astra" => (8.0, 40.0, 0.4),
+        "gpt-6.2-sol" | "gpt-6.1-sol" => (2.0, 10.0, 0.1),
+        "gpt-6.1-terra" => (1.0, 5.0, 0.05),
+        "gpt-6-luna" => (0.1, 0.5, 0.01),
+        "gpt-6-astra" => (10.0, 50.0, 1.0),
+        "gpt-6-sol" => (2.0, 10.0, 0.2),
+        "gpt-5.6-sol" => (5.0, 30.0, 0.5),
+        "gpt-5.6-terra" => (2.0, 12.0, 0.2),
+        "gpt-5.6-luna" => (0.2, 1.2, 0.02),
+        _ => return None,
+    })
+}
+
+/// Threshold and full-request input/output multipliers. Compare against the
+/// entire prompt, including reads and writes, never a session's token sum.
+pub fn long_context_rates(
+    source: &str,
+    model: &str,
+    tier: Option<&str>,
+) -> Option<(u64, f64, f64)> {
+    let canonical = crate::model_id::canonical(model);
+    match source {
+        "openai:api-key" => {
+            let base = openai_base(&canonical);
+            let fast = tier.is_some_and(|t| {
+                matches!(
+                    t.trim().to_ascii_lowercase().as_str(),
+                    "priority" | "fast" | "ultrafast"
+                )
+            });
+            (openai_cache_write_models(base).is_some()
+                || (!fast && matches!(base, "gpt-5.4" | "gpt-5.4-pro" | "gpt-5.5" | "gpt-5.5-pro")))
+            .then_some((272_000, 2.0, 1.5))
+        }
+        "claude:api-key"
+            if crate::model_id::strip_date_suffix(
+                canonical.strip_prefix("anthropic/").unwrap_or(&canonical),
+            ) == "claude-haiku-5-5" =>
+        {
+            Some((100_000, 5.0, 5.0))
+        }
+        _ => None,
+    }
+}
+
+/// Published OpenAI API pricing, standard tier at short context.
+pub fn openai_api_pricing(model: &str) -> Option<RouteCheapnessEstimate> {
+    openai_api_pricing_with_tier(model, None)
+}
+
+/// OpenAI's rates for the whole request above its long-context threshold.
 pub fn openai_usage_context_multipliers(model: &str, input: u64, tier: Option<&str>) -> (f64, f64) {
-    let has_surcharge = match openai_price_model(model) {
-        "gpt-6.2-astra" | "gpt-6.2-sol" | "gpt-6-astra" | "gpt-6.1-sol" | "gpt-6.1-terra"
-        | "gpt-6-sol" | "gpt-6-luna" | "gpt-5.6-sol" | "gpt-5.6-terra" | "gpt-5.6-luna" => true,
-        "gpt-5.5" => !matches!(tier, Some("priority" | "fast")),
-        _ => false,
-    };
-    if has_surcharge && input > 272_000 {
-        (2.0, 1.5)
-    } else {
-        (1.0, 1.0)
+    match long_context_rates("openai:api-key", model, tier) {
+        Some((threshold, input_rate, output_rate)) if input > threshold => {
+            (input_rate, output_rate)
+        }
+        _ => (1.0, 1.0),
     }
 }
 
@@ -198,13 +249,14 @@ fn standard_token_rates_cover_current_openai_workers() {
 ///
 /// `priority` (fast mode), `ultrafast`, and `flex` bill different per-token
 /// rates on supported models. These are short-context reference rates,
-/// excluding cache writes and regional uplifts. Other tier values and
-/// unsupported models fall back to standard rates.
+/// excluding cache writes and regional uplifts. Do not substitute standard
+/// prices for a model explicitly lacking the requested speed.
 pub fn openai_api_pricing_with_tier(
     model: &str,
     service_tier: Option<&str>,
 ) -> Option<RouteCheapnessEstimate> {
-    let base = openai_price_model(model);
+    let canonical = crate::model_id::canonical(model);
+    let base = openai_base(&canonical);
     let exact = |input_usd: f64, output_usd: f64, cache_read_usd: Option<f64>, note: &str| {
         Some(RouteCheapnessEstimate::metered(
             RouteCostSource::PublicApiPricing,
@@ -216,71 +268,65 @@ pub fn openai_api_pricing_with_tier(
         ))
     };
 
-    match service_tier
-        .map(str::trim)
-        .map(str::to_ascii_lowercase)
-        .as_deref()
-    {
-        Some("priority" | "fast") => match base {
-            "gpt-6.2-astra" => return exact(16.0, 80.0, Some(0.80), "OpenAI API fast pricing"),
-            "gpt-6.2-sol" | "gpt-6.1-sol" => {
-                return exact(4.0, 20.0, Some(0.20), "OpenAI API fast pricing");
+    let tier = service_tier.map(|tier| tier.trim().to_ascii_lowercase());
+    let tier = tier.as_deref().unwrap_or("standard");
+    if let Some((input, output, cached)) = openai_cache_write_models(base) {
+        let (factor, note) = match tier {
+            "priority" | "fast" => (2.0, "OpenAI API fast pricing"),
+            // Promotional through Feb 28 2027 Pacific time.
+            "ultrafast" if matches!(base, "gpt-6.2-astra" | "gpt-6.2-sol") => {
+                let promo = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .is_ok_and(|now| now.as_secs() < 1_803_888_000);
+                (
+                    if promo { 3.0 } else { 6.0 },
+                    "OpenAI API ultrafast pricing",
+                )
             }
-            "gpt-6.1-terra" => return exact(2.0, 10.0, Some(0.10), "OpenAI API fast pricing"),
-            "gpt-6-luna" => return exact(0.2, 1.0, Some(0.02), "OpenAI API fast pricing"),
-            "gpt-6-astra" => return exact(20.0, 100.0, Some(2.0), "OpenAI API fast pricing"),
+            "ultrafast" if matches!(base, "gpt-6-astra" | "gpt-6.1-sol") => {
+                (6.0, "OpenAI API ultrafast pricing")
+            }
+            "batch" => (0.5, "OpenAI API batch pricing"),
+            "flex" if !matches!(base, "gpt-6.2-astra" | "gpt-6.2-sol" | "gpt-6.3-astra") => {
+                (0.5, "OpenAI API flex pricing")
+            }
+            "ultrafast" | "flex" => return None,
+            _ => (1.0, "OpenAI API pricing"),
+        };
+        return exact(input * factor, output * factor, Some(cached * factor), note);
+    }
+    match tier {
+        "priority" | "fast" => match base {
+            "gpt-5.2" => return exact(3.5, 28.0, Some(0.35), "OpenAI API fast pricing"),
+            "gpt-5.1" => return exact(2.5, 20.0, Some(0.25), "OpenAI API fast pricing"),
+            "gpt-4.1" => return exact(3.5, 14.0, Some(0.875), "OpenAI API fast pricing"),
+            "gpt-4.1-mini" => return exact(0.7, 2.8, Some(0.175), "OpenAI API fast pricing"),
+            "gpt-4o" => return exact(4.25, 17.0, Some(2.125), "OpenAI API fast pricing"),
+            "gpt-4o-mini" => return exact(0.25, 1.0, Some(0.125), "OpenAI API fast pricing"),
             "gpt-5.5" => return exact(12.5, 75.0, Some(1.25), "OpenAI API priority pricing"),
             "gpt-5.4" => return exact(5.0, 30.0, Some(0.5), "OpenAI API priority pricing"),
             "gpt-5.4-mini" => return exact(1.5, 9.0, Some(0.15), "OpenAI API priority pricing"),
             "gpt-5.3-codex" => return exact(3.5, 28.0, Some(0.35), "OpenAI API priority pricing"),
             _ => {}
         },
-        Some("ultrafast") => {
-            // https://developers.openai.com/api/docs/models/gpt-6.2-sol
-            // The launch rate ends at midnight Pacific on March 1, 2027.
-            let promotion_end =
-                std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_803_888_000);
-            let multiplier = if std::time::SystemTime::now() < promotion_end {
-                3.0
-            } else {
-                6.0
-            };
-            let note = "OpenAI API ultrafast pricing";
-            if base == "gpt-6.2-astra" {
-                return exact(
-                    8.0 * multiplier,
-                    40.0 * multiplier,
-                    Some(0.40 * multiplier),
-                    note,
-                );
+        "flex" | "batch" => match base {
+            "gpt-5.2" => return exact(0.875, 7.0, Some(0.0875), "OpenAI API discounted pricing"),
+            "gpt-5.1" => return exact(0.625, 5.0, Some(0.0625), "OpenAI API discounted pricing"),
+            "gpt-5.2-pro" if tier == "batch" => {
+                return exact(10.5, 84.0, None, "OpenAI API batch pricing");
             }
-            if base == "gpt-6.2-sol" {
-                return exact(
-                    2.0 * multiplier,
-                    10.0 * multiplier,
-                    Some(0.10 * multiplier),
-                    note,
-                );
+            "gpt-4.1" if tier == "batch" => {
+                return exact(1.0, 4.0, None, "OpenAI API batch pricing");
             }
-            // Verified 2026-10-16: https://developers.openai.com/api/docs/pricing?latest-pricing=ultrafast
-            if base == "gpt-6.1-sol" {
-                return exact(12.0, 60.0, Some(0.60), "OpenAI API ultrafast pricing");
+            "gpt-4.1-mini" if tier == "batch" => {
+                return exact(0.2, 0.8, None, "OpenAI API batch pricing");
             }
-            if base == "gpt-6-astra" {
-                return exact(60.0, 300.0, Some(6.0), "OpenAI API ultrafast pricing");
+            "gpt-4o" if tier == "batch" => {
+                return exact(1.25, 5.0, None, "OpenAI API batch pricing");
             }
-        }
-        Some("batch") if base == "gpt-6.2-astra" => {
-            return exact(4.0, 20.0, Some(0.2), "OpenAI API batch pricing");
-        }
-        Some("batch") if base == "gpt-6.2-sol" => {
-            return exact(1.0, 5.0, Some(0.05), "OpenAI API batch pricing");
-        }
-        Some("flex") => match base {
-            "gpt-6.1-sol" => return exact(1.0, 5.0, Some(0.05), "OpenAI API flex pricing"),
-            "gpt-6.1-terra" => return exact(0.5, 2.5, Some(0.025), "OpenAI API flex pricing"),
-            "gpt-6-luna" => return exact(0.05, 0.25, Some(0.005), "OpenAI API flex pricing"),
-            "gpt-6-astra" => return exact(5.0, 25.0, Some(0.5), "OpenAI API flex pricing"),
+            "gpt-4o-mini" if tier == "batch" => {
+                return exact(0.075, 0.30, None, "OpenAI API batch pricing");
+            }
             "gpt-5.5" => return exact(2.5, 15.0, Some(0.25), "OpenAI API flex pricing"),
             "gpt-5.5-pro" => return exact(15.0, 90.0, None, "OpenAI API flex pricing"),
             "gpt-5.4" => return exact(1.25, 7.5, Some(0.13), "OpenAI API flex pricing"),
@@ -293,18 +339,10 @@ pub fn openai_api_pricing_with_tier(
     }
 
     match base {
-        // Standard short-context rates: https://developers.openai.com/api/docs/pricing
-        "gpt-6.2-astra" => exact(8.0, 40.0, Some(0.40), "OpenAI API pricing"),
-        "gpt-6.2-sol" | "gpt-6.1-sol" => exact(2.0, 10.0, Some(0.10), "OpenAI API pricing"),
-        "gpt-6.1-terra" => exact(1.0, 5.0, Some(0.05), "OpenAI API pricing"),
-        "gpt-6-luna" => exact(0.1, 0.5, Some(0.01), "OpenAI API pricing"),
-        "gpt-6-sol" => exact(2.0, 10.0, Some(0.20), "OpenAI API pricing"),
-        "gpt-5.6-sol" => exact(5.0, 30.0, Some(0.50), "OpenAI API pricing"),
-        "gpt-5.6-terra" => exact(2.0, 12.0, Some(0.20), "OpenAI API pricing"),
-        "gpt-5.6-luna" => exact(0.20, 1.20, Some(0.02), "OpenAI API pricing"),
-        // Verified 2026-09-07: https://developers.openai.com/api/docs/models/gpt-6-astra
-        // The caller applies the >272K-input surcharge using actual request usage.
-        "gpt-6-astra" => exact(10.0, 50.0, Some(1.0), "OpenAI API pricing"),
+        "gpt-4.1" => exact(2.0, 8.0, Some(0.5), "OpenAI API pricing"),
+        "gpt-4.1-mini" => exact(0.4, 1.6, Some(0.10), "OpenAI API pricing"),
+        "gpt-4o" => exact(2.5, 10.0, Some(1.25), "OpenAI API pricing"),
+        "gpt-4o-mini" => exact(0.15, 0.60, Some(0.075), "OpenAI API pricing"),
         "gpt-5.5" => exact(5.0, 30.0, Some(0.5), "OpenAI API pricing"),
         "gpt-5.5-pro" | "gpt-5.4-pro" => exact(30.0, 180.0, None, "OpenAI API pricing"),
         "gpt-5.4" => exact(2.5, 15.0, Some(0.25), "OpenAI API pricing"),
@@ -516,10 +554,11 @@ mod tests {
         assert_eq!(flex.input_price_per_mtok_micros, Some(1_250_000));
         assert_eq!(flex.output_price_per_mtok_micros, Some(7_500_000));
 
-        // Models without a tier-specific price fall back to standard rates.
         assert_eq!(
-            openai_api_pricing_with_tier("gpt-5.2", Some("priority")),
-            openai_api_pricing("gpt-5.2")
+            openai_api_pricing_with_tier("gpt-5.2", Some("priority"))
+                .unwrap()
+                .input_price_per_mtok_micros,
+            Some(3_500_000)
         );
         assert_eq!(
             openai_api_pricing_with_tier("gpt-5.4", None),
@@ -540,6 +579,48 @@ mod tests {
             assert_eq!(price.output_price_per_mtok_micros, Some(output));
             assert_eq!(price.cache_read_price_per_mtok_micros, Some(cached));
         }
+    }
+
+    #[test]
+    fn current_astra_rates_and_snapshot_names_are_not_legacy_astra() {
+        for model in [
+            "gpt-6.2-astra",
+            "gpt-6.3-astra",
+            "openai/gpt-6.3-astra-2026-12-01[1m]",
+        ] {
+            for (tier, multiplier) in [(None, 1), (Some("fast"), 2), (Some("priority"), 2)] {
+                let price = openai_api_pricing_with_tier(model, tier).unwrap();
+                assert_eq!(
+                    price.input_price_per_mtok_micros,
+                    Some(8_000_000 * multiplier)
+                );
+                assert_eq!(
+                    price.output_price_per_mtok_micros,
+                    Some(40_000_000 * multiplier)
+                );
+                assert_eq!(
+                    price.cache_read_price_per_mtok_micros,
+                    Some(400_000 * multiplier)
+                );
+                assert_eq!(
+                    long_context_rates("openai:api-key", model, tier),
+                    Some((272_000, 2.0, 1.5))
+                );
+            }
+            assert!(openai_api_pricing_with_tier(model, Some("flex")).is_none());
+        }
+        assert!(openai_api_pricing("gpt-6.3-astra-unpublished").is_none());
+        assert!(openai_api_pricing("gpt-6.3-astra-☀️abc").is_none());
+        assert_eq!(
+            anthropic_api_pricing("claude-haiku-4-5-20251001"),
+            anthropic_api_pricing("claude-haiku-4-5")
+        );
+        assert_eq!(
+            anthropic_api_pricing_with_tier("claude-opus-5-5", Some("fast"))
+                .unwrap()
+                .cache_read_price_per_mtok_micros,
+            Some(400_000)
+        );
     }
 
     #[test]

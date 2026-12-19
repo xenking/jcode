@@ -312,12 +312,15 @@ pub(super) fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
     let next_prompt = input_ui::next_input_prompt_number(app);
     let user_count = next_prompt.saturating_sub(pending_count).saturating_sub(1);
 
-    // Calculate input height based on the same wrapping logic used for rendering
-    // (max 10 lines visible, scrolls if more).
-    let base_input_height =
-        input_ui::wrapped_input_line_count(app, chat_area.width, next_prompt).min(10) as u16;
-    // Add 1 line for command suggestions, shell mode hints, or the Ctrl+Enter hint.
-    let hint_line_height = input_ui::input_hint_line_height(app);
+    let replay_banner = app
+        .replay_snapshot()
+        .map(|facts| replay::banner(facts, chat_area.width));
+    let (base_input_height, hint_line_height) = if let Some(rows) = &replay_banner {
+        (rows.len() as u16, 0)
+    } else {
+        let lines = input_ui::wrapped_input_line_count(app, chat_area.width, next_prompt);
+        (lines.min(10) as u16, input_ui::input_hint_line_height(app))
+    };
     let inline_block_height: u16 = inline_ui_height(app, chat_area.width);
     let blocker_lines = messages::todo_blocker_footer(app.pinned_todos_payload(), chat_area.width);
     let blocker_height = blocker_lines
@@ -785,8 +788,11 @@ pub(super) fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
         frame.render_widget(Paragraph::new(blocker_lines), blocker_area);
     }
 
-    let _input_cursor =
+    if let Some(rows) = replay_banner {
+        frame.render_widget(Paragraph::new(rows), input_area);
+    } else {
         input_ui::draw_input(frame, app, input_area, next_prompt, &mut debug_capture);
+    }
     if queued_area.height > 0 {
         if let Some(ref mut capture) = debug_capture {
             capture.step("draw_queued");

@@ -1396,6 +1396,10 @@ mod context_guard;
 #[path = "tests/mcp_collision.rs"]
 mod mcp_collision;
 
+#[cfg(unix)]
+#[path = "tests/mcp_startup.rs"]
+mod mcp_startup;
+
 #[path = "tests/sdk.rs"]
 mod sdk_tests;
 

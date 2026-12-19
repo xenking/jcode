@@ -503,8 +503,11 @@ fn token_usage_preserves_cache_creation_and_missing_counters() {
                 session_id: "s1".into(),
                 input: 10,
                 output: 5,
+                prompt_tokens: None,
                 cache_read_input: Some(2),
                 cache_creation_input,
+                cache_write_ttls: None,
+                pricing: None,
                 effective_budget: None,
             }
         );
@@ -1165,10 +1168,12 @@ fn acking_the_pending_message_reports_acceptance() {
     let legacy_id = message["id"].as_u64().unwrap();
 
     let accepted = state.legacy_event_to_api(&json!({"type": "ack", "id": legacy_id}));
-    assert!(matches!(
-        &accepted[0].event,
-        ApiEvent::MessageAccepted { session_id } if session_id == "s1"
-    ));
+    assert_eq!(
+        accepted,
+        [ServerFrame::event(ApiEvent::MessageAccepted {
+            session_id: "s1".into(),
+        })]
+    );
     // The turn must still end normally: the acceptance event must not consume
     // the pending id the `done` boundary depends on.
     let done = state.legacy_event_to_api(&json!({"type": "done", "id": legacy_id}));
@@ -1421,8 +1426,49 @@ fn soft_interrupt_injected_closes_open_text_and_carries_ids() {
     assert!(matches!(
         &frames[..],
         [frame] if matches!(&frame.event, ApiEvent::SoftInterruptInjected {
-            client_ids, display_role: Some(role), point, timestamp_ms: Some(1_794_720_074_000), ..
+            client_ids, content: None, display_role: Some(role), point, timestamp_ms: Some(1_794_720_074_000), ..
         } if client_ids.is_empty() && role == "background_task" && point == "B")
+    ));
+}
+
+#[test]
+fn only_confirmed_human_injections_expose_steering_text() {
+    let author = json!({"kind":"human"});
+    let prompt = json!({"type":"soft_interrupt_injected", "point":"D", "content":"again",
+        "author":author, "timestamp_ms":42});
+    let mut state = ids_state();
+    let frames = state.legacy_event_to_api(&prompt);
+    let ApiEvent::SoftInterruptInjected {
+        content,
+        timestamp_ms,
+        author: actual_author,
+        ..
+    } = &frames.last().unwrap().event
+    else {
+        panic!("expected steering injection: {frames:?}");
+    };
+    assert_eq!(content.as_deref(), Some("again"));
+    assert_eq!(*timestamp_ms, Some(42));
+    assert_eq!(serde_json::to_value(actual_author).unwrap(), author);
+
+    let event = json!({"type":"soft_interrupt_injected", "content":"<system-reminder>hidden</system-reminder>"});
+    assert!(matches!(
+        &state.legacy_event_to_api(&event)[0].event,
+        ApiEvent::SoftInterruptInjected { content: None, display_role: Some(role), .. }
+            if role == "system"
+    ));
+    for role in ["system", "background_task", "file_activity", "unknown"] {
+        let event = json!({"type":"soft_interrupt_injected", "content":"hidden",
+            "client_ids":["tui-10"], "display_role":role});
+        assert!(matches!(
+            &state.legacy_event_to_api(&event)[0].event,
+            ApiEvent::SoftInterruptInjected { content: None, .. }
+        ));
+    }
+    state.api_request_to_legacy(&json!({"req":"attach_session", "id":4, "session_id":"other"}));
+    assert!(matches!(
+        &state.legacy_event_to_api(&prompt)[0].event,
+        ApiEvent::SoftInterruptInjected { content: None, .. }
     ));
 }
 

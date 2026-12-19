@@ -117,6 +117,28 @@ pub(super) struct ToolReceipts {
     pub(super) ask: Option<Box<jcode_session_types::AskRecord>>,
 }
 
+pub(super) fn handle_todos(
+    app: &mut App,
+    remote: &impl RemoteEventState,
+    session_id: String,
+    payload: String,
+    pushes: bool,
+) -> bool {
+    // A resume pushes the current snapshot before History. Even a byte-identical
+    // answer on reconnect satisfies the first poll, but a stale session cannot.
+    let expected = app
+        .active_client_session_id()
+        .or(app.resume_session_id.as_deref());
+    if expected != Some(session_id.as_str()) {
+        return false;
+    }
+    app.remote_todos_pushed = pushes;
+    if pushes && !remote.has_loaded_history() {
+        app.remote_todos_requested_at = Some(Instant::now());
+    }
+    app.receive_remote_todos(session_id, payload)
+}
+
 pub(super) fn handle_tool_done(
     app: &mut App,
     remote: &mut impl RemoteEventState,
@@ -126,19 +148,42 @@ pub(super) fn handle_tool_done(
     error: Option<String>,
     receipts: ToolReceipts,
 ) -> bool {
-    // Prefer protocol timing from the raw output, not the rendered diff.
-    let completion = remote.tool_events().complete_tool(&id, &name, &output);
-    let duration_secs =
-        DisplayMessage::tool_duration_from_output(&output).or(completion.observed_duration);
-    let display_output = completion.display_output;
-    let display_output = if error.is_some()
-        && !display_output.starts_with("Error:")
-        && !display_output.starts_with("error:")
-        && !display_output.starts_with("Failed:")
-    {
-        format!("Error: {}", display_output)
+    use jcode_tui_tool_display::tool_receipt;
+
+    let duration_secs = DisplayMessage::tool_duration_from_output(&output).or_else(|| {
+        error
+            .as_deref()
+            .and_then(DisplayMessage::tool_duration_from_output)
+    });
+    // The output can include completed batch siblings that the shorter error
+    // omits. Use the error only if there's no body after the timing header.
+    let failed = error.is_some();
+    let output = match error {
+        Some(reason) if tool_receipt(&name, &output).is_empty() => reason,
+        _ => output,
+    };
+    let completion = remote
+        .tool_events()
+        .complete_tool(&id, &name, &output, !failed);
+    let duration_secs = duration_secs.or(completion.observed_duration);
+    let display_output = if failed {
+        // A local edit diff is not evidence of what a failed remote tool did.
+        let receipt = tool_receipt(&name, &output);
+        if receipt.is_empty() {
+            "Error: No diagnostic captured".to_string()
+        } else if let Some(reason) = receipt.strip_prefix("error:") {
+            // A lowercase diagnostic alone can be quoted data from a read.
+            format!("Error:{reason}")
+        } else if ["Error:", "Failed:", "[Error]"]
+            .iter()
+            .any(|prefix| receipt.starts_with(prefix))
+        {
+            output.clone()
+        } else {
+            format!("Error: {output}")
+        }
     } else {
-        display_output
+        completion.display_output
     };
     let existing_tool_call = app
         .streaming_tool_calls
@@ -155,14 +200,9 @@ pub(super) fn handle_tool_done(
     app.commit_pending_streaming_assistant_message();
     crate::tui::mermaid::clear_streaming_preview_diagram();
     let is_batch = tool_call.name == "batch";
-    app.observe_tool_result(&tool_call, &output, error.is_some(), None);
-    app.note_tool_completed(&tool_call, error.is_some());
-    app.note_tool_completed_for_subscribe_nudge(
-        &tool_call,
-        duration_secs,
-        &output,
-        error.is_some(),
-    );
+    app.observe_tool_result(&tool_call, &output, failed, None);
+    app.note_tool_completed(&tool_call, failed);
+    app.note_tool_completed_for_subscribe_nudge(&tool_call, duration_secs, &output, failed);
     // A daemon from before ask records sends only the result text.
     let ask = receipts.ask.or_else(|| {
         jcode_session_types::is_ask_tool(&name)
@@ -180,7 +220,7 @@ pub(super) fn handle_tool_done(
         codemode: receipts.codemode,
         ask,
     });
-    app.note_todo_gate_result(&tool_call, &output, error.is_some());
+    app.note_todo_gate_result(&tool_call, &output, failed);
     if is_batch {
         app.batch_progress = None;
     }

@@ -1,11 +1,12 @@
 //! `/desktop`: open the current session in Jcode Desktop.
 //!
-//! Desktop accepts `--single-panel --session=<id>`. The first launch becomes
-//! the shared single-panel host, and later launches forward their arguments
-//! over its socket and exit, so this always opens one new window showing the
-//! session without disturbing the user's main workspace.
+//! The first launch becomes the shared single-panel host. Later launches
+//! forward their arguments to it, so both the live ID and its daemon socket
+//! belong to the window, not to the host's environment.
 
+use std::io;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use super::{App, DisplayMessage};
 
@@ -65,27 +66,87 @@ pub(super) fn find_desktop_binary() -> Option<PathBuf> {
     .find(|path| is_executable(path))
 }
 
-pub(super) fn desktop_launch_args(session_id: &str) -> Vec<String> {
-    vec![
-        "--single-panel".to_string(),
-        format!("--session={session_id}"),
-    ]
+fn desktop_session_id(app: &App) -> Result<&str, &'static str> {
+    if !app.is_remote {
+        return Err(
+            "/desktop needs a live Jcode server. This standalone session cannot be shared.",
+        );
+    }
+    // A resume can prefill remote_session_id from disk before the daemon
+    // confirms the attach. Never use that preview or the local draft ID.
+    app.remote_session_id
+        .as_deref()
+        .filter(|id| {
+            !id.trim().is_empty()
+                && app.remote_startup_phase.is_none()
+                && app.remote_history_wait_started.is_none()
+        })
+        .ok_or("This session is still connecting. Try /desktop again once it loads.")
 }
 
-fn spawn_detached(
+fn session_socket_arg(mut socket: PathBuf) -> io::Result<String> {
+    // Preserve the exact spelling of rooted sockets (including /tmp/... on
+    // Windows). Windows pipe names are derived from the path string itself.
+    if !socket.has_root() {
+        if cfg!(windows) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Desktop needs an absolute Windows socket path",
+            ));
+        }
+        socket = std::path::absolute(socket)?;
+    }
+    let path = socket.to_str().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Desktop needs a UTF-8 socket path",
+        )
+    })?;
+    Ok(format!("--session-socket={path}"))
+}
+
+fn desktop_command(
     binary: &Path,
-    args: &[String],
+    session_id: &str,
     working_dir: Option<&Path>,
-) -> std::io::Result<()> {
+    live: bool,
+) -> io::Result<Command> {
     let mut command = jcode_env::command(binary);
     command
-        .args(args)
+        .arg("--single-panel")
+        .arg(format!("--session={session_id}"))
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
+    if live {
+        command.arg(session_socket_arg(crate::server::socket_path())?);
+    }
+    // Only this window attaches to the TUI daemon. The host may outlive it
+    // and start an unrelated shared bridge. Never give it a per-run grant.
+    for key in crate::serverless_client::SERVERLESS_SESSION_ENV {
+        command.env_remove(key);
+    }
+    for key in [
+        "JCODE_SOCKET",
+        "JCODE_SESSION_ID",
+        "JCODE_PER_RUN_SERVER_OWNER_PID",
+        "JCODE_SERVER_OWNER_PID",
+        "JCODE_SERVER_SCOPE",
+        "JCODE_TEMP_SERVER",
+        "JCODE_TEMP_SERVER_IDLE_SECS",
+        "JCODE_SERVERLESS",
+        "JCODE_SERVERLESS_HOST",
+        "JCODE_TENANT_GRANT",
+    ] {
+        command.env_remove(key);
+    }
     if let Some(dir) = working_dir {
         command.env("JCODE_DESKTOP_WORKING_DIR", dir);
     }
+    Ok(command)
+}
+
+fn spawn_detached(mut command: Command) -> io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -119,11 +180,23 @@ pub(super) fn handle_desktop_command(app: &mut App, trimmed: &str) -> bool {
         return true;
     }
 
-    let session_id = super::commands::active_session_id(app);
-    if !app.is_remote && app.session.id() == session_id {
-        // Desktop reads the transcript from disk, so flush it first.
-        let _ = app.session.save();
-    }
+    let session_id = if app.is_remote {
+        match desktop_session_id(app) {
+            Ok(id) => id,
+            Err(message) => {
+                app.push_display_message(DisplayMessage::error(message.to_string()));
+                return true;
+            }
+        }
+    } else {
+        if let Err(error) = app.session.save() {
+            app.push_display_message(DisplayMessage::error(format!(
+                "Cannot save session for Desktop: {error}"
+            )));
+            return true;
+        }
+        app.session.id()
+    };
 
     let Some(binary) = find_desktop_binary() else {
         app.push_display_message(DisplayMessage::error(format!(
@@ -134,7 +207,8 @@ pub(super) fn handle_desktop_command(app: &mut App, trimmed: &str) -> bool {
     };
 
     let working_dir = app.session.working_dir().map(Path::new);
-    match spawn_detached(&binary, &desktop_launch_args(&session_id), working_dir) {
+    match desktop_command(&binary, session_id, working_dir, app.is_remote).and_then(spawn_detached)
+    {
         Ok(()) => {
             app.push_display_message(DisplayMessage::system(format!(
                 "Opening session `{session_id}` in Jcode Desktop."
@@ -152,13 +226,132 @@ pub(super) fn handle_desktop_command(app: &mut App, trimmed: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jcode_env::EnvVarGuard;
 
     #[test]
-    fn launch_args_open_session_in_single_panel_window() {
+    fn launch_uses_the_default_or_overridden_native_socket_per_window() {
+        let _lock = crate::storage::lock_test_env();
+        let runtime = tempfile::tempdir().unwrap();
+        let _runtime = EnvVarGuard::set("JCODE_RUNTIME_DIR", runtime.path());
+        let _default = EnvVarGuard::remove("JCODE_SOCKET");
+        let default = runtime.path().join("jcode.sock");
+        for socket in [
+            None,
+            Some("/tmp/jcode-serverless-42.sock"),
+            Some("/tmp/custom = 1.sock"),
+        ] {
+            let _override = socket.map(|path| EnvVarGuard::set("JCODE_SOCKET", path));
+            let expected = socket.unwrap_or_else(|| default.to_str().unwrap());
+            let command = desktop_command(Path::new("desktop"), "session_abc", None, true).unwrap();
+            assert_eq!(
+                command.get_args().collect::<Vec<_>>(),
+                [
+                    "--single-panel",
+                    "--session=session_abc",
+                    &format!("--session-socket={expected}")
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn standalone_launch_opens_the_saved_session_without_socket() {
+        let command = desktop_command(Path::new("desktop"), "session_saved", None, false).unwrap();
         assert_eq!(
-            desktop_launch_args("session_abc"),
-            ["--single-panel", "--session=session_abc"]
+            command.get_args().collect::<Vec<_>>(),
+            ["--single-panel", "--session=session_saved"]
         );
+    }
+
+    #[test]
+    fn shared_host_does_not_inherit_daemon_routing_or_grants() {
+        let _lock = crate::storage::lock_test_env();
+        let _socket = EnvVarGuard::set("JCODE_SOCKET", "/tmp/jcode-serverless-42.sock");
+        let _grant = EnvVarGuard::set("JCODE_SERVERLESS_GRANT", "test-grant");
+        let dir = Path::new("/work/project");
+        let command =
+            desktop_command(Path::new("desktop"), "session_live", Some(dir), true).unwrap();
+        for key in [
+            "JCODE_SOCKET",
+            "JCODE_PER_RUN_SERVER_OWNER_PID",
+            "JCODE_SERVER_SCOPE",
+            "JCODE_SERVER_OWNER_PID",
+            "JCODE_TEMP_SERVER",
+            "JCODE_SERVERLESS",
+            "JCODE_SERVERLESS_HOST",
+            "JCODE_SERVERLESS_RUNTIME",
+            "JCODE_SERVERLESS_GRANT",
+            "JCODE_SERVERLESS_VAULT_KEYS",
+            "JCODE_MOBILE_GRANT_B64",
+            "JCODE_TENANT_GRANT",
+        ] {
+            assert!(
+                command.get_envs().any(|(k, v)| k == key && v.is_none()),
+                "must remove {key}"
+            );
+        }
+        assert!(
+            command
+                .get_envs()
+                .any(|(k, v)| k == "JCODE_DESKTOP_WORKING_DIR" && v == Some(dir.as_os_str()))
+        );
+        assert_eq!(
+            jcode_env::var("JCODE_SERVERLESS_GRANT").unwrap(),
+            "test-grant"
+        );
+        assert_eq!(
+            crate::server::socket_path(),
+            Path::new("/tmp/jcode-serverless-42.sock")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn relative_socket_is_absolute_and_invalid_utf8_is_not_replaced() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        let path = "run dir/daemon.sock";
+        let expected = std::env::current_dir().unwrap().join(path);
+        assert_eq!(
+            session_socket_arg(path.into()).unwrap(),
+            format!("--session-socket={}", expected.display())
+        );
+        assert!(session_socket_arg(OsStr::from_bytes(b"/tmp/\xff.sock").into()).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_pipe_identity_is_not_rewritten() {
+        let path = r"C:\run\..\daemon.sock";
+        assert_eq!(
+            session_socket_arg(path.into()).unwrap(),
+            format!("--session-socket={path}")
+        );
+        assert!(session_socket_arg("relative.sock".into()).is_err());
+    }
+
+    #[test]
+    fn remote_desktop_rejects_drafts_and_resume_previews() {
+        let mut app = super::super::tests::create_test_app();
+        let expect_error = |app: &mut App, expected: &str| {
+            assert!(handle_desktop_command(app, "/desktop"));
+            let notice = app.display_messages.last().unwrap();
+            assert!(notice.content.contains(expected));
+        };
+        app.is_remote = true;
+        app.resume_session_id = Some("resuming".into());
+        expect_error(&mut app, "still connecting");
+        app.remote_session_id = Some(" ".into());
+        assert!(desktop_session_id(&app).is_err());
+        app.remote_session_id = app.resume_session_id.clone();
+        app.set_remote_startup_phase(crate::tui::app::RemoteStartupPhase::Connecting);
+        assert!(desktop_session_id(&app).is_err());
+        app.clear_remote_startup_phase();
+        app.begin_remote_history_wait();
+        assert!(desktop_session_id(&app).is_err());
+        app.bind_remote_session("session_live");
+        app.clear_remote_history_wait();
+        assert_eq!(desktop_session_id(&app), Ok("session_live"));
     }
 
     #[test]

@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "failure_tests.rs"]
+mod failure_tests;
+
 #[test]
 fn expanded_diff_rows_fit_narrow_widths_and_expand_tabs() {
     let parsed = ParsedDiffLine {

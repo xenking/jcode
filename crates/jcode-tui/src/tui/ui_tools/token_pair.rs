@@ -54,12 +54,14 @@ pub(super) fn subcall_token_badge(
         crate::util::ApproxTokenSeverity::Warning => super::rgb(214, 184, 92),
         crate::util::ApproxTokenSeverity::Danger => super::rgb(224, 118, 118),
     };
-    let usage = |tokens: &str| super::tool_usage_label(tokens, None, content);
-    let label = match max_width {
-        Some(row_width) => {
-            fitted_tool_usage_label((arguments, result), prefix.width(), row_width, usage)
-        }
-        None => usage(&tool_token_pair_label(arguments, result)),
+    let pair = tool_token_pair_label(arguments, result);
+    let label = if max_width.is_some_and(|width| {
+        prefix.width() + " · ".width() + super::tool_usage_label(&pair, None, content).width()
+            > width
+    }) {
+        crate::util::format_approx_token_count(result)
+    } else {
+        pair
     };
     (label, color)
 }

@@ -573,13 +573,30 @@ export interface TodoEffects {
   mark_long_session_review_delivered?: boolean;
 }
 
-/** Durable raw provider counts summed over all assistant rounds in one user turn.
+/** Provider-reported portions of cache_creation_input, not additional tokens. */
+export interface CacheWriteTtls {
+  five_minutes: number;
+  one_hour: number;
+}
+
+/** API-equivalent estimate for one provider response, not a bill. `nanos` is a
+ * decimal u64 string (billionths of a US dollar), never a JS number. */
+export type UsagePricingStatus =
+  | { status: "metered"; nanos: string }
+  | { status: "unpriced" }
+  | { status: "partial" };
+
+/** Durable usage summed over all assistant rounds in one completed user turn.
  * Missing metrics are unknown, not zero. Cache accounting differs by provider.
  * Restored duration is currently unavailable. */
 export interface ResponseStats {
   duration_secs?: number;
   input_tokens?: number;
   output_tokens?: number;
+  /** Complete sum of normalized prompts, already including cache reads and writes. */
+  prompt_tokens?: number;
+  /** Complete sum of stored API-equivalent estimates, decimal u64 in billionths of a US dollar. */
+  metered_cost_nanos?: string;
   cache_read_tokens?: number;
   cache_creation_tokens?: number;
 }
@@ -1270,13 +1287,19 @@ export type ApiEvent =
   | { ev: "side_panel_state"; session_id: string; snapshot: SidePanelSnapshot }
   | { ev: "applet_state"; session_id: string; snapshot: AgentApplets }
   | { ev: "side_pane_images"; session_id: string; images: RenderedImage[] }
+  /** Latest provider request snapshot. Replace previous counts rather than summing events. */
   | {
       ev: "token_usage";
       session_id: string;
       input: number;
       output: number;
+      /** Full prompt including cache hits and writes, when normalized by the daemon. */
+      prompt_tokens?: number;
       cache_read_input?: number;
       cache_creation_input?: number;
+      cache_write_ttls?: CacheWriteTtls;
+      /** Replaces the previous response's estimate. Absence is unknown, not free. */
+      pricing?: UsagePricingStatus;
       effective_budget?: number;
     }
   | {
@@ -1348,6 +1371,7 @@ export type ApiEvent =
       ev: "soft_interrupt_injected";
       author?: MessageAuthor;
       session_id: string;
+      /** Delivered human input only. Use client_ids, not text, to identify local pickups. */
       content?: string;
       /** UTC Unix milliseconds of the stored message. Older daemons omit it. */
       timestamp_ms?: number;

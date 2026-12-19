@@ -11,7 +11,7 @@ mod streaming;
 mod window_closures;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 pub use streaming::StreamingGuard;
 pub use window_closures::{clear_window_closed, recent_window_closures, record_window_closed};
@@ -49,6 +49,7 @@ mod maintenance;
 mod memory_profile;
 mod model;
 mod parallel_messages;
+pub use parallel_messages::enable_daemon_snapshot_sharing;
 mod persistence;
 mod pinned_skill;
 mod spawn_budget;
@@ -64,6 +65,7 @@ mod render;
 mod storage_paths;
 #[cfg(any(test, feature = "test-support"))]
 mod test_support;
+mod usage;
 pub use crash::{
     CrashedSessionsInfo, detect_crashed_sessions, find_recent_crashed_sessions,
     find_session_by_name_or_id, recover_crashed_sessions, recover_crashed_sessions_by_ids,
@@ -88,12 +90,13 @@ pub use prompt_inputs::{PersistedPromptInputs, load_prompt_inputs, save_prompt_i
 pub use render::{
     CACHE_COLD_DIVIDER_METHOD, OwnerPrompt, RenderedCompactedHistoryInfo, RenderedImage,
     RenderedImageAnchor, RenderedImageSource, RenderedMessage, compaction_divider_content,
-    has_rendered_images, is_attached_image_label_text, is_owner_prompt_row, render_images,
-    render_messages, render_messages_and_images, render_messages_and_images_with_compacted_history,
-    render_messages_and_images_with_ids, summarize_message_tool_calls, summarize_tool_calls,
-    tool_result_for_display,
+    has_rendered_images, is_attached_image_label_text, is_owner_prompt_row, last_user_prompt,
+    render_images, render_messages, render_messages_and_images,
+    render_messages_and_images_with_compacted_history, render_messages_and_images_with_ids,
+    summarize_message_tool_calls, summarize_tool_calls, tool_result_for_display,
 };
 pub use storage_paths::session_journal_path_from_snapshot;
+pub use usage::stored_token_usage;
 pub(crate) mod resume_cache;
 pub use reload_handoff::{
     has_reload_handoff, prune_expired_reload_handoffs, remove_reload_handoff, save_reload_handoff,
@@ -106,10 +109,10 @@ pub use {jcode_session_types::prompt_title, persistence::drain_saves_for_shutdow
 
 #[path = "session/message_helpers.rs"]
 mod message_helpers;
-pub(crate) use message_helpers::is_visible_conversation_message;
 pub use message_helpers::{
     derive_session_provider_key, is_initial_session_context_message, is_scheduled_task_message,
 };
+pub(crate) use message_helpers::{display_role, is_visible_conversation_message};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredSpeedSelection {
     pub mode: jcode_provider_core::SpeedMode,
@@ -120,6 +123,10 @@ pub struct StoredSpeedSelection {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Session {
     id: String,
+    /// Set before the first snapshot, never changed by journal updates.
+    /// Even without visible messages the phone needs this session's metadata.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub created_from_phone: bool,
     parent_id: Option<String>,
     title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -162,6 +169,10 @@ pub struct Session {
         skip_serializing_if = "jcode_session_types::UnknownSpendTotals::is_empty"
     )]
     unknown_spend: jcode_session_types::UnknownSpendTotals,
+    /// IDs of messages followed by an accepted response with no history row.
+    /// Use IDs, not positions, so rewinds and replacements cannot move a gap.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    omitted_response_after: BTreeSet<String>,
     /// Persisted compacted-view state so reload/resume can continue using the
     /// active summary + recent tail instead of re-sending the full transcript.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -186,6 +197,9 @@ pub struct Session {
     /// A label alone (including in older snapshots) never grants permission.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_account_failover: bool,
+    /// A first-run model default, independent of consent to change accounts.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_model_fallback: bool,
     /// Provider reasoning/thinking effort for this session (e.g., OpenAI low|medium|high|xhigh).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reasoning_effort: Option<String>,
@@ -337,6 +351,8 @@ struct SessionStartupStub {
     #[serde(default)]
     messages: Vec<SessionMessageId>,
     #[serde(default)]
+    created_from_phone: bool,
+    #[serde(default)]
     parent_id: Option<String>,
     #[serde(default)]
     title: Option<String>,
@@ -353,6 +369,8 @@ struct SessionStartupStub {
     #[serde(default)]
     legacy_mode_prefix_len: Option<usize>,
     tool_allowlist: Option<Vec<String>>,
+    #[serde(default)]
+    omitted_response_after: BTreeSet<String>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
     #[serde(default)]
@@ -367,6 +385,8 @@ struct SessionStartupStub {
     route_api_method: Option<String>,
     #[serde(default)]
     allow_account_failover: bool,
+    #[serde(default)]
+    allow_model_fallback: bool,
     #[serde(default)]
     reasoning_effort: Option<String>,
     #[serde(default)]
@@ -531,6 +551,7 @@ impl Session {
 
     fn session_from_startup_stub(stub: SessionStartupStub) -> Self {
         let mut session = Self::create_with_id(stub.id, stub.parent_id, stub.title);
+        session.created_from_phone = stub.created_from_phone;
         session.custom_title = stub.custom_title;
         session.system_prompt = stub.system_prompt;
         session.pinned_skill = stub.pinned_skill;
@@ -538,6 +559,7 @@ impl Session {
         session.pinned_skill_arguments = stub.pinned_skill_arguments;
         session.legacy_mode_prefix_len = stub.legacy_mode_prefix_len;
         session.tool_allowlist = stub.tool_allowlist;
+        session.omitted_response_after = stub.omitted_response_after;
         session.created_at = stub.created_at;
         session.updated_at = stub.updated_at;
         session.compaction = stub.compaction;
@@ -546,6 +568,7 @@ impl Session {
         session.model = stub.model;
         session.route_api_method = stub.route_api_method;
         session.allow_account_failover = stub.allow_account_failover;
+        session.allow_model_fallback = stub.allow_model_fallback;
         session.reasoning_effort = stub.reasoning_effort;
         session.speed_selection = stub.speed_selection;
         session.worker_speed = stub.worker_speed;
@@ -591,6 +614,7 @@ impl Session {
 
     fn session_from_remote_startup_snapshot(snapshot: RemoteStartupSessionSnapshot) -> Self {
         let mut session = Self::create_with_id(snapshot.id, snapshot.parent_id, snapshot.title);
+        session.created_from_phone = snapshot.created_from_phone;
         session.custom_title = snapshot.custom_title;
         session.system_prompt = snapshot.system_prompt;
         session.pinned_skill = snapshot.pinned_skill;
@@ -598,6 +622,7 @@ impl Session {
         session.pinned_skill_arguments = snapshot.pinned_skill_arguments;
         session.legacy_mode_prefix_len = snapshot.legacy_mode_prefix_len;
         session.tool_allowlist = snapshot.tool_allowlist;
+        session.omitted_response_after = snapshot.omitted_response_after;
         session.created_at = snapshot.created_at;
         session.updated_at = snapshot.updated_at;
         session.messages = snapshot.messages;
@@ -608,6 +633,7 @@ impl Session {
         session.model = snapshot.model;
         session.route_api_method = snapshot.route_api_method;
         session.allow_account_failover = snapshot.allow_account_failover;
+        session.allow_model_fallback = snapshot.allow_model_fallback;
         session.reasoning_effort = snapshot.reasoning_effort;
         session.speed_selection = snapshot.speed_selection;
         session.worker_speed = snapshot.worker_speed;
@@ -849,6 +875,22 @@ impl Session {
         }
     }
 
+    pub fn has_serverless_route(&self) -> bool {
+        self.provider_key.as_deref() == Some("serverless")
+            || self
+                .runtime
+                .as_deref()
+                .is_some_and(|runtime| runtime.to_ascii_lowercase().contains("serverless"))
+    }
+
+    /// An idle relay can outlive its window. A later checkpoint or journal
+    /// append belongs to another writer, not to this copy's shutdown path.
+    pub fn relay_storage_changed(&self) -> bool {
+        self.persist_state
+            .relay_version
+            .is_some_and(|saved| prewarm_store::fingerprint(&self.id) != Some(saved))
+    }
+
     fn reset_provider_messages_cache(&mut self) {
         self.provider_messages_cache.clear();
         self.provider_message_prefix_hashes_cache.clear();
@@ -1023,6 +1065,7 @@ impl Session {
         let is_debug = default_is_test_session();
         let mut session = Self {
             id: session_id,
+            created_from_phone: false,
             parent_id,
             title,
             custom_title: None,
@@ -1037,12 +1080,14 @@ impl Session {
             tool_allowlist: None,
             model_usage_turn_id: None,
             unknown_spend: Default::default(),
+            omitted_response_after: BTreeSet::new(),
             compaction: None,
             provider_session_id: None,
             provider_key: None,
             model: None,
             route_api_method: None,
             allow_account_failover: false,
+            allow_model_fallback: false,
             reasoning_effort: None,
             speed_selection: None,
             worker_speed: None,
@@ -1337,41 +1382,6 @@ impl Session {
             }
         }
         redacted
-    }
-
-    pub fn token_usage_totals(&self) -> crate::protocol::TokenUsageTotals {
-        let mut totals = crate::protocol::TokenUsageTotals {
-            cache_prompt_tokens: Some(0),
-            unknown_attempts: self.unknown_spend.unknown_attempts,
-            unknown_input_tokens_estimate: self.unknown_spend.unknown_input_tokens_estimate,
-            ..Default::default()
-        };
-        for message in &self.messages {
-            let Some(usage) = message.token_usage.as_ref() else {
-                continue;
-            };
-            totals.messages_with_token_usage = totals.messages_with_token_usage.saturating_add(1);
-            totals.input_tokens = totals.input_tokens.saturating_add(usage.input_tokens);
-            totals.output_tokens = totals.output_tokens.saturating_add(usage.output_tokens);
-            if usage.cache_read_input_tokens.is_some()
-                || usage.cache_creation_input_tokens.is_some()
-            {
-                totals.cache_prompt_tokens = totals
-                    .cache_prompt_tokens
-                    .zip(usage.prompt_tokens)
-                    .map(|(total, prompt)| total.saturating_add(prompt));
-                totals.cache_reported_input_tokens = totals
-                    .cache_reported_input_tokens
-                    .saturating_add(usage.input_tokens);
-            }
-            totals.cache_read_input_tokens = totals
-                .cache_read_input_tokens
-                .saturating_add(usage.cache_read_input_tokens.unwrap_or(0));
-            totals.cache_creation_input_tokens = totals
-                .cache_creation_input_tokens
-                .saturating_add(usage.cache_creation_input_tokens.unwrap_or(0));
-        }
-        totals
     }
 
     pub fn record_unknown_spend(
@@ -1703,6 +1713,20 @@ impl Session {
         self.migrate_image_markers();
         self.mark_memory_profile_dirty();
         self.mark_messages_full_dirty();
+    }
+
+    /// Copy the live transcript into a child, not the parent's rewind-only gaps.
+    pub fn inherit_history(&mut self, parent: &Self) {
+        self.copy_inherited_transcript(parent);
+        self.compaction = parent.compaction.clone();
+    }
+
+    /// Recovery assigns a fresh ID, so move the gap with the surviving row.
+    pub fn add_recovered_message(&mut self, source: &Self, msg: StoredMessage) {
+        let id = self.add_message_ext(msg.role, msg.content, msg.tool_duration_ms, msg.token_usage);
+        if source.has_omitted_response_after(&msg.id) {
+            self.omitted_response_after.insert(id);
+        }
     }
 
     pub fn truncate_messages(&mut self, len: usize) {

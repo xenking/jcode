@@ -27,26 +27,32 @@ impl BridgeState {
         // live snapshot so unattached dashboards and global event
         // subscribers discover complete session state.
         let limit = request["limit"].as_u64().map(|limit| limit as usize);
+        let include_archived = request["include_archived"].as_bool().unwrap_or(false);
         let hidden = Self::hidden_side_question_ids();
         let scan_limit = limit.map(|limit| limit.saturating_add(hidden.len()));
         let mut ids: BTreeSet<String> = Self::stored_session_ids(scan_limit).into_iter().collect();
-        if limit.is_some() {
-            // Bookmarks are how users find old work, so a recency
-            // limit must never hide them from pickers.
-            ids.extend(Self::saved_session_ids());
-        }
-        let ids_loaded = list_started.elapsed();
         ids.extend(self.known_sessions.iter().cloned());
         if let Some(attached) = self.session_id.clone() {
             ids.insert(attached);
         }
         ids.retain(|id| !hidden.contains(id));
         if let Some(limit) = limit {
-            let mut recent: Vec<_> = ids.into_iter().collect();
-            recent.sort_unstable_by_key(|id| std::cmp::Reverse(Self::session_modified_ms(id)));
-            recent.truncate(limit);
-            ids = recent.into_iter().collect();
+            let saved = Self::saved_session_ids();
+            ids.extend(saved.iter().filter(|id| !hidden.contains(*id)).cloned());
+            if ids.len() > limit {
+                if !include_archived && !saved.is_empty() {
+                    let archive = Self::load_archive_state();
+                    ids.retain(|id| !archive.sessions.contains_key(id));
+                }
+                let mut recent: Vec<_> = ids.into_iter().collect();
+                // A pin must rank ahead of recency, not just enter the candidate set.
+                recent.sort_by_cached_key(|id| {
+                    std::cmp::Reverse((saved.contains(id), Self::session_modified_ms(id)))
+                });
+                ids = recent.into_iter().take(limit).collect();
+            }
         }
+        let ids_loaded = list_started.elapsed();
         // Connected user clients must remain discoverable even when
         // their idle session is older than the persisted recency page.
         ids.extend(self.user_connected_sessions.iter().cloned());
@@ -56,7 +62,7 @@ impl BridgeState {
         let write_guard = archive.archive_after_days.map(|_| write_guard);
         let policy = CatalogPolicy {
             hidden,
-            include_archived: request["include_archived"].as_bool().unwrap_or(false),
+            include_archived,
             now: Self::now_ms(),
         };
         let before_retention = archive.sessions.len();

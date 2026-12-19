@@ -367,6 +367,16 @@ pub trait TuiState {
         None
     }
 
+    /// Display-only pool key from a successful hosted inference, never a requested route.
+    fn confirmed_serverless_account_key(&self) -> Option<String> {
+        None
+    }
+
+    /// Display-only provider and response model, independent of route selection.
+    fn serving_route(&self) -> Option<(&str, &str, Option<jcode_provider_core::ServingAuth>)> {
+        None
+    }
+
     // ---- Stream / status ----
     fn streaming_tokens(&self) -> (u64, u64);
     fn streaming_cache_tokens(&self) -> (Option<u64>, Option<u64>);
@@ -448,6 +458,10 @@ pub trait TuiState {
     fn is_canary(&self) -> bool;
     /// Whether running in replay mode
     fn is_replay(&self) -> bool;
+    /// Only dashboard exports replace the composer with read-only client facts.
+    fn replay_snapshot(&self) -> Option<&ReplayFacts> {
+        None
+    }
     /// Diff display mode (off/inline/full-inline/file)
     fn diff_mode(&self) -> crate::config::DiffDisplayMode;
     /// Current session ID (if available)
@@ -570,6 +584,10 @@ pub trait TuiState {
     fn federated_roster_rows(&self) -> &[crate::protocol::swarm_roster::RosterRow] {
         &[]
     }
+    fn swarm_members_for_transcript(&self) -> Vec<crate::protocol::SwarmMemberStatus> {
+        self.inline_swarm_members()
+    }
+
     fn swarm_panel_selected(&self) -> usize {
         0
     }
@@ -1127,15 +1145,13 @@ pub struct LoginImportPrompt {
     /// on the pill rather than a login row, so Enter commits the import.
     pub continue_focused: bool,
     /// `false` = the default summary screen (detected logins listed read-only,
-    /// with Continue / Choose pills). `true` = the per-login checkbox list.
+    /// with Continue / Import less pills). `true` = the per-login checkbox list.
     pub choosing: bool,
     /// Which summary pill is focused (only meaningful when `choosing` is false).
     pub summary_pill: ImportSummaryPill,
-    /// `Some` while the telemetry settings sub-page is open, holding the
-    /// highlighted choice.
+    /// The open telemetry settings sub-page, if any.
     pub telemetry: Option<TelemetryPage>,
-    /// Whether the environment (JCODE_NO_TELEMETRY / DO_NOT_TRACK) already
-    /// forces telemetry off, so the sub-page should say so.
+    /// Whether the environment already forces telemetry off.
     pub telemetry_env_forced_off: bool,
     /// How many rows are currently checked for import.
     pub checked_count: usize,

@@ -57,8 +57,12 @@ pub(in super::super) async fn process_remote_followups(
     // history would stay unloaded forever, and every typed prompt would be stuck
     // behind "Loading session..." until the user restarted (server/client binary
     // mismatch reload-handoff stall).
-    if app.pending_server_reload && !app.is_processing {
-        dispatch_pending_server_reload(app, remote).await;
+    // A catalog History can repeat the update hint while a prompt waits for
+    // admission. A notice alone must not consume the only wakeup on expiry.
+    if app.pending_server_reload
+        && !app.is_processing
+        && dispatch_pending_server_reload(app, remote).await
+    {
         return;
     }
 
@@ -87,6 +91,10 @@ pub(in super::super) async fn process_remote_followups(
         return;
     }
 
+    if app.dispatch_local_resume(remote).await {
+        return;
+    }
+
     if !app.remote_model_switch_in_flight
         && !app.is_processing
         && let Some(payload) = app.pending_fallback_resend.take()
@@ -110,7 +118,7 @@ pub(in super::super) async fn process_remote_followups(
             "route_confirmed",
         );
         let recovery_payload = payload.clone();
-        if let Err(error) = begin_remote_send(
+        let resend = begin_remote_send(
             app,
             remote,
             payload.content,
@@ -120,8 +128,9 @@ pub(in super::super) async fn process_remote_followups(
             payload.auto_retry,
             payload.retry_attempts.saturating_add(1),
         )
-        .await
-        {
+        .await;
+        let account_notice = app.finish_account_retry_notice(resend.is_ok());
+        if let Err(error) = resend {
             app.log_recovery_event(
                 crate::logging::LogLevel::Warn,
                 "RECOVERY_FALLBACK_SEND_FAILED",
@@ -133,7 +142,7 @@ pub(in super::super) async fn process_remote_followups(
                 error
             )));
             app.set_status_notice("Fallback resend failed");
-        } else if !payload.is_system {
+        } else if !payload.is_system && !account_notice {
             app.push_display_message(DisplayMessage::system(
                 "Retrying your message after switching routes. No need to send it again.",
             ));
@@ -400,13 +409,6 @@ pub(in super::super) async fn process_remote_followups(
                 app.push_display_message(DisplayMessage::user(msg.clone()));
             }
         }
-        if !combined.is_empty() {
-            if preserve_visible_turn {
-                app.visible_turn_started.get_or_insert_with(Instant::now);
-            } else {
-                app.visible_turn_started = Some(Instant::now());
-            }
-        }
         let images = std::mem::take(&mut app.queued_images);
         if begin_remote_send(
             app,
@@ -433,6 +435,8 @@ pub(in super::super) async fn process_remote_followups(
                 app.queued_messages.insert(0, combined);
                 app.queued_images = images;
             }
+        } else {
+            app.start_queued_turn_timing(&messages);
         }
     } else if !app.hidden_queued_system_messages.is_empty() || app.has_pending_cloud_recovery() {
         let reminders = std::mem::take(&mut app.hidden_queued_system_messages);

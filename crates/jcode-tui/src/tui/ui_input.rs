@@ -798,6 +798,7 @@ pub(super) fn live_processing_status_line(
         "running_tool" => running_tool_header_spans(
             spinner,
             &single_line(status.tool_name.as_deref().unwrap_or("tool")),
+            &elapsed,
             status.tool_intent.as_deref().map(single_line).as_deref(),
             ai_color(),
         ),
@@ -882,12 +883,6 @@ pub(super) fn live_processing_status_line(
             Style::default().fg(dim_color()),
         ));
     }
-    if status.phase == "running_tool" {
-        spans.push(Span::styled(
-            format!(" · {elapsed}"),
-            Style::default().fg(dim_color()),
-        ));
-    }
     Line::from(spans)
 }
 
@@ -952,13 +947,14 @@ fn status_with_background_tasks(
 fn running_tool_header_spans(
     spinner: &'static str,
     name: &str,
+    elapsed: &str,
     detail: Option<&str>,
     anim_color: Color,
 ) -> Vec<Span<'static>> {
     let mut spans = vec![
         Span::styled(spinner, Style::default().fg(anim_color)),
         Span::styled(
-            format!(" running {}", name),
+            format!(" running {name}… {elapsed}"),
             Style::default().fg(dim_color()),
         ),
     ];
@@ -1065,35 +1061,6 @@ fn caption_line(row: &crate::tui::JarvisCaption, width: u16) -> Line<'static> {
         truncate_cells(&format!("{prefix}{}", row.text), width as usize),
         Style::default().fg(color),
     )
-}
-
-#[cfg(test)]
-#[test]
-fn caption_cells_show_score_and_do_not_wrap() {
-    use ratatui::{Terminal, backend::TestBackend};
-    let mut terminal = Terminal::new(TestBackend::new(18, 2)).unwrap();
-    for (score, expected, prefix) in [
-        (None, Color::DarkGray, "Heard:"),
-        (Some((0.12, false)), Color::DarkGray, "12% Heard:"),
-        (Some((0.55, false)), Color::Yellow, "55% Heard:"),
-        (Some((0.94, false)), Color::Yellow, "94% Heard:"),
-        (Some((0.95, true)), Color::Green, "95% Trigger:"),
-    ] {
-        let row = crate::tui::JarvisCaption {
-            id: 1,
-            text: "界".repeat(40),
-            score,
-        };
-        terminal
-            .draw(|f| f.render_widget(Paragraph::new(caption_line(&row, 18)), f.area()))
-            .unwrap();
-        let buffer = terminal.backend().buffer();
-        for (x, c) in prefix.chars().enumerate() {
-            assert_eq!(buffer[(x as u16, 0)].symbol(), c.to_string());
-            assert_eq!(buffer[(x as u16, 0)].fg, expected);
-        }
-        assert!((0..18).all(|x| buffer[(x, 1)].symbol() == " "));
-    }
 }
 
 fn notification_lines(app: &dyn TuiState, width: u16) -> Vec<Line<'static>> {

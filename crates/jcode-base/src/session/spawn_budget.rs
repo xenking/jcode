@@ -199,6 +199,10 @@ mod tests {
                 cache_creation_input_tokens: None,
                 request_elapsed_ms: None,
                 attempt_timings: vec![],
+                partial: false,
+                response_only: false,
+                unpriced: false,
+                metered_cost_nanos: None,
             }),
         );
         for _ in 0..2 {

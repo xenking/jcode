@@ -242,7 +242,9 @@ impl Provider for ServerlessRelayProvider {
 async fn serverless_relay_checkpoints_usage_and_rejections_without_replay() {
     let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     for streaming in [false, true] {
-        for overflow in [false, true] {
+        // Ordinary preflight, critical preflight, then a real rejection below budget.
+        for (usage, emergency) in [(Some(919), false), (Some(960), true), (None, true)] {
+            let overflow = usage.is_none();
             let provider = Arc::new(ServerlessRelayProvider {
                 overflow,
                 ..Default::default()
@@ -254,11 +256,9 @@ async fn serverless_relay_checkpoints_usage_and_rejections_without_replay() {
             }
             agent.add_message(Role::User, user_text("latest task"));
             let before = agent.session.message_count();
-            if !overflow {
+            if let Some(usage) = usage {
                 agent.registry.compaction().write().await.set_budget(1_000);
-                // The fork caps provider reports at a plausible multiple of the
-                // local estimate, so stay near the threshold of a small budget.
-                agent.update_compaction_usage_from_stream(919, None, None);
+                agent.update_measured_compaction_usage(Some(usage)).await;
             }
             let result = if streaming {
                 let (tx, _rx) = tokio_mpsc::unbounded_channel();
@@ -270,7 +270,24 @@ async fn serverless_relay_checkpoints_usage_and_rejections_without_replay() {
             let requests = provider.requests.lock().unwrap();
             assert_eq!(requests.len(), 1);
             assert_eq!(requests[0].0.len() < before, !overflow);
-            assert!(agent.session.compaction().is_some());
+            let checkpoint = agent.session.compaction().unwrap();
+            let summary = &checkpoint.summary_text;
+            assert_eq!(
+                summary.contains("Emergency compaction"),
+                emergency,
+                "{summary}"
+            );
+            assert_eq!(summary.contains("provider rejected"), overflow, "{summary}");
+            assert_eq!(summary.contains("context overflow"), overflow, "{summary}");
+            if !overflow {
+                assert!(
+                    matches!(&requests[0].0[0].content[0], ContentBlock::Text { text, .. } if text.contains(summary))
+                );
+            }
+            if !emergency {
+                assert!(summary.contains("earlier messages"), "{summary}");
+                assert!(summary.contains("full transcript"), "{summary}");
+            }
             assert!(agent.session.message_count() >= before);
             agent.add_message(Role::User, user_text("continue"));
             assert!(agent.native_agent_messages().await.len() < before);
@@ -291,10 +308,18 @@ async fn serverless_relay_manual_compaction_does_not_execute_another_turn() {
     assert!(agent.request_manual_compaction().1);
     assert!(provider.requests.lock().unwrap().is_empty());
     assert_eq!(agent.session.message_count(), before);
-    assert!(agent.session.compaction().is_some());
+    let checkpoint = agent.session.compaction().unwrap();
+    let summary = &checkpoint.summary_text;
+    assert!(!summary.contains("Emergency compaction"), "{summary}");
+    assert!(!summary.contains("provider rejected"), "{summary}");
+    assert!(!summary.contains("context overflow"), "{summary}");
+    assert!(summary.contains("Manual checkpoint"), "{summary}");
     agent.add_message(Role::User, user_text("resume now"));
     let messages = agent.native_agent_messages().await;
     assert!(messages.len() < before);
+    assert!(
+        matches!(&messages[0].content[0], ContentBlock::Text { text, .. } if text.contains(summary))
+    );
     assert!(
         matches!(&messages.last().unwrap().content[0], ContentBlock::Text {text, ..} if text == "resume now")
     );

@@ -278,6 +278,7 @@ pub struct OpenAIUsageData {
     pub hard_limit_reached: bool,
     /// Paid credits fund requests, before or after the plan window is spent.
     pub credit_overage: bool,
+    pub openai_credits: Option<jcode_usage_types::OpenAiCredits>,
     pub openai_reset_credits: Option<jcode_usage_types::OpenAiResetCredits>,
     /// Credits the account is paid in, such as a workspace seat's monthly cap.
     pub credits: Option<jcode_usage_types::CreditsReport>,

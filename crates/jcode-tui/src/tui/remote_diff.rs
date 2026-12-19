@@ -36,13 +36,19 @@ impl RemoteDiffTracker {
         id: &str,
         name: &str,
         output: &str,
+        succeeded: bool,
     ) -> RemoteToolCompletion {
         let observed_duration = if self.observe_execution_time {
             self.take_tool_duration(id)
         } else {
             None
         };
-        let display_output = self.finish_tool(id, name, output);
+        let display_output = if succeeded {
+            self.finish_tool(id, name, output)
+        } else {
+            self.take_pending_diff(id);
+            output.to_owned()
+        };
         RemoteToolCompletion {
             display_output,
             observed_duration,
@@ -109,10 +115,19 @@ impl RemoteDiffTracker {
             .map(|start| start.elapsed().as_secs_f32())
     }
 
-    fn finish_tool(&mut self, id: &str, name: &str, output: &str) -> String {
+    /// End tracking even if ToolExec was skipped. Only a successful completion
+    /// should render the returned snapshot.
+    fn take_pending_diff(&mut self, id: &str) -> Option<PendingFileDiff> {
         self.tool_inputs.remove(id);
         self.tool_exec_starts.remove(id);
-        if let Some(pending) = self.pending_diffs.remove(id) {
+        if self.current_tool_id.as_deref() == Some(id) {
+            self.current_tool_id = None;
+        }
+        self.pending_diffs.remove(id)
+    }
+
+    pub(crate) fn finish_tool(&mut self, id: &str, name: &str, output: &str) -> String {
+        if let Some(pending) = self.take_pending_diff(id) {
             let new_content = std::fs::read_to_string(&pending.file_path).unwrap_or_default();
             let diff =
                 generate_unified_diff(&pending.original_content, &new_content, &pending.file_path);

@@ -1,4 +1,204 @@
 use super::*;
+use crate::protocol::UsagePricingStatus;
+
+impl TokenUsage {
+    pub(crate) fn debug_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "input": self.input_tokens, "output": self.output_tokens,
+            "cache_read": self.cache_read_input_tokens, "cache_write": self.cache_creation_input_tokens,
+            "prompt_tokens": self.prompt_tokens, "pricing": self.pricing,
+        })
+    }
+}
+
+/// One provider attempt, not a whole turn. A terminal receipt can arrive on
+/// either side of the counters, so only assess coverage when taking a snapshot.
+pub(super) struct AttemptUsage {
+    provider: String,
+    requested_model: String,
+    pub(super) mirror: bool,
+    counters: jcode_provider_core::SimpleCompletionUsage,
+    pub(super) prompt_tokens: Option<u64>,
+    receipt: Option<UsagePricingStatus>,
+}
+
+impl AttemptUsage {
+    pub(super) fn for_provider(provider: &dyn crate::provider::Provider) -> Self {
+        Self {
+            provider: provider.name().to_owned(),
+            requested_model: provider.model(),
+            mirror: provider.relays_remote_agent_activity(),
+            counters: Default::default(),
+            prompt_tokens: None,
+            receipt: None,
+        }
+    }
+
+    pub(super) fn rollback(&mut self) {
+        self.counters = Default::default();
+        self.prompt_tokens = None;
+        self.receipt = None;
+    }
+
+    pub(super) fn observe(
+        &mut self,
+        recorder: &mut super::streaming::StreamUsageRecorder,
+        input: Option<u64>,
+        output: Option<u64>,
+        read: Option<u64>,
+        write: Option<u64>,
+    ) -> bool {
+        if !self.counters.observe_cumulative(input, output, read, write) {
+            return false;
+        }
+        let provider = &self.provider;
+        // A hosted client's mirror isn't another provider response. The
+        // gateway agent already observes each underlying attempt separately.
+        if !self.mirror {
+            recorder.observe_with_layout(
+                provider,
+                &self.requested_model,
+                self.counters(),
+                self.counters.input_includes_cache,
+            );
+        }
+        self.prompt_tokens = self
+            .counters
+            .prompt(provider)
+            .and_then(|p| p.checked_tokens());
+        true
+    }
+
+    pub(super) fn observe_layout(&mut self, inclusive: bool) {
+        self.counters.input_includes_cache.get_or_insert(inclusive);
+    }
+
+    pub(super) fn reusable_tokens(&self) -> u64 {
+        if let Some(prompt) = self.counters.prompt(&self.provider) {
+            prompt.reusable()
+        } else {
+            self.counters
+                .cache_read_input_tokens
+                .unwrap_or(0)
+                .saturating_add(self.counters.cache_creation_input_tokens.unwrap_or(0))
+        }
+    }
+
+    pub(super) fn counters(&self) -> [Option<u64>; 4] {
+        self.counters.counters()
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.counters.is_empty()
+    }
+
+    pub(super) fn has_output(&self) -> bool {
+        self.counters.output_tokens.is_some()
+    }
+
+    pub(super) fn observe_cost(&mut self, nanos: Option<u64>) {
+        self.receipt = Some(UsagePricingStatus::observe_receipt(self.receipt, nanos));
+    }
+
+    pub(super) fn pricing(&self) -> Option<UsagePricingStatus> {
+        if self.prompt_tokens.is_none() || !self.has_output() {
+            Some(UsagePricingStatus::Partial)
+        } else {
+            self.receipt
+        }
+    }
+
+    /// Keep legacy numeric counters for CLI/debug clients. Partial marks
+    /// placeholders even if this request never emitted a token event.
+    pub(super) fn snapshot(&self) -> TokenUsage {
+        let [input, output, read, write] = self.counters();
+        TokenUsage {
+            input_tokens: input.unwrap_or(0),
+            output_tokens: output.unwrap_or(0),
+            cache_read_input_tokens: read,
+            cache_creation_input_tokens: write,
+            prompt_tokens: self.prompt_tokens,
+            pricing: self.pricing(),
+        }
+    }
+
+    pub(super) fn counter_labels(&self) -> [String; 4] {
+        self.counters()
+            .map(|n| n.map_or_else(|| "unknown".to_string(), |n| n.to_string()))
+    }
+
+    pub(super) fn token_summary(&self) -> String {
+        let [input, output, read, write] = self.counter_labels();
+        let mut summary = format!("[Tokens] upload: {input} download: {output}");
+        if self.counters.cache_read_input_tokens.is_some()
+            || self.counters.cache_creation_input_tokens.is_some()
+        {
+            summary.push_str(&format!(" cache_read: {read} cache_write: {write}"));
+        }
+        if self.pricing() == Some(UsagePricingStatus::Partial) {
+            summary.push_str(" (partial)");
+        }
+        summary
+    }
+}
+
+impl Agent {
+    pub(super) async fn record_attempt_metrics(&mut self, usage: &AttemptUsage, completed: bool) {
+        if !completed {
+            return;
+        }
+        crate::session_metrics::record_token_usage(
+            self.session.id(),
+            usage.prompt_tokens,
+            usage.counters.output_tokens,
+            usage.mirror,
+        );
+        self.update_measured_compaction_usage(
+            usage
+                .counters
+                .prompt(&usage.provider)
+                .map(|prompt| prompt.context()),
+        )
+        .await;
+        if let Some(prompt) = usage.prompt_tokens {
+            self.record_completed_context_observation(prompt).await;
+        } else {
+            crate::session_telemetry::clear_context(self.session.id());
+        }
+    }
+
+    pub(super) fn stored_token_usage(
+        &self,
+        usage: &AttemptUsage,
+        elapsed: Duration,
+        attempts: Vec<jcode_session_types::AttemptTiming>,
+    ) -> Option<crate::session::StoredTokenUsage> {
+        let mut stored = crate::session::stored_token_usage(
+            &usage.counters,
+            usage.prompt_tokens,
+            elapsed,
+            usage.pricing(),
+            usage.mirror,
+        )?;
+        stored.attempt_timings = attempts;
+        Some(stored)
+    }
+
+    /// Called by the continuation owner, not by individual model retries.
+    pub fn start_auto_poke_tracking(&mut self, automatic: bool) {
+        if automatic {
+            self.auto_poke_guard
+                .begin(self.session.iter_messages().as_slice());
+        } else {
+            self.auto_poke_guard = Default::default();
+        }
+    }
+
+    pub fn auto_poke_stopped(&mut self) -> bool {
+        self.auto_poke_guard
+            .stopped(self.session.iter_messages().as_slice())
+    }
+}
 
 impl Agent {
     pub(super) fn log_provider_message_count(source: &str, messages: &[Message]) {

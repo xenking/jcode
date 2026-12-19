@@ -328,6 +328,11 @@ fn hosted_route_rejection_explains_receipt_and_never_replays_the_same_route() {
     for (status, detail, hint) in [
         (
             "409 Conflict",
+            "None of the accounts enabled for automatic switching are available. Check /account for usage and reset times, or select an account with /model.",
+            "automatic pool",
+        ),
+        (
+            "409 Conflict",
             "selected serverless account is cooling down",
             "temporarily unavailable",
         ),
@@ -1414,7 +1419,7 @@ fn test_info_widget_remote_opencode_shows_cost_based_usage() {
         usage.provider,
         crate::tui::info_widget::UsageProvider::CostBased
     );
-    assert!(usage.available);
+    assert!(!usage.available, "tokens alone are not a price");
     assert_eq!(usage.input_tokens, 12_000);
     assert_eq!(usage.output_tokens, 3_400);
 }
@@ -1548,157 +1553,8 @@ fn test_info_widget_remote_openai_uses_explicit_route_when_credential_is_missing
     );
 }
 
-#[test]
-fn test_info_widget_local_direct_api_runtime_shows_cost_based_usage() {
-    if runs_in_isolated_process(
-        "tui::app::tests::test_info_widget_local_direct_api_runtime_shows_cost_based_usage",
-    ) {
-        return;
-    }
-    let _guard = crate::storage::lock_test_env();
-    // Restore on unwind, not only on the success path: a mid-test assertion
-    // panic used to leave these vars cleared, poisoning concurrently running
-    // auth tests that read the same process env (openrouter/named-profile
-    // state) and turning this test into a cross-suite flake source.
-    struct RestoreEnv(Vec<(&'static str, Option<std::ffi::OsString>)>);
-    impl Drop for RestoreEnv {
-        fn drop(&mut self) {
-            for (key, value) in self.0.drain(..) {
-                if let Some(value) = value {
-                    crate::env::set_var(key, value);
-                } else {
-                    crate::env::remove_var(key);
-                }
-            }
-            crate::auth::AuthStatus::invalidate_cache();
-        }
-    }
-    let tracked_env = [
-        "JCODE_RUNTIME_PROVIDER",
-        "JCODE_OPENROUTER_ALLOW_NO_AUTH",
-        "JCODE_OPENROUTER_API_BASE",
-        "JCODE_OPENROUTER_PROVIDER_FEATURES",
-        "JCODE_OPENROUTER_TRANSPORT_STATE",
-        "JCODE_OPENROUTER_CACHE_NAMESPACE",
-        "JCODE_NAMED_PROVIDER_PROFILE",
-        "JCODE_PROVIDER_PROFILE_ACTIVE",
-        "JCODE_PROVIDER_PROFILE_NAME",
-    ];
-    let _restore = RestoreEnv(
-        tracked_env
-            .into_iter()
-            .map(|key| (key, jcode_env::var_os(key)))
-            .collect(),
-    );
-    for key in tracked_env {
-        crate::env::remove_var(key);
-    }
-
-    let cases = [
-        (
-            "claude-api",
-            "anthropic",
-            "claude-sonnet-4-6",
-            crate::tui::info_widget::AuthMethod::AnthropicApiKey,
-        ),
-        (
-            "openai-api",
-            "openai",
-            "gpt-5.4",
-            crate::tui::info_widget::AuthMethod::OpenAIApiKey,
-        ),
-        (
-            "openrouter",
-            "openrouter",
-            "anthropic/claude-sonnet-4",
-            crate::tui::info_widget::AuthMethod::OpenRouterApiKey,
-        ),
-        (
-            "openai-compatible",
-            "openrouter",
-            "direct-compatible-model",
-            crate::tui::info_widget::AuthMethod::ApiKey,
-        ),
-        (
-            "openai-compatible",
-            "cerebras",
-            "gpt-oss-120b",
-            crate::tui::info_widget::AuthMethod::ApiKey,
-        ),
-        (
-            "bedrock",
-            "bedrock",
-            "anthropic.claude-3-5-sonnet-20241022-v2:0",
-            crate::tui::info_widget::AuthMethod::ApiKey,
-        ),
-    ];
-
-    for (runtime_provider, provider_name, model, expected_auth) in cases {
-        crate::env::set_var("JCODE_RUNTIME_PROVIDER", runtime_provider);
-        crate::env::remove_var("JCODE_OPENROUTER_ALLOW_NO_AUTH");
-        crate::auth::AuthStatus::invalidate_cache();
-
-        let mut app = create_named_provider_test_app(provider_name, model);
-        app.streaming.streaming_input_tokens = 1_000;
-        app.streaming.streaming_output_tokens = 1_000;
-        app.token_accounting.total_input_tokens = 12_000;
-        app.token_accounting.total_output_tokens = 3_400;
-        app.update_cost_impl();
-
-        assert!(
-            app.cost.total_cost > 0.0,
-            "{runtime_provider} should accrue token cost"
-        );
-
-        let data = crate::tui::TuiState::info_widget_data(&app);
-        assert_eq!(data.auth_method, expected_auth);
-        let usage = data
-            .usage_info
-            .as_ref()
-            .expect("direct API runtime usage info");
-        assert_eq!(
-            usage.provider,
-            crate::tui::info_widget::UsageProvider::CostBased
-        );
-        assert_eq!(usage.input_tokens, 12_000);
-        assert_eq!(usage.output_tokens, 3_400);
-        assert!(usage.total_cost > 0.0);
-    }
-
-    crate::env::set_var("JCODE_RUNTIME_PROVIDER", "jcode");
-    crate::env::remove_var("JCODE_OPENROUTER_ALLOW_NO_AUTH");
-    let mut app = create_named_provider_test_app("openrouter", "subscription-model");
-    app.streaming.streaming_input_tokens = 1_000;
-    app.streaming.streaming_output_tokens = 1_000;
-    app.token_accounting.total_input_tokens = 12_000;
-    app.token_accounting.total_output_tokens = 3_400;
-    app.update_cost_impl();
-    assert_eq!(app.cost.total_cost, 0.0);
-
-    let data = crate::tui::TuiState::info_widget_data(&app);
-    assert_eq!(
-        data.auth_method,
-        crate::tui::info_widget::AuthMethod::Unknown
-    );
-    assert!(data.usage_info.is_none());
-
-    crate::env::set_var("JCODE_RUNTIME_PROVIDER", "openai-compatible");
-    crate::env::set_var("JCODE_OPENROUTER_ALLOW_NO_AUTH", "1");
-    let mut app = create_named_provider_test_app("openrouter", "local-model");
-    app.streaming.streaming_input_tokens = 1_000;
-    app.streaming.streaming_output_tokens = 1_000;
-    app.token_accounting.total_input_tokens = 12_000;
-    app.token_accounting.total_output_tokens = 3_400;
-    app.update_cost_impl();
-    assert_eq!(app.cost.total_cost, 0.0);
-
-    let data = crate::tui::TuiState::info_widget_data(&app);
-    assert_eq!(
-        data.auth_method,
-        crate::tui::info_widget::AuthMethod::Unknown
-    );
-    assert!(data.usage_info.is_none());
-}
+#[path = "remote_events_reload_04/direct_api_usage.rs"]
+mod direct_api_usage;
 
 #[test]
 fn test_anthropic_api_cost_accounts_for_split_cache_tokens() {
@@ -1725,6 +1581,10 @@ fn test_anthropic_api_cost_accounts_for_split_cache_tokens() {
     app.streaming.streaming_cache_read_tokens = Some(40_000); // served from cache
     app.streaming.streaming_cache_creation_tokens = Some(100_000); // written to cache (premium)
     app.streaming.streaming_output_tokens = 2_000;
+    app.cost.remote_call.cache_write_ttls = Some(crate::message::CacheWriteTtls {
+        five_minutes: 0,
+        one_hour: 100_000,
+    });
     app.update_cost_impl();
 
     // Expected:
@@ -1770,6 +1630,13 @@ fn test_remote_anthropic_api_key_accrues_cost_from_token_usage() {
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
             output_tps_milli: None,
+            response_only: false,
+            prompt_tokens: None,
+            pricing: None,
+            cache_write_ttls: Some(crate::message::CacheWriteTtls {
+                five_minutes: 0,
+                one_hour: 100_000,
+            }),
             effective_budget: None,
             input: 1_000,
             output: 2_000,
@@ -1800,6 +1667,10 @@ fn test_remote_anthropic_api_key_accrues_cost_from_token_usage() {
     oauth_app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
             output_tps_milli: None,
+            response_only: false,
+            prompt_tokens: None,
+            pricing: None,
+            cache_write_ttls: None,
             effective_budget: None,
             input: 1_000,
             output: 2_000,
@@ -1814,20 +1685,12 @@ fn test_remote_anthropic_api_key_accrues_cost_from_token_usage() {
 
 #[test]
 fn test_resumed_session_seeds_cost_from_history_token_totals() {
-    // Reopening an older session restores token totals from history but never
-    // ran the live per-call cost path, so the cost widget showed $0. The resume
-    // path must price the restored totals once to seed total_cost.
-    let rt = tokio::runtime::Runtime::new().unwrap();
-    let _guard = rt.enter();
-
     let mut app = create_test_app();
     app.is_remote = true;
-    app.remote_provider_name = Some("Claude".to_string());
-    app.remote_provider_model = Some("claude-sonnet-4-6".to_string());
+    app.remote_provider_name = Some("Claude".into());
+    app.remote_provider_model = Some("claude-sonnet-4-6".into());
     app.remote_resolved_credential = Some(jcode_provider_core::ResolvedCredential::ApiKey);
-    crate::provider::anthropic::set_cache_ttl_1h(true);
-
-    let totals = crate::protocol::TokenUsageTotals {
+    let mut totals = crate::protocol::TokenUsageTotals {
         cache_prompt_tokens: Some(141_000),
         messages_with_token_usage: 3,
         input_tokens: 1_000,
@@ -1838,31 +1701,24 @@ fn test_resumed_session_seeds_cost_from_history_token_totals() {
         ..Default::default()
     };
     app.seed_cost_from_history_totals(&totals);
-
-    // Same split-accounting math as the live-call test above.
-    let expected = 0.003 + 0.030 + 0.012 + 0.600;
-    assert!(
-        (app.cost.total_cost - expected).abs() < 1e-4,
-        "resumed session cost should be seeded to ~${expected:.4}, got ${:.4}",
-        app.cost.total_cost
-    );
-
-    // Idempotent: a repeated history snapshot must not double the cost.
+    assert!(app.cost.incomplete, "no repricing of legacy aggregates");
+    totals.metered_cost_nanos = Some(153_000_000);
+    for credential in [
+        jcode_provider_core::ResolvedCredential::ApiKey,
+        jcode_provider_core::ResolvedCredential::Oauth,
+    ] {
+        app.remote_resolved_credential = Some(credential);
+        app.seed_cost_from_history_totals(&totals);
+        assert_eq!(
+            app.cost.total_cost, 0.153,
+            "a route switch cannot rewrite the past"
+        );
+        assert!(!app.cost.incomplete);
+    }
+    totals.metered_cost_nanos = Some(0);
     app.seed_cost_from_history_totals(&totals);
-    assert!(
-        (app.cost.total_cost - expected).abs() < 1e-4,
-        "re-seeding must overwrite (not accrue), got ${:.4}",
-        app.cost.total_cost
-    );
-
-    // OAuth subscription sessions are not metered per token; cost stays $0.
-    let mut oauth_app = create_test_app();
-    oauth_app.is_remote = true;
-    oauth_app.remote_provider_name = Some("Claude".to_string());
-    oauth_app.remote_provider_model = Some("claude-sonnet-4-6".to_string());
-    oauth_app.remote_resolved_credential = Some(jcode_provider_core::ResolvedCredential::Oauth);
-    oauth_app.seed_cost_from_history_totals(&totals);
-    assert_eq!(oauth_app.cost.total_cost, 0.0);
+    assert!(app.cost.priced && !app.cost.incomplete);
+    assert_eq!(app.cost.total_cost, 0.0);
 }
 
 #[test]
@@ -1879,24 +1735,18 @@ fn test_remote_fast_mode_tier_bills_premium_rates_and_reprices_on_toggle() {
     app.remote_provider_model = Some("gpt-6-astra".to_string());
     app.remote_resolved_credential = Some(jcode_provider_core::ResolvedCredential::ApiKey);
 
-    // Each TokenUsage below simulates a separate completed API call, so reset
-    // the per-call usage bookkeeping between them (a real session does this at
-    // call start).
-    let reset_call_state = |app: &mut App| {
-        app.kv_cache.current_api_usage_recorded = false;
-        app.streaming.streaming_input_tokens = 0;
-        app.streaming.streaming_output_tokens = 0;
-        app.streaming.streaming_cache_read_tokens = None;
-        app.streaming.streaming_cache_creation_tokens = None;
-    };
-
-    // Standard tier: 1k in / 1k out = $0.010 + $0.050 = $0.060.
-    let standard_call_cost = 0.060;
+    // Each TokenUsage below simulates a separate provider request.
+    // Standard tier first: 1k in / 1k out = $0.005 + $0.025 = $0.030.
+    let standard_call_cost = 0.030;
     app.remote_service_tier = None;
-    reset_call_state(&mut app);
+    app.mark_stream_usage_call_boundary();
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
             output_tps_milli: None,
+            response_only: false,
+            prompt_tokens: None,
+            pricing: None,
+            cache_write_ttls: None,
             effective_budget: None,
             input: 1_000,
             output: 1_000,
@@ -1911,12 +1761,16 @@ fn test_remote_fast_mode_tier_bills_premium_rates_and_reprices_on_toggle() {
         "standard-tier cost should be ${standard_call_cost:.4}, got ${standard_cost:.4}"
     );
 
-    // Fast mode on: 1k in / 1k out = $0.020 + $0.100 = $0.120.
-    app.remote_service_tier = Some("priority".to_string());
-    reset_call_state(&mut app);
+    // Fast mode on: same usage now bills $0.030 + $0.150 = $0.180.
+    app.remote_service_tier = Some("auto".to_string());
+    app.mark_stream_usage_call_boundary();
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
             output_tps_milli: None,
+            response_only: false,
+            prompt_tokens: None,
+            pricing: None,
+            cache_write_ttls: None,
             effective_budget: None,
             input: 1_000,
             output: 1_000,
@@ -1933,11 +1787,15 @@ fn test_remote_fast_mode_tier_bills_premium_rates_and_reprices_on_toggle() {
 
     // Fast mode off again: pricing drops back to standard rates.
     app.remote_service_tier = None;
-    reset_call_state(&mut app);
+    app.mark_stream_usage_call_boundary();
     let before = app.cost.total_cost;
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
             output_tps_milli: None,
+            response_only: false,
+            prompt_tokens: None,
+            pricing: None,
+            cache_write_ttls: None,
             effective_budget: None,
             input: 1_000,
             output: 1_000,
@@ -2940,6 +2798,8 @@ fn resumed_history_restores_last_provider_reported_context_usage() {
                         cache_read_tokens: Some(230_000),
                         cache_creation_tokens: None,
                         tool_calls: None,
+                        turn_prompt_tokens: None,
+                        metered_cost_nanos: None,
                     }),
                     role: "assistant".to_string(),
                     content: "answer".to_string(),

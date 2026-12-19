@@ -1,7 +1,10 @@
 #[test]
 fn test_fast_release_command_starts_synthetic_user_turn() {
     let mut app = create_test_app();
-    assert!(super::commands::handle_session_command(&mut app, "/fast-release"));
+    assert!(super::commands::handle_session_command(
+        &mut app,
+        "/fast-release"
+    ));
 
     assert!(app.is_processing);
     assert!(app.pending_turn);
@@ -10,15 +13,20 @@ fn test_fast_release_command_starts_synthetic_user_turn() {
         .last()
         .expect("missing launch notice");
     assert_eq!(notice.role, "system");
-    assert!(notice
-        .content
-        .contains("Starting logical commits + push + fast local release"));
+    assert!(
+        notice
+            .content
+            .contains("Starting logical commits + push + fast local release")
+    );
 }
 
 #[test]
 fn test_cut_release_alias_starts_fast_release_turn() {
     let mut app = create_test_app();
-    assert!(super::commands::handle_session_command(&mut app, "/cut-release"));
+    assert!(super::commands::handle_session_command(
+        &mut app,
+        "/cut-release"
+    ));
 
     assert!(app.is_processing);
     assert!(app.pending_turn);
@@ -48,7 +56,10 @@ fn test_fast_release_prompt_uses_selfdev_cache() {
 #[test]
 fn test_fast_macos_release_command_uses_prepared_cross_build() {
     let mut app = create_test_app();
-    assert!(super::commands::handle_session_command(&mut app, "/fast-macos-release"));
+    assert!(super::commands::handle_session_command(
+        &mut app,
+        "/fast-macos-release"
+    ));
 
     assert!(app.is_processing);
     assert!(app.pending_turn);
@@ -88,7 +99,10 @@ fn test_help_topic_shows_fast_macos_release_details() {
 #[test]
 fn test_remote_release_command_uses_tag_only_ci_path() {
     let mut app = create_test_app();
-    assert!(super::commands::handle_session_command(&mut app, "/remote-release"));
+    assert!(super::commands::handle_session_command(
+        &mut app,
+        "/remote-release"
+    ));
 
     assert!(app.is_processing);
     assert!(app.pending_turn);
@@ -97,15 +111,21 @@ fn test_remote_release_command_uses_tag_only_ci_path() {
         .last()
         .expect("missing launch notice");
     assert_eq!(notice.role, "system");
-    assert!(notice
-        .content
-        .contains("Starting logical commits + push + remote release"));
+    assert!(
+        notice
+            .content
+            .contains("Starting logical commits + push + remote release")
+    );
 
     let prompt = super::commands::build_remote_release_prompt();
     let preflight = prompt.find("scripts/remote_release.py preflight").unwrap();
-    let push = prompt.find("one release-metadata commit, and push").unwrap();
+    let push = prompt
+        .find("one release-metadata commit, and push")
+        .unwrap();
     let manual = prompt.find("request the manual CI workflow").unwrap();
-    let tag = prompt.find("quick-release.sh --remote --source-commit").unwrap();
+    let tag = prompt
+        .find("quick-release.sh --remote --source-commit")
+        .unwrap();
     assert!(preflight < push && push < manual && manual < tag);
     assert!(prompt.contains("one normal push"));
     assert!(prompt.contains("resume with the same tag and SHA"));
@@ -123,7 +143,10 @@ fn test_remote_release_command_uses_tag_only_ci_path() {
 #[test]
 fn test_commit_push_release_alias_starts_synthetic_user_turn() {
     let mut app = create_test_app();
-    assert!(super::commands::handle_session_command(&mut app, "/commit-push-release"));
+    assert!(super::commands::handle_session_command(
+        &mut app,
+        "/commit-push-release"
+    ));
 
     assert!(app.is_processing);
     assert!(app.pending_turn);
@@ -132,9 +155,11 @@ fn test_commit_push_release_alias_starts_synthetic_user_turn() {
         .last()
         .expect("missing launch notice");
     assert_eq!(notice.role, "system");
-    assert!(notice
-        .content
-        .contains("Starting logical commits + push + fast local release"));
+    assert!(
+        notice
+            .content
+            .contains("Starting logical commits + push + fast local release")
+    );
 }
 
 #[test]
@@ -193,25 +218,54 @@ fn test_release_prompts_require_green_metadata_ci_before_tagging_or_staging() {
         assert!(prompt.contains("installer smoke checks"));
         assert!(!prompt.contains("push the tag immediately"));
         assert!(!prompt.contains("publish that Linux asset and the GitHub release immediately"));
-        assert!(!prompt.contains("publish the prepared macOS arm64 asset and GitHub release immediately"));
-        let gate = prompt.find("Before invoking a tagging or staging release helper").unwrap();
-        let helper = prompt.find("Then run scripts/quick-release.sh")
+        assert!(
+            !prompt
+                .contains("publish the prepared macOS arm64 asset and GitHub release immediately")
+        );
+        let gate = prompt
+            .find("Before invoking a tagging or staging release helper")
+            .unwrap();
+        let helper = prompt
+            .find("Then run scripts/quick-release.sh")
             .or_else(|| prompt.find("After it succeeds, run scripts/quick-release.sh --remote"))
             .unwrap();
         assert!(gate < helper, "metadata CI must precede tagging or staging");
+        let scene = prompt
+            .find("changelog/visuals/v<version>/<bullet-slug>.json")
+            .unwrap();
+        let metadata = prompt
+            .find("one release-metadata commit, and push")
+            .unwrap();
+        let verified = prompt.find("installer smoke checks").unwrap();
+        let gallery = prompt
+            .find("python3 scripts/release_visuals/render.py")
+            .unwrap();
+        assert!(scene < metadata && metadata < gate);
+        assert!(helper < verified && verified < gallery);
+        assert!(prompt.contains("four bullets require four distinct PNGs"));
+        assert!(prompt.contains("against the published binaries"));
+        assert!(prompt.contains("verify their live links on desktop and mobile"));
     }
 }
 
 #[test]
 #[ignore = "upstream help topic disabled by the fork"]
 fn test_release_help_requires_ci_and_verified_publication() {
-    for command in ["fast-release", "fast-macos-release", "remote-release", "cut-release"] {
+    for command in [
+        "fast-release",
+        "fast-macos-release",
+        "remote-release",
+        "cut-release",
+    ] {
         let mut app = create_test_app();
         app.input = format!("/help {command}");
         app.submit_input();
         let message = app.display_messages().last().unwrap();
         assert!(message.content.contains("successful exact-SHA CI"));
-        assert!(message.content.contains("release-metadata commit") || message.content.contains("release metadata"));
+        assert!(
+            message.content.contains("release-metadata commit")
+                || message.content.contains("release metadata")
+        );
         assert!(message.content.contains("installer smoke checks"));
         assert!(message.content.contains("Never bypass CI prerequisites"));
         if command != "remote-release" {

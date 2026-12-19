@@ -162,6 +162,14 @@ pub(super) fn handle_notification_event(
     else {
         unreachable!("dispatched by variant")
     };
+    if from_session == "runtime"
+        && from_name.as_deref() == Some("daemon continuation")
+        && matches!(&notification_type, crate::protocol::NotificationType::Message {
+            scope: Some(scope), ..
+        } if scope == "runtime")
+    {
+        app.note_daemon_poke();
+    }
     let sender = from_name
         .clone()
         .or_else(|| crate::id::extract_session_name(&from_session).map(str::to_string))
@@ -422,11 +430,15 @@ pub(super) fn handle_model_changed_event(
                 }
                 _ => None,
             };
-            let expected_provider =
-                jcode_provider_core::parse_provider_hint(&selection.provider_label);
-            let actual_provider = provider_name
-                .as_deref()
-                .and_then(jcode_provider_core::parse_provider_hint);
+            let provider_matches = if app.is_serverless_session()
+                && expected_credential == Some(ResolvedCredential::Oauth)
+            {
+                provider_name.as_deref() == Some("serverless") && selection.account_label().is_some()
+            } else {
+                let expected = jcode_provider_core::parse_provider_hint(&selection.provider_label);
+                let actual = provider_name.as_deref().and_then(jcode_provider_core::parse_provider_hint);
+                expected.is_none_or(|provider| actual == Some(provider))
+            };
             let matches = selection.model == model
                 && selection.account_label().is_none_or(|label| {
                     provider_oauth_account_label.as_deref() == Some(label)
@@ -434,7 +446,7 @@ pub(super) fn handle_model_changed_event(
                 && expected_credential.is_none_or(|credential| {
                     resolved_credential == Some(credential)
                 })
-                && expected_provider.is_none_or(|provider| actual_provider == Some(provider));
+                && provider_matches;
             (!matches).then(|| {
                 "The server did not confirm the requested failover model/account. Automatic resend stopped. Use /model to choose a route and resend.".to_string()
             })
@@ -497,6 +509,12 @@ pub(super) fn handle_model_changed_event(
             app.remote_provider_name = Some(pname.clone());
         }
         let automatic_failover = automatic_route.is_some();
+        let relay_account = automatic_route.as_ref().and_then(|route| {
+            app.is_serverless_session()
+                .then(|| route.account_label())
+                .flatten()
+                .map(str::to_owned)
+        });
         if let Some(selection) = automatic_route {
             let mut route = app.session.route();
             route.route_api_method = Some(selection.api_method);
@@ -548,7 +566,9 @@ pub(super) fn handle_model_changed_event(
         app.remote_reasoning_effort = reasoning_effort;
         app.invalidate_model_picker_cache();
         app.persist_remote_header_hint();
-        if model_actually_changed && !app.auth_catalog_refresh_pending {
+        if let Some(account) = relay_account {
+            app.confirm_serverless_account_failover(&account);
+        } else if model_actually_changed && !app.auth_catalog_refresh_pending {
             let is_oauth = app.remote_resolved_credential
                 == Some(jcode_provider_core::ResolvedCredential::Oauth);
             let suffix = crate::tui::app::helpers::switched_model_account_suffix(
@@ -595,161 +615,61 @@ pub(super) fn handle_token_usage_event(
     let ServerEvent::TokenUsage {
         input,
         output,
+        response_only,
+        prompt_tokens,
         cache_read_input,
         cache_creation_input,
+        cache_write_ttls,
+        pricing,
         output_tps_milli,
         ..
     } = event
     else {
         unreachable!("dispatched by variant")
     };
-    let previous_input = app.streaming.streaming_input_tokens;
-    let previous_output = app.streaming.streaming_output_tokens;
-    let previous_cache_read = app.streaming.streaming_cache_read_tokens;
-    let previous_cache_creation = app.streaming.streaming_cache_creation_tokens;
-    let was_recorded = app.kv_cache.current_api_usage_recorded;
-    app.accumulate_streaming_output_tokens(output, call_output_tokens_seen);
-    app.streaming.streaming_output_tps_milli = output_tps_milli;
-    // Per-call replace semantics for input/cache counters: a stale
-    // cache-read figure from a previous call must not leak into this
-    // call's context accounting (issue #441).
-    app.apply_stream_usage_input_report(Some(input), cache_read_input, cache_creation_input);
-    app.streaming.streaming_output_tokens = output;
-    if app.record_completed_stream_cache_usage() {
-        app.token_accounting.total_input_tokens = app
-            .token_accounting
-            .total_input_tokens
-            .saturating_add(input);
-        app.token_accounting.total_output_tokens = app
-            .token_accounting
-            .total_output_tokens
-            .saturating_add(output);
-        // The server only reports tokens, never a dollar cost, so the
-        // remote client prices each completed call itself. This is the
-        // first usage snapshot for this call, so bill the full counts.
-        app.accrue_remote_call_cost(
-            input,
-            output,
-            app.streaming.streaming_cache_read_tokens.unwrap_or(0),
-            app.streaming.streaming_cache_creation_tokens.unwrap_or(0),
-        );
-        app.last_api_completed = Some(Instant::now());
-        app.last_api_completed_provider = Some(<App as TuiState>::provider_name(app));
-        app.last_api_completed_model = Some(<App as TuiState>::provider_model(app));
-        // Effective prompt (input + read + creation), matching the
-        // local push_turn_footer path: this feeds the cache
-        // countdown/cold indicators as "what gets resent".
-        let effective = crate::tui::info_widget::effective_prompt_tokens(
-            &app.kv_cache_provider_name(),
-            input,
-            app.streaming.streaming_cache_read_tokens.unwrap_or(0),
-            app.streaming.streaming_cache_creation_tokens.unwrap_or(0),
-        );
-        app.last_turn_input_tokens = (effective > 0).then_some(effective);
-    } else if was_recorded && app.kv_cache.current_api_usage_recorded {
-        app.token_accounting.total_input_tokens = app
-            .token_accounting
-            .total_input_tokens
-            .saturating_add(input.saturating_sub(previous_input));
-        app.token_accounting.total_output_tokens = app
-            .token_accounting
-            .total_output_tokens
-            .saturating_add(output.saturating_sub(previous_output));
-        // Bill only the new tokens since the previous snapshot for this
-        // same call, so a call that reports usage multiple times while
-        // streaming is billed exactly once overall.
-        app.accrue_remote_call_cost(
-            input.saturating_sub(previous_input),
-            output.saturating_sub(previous_output),
-            app.streaming
-                .streaming_cache_read_tokens
-                .unwrap_or(0)
-                .saturating_sub(previous_cache_read.unwrap_or(0)),
-            app.streaming
-                .streaming_cache_creation_tokens
-                .unwrap_or(0)
-                .saturating_sub(previous_cache_creation.unwrap_or(0)),
-        );
-
-        let had_cache_telemetry =
-            previous_cache_read.is_some() || previous_cache_creation.is_some();
-        let has_cache_telemetry = app.streaming.streaming_cache_read_tokens.is_some()
-            || app.streaming.streaming_cache_creation_tokens.is_some();
-        if has_cache_telemetry {
-            let prompt = crate::tui::info_widget::effective_prompt_tokens(
-                &app.kv_cache_provider_name(),
-                input,
-                app.streaming.streaming_cache_read_tokens.unwrap_or(0),
-                app.streaming.streaming_cache_creation_tokens.unwrap_or(0),
-            );
-            let previous_prompt = if had_cache_telemetry {
-                app.token_accounting.last_cache_prompt_tokens.unwrap_or(0)
-            } else {
-                0
-            };
-            app.token_accounting.total_cache_prompt_tokens = app
-                .token_accounting
-                .total_cache_prompt_tokens
-                .saturating_sub(previous_prompt)
-                .saturating_add(prompt);
-            app.token_accounting.last_cache_prompt_tokens = Some(prompt);
-            let reported_delta = if had_cache_telemetry {
-                input.saturating_sub(previous_input)
-            } else {
-                input
-            };
-            app.token_accounting.total_cache_reported_input_tokens = app
-                .token_accounting
-                .total_cache_reported_input_tokens
-                .saturating_add(reported_delta);
-            app.token_accounting.total_cache_read_tokens =
-                app.token_accounting.total_cache_read_tokens.saturating_add(
-                    app.streaming
-                        .streaming_cache_read_tokens
-                        .unwrap_or(0)
-                        .saturating_sub(previous_cache_read.unwrap_or(0)),
-                );
-            app.token_accounting.total_cache_creation_tokens = app
-                .token_accounting
-                .total_cache_creation_tokens
-                .saturating_add(
-                    app.streaming
-                        .streaming_cache_creation_tokens
-                        .unwrap_or(0)
-                        .saturating_sub(previous_cache_creation.unwrap_or(0)),
-                );
-            app.token_accounting.last_cache_reported_input_tokens = Some(input);
-            app.token_accounting.last_cache_read_tokens = app.streaming.streaming_cache_read_tokens;
-            app.token_accounting.last_cache_creation_tokens =
-                app.streaming.streaming_cache_creation_tokens;
-        }
-
-        let effective_prompt_tokens = crate::tui::info_widget::effective_prompt_tokens(
-            &app.kv_cache_provider_name(),
-            input,
-            app.streaming.streaming_cache_read_tokens.unwrap_or(0),
-            app.streaming.streaming_cache_creation_tokens.unwrap_or(0),
-        );
-        let reusable_tokens = crate::compaction::reusable_cache_tokens_from_usage(
-            &app.kv_cache_provider_name(),
-            input,
-            app.streaming.streaming_cache_read_tokens,
-            app.streaming.streaming_cache_creation_tokens,
-        );
-        if let Some(baseline) = app.kv_cache.kv_cache_baseline.as_mut()
-            && baseline.cache_generation == app.kv_cache.cache_generation
-        {
-            // Late snapshots refine the written boundary, not the
-            // uncached tail. Never recreate an invalidated baseline.
-            baseline.input_tokens = reusable_tokens;
-            baseline.completed_at = Instant::now();
-            app.token_accounting.cache_next_optimal_input_tokens = Some(reusable_tokens);
-        }
-        app.last_api_completed = Some(Instant::now());
-        app.last_api_completed_provider = Some(<App as TuiState>::provider_name(app));
-        app.last_api_completed_model = Some(<App as TuiState>::provider_model(app));
-        app.last_turn_input_tokens =
-            (effective_prompt_tokens > 0).then_some(effective_prompt_tokens);
+    // Older hosted daemons converted gateway progress, including
+    // text-derived estimates, into unmarked usage events. Never let
+    // those provisionals enter cache, compaction or session totals.
+    if !response_only && !app.is_replay && app.is_serverless_session() {
+        return false;
     }
+    let call = &mut app.cost.remote_call;
+    if call.closed {
+        return false;
+    }
+    // Modern daemons already merged native fragments. A correction can
+    // lower either count, drop a cache bucket, or withdraw the receipt.
+    if app.is_replay || response_only || prompt_tokens.is_some() || pricing.is_some() {
+        // Partial IPC has numeric placeholders. An explicit prompt
+        // disambiguates a fully cached or genuinely empty input.
+        let partial = pricing == Some(crate::protocol::UsagePricingStatus::Partial);
+        call.usage = jcode_provider_core::SimpleCompletionUsage {
+            input_tokens: (!partial || input != 0 || prompt_tokens.is_some()).then_some(input),
+            output_tokens: (!partial || output != 0).then_some(output),
+            cache_read_input_tokens: cache_read_input,
+            cache_creation_input_tokens: cache_creation_input,
+            ..Default::default()
+        };
+        call.cache_write_ttls = cache_write_ttls;
+    } else {
+        // Older daemons sent sparse deltas with zero placeholders.
+        if !app_mod::misc_ui::observe_call_usage(
+            &mut call.usage,
+            (input != 0).then_some(input),
+            (output != 0).then_some(output),
+            cache_read_input,
+            cache_creation_input,
+        ) {
+            return false;
+        }
+        call.cache_write_ttls = cache_write_ttls.or(call.cache_write_ttls);
+    }
+    call.missing = call.usage.input_tokens.is_none() || call.usage.output_tokens.is_none();
+    call.response_only |= response_only;
+    call.pricing = pricing;
+    call.prompt_tokens = prompt_tokens;
+    app.replace_live_snapshot(call_output_tokens_seen);
+    app.streaming.streaming_output_tps_milli = output_tps_milli;
+    app.broadcast_stream_usage();
     eager_stream_redraw && matches!(app.status, ProcessingStatus::Streaming)
 }

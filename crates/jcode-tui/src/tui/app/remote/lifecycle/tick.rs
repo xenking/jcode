@@ -359,6 +359,8 @@ pub(in super::super) async fn handle_tick(app: &mut App, remote: &mut RemoteConn
                 app.queued_messages.insert(0, combined);
                 app.queued_images = images;
             }
+        } else {
+            app.start_queued_turn_timing(&messages);
         }
         needs_redraw = true;
     }

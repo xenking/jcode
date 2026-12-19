@@ -85,23 +85,22 @@ fn rehearsal_finds_logins_jcode_already_trusts() {
 
 #[test]
 fn rehearsal_keys_drive_the_real_import_summary() {
-    use crate::tui::app::onboarding_flow::SummaryPill;
     with_temp_jcode_home(|| {
         write_fake_gemini_cli_login();
         let mut app = create_test_app();
         app.start_onboarding_simulator();
 
-        let pill = |app: &App| match app.onboarding_phase() {
+        let continue_focused = |app: &App| match app.onboarding_phase() {
             Some(OnboardingPhase::Login {
                 import: Some(review),
-            }) => review.summary_pill,
+            }) if !review.choosing => review.continue_focused,
             other => panic!("expected import summary, got {other:?}"),
         };
-        assert_eq!(pill(&app), SummaryPill::Continue);
+        assert!(continue_focused(&app));
         app.handle_key(KeyCode::Right, KeyModifiers::NONE).unwrap();
-        assert_eq!(pill(&app), SummaryPill::ImportLess);
+        assert!(!continue_focused(&app));
         app.handle_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
-        assert_eq!(pill(&app), SummaryPill::Telemetry);
+        assert!(continue_focused(&app));
 
         // Enter on "Import less" opens the real checkbox list.
         app.handle_key(KeyCode::Up, KeyModifiers::NONE).unwrap();
@@ -203,7 +202,8 @@ impl FakeAccountApi {
                     if reader.read_line(&mut header).is_err() || header.trim().is_empty() {
                         break;
                     }
-                    if let Some(value) = header.to_ascii_lowercase().strip_prefix("content-length:") {
+                    if let Some(value) = header.to_ascii_lowercase().strip_prefix("content-length:")
+                    {
                         content_length = value.trim().parse().unwrap_or(0);
                     }
                 }
@@ -244,7 +244,10 @@ fn serverless_submit_email_code(app: &mut App, email: &str) {
     app.handle_onboarding_serverless_key(KeyCode::Enter);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while !app.onboarding_tick_serverless() {
-        assert!(std::time::Instant::now() < deadline, "the code was never sent");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the code was never sent"
+        );
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     for c in "123456".chars() {
@@ -286,7 +289,10 @@ fn serverless_sign_in_saves_approval_only_while_its_flow_is_current() {
         serverless_submit_email_code(&mut current, "late@example.com");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while !current.onboarding_tick_serverless() {
-            assert!(std::time::Instant::now() < deadline, "the approval never arrived");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the approval never arrived"
+            );
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         assert!(crate::account_login::has_credentials());

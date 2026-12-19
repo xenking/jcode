@@ -152,6 +152,10 @@ async fn context_breakdown_private_bridge_reads_draft_live_inactive_and_restored
         .last_mut()
         .unwrap()
         .token_usage = Some(jcode::session::StoredTokenUsage {
+        partial: false,
+        response_only: false,
+        unpriced: false,
+        metered_cost_nanos: None,
         prompt_tokens: Some(30_000),
         input_tokens: 30_000,
         output_tokens: 0,

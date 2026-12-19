@@ -29,6 +29,25 @@ fn todo_payload_cache_reuses_exact_content_and_replaces_changed_payload() {
 }
 
 #[test]
+fn todo_payload_cache_shares_large_live_plans_until_idle() {
+    let content = fixture(1).replace("Task 0", &"t".repeat(300 * 1024));
+    let parsed = cached_todo_payload(&content).unwrap();
+    assert_eq!(todo_blocker_footer(Some(&content), 80).len(), 1);
+    assert_eq!(todo_blocker_notes(Some(&content)).len(), 2);
+    let history = DisplayMessage::todos(fixture(2));
+    render_todos_message(&history, 80, crate::config::DiffDisplayMode::Off);
+    assert!(Arc::ptr_eq(
+        &parsed,
+        &cached_todo_payload(&content).unwrap()
+    ));
+    clear_todo_payload_cache();
+    assert!(!Arc::ptr_eq(
+        &parsed,
+        &cached_todo_payload(&content).unwrap()
+    ));
+}
+
+#[test]
 fn todo_payload_cache_does_not_retain_oversized_payloads() {
     let mut cache = TodoPayloadCache::default();
     cache.get("[]").unwrap();

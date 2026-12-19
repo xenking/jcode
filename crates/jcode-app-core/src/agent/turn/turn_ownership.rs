@@ -1,8 +1,9 @@
 //! Runtime-local ownership protects acceptance, execution and publication.
 use super::Agent;
+use super::InterruptSignal;
 use crate::protocol::{MAX_COMM_SUMMARY_TOOL_CALLS, ToolCallSummary, TurnIdentity};
 use anyhow::Result;
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
 #[derive(Default)]
@@ -121,8 +122,14 @@ pub(crate) struct RuntimeMutationLease {
 
 /// Non-cloneable execution capability for exactly one runtime and turn.
 pub(crate) struct TurnLease {
+    interrupt_baseline: OnceLock<InterruptBaseline>,
     pub(crate) swarm_nudge: super::interrupts::SwarmNudge,
     reservation: Arc<Reservation>,
+}
+
+struct InterruptBaseline {
+    epoch: u64,
+    pending: bool,
 }
 
 /// A queue may outlive an aborted producer, but must drain before handoff.
@@ -141,6 +148,17 @@ impl std::fmt::Debug for TurnPublicationPin {
 impl TurnLease {
     pub(crate) fn identity(&self) -> &TurnIdentity {
         &self.reservation.identity
+    }
+
+    /// The first stream establishes the baseline for retries and follow-ups.
+    /// ActiveTurnGuard clears the flag on exit, but not the fire epoch. A stop
+    /// already pending on entry also belongs to this lease, not the next one.
+    pub(crate) fn was_interrupted(&self, signal: &InterruptSignal) -> bool {
+        let start = self.interrupt_baseline.get_or_init(|| InterruptBaseline {
+            epoch: signal.epoch(),
+            pending: signal.is_set(),
+        });
+        start.pending || signal.is_set() || signal.epoch() != start.epoch
     }
 
     pub(crate) fn publication_pin(&self) -> TurnPublicationPin {
@@ -220,6 +238,7 @@ impl TurnOwnership {
         };
         state.active = Some(identity.clone());
         Ok(TurnLease {
+            interrupt_baseline: OnceLock::new(),
             swarm_nudge: Default::default(),
             reservation: Arc::new(Reservation {
                 activity: Some(activity),
@@ -241,55 +260,6 @@ impl TurnOwnership {
             "Turn reservation belongs to another runtime"
         );
         Ok(())
-    }
-}
-
-impl Agent {
-    /// Refuse to run a model turn when this session moved to another machine
-    /// or this in-memory copy is older than the transcript on disk.
-    pub(crate) fn ensure_session_lease(&self) -> Result<()> {
-        self.enforce_worker_request()?;
-        if self.provider.name() == "serverless" {
-            let gateway_model = self.provider_model();
-            anyhow::ensure!(
-                self.session
-                    .model()
-                    .is_none_or(|model| model == gateway_model),
-                "Serverless gateway could not restore this session's saved model. The saved model and account pins were kept unchanged. Select the model again with /model before retrying. No inference request was sent."
-            );
-        }
-        let account_route = self
-            .serving_route_api_method()
-            .or(self.serving_provider_key());
-        if let Some(expected) = account_route.and_then(jcode_provider_core::oauth_account_label)
-            && crate::session_policy::saved_account_mismatch(
-                Some(expected),
-                self.provider.oauth_account_label().as_deref(),
-                self.provider.name() == "serverless-byok",
-            )
-        {
-            anyhow::bail!(
-                "Saved account '{}' could not be restored for this session. Select an available account using /model or /login before sending a request.",
-                expected
-            );
-        }
-        match self.session.migration_lease_block() {
-            Some(block) => Err(anyhow::anyhow!("Session is not runnable here: {block}")),
-            None => Ok(()),
-        }
-    }
-
-    /// True when a newer migrated transcript replaced this copy on disk.
-    pub(crate) fn session_copy_is_stale(&self) -> bool {
-        matches!(
-            self.session.migration_lease_block(),
-            Some(crate::storage::SessionLeaseBlock::StaleCopy { .. })
-        )
-    }
-
-    /// True when this copy may not run turns on this machine.
-    pub(crate) fn session_lease_blocked(&self) -> bool {
-        self.session.migration_lease_block().is_some()
     }
 }
 
@@ -324,6 +294,24 @@ mod tests {
         assert_eq!(observer.latest_turn_id(), next.identity().turn_id);
         assert!(other.claim("turn-ownership-tests").is_err());
         drop(independent);
+    }
+
+    #[test]
+    fn stop_pending_at_stream_start_stays_with_that_lease() {
+        let runtime = TurnOwnership::default();
+        let signal = InterruptSignal::new();
+        let lease = runtime.claim("turn-ownership-stop-baseline").unwrap();
+        signal.fire();
+        assert!(lease.was_interrupted(&signal));
+        signal.reset();
+        assert!(lease.was_interrupted(&signal));
+        drop(lease);
+        assert!(
+            !runtime
+                .claim("turn-ownership-stop-baseline")
+                .unwrap()
+                .was_interrupted(&signal)
+        );
     }
 
     #[test]

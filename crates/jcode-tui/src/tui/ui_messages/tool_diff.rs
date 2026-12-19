@@ -133,6 +133,28 @@ pub(super) fn expanded_diff_row(
     rows
 }
 
+pub(super) fn compact_failure_line(summary: &str, width: usize, indent: usize) -> Line<'static> {
+    // Normalize only the preview. Strip controls before matching credentials
+    // and redact before clipping so neither half of a token can leak.
+    let mut summary = strip_ansi_escape_sequences(summary);
+    summary.retain(|ch| {
+        (ch.is_whitespace() || !ch.is_control())
+            && !matches!(ch, '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    });
+    let summary = summary.split_whitespace().collect::<Vec<_>>().join(" ");
+    let summary = crate::message::redact_preview_secrets(&summary);
+    // Preserve the cause after long paths, not just the directory prefix.
+    let summary =
+        jcode_tui_tool_display::truncate_middle_display(&summary, width.saturating_sub(indent + 2));
+    super::super::truncate_line_with_ellipsis_to_width(
+        &Line::from(Span::styled(
+            format!("{}╰─{}", " ".repeat(indent), summary),
+            Style::default().fg(dim_color()),
+        )),
+        width,
+    )
+}
+
 pub(super) fn render_tool_failure_reason(
     content: &str,
     width: usize,

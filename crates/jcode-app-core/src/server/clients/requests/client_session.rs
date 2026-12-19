@@ -52,6 +52,15 @@ pub(super) fn session_was_interrupted_by_reload(agent: &Agent) -> bool {
 mod session_reload_signals;
 use session_reload_signals::*;
 
+/// An idle execution container can disappear before the first prompt. Commit
+/// the root and its working directory before the phone learns its session ID.
+pub(super) fn persist_new_execution_session(agent: &mut Agent) -> Result<()> {
+    if crate::serverless_client::mobile_execution() {
+        super::run_blocking_io(|| agent.persist_session_now())?;
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn handle_clear_session(
     id: u64,
@@ -120,6 +129,21 @@ pub(super) async fn handle_clear_session(
     }
     if preserve_debug {
         new_agent.set_debug(true);
+    }
+    if let Err(error) = persist_new_execution_session(&mut new_agent) {
+        if client_event_tx
+            .send(ServerEvent::Error {
+                id,
+                message: format!("Failed to persist new execution session: {error:#}"),
+                retry_after_secs: None,
+            })
+            .is_err()
+        {
+            crate::logging::warn(
+                "Client disconnected before session persistence failure could be reported",
+            );
+        }
+        return Arc::clone(agent);
     }
 
     // Reserve the fresh runtime before publication so a newly attached window
@@ -867,60 +891,6 @@ pub(super) async fn handle_subscribe(
 mod subscription_readiness;
 use subscription_readiness::prewarm_idle_agent;
 
-/// Outcome of moving a temporary connection member onto a resumed session id.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub(super) struct SwarmMemberRename {
-    /// Swarm the temporary (pre-resume) member belonged to.
-    pub old_swarm_id: Option<String>,
-    /// Swarm the resumed session belongs to after the rename.
-    pub new_swarm_id: Option<String>,
-    /// A foreign swarm the persisted member wrongly claimed before healing.
-    pub healed_swarm_id: Option<String>,
-}
-
-/// Pick the swarm a resumed session should belong to.
-///
-/// A persisted member for the resumed session is authoritative: it records the
-/// swarm the session actually joined. Without one, a temporary member's
-/// session-derived swarm id (`session:<temp id>`) names a throwaway swarm, so
-/// it is re-derived for the resumed id. An explicitly shared swarm id (e.g.
-/// `JCODE_SWARM_ID`) is kept as is.
-///
-/// Older builds stored the temporary swarm id on the resumed member itself, so
-/// a persisted root member (no spawn owner) can claim `session:<other id>`.
-/// Such a member never joined that swarm: it is healed back to its own
-/// session-scoped swarm.
-fn resumed_member_swarm_id(
-    old_session_id: &str,
-    new_session_id: &str,
-    temporary_swarm_id: Option<&str>,
-    existing: Option<(Option<&str>, bool)>,
-) -> Option<String> {
-    if let Some((existing_swarm_id, has_spawn_owner)) = existing {
-        let own_default = super::util::default_swarm_id_for_session(new_session_id);
-        let claims_foreign_session_swarm = existing_swarm_id.is_some_and(|swarm_id| {
-            swarm_id.starts_with("session:") && Some(swarm_id) != own_default.as_deref()
-        });
-        if claims_foreign_session_swarm && !has_spawn_owner {
-            return swarm_id_for_session(new_session_id);
-        }
-        return existing_swarm_id.map(str::to_string);
-    }
-    let temporary_swarm_id = temporary_swarm_id?;
-    if super::util::default_swarm_id_for_session(old_session_id).as_deref()
-        == Some(temporary_swarm_id)
-    {
-        swarm_id_for_session(new_session_id)
-    } else {
-        Some(temporary_swarm_id.to_string())
-    }
-}
-
-/// A resumed user-facing root session takes back its swarm's coordinator slot
-/// when the slot is empty or held by a headless worker or one of its own
-/// descendants. A server reload disconnects the TUI owner for a moment; in
-/// that window the slot used to be cleared or captured by a spawned worker,
-/// leaving the owner unable to drive its own swarm after reconnecting.
 #[path = "client_session_rename.rs"]
 mod client_session_rename;
 use client_session_rename::{reclaim_coordinator_slot_on_resume, rename_swarm_member_session};
@@ -957,6 +927,8 @@ pub(super) async fn handle_reload(
         return;
     }
 
+    let hosted = super::reload::hosted_daemon();
+    let deferred = super::reload::hosted_reload_busy();
     let (triggering_session, prefer_selfdev_binary) = match agent.try_lock() {
         Ok(agent_guard) => (
             Some(agent_guard.session_id().to_string()),
@@ -971,6 +943,43 @@ pub(super) async fn handle_reload(
         }
     };
 
+    let hash = jcode_build_meta::git_hash().to_string();
+    let signal_request_id =
+        crate::server::send_reload_signal(hash, triggering_session.clone(), prefer_selfdev_binary);
+    if !hosted {
+        mark_remote_reload_started(&signal_request_id);
+    }
+
+    let notice = if deferred {
+        Some(ServerEvent::ReloadProgress {
+            step: "deferred".into(),
+            message: "The hosted server is busy. It will reload when idle.".into(),
+            success: None,
+            output: None,
+        })
+    } else if !hosted && notify_reloading(swarm_members).await == 0 {
+        Some(ServerEvent::Reloading {
+            new_socket: None,
+            reload_id: Some(signal_request_id.clone()),
+        })
+    } else {
+        None
+    };
+    if let Some(event) = notice
+        && client_event_tx.send(event).is_err()
+    {
+        crate::logging::debug("Reload requester disconnected before the reload notice");
+    }
+
+    crate::logging::info(&format!(
+        "handle_reload: queued reload signal {signal_request_id} (triggering_session={triggering_session:?}, prefer_selfdev_binary={prefer_selfdev_binary}, hosted={hosted}, deferred={deferred})"
+    ));
+    let _ = client_event_tx.send(ServerEvent::Done { id });
+}
+
+pub(super) async fn notify_reloading(
+    swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
+) -> usize {
     let live_sessions = {
         let members = swarm_members.read().await;
         members
@@ -997,30 +1006,15 @@ pub(super) async fn handle_reload(
         )
         .await;
     }
-    if delivered == 0 {
-        let _ = client_event_tx.send(ServerEvent::Reloading {
-            new_socket: None,
-            reload_id: None,
-        });
-    }
-
-    let hash = jcode_build_meta::git_hash().to_string();
-    let signal_request_id =
-        crate::server::send_reload_signal(hash, triggering_session.clone(), prefer_selfdev_binary);
-    // The marker must carry the id the new daemon will confirm; a second,
-    // locally minted id here is never confirmed and strands the waiting CLI.
-    mark_remote_reload_started(&signal_request_id);
-
     crate::logging::info(&format!(
-        "handle_reload: queued reload signal {} (triggering_session={:?}, prefer_selfdev_binary={}, reload_notified_sessions={}, reload_notified_clients={})",
-        signal_request_id,
-        triggering_session,
-        prefer_selfdev_binary,
-        live_sessions.len(),
-        delivered
+        "Server reload: notified {delivered} clients across {} sessions",
+        live_sessions.len()
     ));
+    delivered
+}
 
-    let _ = client_event_tx.send(ServerEvent::Done { id });
+pub(super) fn not_live_message(id: &str) -> String {
+    format!("Unknown session '{id}': not live on this server")
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1028,6 +1022,7 @@ pub(super) async fn handle_resume_session(
     id: u64,
     session_id: String,
     resume_slot: Option<super::session_manager::SessionReservation<'_>>,
+    require_live: bool,
     client_instance_id: Option<&str>,
     client_has_local_history: bool,
     history_base: Option<crate::protocol::HistoryBase>,
@@ -1105,6 +1100,22 @@ pub(super) async fn handle_resume_session(
         client_connections,
     )
     .await;
+
+    // The target can disappear after cwd resolution. Only the claim under
+    // the connection lock authorizes a live-only attach, never a saved file.
+    if require_live && live_target_agent.is_none() {
+        drop(resume_guard);
+        super::client_writer::write_direct_event(
+            writer,
+            &ServerEvent::Error {
+                id,
+                message: not_live_message(&session_id),
+                retry_after_secs: None,
+            },
+        )
+        .await?;
+        return Ok(Arc::clone(agent));
+    }
 
     if let Some(live_target_agent) = live_target_agent.as_ref() {
         drop(resume_guard);

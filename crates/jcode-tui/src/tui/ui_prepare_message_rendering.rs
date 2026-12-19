@@ -163,13 +163,18 @@ pub(in super::super) fn render_message_into(
             } else {
                 unicode_width::UnicodeWidthStr::width("  ")
             };
-            acc.lines.push(
-                Line::from(vec![
-                    Span::raw(if centered { "" } else { "  " }),
-                    Span::styled(content, Style::default().fg(dim_color())),
-                ])
-                .alignment(align),
-            );
+            let line = Line::from(vec![
+                Span::raw(if centered { "" } else { "  " }),
+                Span::styled(content, Style::default().fg(dim_color())),
+            ])
+            .alignment(align);
+            // Match the non-user row width in wrap_lines_with_map.
+            let row_width = width.saturating_sub(1) as usize;
+            acc.lines.push(if raw_width + prefix_width > row_width {
+                jcode_tui_render::truncate_line_with_ellipsis_to_width(&line, row_width)
+            } else {
+                line
+            });
             acc.line_raw_overrides.push(Some(WrappedLineMap {
                 raw_line,
                 start_col: 0,
@@ -179,7 +184,13 @@ pub(in super::super) fn render_message_into(
         }
         "tool" => {
             let tool_start_line = acc.lines.len();
-            let mut cached = get_cached_message_lines(msg, width, diff_mode, render_tool_message);
+            // Both copy targets and the header need the raw output status. A
+            // cache miss should not scan the entire result a second time.
+            let status = tools_ui::ToolStatus::new(msg.tool_data.as_ref(), &msg.content);
+            let failed = status.failed();
+            let mut cached = get_cached_message_lines(msg, width, diff_mode, |msg, width, mode| {
+                messages::render_tool_message_with_status(msg, width, mode, &status)
+            });
             if msg.is_answered_ask() {
                 acc.prompt_num += 1;
                 acc.user_prompt_texts.push(msg.content.clone());
@@ -196,15 +207,25 @@ pub(in super::super) fn render_message_into(
                     );
                 }
             }
-            if let Some(target) = tool_message_copy_target(msg, cached.len()) {
+            if failed && let Some(target) = tool_message_copy_target(msg, cached.len()) {
                 acc.copy_targets
                     .push(offset_copy_target(target, tool_start_line));
             }
             for line in cached {
                 acc.push_auto(align_if_unset(line, align));
             }
-            for line in todo_change_lines(ctx.messages, msg_global_idx, msg, width) {
-                acc.push_auto(align_if_unset(line, align));
+            if let Some(member) = spawned_member_for_tool(msg, &ctx.swarm_members) {
+                for line in crate::tui::info_widget::swarm_gallery::render_swarm_chat_card_lines(
+                    std::slice::from_ref(member),
+                    width.saturating_sub(1) as usize,
+                ) {
+                    acc.push_auto(line.alignment(ratatui::layout::Alignment::Left));
+                }
+            }
+            if !failed {
+                for line in todo_change_lines(ctx.messages, msg_global_idx, msg, width) {
+                    acc.push_auto(align_if_unset(line, align));
+                }
             }
             if let Some(ref tc) = msg.tool_data {
                 let is_edit_tool = tools_ui::is_edit_tool_name(&tc.name);
@@ -473,11 +494,12 @@ pub(in super::super) fn render_message_into(
             }
         }
     }
-    if matches!(role, "error" | "system")
+    if matches!(role, "error" | "system" | "account_router")
         && msg.title.as_deref() == Some("Account router")
         && let Some(app) = ctx.app
     {
-        for row in header::inline_account_router_lines(app, width) {
+        let destination = (role == "account_router").then_some(msg.content.as_str());
+        for row in header::inline_account_router_lines(app, width, destination) {
             acc.push_auto(row);
         }
     }

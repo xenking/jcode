@@ -76,55 +76,6 @@ impl OpenAIProvider {
         plan
     }
 
-    // Only Persistent can use a client budget. Codex sends disabled and a
-    // compacted API switch sends max. Explicit Max must not get a deadline.
-    pub(super) fn apply_client_budget(
-        request: &mut Value,
-        messages: &[ChatMessage],
-        requested: Option<&str>,
-    ) -> Option<PersistentTurnState> {
-        if requested != Some("persistent")
-            || messages.is_empty()
-            || !matches!(
-                request["reasoning"]["effort"].as_str(),
-                Some("disabled" | "max")
-            )
-        {
-            return None;
-        }
-        // A tool result is a user-role message, not a new turn.
-        let start = messages
-            .iter()
-            .rev()
-            .find(|m| {
-                m.role == jcode_message_types::Role::User
-                    && !m
-                        .content
-                        .iter()
-                        .any(|b| matches!(b, jcode_message_types::ContentBlock::ToolResult { .. }))
-            })
-            .and_then(|m| m.timestamp)
-            .unwrap_or_else(chrono::Utc::now);
-        let deadline = start + chrono::Duration::hours(persistent_reasoning::BUDGET_HOURS);
-        let mode = if request["reasoning"]["effort"] == "max" {
-            PersistentTurnState::FellBackToMax
-        } else {
-            PersistentTurnState::Persistent {
-                started_at: start,
-                deadline,
-            }
-        };
-        let input = request.get_mut("input").and_then(Value::as_array_mut)?;
-        let pos = input
-            .iter()
-            .rposition(|item| item["role"] == "user")
-            .unwrap_or(0);
-        input.insert(pos, serde_json::json!({"role":"developer", "content":format!(
-            "<persistent_mode>\nKeep working on the requested task until complete. Verify the result and follow through on useful in-scope next steps. Respect user boundaries. The task deadline is {}. Use the clock if available to check time. Finish promptly once done, without waiting out the budget.\n</persistent_mode>", deadline.to_rfc3339()
-        )}));
-        Some(mode)
-    }
-
     /// Shared request settings keep speculative warmup and foreground generation
     /// identical even when reasoning, tools, cache policy, or service tier change.
     pub(super) async fn response_request(
@@ -132,11 +83,16 @@ impl OpenAIProvider {
         messages: &[ChatMessage],
         tools: &[ToolDefinition],
         system: &str,
-    ) -> Result<(Value, Option<String>, Option<PersistentTurnState>)> {
+    ) -> Result<(
+        Value,
+        Option<String>,
+        Option<PersistentTurnState>,
+        Option<persistent_reasoning::Fallback>,
+    )> {
         let model_id = self.model_id().await;
         let credentials = self.credentials.read().await;
         let (tier, route) = self.request_speed_tier(&model_id, &credentials)?;
-        let (request, persistent) = self.response_request_with_tier(
+        let (request, persistent, fallback) = self.response_request_with_tier(
             &model_id,
             messages,
             tools,
@@ -144,7 +100,7 @@ impl OpenAIProvider {
             Self::is_chatgpt_mode(&credentials),
             tier.as_deref(),
         );
-        Ok((request, route, persistent))
+        Ok((request, route, persistent, fallback))
     }
 
     #[cfg(test)]
@@ -168,6 +124,27 @@ impl OpenAIProvider {
         .0
     }
 
+    #[cfg(test)]
+    pub(super) fn prepare_response_request(
+        &self,
+        model_id: &str,
+        messages: &[ChatMessage],
+        tools: &[ToolDefinition],
+        system: &str,
+        is_chatgpt_mode: bool,
+    ) -> (Value, Option<persistent_reasoning::Fallback>) {
+        let tier = self.effective_service_tier(model_id);
+        let (request, _, fallback) = self.response_request_with_tier(
+            model_id,
+            messages,
+            tools,
+            system,
+            is_chatgpt_mode,
+            tier.as_deref(),
+        );
+        (request, fallback)
+    }
+
     pub(super) fn response_request_with_tier(
         &self,
         model_id: &str,
@@ -176,7 +153,11 @@ impl OpenAIProvider {
         system: &str,
         is_chatgpt_mode: bool,
         service_tier: Option<&str>,
-    ) -> (Value, Option<PersistentTurnState>) {
+    ) -> (
+        Value,
+        Option<PersistentTurnState>,
+        Option<persistent_reasoning::Fallback>,
+    ) {
         let hosted_tools =
             native_web_search::hosted_tools_for_request(model_id, is_chatgpt_mode, tools);
         let api_reasoning_effort = self.desired_api_reasoning_effort(model_id);
@@ -192,7 +173,7 @@ impl OpenAIProvider {
         let mut api_tools = build_tools(&tools);
         api_tools.extend(hosted_tools);
         let native_compaction_threshold = self.native_compaction_threshold_for_model(model_id);
-        let mut request = Self::build_response_request(
+        let request = Self::build_response_request(
             model_id,
             system.to_string(),
             input,
@@ -205,9 +186,12 @@ impl OpenAIProvider {
             self.prompt_cache_retention.as_deref(),
             native_compaction_threshold,
         );
-        let persistent =
-            Self::apply_client_budget(&mut request, messages, api_reasoning_effort.as_deref());
-        (request, persistent)
+        persistent_reasoning::finish_request(
+            request,
+            messages,
+            &api_tools,
+            api_reasoning_effort.as_deref(),
+        )
     }
 
     pub(super) fn response_input(

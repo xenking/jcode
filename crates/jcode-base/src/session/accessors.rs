@@ -294,6 +294,10 @@ impl Session {
         self.model_usage_turn_id = id;
     }
 
+    pub fn clear_relay_runtime(&mut self) {
+        self.runtime = None;
+    }
+
     pub fn set_system_prompt(&mut self, prompt: Option<String>) {
         self.system_prompt = prompt;
     }

@@ -1,5 +1,8 @@
 //! A lost event stream is not a failed turn. Read the original result only.
-use super::{GRANT_HEADER, LiveTurnProgress, Progress, ProgressSender, Submission, TurnOutcome};
+use super::{
+    FinishedTurn, GRANT_HEADER, LiveTurnProgress, Progress, ProgressSender, RESPONSE_USAGE_HEADER,
+    ResponseUsage, SERVING_MODEL_HEADER, Submission, TurnOutcome,
+};
 use crate::message::ConnectionPhase;
 use crate::network_retry::{NetworkRecoveryOutcome, NetworkRecoveryTracker};
 use anyhow::{Context, Result, ensure};
@@ -21,6 +24,8 @@ struct Receipt {
     turn_id: String,
     response: String,
     served_account: Option<String>,
+    served_model: Option<String>,
+    response_usage: Option<ResponseUsage>,
 }
 
 enum Lookup {
@@ -61,9 +66,9 @@ fn retryable_get(error: &anyhow::Error) -> bool {
     })
 }
 
-fn notify(progress: Option<&ProgressSender>, phase: ConnectionPhase, detail: &'static str) {
+async fn notify(progress: Option<&ProgressSender>, phase: ConnectionPhase, detail: &'static str) {
     if let Some(tx) = progress
-        && tx.send(Progress::Connection(phase, detail)).is_err()
+        && tx.send(Progress::Connection(phase, detail)).await.is_err()
     {
         crate::logging::debug("Turn receipt connection progress receiver closed");
     }
@@ -78,11 +83,18 @@ async fn wait_if_offline(progress: Option<&ProgressSender>) -> bool {
         true,
         std::future::pending(), // lookup_result cancels this whole future on Stop
         |_| {
-            notify(
-                progress,
-                ConnectionPhase::Connecting,
-                "Offline. Waiting to check the original turn",
-            )
+            // This synchronous hook can skip a transient status under pressure.
+            // Events, snapshots and handoff markers always await capacity.
+            if let Some(tx) = progress
+                && tx
+                    .try_send(Progress::Connection(
+                        ConnectionPhase::Connecting,
+                        "Offline. Waiting to check the original turn",
+                    ))
+                    .is_err()
+            {
+                crate::logging::debug("Offline turn status receiver busy or closed");
+            }
         },
         OFFLINE_RECHECK,
         || {},
@@ -123,7 +135,8 @@ impl Submission<'_> {
             progress,
             ConnectionPhase::Connecting,
             "Checking the original turn without resending",
-        );
+        )
+        .await;
         // Stop must win even while reading headers, a stalled body, or sleeping
         // between polls. It is not another instance of the original SSE error.
         let result = tokio::select! {
@@ -133,10 +146,12 @@ impl Submission<'_> {
         };
         self.check_cancelled().context(CANCELLED)?;
         let receipt = result.map_err(lookup_error)?;
-        Ok(TurnOutcome::Finished(
-            receipt.response,
-            receipt.served_account,
-        ))
+        Ok(TurnOutcome::Finished(FinishedTurn {
+            response: receipt.response,
+            served_account: receipt.served_account,
+            served_model: receipt.served_model,
+            response_usage: receipt.response_usage,
+        }))
     }
 
     async fn poll_result(
@@ -155,7 +170,14 @@ impl Submission<'_> {
         let mut connected = false;
         loop {
             self.check_cancelled()?;
-            let result = read_result(client.get(&url).header(GRANT_HEADER, self.grant)).await;
+            let result = read_result(
+                client
+                    .get(&url)
+                    .header(GRANT_HEADER, self.grant)
+                    .header(SERVING_MODEL_HEADER, "1")
+                    .header(RESPONSE_USAGE_HEADER, "1"),
+            )
+            .await;
             self.check_cancelled()?;
             match result {
                 Ok(Lookup::Finished(receipt)) => {
@@ -171,7 +193,8 @@ impl Submission<'_> {
                             progress,
                             ConnectionPhase::Streaming,
                             "Reconnected to the original turn",
-                        );
+                        )
+                        .await;
                         connected = true;
                     }
                     if let Some(tx) = progress
@@ -179,6 +202,7 @@ impl Submission<'_> {
                     {
                         last_seq = Some(snapshot.seq);
                         tx.send(Progress::Snapshot(snapshot))
+                            .await
                             .map_err(|_| anyhow::anyhow!("progress receiver closed"))?;
                     }
                     // Only a live 202 can need the submitting device. A GET
@@ -221,7 +245,8 @@ impl Submission<'_> {
                         progress,
                         ConnectionPhase::Connecting,
                         "Retrying the result check, not the prompt",
-                    );
+                    )
+                    .await;
                 }
                 Err(error) => return Err(error),
             }
@@ -236,7 +261,7 @@ async fn blocked_probes_still_allow_a_periodic_gateway_check() {
     use crate::network_retry::test_hooks::{TestNetworkHooks, with_test_network_hooks};
     let mut hooks = TestNetworkHooks::from_probe_sequence(vec![false]);
     hooks.wait = std::sync::Arc::new(|_| Box::pin(std::future::pending()));
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
     let start = tokio::time::Instant::now();
     assert!(with_test_network_hooks(hooks, wait_if_offline(Some(&tx))).await);
     assert_eq!(start.elapsed(), OFFLINE_RECHECK);

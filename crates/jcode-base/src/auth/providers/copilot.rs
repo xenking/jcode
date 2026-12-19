@@ -891,6 +891,10 @@ pub struct CopilotModelSupports {
 }
 
 impl CopilotModelInfo {
+    pub fn is_selectable(&self) -> bool {
+        self.model_picker_enabled && crate::provider::copilot::is_selectable_model_id(&self.id)
+    }
+
     /// Reasoning effort levels advertised in the catalog, lowercased.
     /// Empty when the model does not advertise any.
     pub fn reasoning_efforts(&self) -> Vec<String> {
@@ -929,9 +933,10 @@ struct ModelsResponse {
 pub async fn fetch_available_models(
     client: &reqwest::Client,
     bearer_token: &str,
+    api_base: &str,
 ) -> Result<Vec<CopilotModelInfo>> {
     let resp = client
-        .get(format!("{}/models", COPILOT_API_BASE))
+        .get(format!("{api_base}/models"))
         .header("Authorization", format!("Bearer {}", bearer_token))
         .header("Editor-Version", EDITOR_VERSION)
         .header("Editor-Plugin-Version", EDITOR_PLUGIN_VERSION)
@@ -954,21 +959,14 @@ pub async fn fetch_available_models(
     Ok(models_resp.data)
 }
 
-/// Determine the best default model from the live Copilot catalog.
-///
-/// Uses the same flagship-first ranking and new-release auto-promotion as every
-/// other provider's post-login selection, so the newest Claude/GPT flagship the
-/// account can access wins (e.g. `claude-opus-5.5` over `claude-opus-4.6`) without
-/// a code change per release. Picker-enabled models are preferred when the
-/// catalog marks any, since the rest are often embeddings or internal ids.
-/// Returns the Copilot catalog id (dot-separated), which is what the Copilot API
-/// accepts. Falls back to Sonnet when nothing in the catalog is recognized.
-pub fn choose_default_model(available_models: &[CopilotModelInfo]) -> String {
-    let picker_enabled = available_models.iter().any(|m| m.model_picker_enabled);
-    let candidates: Vec<&str> = available_models
+/// Rank only picker-enabled chat models. The shared ranker normalizes Claude
+/// versions for comparison but returns the original Copilot wire ID. If the
+/// entire family is new, use catalog order instead of inventing a model.
+pub fn choose_default_model(available_models: &[CopilotModelInfo]) -> Option<String> {
+    let candidates: Vec<_> = available_models
         .iter()
-        .filter(|m| !picker_enabled || m.model_picker_enabled)
-        .map(|m| m.id.as_str())
+        .filter(|model| model.is_selectable())
+        .map(|model| model.id.as_str())
         .collect();
 
     // Copilot ids are dot-separated (`claude-opus-4.6`); the shared ranking is
@@ -995,15 +993,10 @@ pub fn choose_default_model(available_models: &[CopilotModelInfo]) -> String {
     if let Some(best) = best.as_deref().or_else(|| ids.first().copied())
         && let Some(original) = candidates.iter().find(|id| canonical_of(id) == best)
     {
-        return (*original).to_string();
+        return Some((*original).to_string());
     }
 
-    let model_ids: Vec<&str> = available_models.iter().map(|m| m.id.as_str()).collect();
-    if model_ids.contains(&"claude-sonnet-4.6") {
-        "claude-sonnet-4.6".to_string()
-    } else {
-        "claude-sonnet-4".to_string()
-    }
+    candidates.first().map(|id| (*id).to_string())
 }
 
 /// Fetch the authenticated GitHub username using an OAuth token.

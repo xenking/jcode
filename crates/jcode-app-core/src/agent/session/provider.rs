@@ -915,6 +915,23 @@ impl Agent {
         Ok(())
     }
 
+    pub(crate) fn set_hosted_automatic_failover_model(
+        &mut self,
+        spec: &str,
+        method: &str,
+    ) -> Result<()> {
+        self.set_model(spec)?;
+        self.provider.set_automatic_account_failover(true);
+        self.session.apply_route(crate::session::Route {
+            route_api_method: Some(method.to_owned()),
+            ..self.session.route()
+        });
+        self.session
+            .sync_account_failover_from(self.provider.as_ref());
+        self.persist_session_best_effort("automatic hosted account switch");
+        Ok(())
+    }
+
     pub(crate) fn set_route_selection_from_auth(
         &mut self,
         selection: &crate::provider::RouteSelection,
@@ -934,7 +951,11 @@ impl Agent {
         self.begin_setting_change();
         let previous_effort = self.provider.reasoning_effort();
         crate::cache_keepalive::invalidate(self.session.id());
-        self.provider.set_route_selection(selection)?;
+        if matches!(source, crate::provider::ProviderModelSelectionSource::Auth) {
+            self.provider.set_onboarding_route(selection)?;
+        } else {
+            self.provider.set_route_selection(selection)?;
+        }
         self.reset_speed_after_route_change()?;
         let resolved_model = self.provider.model();
         self.session.apply_route(crate::session::Route {
@@ -944,6 +965,10 @@ impl Agent {
         });
         self.session.pin_route(selection.api_method.clone());
         self.clamp_worker_effort_after_model_switch(previous_effort)?;
+        if matches!(source, crate::provider::ProviderModelSelectionSource::Auth) {
+            self.session
+                .sync_account_failover_from(self.provider.as_ref());
+        }
         let event = crate::provider::ProviderStateEvent::selected_model(source, resolved_model);
         self.provider_runtime_state.apply(event);
         self.refresh_compaction_budget();
@@ -971,6 +996,14 @@ impl Agent {
         crate::cache_keepalive::invalidate(self.session.id());
         crate::provider::set_model_with_auth_refresh(self.provider.as_ref(), model)?;
         self.reset_speed_after_route_change()?;
+        if self.unresolved_relay_route() {
+            // A successful manual choice replaces the unavailable relay pin,
+            // even when the local provider does not expose an active method.
+            self.session.apply_route(crate::session::Route {
+                route_api_method: None,
+                ..self.session.route()
+            });
+        }
         let resolved_model = self.provider.model();
         let route = Self::resolved_model_route(self.provider.as_ref(), model, self.session.route());
         if self.provider.name() == "serverless" {

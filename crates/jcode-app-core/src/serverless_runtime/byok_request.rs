@@ -1,6 +1,38 @@
 //! Request-local authentication, renewal and account health at the native boundary.
 use super::*;
 
+/// Pre-policy clients sent an exact model even for a cold start. A named,
+/// pool-approved source can offer the same login via the existing client
+/// consent protocol. Never change credentials or replay the turn here.
+pub(super) fn legacy_plan_offer(
+    route: &jcode_provider_core::VaultAccountRoute,
+    messages: &[crate::message::Message],
+) -> anyhow::Error {
+    use jcode_provider_core::models::{CHATGPT_PLAN_ALTERNATIVE, DEFAULT_OPENAI_MODEL};
+    let Some(label) = route.account_key.strip_prefix("openai:") else {
+        return jcode_provider_core::models::ChatGptModelUnavailable.into();
+    };
+    let estimated_input_chars = messages
+        .iter()
+        .flat_map(|m| &m.content)
+        .filter_map(|part| match part {
+            crate::message::ContentBlock::Text { text, .. } => Some(text.chars().count()),
+            _ => None,
+        })
+        .sum::<usize>();
+    let prompt = jcode_provider_core::ProviderFailoverPrompt {
+        from_provider: "openai".into(),
+        from_label: DEFAULT_OPENAI_MODEL.into(),
+        to_provider: "openai".into(),
+        to_label: format!("{CHATGPT_PLAN_ALTERNATIVE} on this ChatGPT account"),
+        target_route: Some(format!("openai-oauth@{label}:{CHATGPT_PLAN_ALTERNATIVE}")),
+        reason: "This ChatGPT account doesn't include the default model.".into(),
+        estimated_input_chars,
+        estimated_input_tokens: estimated_input_chars.div_ceil(4),
+    };
+    anyhow::Error::msg(prompt.to_error_message())
+}
+
 /// The prompt and requested model stay fixed across account and credential retries.
 pub(super) struct Completion<'a> {
     pub(super) model: &'a str,
@@ -41,20 +73,35 @@ impl ByokTenantProvider {
             .map_err(|_| anyhow::anyhow!("auth proxy credential unavailable"))?;
         if !resp.status().is_success() {
             let status = resp.status();
-            // A concurrent snapshot can remove this slot entirely. Unlike a
-            // successful lookup the 404 carries no revision, so prove that
-            // the manifest advanced before treating this as a reorder.
-            if status == reqwest::StatusCode::NOT_FOUND
+            // This is the proxy's fixed credential GET response, not an
+            // upstream error. Never infer a login failure from a generic 503.
+            const RENEWAL_FAILED: &str = "credential refresh unavailable";
+            let renewal_failed = status == reqwest::StatusCode::SERVICE_UNAVAILABLE
+                && rejected_secret.is_none()
+                && oauth_hint == Some(true)
+                && resp.content_length() == Some(RENEWAL_FAILED.len() as u64)
+                && resp.bytes().await.is_ok_and(|body| body == RENEWAL_FAILED);
+            // Neither error carries a revision. A concurrent upload can move
+            // a different login into this slot. Re-resolve before requesting
+            // any write, and only repair a confirmed, unchanged snapshot.
+            if (status == reqwest::StatusCode::NOT_FOUND || renewal_failed)
                 && let Some(old) = revision
                 && let Ok(Some(fresh)) = self.fetch_routing().await
-                && fresh.routing_revision > old
                 && fresh.routing.is_some_and(|m| {
                     m.version == jcode_provider_core::VAULT_ROUTING_MANIFEST_VERSION
                 })
             {
-                return Err(VaultRouteError::RevisionChanged.into());
+                if fresh.routing_revision > old {
+                    return Err(VaultRouteError::RevisionChanged.into());
+                }
+                if renewal_failed && fresh.routing_revision == old {
+                    return Err(VaultRouteError::RenewalUnavailable.into());
+                }
             }
-            anyhow::bail!("no BYOK credential in AuthProxy for provider `{slot}` ({status})");
+            if status == reqwest::StatusCode::NOT_FOUND {
+                anyhow::bail!("no BYOK credential in AuthProxy for provider `{slot}` ({status})");
+            }
+            anyhow::bail!("auth proxy credential unavailable ({status})");
         }
         let val: serde_json::Value = resp
             .json()
@@ -147,7 +194,13 @@ impl ByokTenantProvider {
             );
         }
         let result = self
-            .complete_with_secret(&secret, exact.is_none(), request)
+            .complete_with_secret(
+                &secret,
+                exact
+                    .as_ref()
+                    .is_none_or(|r| r.allow_model_fallback == Some(true)),
+                request,
+            )
             .await;
         match &result {
             Ok(_) => self.record_success(route, request_started_at)?,
@@ -162,7 +215,7 @@ impl ByokTenantProvider {
             }
             Err(_) => {}
         }
-        result
+        result.map(|accepted| turn_usage::observe(request.model, Some(route), accepted))
     }
 
     pub(super) async fn complete_with_secret(
@@ -170,7 +223,7 @@ impl ByokTenantProvider {
         credential: &TenantCredential,
         allow_model_fallback: bool,
         request: &Completion<'_>,
-    ) -> Result<crate::provider::EventStream> {
+    ) -> Result<native_transport::Accepted> {
         let initial = self
             .complete_native(credential, allow_model_fallback, request)
             .await;
@@ -204,13 +257,16 @@ impl ByokTenantProvider {
                 message.replace(&credential.secret, "[REDACTED]")
             })
         };
-        let stream = self
+        let mut accepted = self
             .complete_native(&renewed, allow_model_fallback, request)
             .await
             .map_err(redact_error)?;
         let rejected_secret = credential.secret.clone();
         use futures::StreamExt;
-        Ok(Box::pin(stream.map(move |event| match event {
+        if accepted.model.contains(&rejected_secret) {
+            accepted.model = request.model.to_owned();
+        }
+        accepted.stream = Box::pin(accepted.stream.map(move |event| match event {
             Err(error) => Err(native_transport::sanitized_error(error, &|message| {
                 message.replace(&rejected_secret, "[REDACTED]")
             })),
@@ -221,8 +277,14 @@ impl ByokTenantProvider {
                 message: message.replace(&rejected_secret, "[REDACTED]"),
                 retry_after_secs,
             }),
+            Ok(crate::message::StreamEvent::ResolvedModel { model }) => {
+                Ok(crate::message::StreamEvent::ResolvedModel {
+                    model: model.replace(&rejected_secret, "[REDACTED]"),
+                })
+            }
             event => event,
-        })))
+        }));
+        Ok(accepted)
     }
 
     async fn complete_native(
@@ -230,7 +292,7 @@ impl ByokTenantProvider {
         credential: &TenantCredential,
         allow_model_fallback: bool,
         request: &Completion<'_>,
-    ) -> Result<crate::provider::EventStream> {
+    ) -> Result<native_transport::Accepted> {
         let provider = native_transport::instantiate(
             &self.provider_name,
             request.model,
@@ -254,6 +316,5 @@ impl ByokTenantProvider {
             &self.grant,
         )
         .await
-        .map(|stream| turn_usage::observe(request.model, stream))
     }
 }

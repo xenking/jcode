@@ -47,6 +47,7 @@ pub(super) struct ClientConnection {
     pub(super) active_terminal_env: Vec<(String, String)>,
     pub(super) client_is_processing: bool,
     pub(super) processing_task: Option<tokio::task::JoinHandle<()>>,
+    pub(super) account_retry: super::client_processing::account_retry::AccountRetry,
     pub(super) processing_message_id: Option<u64>,
     pub(super) processing_session_id: Option<String>,
     pub(super) processing_done_tx: mpsc::UnboundedSender<ProcessingCompletion>,
@@ -200,6 +201,9 @@ impl ClientConnection {
             "[TIMING] handle_client setup: provider_fork={provider_fork_ms}ms, registry={registry_ms}ms, agent_new={agent_new_ms}ms, prewarm={prewarm_ms}ms, total={}ms",
             client_start.elapsed().as_millis()
         ));
+        if !resuming_existing_session {
+            super::super::client_session::persist_new_execution_session(&mut new_agent)?;
+        }
         let client_session_id = new_agent.session_id().to_string();
         let friendly_name = new_agent.session_short_name().map(|s| s.to_string());
         let client_connection_id = id::new_id("conn");
@@ -431,6 +435,7 @@ impl ClientConnection {
             active_terminal_env,
             client_is_processing,
             processing_task,
+            account_retry: Default::default(),
             processing_message_id,
             processing_session_id,
             processing_done_tx,

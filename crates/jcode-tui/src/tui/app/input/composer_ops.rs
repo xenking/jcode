@@ -153,6 +153,14 @@ impl App {
             // campaign ownership is migrated as well.
             return self.schedule_overnight_poke_followup_if_needed();
         }
+        if self
+            .poke_timing
+            .guard
+            .stopped(&self.session.cloned_messages())
+        {
+            self.push_display_message(DisplayMessage::system(crate::todo::TOOL_FREE_POKE_NOTICE));
+            return false;
+        }
         self.schedule_auto_poke_followup_after_response(final_response_delivered)
             || (!self.all_open_todos_are_paused()
                 && self.schedule_overnight_poke_followup_if_needed())

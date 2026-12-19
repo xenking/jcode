@@ -253,6 +253,7 @@ impl Provider for TwoAccountProvider {
                 output_tokens: None,
                 cache_read_input_tokens: None,
                 cache_creation_input_tokens: None,
+                ..Default::default()
             },
         ))
     }
@@ -722,6 +723,7 @@ impl Provider for RejectingPrimaryProvider {
                 output_tokens: None,
                 cache_read_input_tokens: None,
                 cache_creation_input_tokens: None,
+                ..Default::default()
             },
         ))
     }
@@ -1216,6 +1218,7 @@ impl Provider for RouteSwitchingProvider {
                 output_tokens: None,
                 cache_read_input_tokens: None,
                 cache_creation_input_tokens: None,
+                ..Default::default()
             },
         ))
     }

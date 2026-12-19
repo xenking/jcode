@@ -59,6 +59,7 @@ fn subscribe(target: &str) -> Request {
         id: 71,
         working_dir: None,
         target_session_id: Some(target.into()),
+        require_live: false,
         selfdev: None,
         client_instance_id: None,
         client_has_local_history: false,
@@ -742,4 +743,29 @@ async fn duplicate_live_attach_is_rejected_before_a_temporary_session_is_built()
         "the rejected connection must be closed"
     );
     accept.abort();
+}
+
+#[tokio::test]
+async fn live_only_attach_checks_membership_even_with_an_explicit_cwd() {
+    let sessions = SessionAgents::default();
+    let members = Arc::new(RwLock::new(HashMap::new()));
+    let mut request = subscribe("session_live_only_missing");
+    if let Request::Subscribe {
+        require_live,
+        working_dir,
+        ..
+    } = &mut request
+    {
+        *require_live = true;
+        *working_dir = Some(std::env::current_dir().unwrap().display().to_string());
+    }
+    let error = super::subscribe_context::resolve_target_subscribe_working_dir(
+        &mut request,
+        &sessions,
+        &members,
+    )
+    .await
+    .unwrap_err();
+    assert!(error.contains("not live"));
+    assert!(sessions.snapshot().await.is_empty());
 }

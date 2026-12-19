@@ -47,11 +47,42 @@ fn snapshot_child_session(
         }
     })?;
 
-    let mut child = Session::create(Some(parent_session_id.to_string()), None);
-    child.tool_allowlist.clone_from(&parent.tool_allowlist);
-    child.inherit_messages(&parent)?;
-    child.inherit_from(
+    anyhow::ensure!(
+        parent.id() == parent_session_id,
+        "fork source identity mismatch"
+    );
+    copy_session_snapshot(
         &parent,
+        side_question,
+        working_dir,
+        copy_runtime_state,
+        false,
+    )
+}
+
+pub(in crate::server) fn fork_mobile_session(
+    parent: &Session,
+    cwd: &str,
+) -> anyhow::Result<Session> {
+    copy_session_snapshot(parent, false, Some(cwd), true, true)
+}
+
+fn copy_session_snapshot(
+    parent: &Session,
+    side_question: bool,
+    working_dir: Option<&str>,
+    copy_runtime_state: bool,
+    mobile: bool,
+) -> anyhow::Result<Session> {
+    let parent_session_id = parent.id();
+    let mut child = Session::create(Some(parent_session_id.to_string()), None);
+    if mobile {
+        child.created_from_phone = true;
+    }
+    child.tool_allowlist.clone_from(&parent.tool_allowlist);
+    child.inherit_messages(parent)?;
+    child.inherit_from(
+        parent,
         Inherit::COMPACTION
             | Inherit::SYSTEM_PROMPT
             | Inherit::WORKING_DIR
@@ -66,7 +97,7 @@ fn snapshot_child_session(
     }
     if copy_runtime_state {
         child.inherit_from(
-            &parent,
+            parent,
             Inherit::LIMITS
                 | Inherit::SUBAGENT_MODEL
                 | Inherit::AGENT_MODEL_OVERRIDES
@@ -80,7 +111,7 @@ fn snapshot_child_session(
     // continuing (and duplicating) the parent's current turn.
     if side_question {
         child.append_fork_notice(parent_session_id, parent.display_name());
-        child.inherit_from(&parent, Inherit::LIMITS);
+        child.inherit_from(parent, Inherit::LIMITS);
         child.save_new_side_question()?;
     } else {
         crate::todo::save_session_fork(&mut child, parent_session_id, parent.display_name())?;

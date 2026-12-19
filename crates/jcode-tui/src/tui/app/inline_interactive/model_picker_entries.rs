@@ -15,6 +15,7 @@ impl App {
             current_provider,
             remote_provider_name,
             current_api_method,
+            serverless_account_key,
             current_effort: _,
             recent_authenticated_provider,
         } = ctx;
@@ -234,13 +235,19 @@ impl App {
                     && or_created.map(|t| t < old_threshold_secs).unwrap_or(false);
                 for route in entry_routes {
                     let is_recommended = model_picker_route_is_recommended(name, &route);
-                    let is_current = model_picker_route_is_current(
-                        name,
-                        &route,
-                        &current_model,
-                        &current_provider,
-                        current_api_method.as_deref(),
-                    );
+                    let is_current = if let Some(account) = &serverless_account_key {
+                        name == &current_model
+                            && jcode_provider_core::route_pool_key(&route.api_method).as_ref()
+                                == Some(account)
+                    } else {
+                        model_picker_route_is_current(
+                            name,
+                            &route,
+                            &current_model,
+                            &current_provider,
+                            current_api_method.as_deref(),
+                        )
+                    };
                     let is_default = is_config_default(name, &route, None);
                     entries.push(PickerEntry {
                         name: name.clone(),

@@ -13,6 +13,9 @@ const MAX_DRAINING_WORKERS: usize = 32;
 struct Worker {
     task: AbortOnDropHandle<Result<()>>,
     retire: CancellationToken,
+    // Progress polling may have overtaken a buffered SSE update. Keep the
+    // sequence and display name tied to this attachment, never a fork or reload.
+    machine: Option<(u64, String)>,
 }
 
 enum Attach<'a> {
@@ -67,6 +70,51 @@ impl ExecutionWorker {
             .generation
     }
 
+    pub(super) fn session_binding(&self) -> (String, u64) {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        (state.session_id.clone(), state.generation)
+    }
+
+    pub(super) fn machine(&self) -> Option<String> {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let worker = state.worker.as_ref()?;
+        let (_, name) = worker.machine.as_ref()?;
+        (!worker.task.is_finished() && !name.is_empty()).then(|| name.clone())
+    }
+
+    pub(super) fn observe_execution(&self, generation: u64, progress: &super::Progress) {
+        use super::Progress;
+        let update = match progress {
+            Progress::Handoff => None,
+            Progress::Snapshot(frame) | Progress::Delta { frame, .. } => {
+                let Some(name) = frame.execution_machine.as_ref() else {
+                    return;
+                };
+                Some((frame.seq, name))
+            }
+            Progress::Connection(..) => return,
+        };
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.generation != generation {
+            return;
+        }
+        let Some(worker) = state.worker.as_mut() else {
+            return;
+        };
+        match update {
+            None => worker.machine = None,
+            Some((seq, name))
+                if worker
+                    .machine
+                    .as_ref()
+                    .is_none_or(|(prior, _)| *prior < seq) =>
+            {
+                worker.machine = Some((seq, name.clone()));
+            }
+            _ => {}
+        }
+    }
+
     pub(super) fn fork(&self) -> Arc<Self> {
         Self::new(
             self.state
@@ -77,13 +125,15 @@ impl ExecutionWorker {
         )
     }
 
-    pub(super) fn set_session_id(&self, session_id: &str) {
+    pub(super) fn set_session_id(&self, session_id: &str) -> bool {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if state.session_id != session_id {
-            state.abort_workers();
-            state.generation = state.generation.wrapping_add(1);
-            state.session_id = session_id.to_string();
+        if state.session_id == session_id {
+            return false;
         }
+        state.abort_workers();
+        state.generation = state.generation.wrapping_add(1);
+        state.session_id = session_id.to_string();
+        true
     }
 
     pub(super) fn set_working_dir(&self, dir: &Path) {
@@ -213,7 +263,10 @@ impl ExecutionWorker {
                 outcome.context("execution worker failed before readiness")?;
                 anyhow::bail!("execution worker closed before readiness");
             }
-            Err(_) => anyhow::bail!("execution worker attachment timed out after 15 seconds"),
+            Err(error) => {
+                return Err(error)
+                    .context("execution worker attachment timed out after 15 seconds");
+            }
         }
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.generation != generation
@@ -223,9 +276,17 @@ impl ExecutionWorker {
             anyhow::bail!("session or workspace changed during execution worker attachment");
         }
         if task.is_finished() {
-            anyhow::bail!("execution worker disconnected before turn submission");
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotConnected,
+                "execution worker disconnected before turn submission",
+            )
+            .into());
         }
-        state.worker = Some(Worker { task, retire });
+        state.worker = Some(Worker {
+            task,
+            retire,
+            machine: None,
+        });
         state.attachment = Some(attachment);
         Ok(session_id)
     }
@@ -239,6 +300,43 @@ mod tests {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::{TcpListener, TcpStream};
     use tokio::time::{Duration, timeout};
+
+    #[tokio::test]
+    async fn execution_machine_cannot_cross_handoff_or_attachment_boundaries() {
+        use super::super::Progress;
+        let execution = ExecutionWorker::new(PathBuf::new());
+        let attach = || {
+            execution.state.lock().unwrap().worker = Some(Worker {
+                task: AbortOnDropHandle::new(tokio::spawn(std::future::pending())),
+                retire: CancellationToken::new(),
+                machine: None,
+            });
+        };
+        let frame = |seq, machine: &str| {
+            Progress::Snapshot(jcode_serverless::gateway::LiveTurnProgress {
+                seq,
+                execution_machine: Some(machine.into()),
+                ..Default::default()
+            })
+        };
+        attach();
+        let generation = execution.generation();
+        execution.observe_execution(generation, &frame(4, "desk"));
+        execution.observe_execution(generation, &frame(3, "stale"));
+        assert_eq!(execution.machine().as_deref(), Some("desk"));
+        execution.observe_execution(generation, &Progress::Handoff);
+        assert!(execution.machine().is_none());
+        execution.observe_execution(generation, &frame(1, "jcode-cloud"));
+        assert_eq!(execution.machine().as_deref(), Some("jcode-cloud"));
+        execution.set_session_id("another-session");
+        attach();
+        execution.observe_execution(generation, &frame(5, "stale"));
+        execution.observe_execution(
+            execution.generation(),
+            &Progress::Snapshot(Default::default()),
+        );
+        assert!(execution.machine().is_none());
+    }
 
     async fn headers(stream: &mut BufReader<TcpStream>) -> String {
         let mut headers = String::new();
@@ -559,13 +657,22 @@ mod tests {
             _: &str,
             _: Option<&str>,
         ) -> Result<EventStream> {
-            Ok(Box::pin(futures::stream::iter([Ok(
-                StreamEvent::NativeToolCall {
+            use jcode_message_types::cache::{CacheObservation, WireInput};
+            Ok(Box::pin(futures::stream::iter([
+                Ok(StreamEvent::MeteredCost(Some(50))),
+                Ok(StreamEvent::CacheObservation(CacheObservation::Input(
+                    WireInput {
+                        system: Some(1),
+                        tools: Some(2),
+                        items: vec![3],
+                    },
+                ))),
+                Ok(StreamEvent::NativeToolCall {
                     request_id: "pending".into(),
                     tool_name: "read".into(),
                     input: serde_json::json!({}),
-                },
-            )])))
+                }),
+            ])))
         }
     }
 
@@ -577,7 +684,8 @@ mod tests {
         let (tx, rx) = tokio::sync::mpsc::channel(1);
         let provider: Arc<dyn Provider> = Arc::new(Callback(tx));
         let session = execution.state.lock().unwrap().session_id.clone();
-        let binding = super::super::inference::Binding::new(&session, &provider);
+        let (models, _) = tokio::sync::watch::channel(Default::default());
+        let binding = super::super::inference::Binding::new(&session, &provider, models);
         worker_write_frame(
             peer,
             serde_json::json!({
@@ -586,6 +694,7 @@ mod tests {
             }),
         )
         .await;
+        // The provider's input hashes must not precede the callback on the wire.
         let frame = reply(peer).await.unwrap();
         assert_eq!(frame["type"], "infer_callback", "{frame}");
         assert_eq!(frame["id"], id);
@@ -651,7 +760,7 @@ mod tests {
             let mut current = pending_callback(&execution, &mut active, 1).await;
             assert!(!prior.is_closed());
             match change {
-                "session" => execution.set_session_id("different"),
+                "session" => assert!(execution.set_session_id("different")),
                 "workspace" => execution.set_working_dir(&dir.path().join("different")),
                 "grant" => drop(turn_socket(&execution, &listener, "renewed").await),
                 "endpoint" => {
@@ -847,7 +956,7 @@ mod tests {
             selection: std::sync::Mutex::new(super::super::exact_route::Selection::new(
                 "anthropic".into(),
             )),
-            served_account: Default::default(),
+            serving: Default::default(),
             interrupts: Default::default(),
             execution,
         };

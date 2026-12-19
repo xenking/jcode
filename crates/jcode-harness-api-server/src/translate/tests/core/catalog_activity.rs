@@ -310,6 +310,52 @@ fn listed_rows(request: Value) -> Vec<SessionInfo> {
 }
 
 #[test]
+fn rebuilding_session_index_preserves_old_pins_and_labels_on_refresh() {
+    let home = ScopedJcodeHome::new("bootstrap-pins");
+    write_records_newest_first(
+        &home,
+        &[
+            ("newest", json!({"title":"newest"})),
+            ("recent", json!({"title":"recent"})),
+            (
+                "old_pin",
+                json!({"title":"old_pin", "saved":true, "save_label":"Planning"}),
+            ),
+        ],
+    );
+
+    // Populate the index, then read it via a new connection whose recent page
+    // would ordinarily omit the saved record.
+    for limit in [3, 2] {
+        let sessions = listed_rows(json!({"req":"list_sessions", "id":1, "limit":limit}));
+        assert_eq!(sessions.len(), limit);
+        let pin = sessions.iter().find(|s| s.session_id == "old_pin").unwrap();
+        assert!(pin.saved);
+        assert_eq!(pin.save_label.as_deref(), Some("Planning"));
+        assert_eq!(pin.title.as_deref(), Some("Planning"));
+        assert!(
+            sessions
+                .iter()
+                .any(|s| s.session_id == "newest" && !s.saved)
+        );
+    }
+
+    let mut archive = ArchiveState::default();
+    archive.sessions.insert("old_pin".into(), 42);
+    BridgeState::save_archive_state(&archive).unwrap();
+    for (limit, include_archived, expected) in [
+        (1, false, Some("newest")),
+        (1, true, Some("old_pin")),
+        (0, true, None),
+    ] {
+        let sessions = listed_rows(json!({"req":"list_sessions", "id":2, "limit":limit,
+            "include_archived":include_archived}));
+        assert_eq!(sessions.len(), limit);
+        assert_eq!(sessions.first().map(|s| s.session_id.as_str()), expected);
+    }
+}
+
+#[test]
 fn session_catalog_rows_do_not_depend_on_the_page_limit() {
     let home = ScopedJcodeHome::new("catalog-page-invariance");
     let mut root = jcode_base::session::Session::create_with_id("indexed_root".into(), None, None);

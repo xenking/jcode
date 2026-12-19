@@ -102,6 +102,9 @@ async fn snapcompact_copied_session_incremental_benchmark() {
     }
 }
 
+#[path = "compaction/image_history_tests.rs"]
+mod image_history;
+
 struct MockSummaryProvider;
 
 #[async_trait::async_trait]

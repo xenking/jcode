@@ -20,6 +20,7 @@ fn history_tool_preserves_ask_receipt() {
 impl BridgeState {
     /// Translate one legacy rendered history row, preserving its stable row id.
     pub(super) fn history_message(m: &Value) -> HistoryMessage {
+        let content = m["content"].as_str().unwrap_or("");
         HistoryMessage {
             id: m["id"].as_str().map(str::to_string),
             attachments: serde_json::from_value(m["attachments"].clone()).unwrap_or_else(|error| {
@@ -28,13 +29,11 @@ impl BridgeState {
             }),
             // Statistics were optional in older daemon history. Malformed
             // optional display metadata must not discard the transcript.
-            response_stats: serde_json::from_value(m["response_stats"].clone())
-                .inspect_err(|error| diag!("harness optional response statistics invalid: {error}"))
-                .unwrap_or(None),
+            response_stats: usage::response_stats(&m["response_stats"]),
             timestamp_ms: m["timestamp_ms"].as_i64(),
             author: serde_json::from_value(m["author"].clone()).unwrap_or(None),
-            role: m["role"].as_str().unwrap_or("").to_string(),
-            content: m["content"].as_str().unwrap_or("").to_string(),
+            role: transcript::history_role(m["role"].as_str().unwrap_or(""), content).to_owned(),
+            content: content.to_owned(),
             tool: Self::history_tool(m),
             ask: Self::history_client_ask(m),
             memory: Self::memory_display(m),
@@ -93,9 +92,8 @@ impl BridgeState {
             let Some(role @ ("assistant" | "user")) = message["role"].as_str() else {
                 return;
             };
-            if StoredDisplayRole::deserialize(&message["display_role"])
-                .is_ok_and(StoredDisplayRole::is_context)
-            {
+            let stored_role = StoredDisplayRole::deserialize(&message["display_role"]);
+            if stored_role.as_ref().is_ok_and(|kind| kind.is_context()) {
                 return;
             }
             if let Some(id) = message["id"].as_str()
@@ -107,6 +105,20 @@ impl BridgeState {
                 .as_str()
                 .map(str::to_owned)
                 .unwrap_or_else(|| flatten_content(&message["content"]));
+            let role = if role == "user" {
+                if let Ok(kind) = stored_role {
+                    kind.rendered_role()
+                } else {
+                    message["display_role"]
+                        .as_str()
+                        .unwrap_or_else(|| transcript::history_role(role, &content))
+                }
+            } else {
+                role
+            };
+            if role != "assistant" && !transcript::is_human(role) {
+                return;
+            }
             let mut attachments: Vec<jcode_session_types::StoredAttachment> = Vec::new();
             if let Some(items) = message["attachment_data"].get("items") {
                 match serde::Deserialize::deserialize(items) {

@@ -1,9 +1,10 @@
 use super::openai_stream_cancellation::while_consumer_open;
 use super::openai_stream_runtime::{
-    recover_opaque_ws_rejection, stream_response_explicit, stream_response_websocket_persistent,
-    try_persistent_ws_continuation,
+    note_socket_reset, recover_opaque_ws_rejection, stream_response_explicit,
+    stream_response_websocket_persistent, try_persistent_ws_continuation,
 };
 use super::*;
+use jcode_message_types::cache::{CacheObservation, WebSocketReset};
 
 #[path = "openai_catalog_prefetch.rs"]
 mod catalog_prefetch;
@@ -190,7 +191,7 @@ impl Provider for OpenAIProvider {
                 .await;
         }
         let transport_permit = Arc::clone(&RESPONSE_TRANSPORT_ADMISSION).read_owned().await;
-        let (mut request, premium_route, persistent) =
+        let (mut request, premium_route, persistent, mut persistent_fallback) =
             self.response_request(messages, tools, system).await?;
         let is_chatgpt_mode = Self::is_chatgpt_mode(&*self.credentials.read().await);
         let effort_plan = self.apply_responses_effort(messages, &mut request, is_chatgpt_mode);
@@ -280,6 +281,8 @@ impl Provider for OpenAIProvider {
         let ws_reconnect = Arc::clone(&self.ws_reconnect);
         let turn_state = Arc::clone(&self.turn_state);
         if use_websocket_transport {
+            // A later HTTPS fallback may follow a live WebSocket response.
+            persistent_fallback = None;
             let warmed = self
                 .prewarm
                 .take_ready(&request, &*self.credentials.read().await);
@@ -310,7 +313,7 @@ impl Provider for OpenAIProvider {
         let prompt_cache_key_hash = request
             .get("prompt_cache_key")
             .map(jcode_provider_core::fingerprint::stable_hash_json);
-        let input_item_hashes = self.canonical_input_cache.log_request(
+        let wire_input = self.canonical_input_cache.log_request(
             &model_id,
             &request,
             stable_item_count.unwrap_or(input_item_count),
@@ -469,6 +472,18 @@ impl Provider for OpenAIProvider {
                     }
                     return;
                 };
+                // Video turns rewrite input across sampling rounds. Do not use
+                // the pre-sampling request as positive prefix evidence.
+                if video.is_none()
+                    && tx
+                        .send(Ok(StreamEvent::CacheObservation(CacheObservation::Input(
+                            wire_input.clone(),
+                        ))))
+                        .await
+                        .is_err()
+                {
+                    return;
+                }
                 let mut retry_diagnostics =
                     super::openai_retry_diagnostics::OpenAIRetryDiagnostics::default();
                 let reconnected = reconnected && persistent_ws.lock().await.is_none();
@@ -490,7 +505,7 @@ impl Provider for OpenAIProvider {
                             &credentials,
                             &request,
                             input,
-                            &input_item_hashes,
+                            &wire_input.items,
                             &attempt_tx,
                             premium_route.as_deref(),
                         ),
@@ -514,6 +529,7 @@ impl Provider for OpenAIProvider {
 
                     match continuation_result {
                         PersistentWsResult::OpaqueWsRejection => {
+                            note_socket_reset(&tx, WebSocketReset::ReuseFailed).await;
                             recover_opaque_ws_rejection(
                                 egress.retry_client(),
                                 Arc::clone(&credentials),
@@ -589,6 +605,7 @@ impl Provider for OpenAIProvider {
                                 // response the failed continuation started.
                                 return;
                             }
+                            note_socket_reset(&tx, WebSocketReset::ReuseFailed).await;
                             if let Some(notice) = retry_diagnostics.record(&err) {
                                 emit_status_detail(&tx, notice).await;
                             }
@@ -718,7 +735,7 @@ impl Provider for OpenAIProvider {
                             Arc::clone(&persistent_ws),
                             Arc::clone(&ws_reconnect),
                             Arc::clone(&turn_state),
-                            &input_item_hashes,
+                            &wire_input.items,
                             premium_route.as_deref(),
                             &mut completed_websocket,
                         )
@@ -765,6 +782,7 @@ impl Provider for OpenAIProvider {
                             premium_route.as_deref(),
                             None,
                             video.as_ref(),
+                            persistent_fallback.take(),
                         )
                         .await
                     };

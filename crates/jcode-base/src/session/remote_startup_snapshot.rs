@@ -6,6 +6,8 @@ pub(super) struct RemoteStartupSessionSnapshot {
     pub(super) unknown_spend: jcode_session_types::UnknownSpendTotals,
     pub(super) id: String,
     #[serde(default)]
+    pub(super) created_from_phone: bool,
+    #[serde(default)]
     pub(super) parent_id: Option<String>,
     #[serde(default)]
     pub(super) title: Option<String>,
@@ -29,6 +31,7 @@ pub(super) struct RemoteStartupSessionSnapshot {
     pub(super) messages: Vec<StoredMessage>,
     #[serde(default)]
     pub(super) replay_events: Vec<StoredReplayEvent>,
+    pub(super) omitted_response_after: BTreeSet<String>,
     #[serde(default)]
     pub(super) compaction: Option<std::sync::Arc<StoredCompactionState>>,
     #[serde(default)]
@@ -41,6 +44,8 @@ pub(super) struct RemoteStartupSessionSnapshot {
     pub(super) route_api_method: Option<String>,
     #[serde(default)]
     pub(super) allow_account_failover: bool,
+    #[serde(default)]
+    pub(super) allow_model_fallback: bool,
     #[serde(default)]
     pub(super) reasoning_effort: Option<String>,
     #[serde(default)]

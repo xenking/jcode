@@ -807,6 +807,7 @@ impl Registry {
         let name = Self::resolve_tool_name_for_session(session, name);
         name == "batch"
             || (name == "codemode" && remote_exec::reserved_worker_scope(session))
+            || (name == "env" && remote_exec::sandbox::managed(session))
             || sdk::custom(session, name)
             || remote_exec::routes(name, session)
     }
@@ -908,6 +909,7 @@ impl Registry {
         let _in_flight = inflight::mark_tool_in_flight(&ctx.session_id, &ctx.tool_call_id);
         let tools = self.tools.read().await;
         let resolved_name = Self::resolve_tool_name_for_session(&ctx.session_id, name);
+        remote_exec::sandbox::check(&ctx.session_id, resolved_name)?;
         let _turn_activity = crate::turn_activity::global().in_tool_call(
             &ctx.session_id,
             resolved_name,

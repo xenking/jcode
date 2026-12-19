@@ -23,6 +23,7 @@ impl ClientConnection {
                 working_dir: subscribe_working_dir,
                 selfdev,
                 target_session_id,
+                require_live,
                 client_instance_id,
                 client_has_local_history,
                 history_base,
@@ -92,7 +93,8 @@ impl ClientConnection {
                     // session or the target-aware subscribe silently creates a
                     // different session and every subsequent command reports a
                     // wrong-session attachment.
-                    if crate::session::session_exists(&target_session_id)
+                    if require_live
+                        || crate::session::session_exists(&target_session_id)
                         || crate::session::has_reload_handoff(&target_session_id)
                         || self.env.sessions.contains(&target_session_id).await
                     {
@@ -103,6 +105,7 @@ impl ClientConnection {
                                 id,
                                 target_session_id.clone(),
                                 resume_slot,
+                                require_live,
                                 client_instance_id.as_deref(),
                                 client_has_local_history,
                                 history_base,
@@ -511,6 +514,7 @@ impl ClientConnection {
                         id,
                         session_id,
                         None,
+                        false,
                         client_instance_id.as_deref(),
                         client_has_local_history,
                         self.recent_history_messages

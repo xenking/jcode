@@ -77,7 +77,7 @@ impl Session {
     /// Copy the transcript and the immutable display snapshots it references.
     pub fn inherit_messages(&mut self, parent: &Session) -> anyhow::Result<()> {
         super::render::todo_receipt::link_inherited_snapshots(parent, self)?;
-        self.replace_messages(parent.messages.clone());
+        self.copy_inherited_transcript(parent);
         if let Err(error) =
             super::background_receipts::inherit(&parent.id, &self.id, &self.messages)
         {
@@ -86,6 +86,16 @@ impl Session {
             ));
         }
         Ok(())
+    }
+
+    pub(super) fn copy_inherited_transcript(&mut self, parent: &Self) {
+        self.replace_messages(parent.messages.clone());
+        self.omitted_response_after = self
+            .messages
+            .iter()
+            .filter(|message| parent.has_omitted_response_after(&message.id))
+            .map(|message| message.id.clone())
+            .collect();
     }
 
     /// Copy the selected axes from `parent`. Axes not selected keep the child's
@@ -156,4 +166,32 @@ impl Session {
             self.replay_events = parent.replay_events.clone();
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn inherit_messages_retains_only_live_response_gaps() -> anyhow::Result<()> {
+    use crate::message::{ContentBlock, Role};
+
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    let mut parent = Session::create_with_id("parent".into(), None, None);
+    let prompt = parent.add_message(
+        Role::User,
+        vec![ContentBlock::Text {
+            text: "hello".into(),
+            cache_control: None,
+        }],
+    );
+    parent.record_omitted_response()?;
+    parent
+        .omitted_response_after
+        .insert("rewound-message".into());
+
+    let mut child = Session::create_with_id("child".into(), Some(parent.id().to_owned()), None);
+    child.inherit_messages(&parent)?;
+
+    assert!(child.token_usage_totals().partial);
+    assert!(child.has_omitted_response_after(&prompt));
+    assert!(!child.has_omitted_response_after("rewound-message"));
+    Ok(())
 }

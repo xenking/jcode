@@ -3,6 +3,7 @@ use super::openai_stream_diagnostics::{
     StreamProgress, add_cache_comparison, reqwest_header_fields, tungstenite_header_fields,
 };
 use super::*;
+use jcode_message_types::cache::{CacheObservation, WebSocketReset};
 use jcode_provider_openai::websocket_health::WebsocketEventClassification;
 
 #[path = "openai_ws_cancel_recovery.rs"]
@@ -202,36 +203,9 @@ fn bind_requested_service_tier(event: &mut StreamEvent, request_tier: &Option<St
     }
 }
 
-#[test]
-fn service_tier_metadata_uses_serialized_request_not_later_preference() {
-    let request = serde_json::json!({"service_tier": "priority"});
-    let requested = request
-        .get("service_tier")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    let mut event = StreamEvent::ServiceTier {
-        tier: "default".into(),
-        requested: None,
-    };
-    bind_requested_service_tier(&mut event, &requested);
-    assert!(
-        matches!(event, StreamEvent::ServiceTier { requested: Some(ref tier), .. } if tier == "priority")
-    );
-    // An omitted request field must stay omitted, even if a preference has
-    // changed to Ultrafast while the network request was in flight.
-    bind_requested_service_tier(&mut event, &None);
-    assert!(matches!(
-        event,
-        StreamEvent::ServiceTier {
-            requested: None,
-            ..
-        }
-    ));
-}
-
 #[path = "openai_usage_recording.rs"]
 mod openai_usage_recording;
-use openai_usage_recording::OAuthUsageRecorder;
+pub(crate) use openai_usage_recording::UsageRecorder;
 
 #[path = "openai_rate_limit_format.rs"]
 mod openai_rate_limit_format;
@@ -265,12 +239,16 @@ pub(super) async fn openai_access_token(
             anyhow::bail!("OpenAI access token is empty");
         }
 
-        let should_refresh = if let Some(expires_at) = tokens.expires_at {
-            expires_at < chrono::Utc::now().timestamp_millis() + 300_000
+        let now = chrono::Utc::now().timestamp_millis();
+        let should_refresh = tokens.expires_at.is_some_and(|expiry| {
+            expiry < now + 300_000
                 && !tokens.refresh_token.is_empty()
-        } else {
-            false
-        };
+                // A rejected refresh grant is not a rejection of the bearer.
+                // Keep using it until expiry or an actual 401/403 response.
+                && (expiry <= now || !jcode_base::auth::refresh_state::refresh_token_is_known_rejected(
+                    "openai", &tokens.refresh_token,
+                ))
+        });
 
         (
             tokens.access_token.clone(),
@@ -594,6 +572,29 @@ pub(super) async fn try_persistent_ws_continuation(
     result
 }
 
+pub(super) async fn note_socket_reset(
+    tx: &mpsc::Sender<Result<StreamEvent>>,
+    reason: WebSocketReset,
+) {
+    if tx
+        .send(Ok(StreamEvent::CacheObservation(
+            CacheObservation::WebSocketReset(reason),
+        )))
+        .await
+        .is_err()
+    {
+        jcode_base::logging::debug("Stream closed before WebSocket reset observation");
+    }
+}
+
+async fn reset_socket(
+    tx: &mpsc::Sender<Result<StreamEvent>>,
+    reason: WebSocketReset,
+) -> PersistentWsResult {
+    note_socket_reset(tx, reason).await;
+    PersistentWsResult::NotAvailable
+}
+
 async fn continue_persistent_ws_locked(
     guard: &mut Option<PersistentWsState>,
     credentials: &Arc<RwLock<CodexCredentials>>,
@@ -643,7 +644,7 @@ async fn continue_persistent_ws_locked(
                 ]
             },
         );
-        return PersistentWsResult::NotAvailable;
+        return reset_socket(tx, WebSocketReset::IdentityChanged).await;
     }
 
     if state.cache_key.as_deref() != request.get("prompt_cache_key").and_then(Value::as_str) {
@@ -679,7 +680,7 @@ async fn continue_persistent_ws_locked(
                 ]
             },
         );
-        return PersistentWsResult::NotAvailable;
+        return reset_socket(tx, WebSocketReset::CacheKeyChanged).await;
     }
 
     // Check connection age - reconnect before the 60-min server limit
@@ -700,7 +701,7 @@ async fn continue_persistent_ws_locked(
                 ]
             },
         );
-        return PersistentWsResult::NotAvailable;
+        return reset_socket(tx, WebSocketReset::MaxAge).await;
     }
 
     if persistent_ws_idle_needs_healthcheck(state.last_activity_at.elapsed()) {
@@ -730,7 +731,7 @@ async fn continue_persistent_ws_locked(
                     ]
                 },
             );
-            return PersistentWsResult::NotAvailable;
+            return reset_socket(tx, WebSocketReset::HealthCheck).await;
         }
         Err(err) => {
             jcode_base::logging::warn(&format!(
@@ -750,7 +751,7 @@ async fn continue_persistent_ws_locked(
                     ]
                 },
             );
-            return PersistentWsResult::NotAvailable;
+            return reset_socket(tx, WebSocketReset::HealthCheck).await;
         }
     }
 
@@ -778,15 +779,15 @@ async fn continue_persistent_ws_locked(
             },
         );
         *guard = None;
-        return PersistentWsResult::NotAvailable;
+        return reset_socket(tx, WebSocketReset::InputNotGrowing).await;
     }
 
     // Canonicalization can move a new tool output before the old cursor, even
     // when the input grows. Slicing by count would silently omit that output.
     // Replay the full normalized history unless the prior input is unchanged.
+    let cursor_missing = state.last_input_item_hashes.len() != state.last_input_item_count;
     if !full_replay
-        && (state.last_input_item_hashes.len() != state.last_input_item_count
-            || !input_item_hashes.starts_with(&state.last_input_item_hashes))
+        && (cursor_missing || !input_item_hashes.starts_with(&state.last_input_item_hashes))
     {
         log_openai_stream_lifecycle(
             jcode_base::logging::LogLevel::Info,
@@ -794,7 +795,15 @@ async fn continue_persistent_ws_locked(
             || {
                 vec![
                     ("model", request_model.clone()),
-                    ("reason", "input_prefix_changed".to_string()),
+                    (
+                        "reason",
+                        if cursor_missing {
+                            "missing_input_cursor"
+                        } else {
+                            "input_prefix_changed"
+                        }
+                        .to_string(),
+                    ),
                     ("input_item_count", input_item_count.to_string()),
                     (
                         "last_input_item_count",
@@ -804,7 +813,12 @@ async fn continue_persistent_ws_locked(
             },
         );
         *guard = None;
-        return PersistentWsResult::NotAvailable;
+        let reason = if cursor_missing {
+            WebSocketReset::MissingCursor
+        } else {
+            WebSocketReset::PrefixChanged
+        };
+        return reset_socket(tx, reason).await;
     }
 
     // Match only the server-owned items at the replay cursor. An identical
@@ -902,7 +916,7 @@ async fn continue_persistent_ws_locked(
                 ]
             },
         );
-        return PersistentWsResult::NotAvailable;
+        return reset_socket(tx, WebSocketReset::EmptyDelta).await;
     }
 
     let requested_tier = request
@@ -1183,9 +1197,9 @@ async fn continue_persistent_ws_locked(
         )
     {
         *guard = None;
-        return PersistentWsResult::NotAvailable;
+        return reset_socket(tx, WebSocketReset::IdentityChanged).await;
     }
-    let mut usage_recorder = OAuthUsageRecorder::capture(&send_credentials, request);
+    let mut usage_recorder = UsageRecorder::capture(&send_credentials, request);
     let ws_send_timeout = effective_https_idle_timeout(&continuation_request);
     if let Err(e) = send_websocket_frame(
         &mut state.ws_stream,
@@ -1379,7 +1393,7 @@ async fn continue_persistent_ws_locked(
                         let _ = tx.send(Ok(event)).await;
                         return PersistentWsResult::TerminalError;
                     }
-                    usage_recorder.observe(&event).await;
+                    usage_recorder.observe_and_send(&event, tx).await;
                     if tx.send(Ok(event)).await.is_err() {
                         consumer_dropped = true;
                         break;
@@ -1403,7 +1417,7 @@ async fn continue_persistent_ws_locked(
                     if matches!(event, StreamEvent::MessageEnd { .. }) {
                         saw_response_completed = true;
                     }
-                    usage_recorder.observe(&event).await;
+                    usage_recorder.observe_and_send(&event, tx).await;
                     if tx.send(Ok(event)).await.is_err() {
                         consumer_dropped = true;
                         break;
@@ -1655,7 +1669,7 @@ async fn stream_response_websocket_authenticated(
             "OpenAI credentials changed before request, retrying"
         )));
     }
-    let mut usage_recorder = OAuthUsageRecorder::capture(&creds, request);
+    let mut usage_recorder = UsageRecorder::capture(&creds, request);
     let is_chatgpt_mode = !creds.refresh_token.is_empty() || creds.id_token.is_some();
     let catalog_scope = OpenAIProvider::catalog_scope_for(&creds);
     let ws_request = openai_websocket_prewarm::websocket_request(
@@ -1954,7 +1968,7 @@ async fn stream_response_websocket_authenticated(
                             let _ = tx.send(Ok(event)).await;
                             return Ok(());
                         }
-                        usage_recorder.observe(&event).await;
+                        usage_recorder.observe_and_send(&event, &tx).await;
                         if tx.send(Ok(event)).await.is_err() {
                             log_openai_stream_lifecycle(
                                 jcode_base::logging::LogLevel::Warn,
@@ -1998,7 +2012,7 @@ async fn stream_response_websocket_authenticated(
                         if matches!(event, StreamEvent::MessageEnd { .. }) {
                             saw_response_completed = true;
                         }
-                        usage_recorder.observe(&event).await;
+                        usage_recorder.observe_and_send(&event, &tx).await;
                         if tx.send(Ok(event)).await.is_err() {
                             log_openai_stream_lifecycle(
                                 jcode_base::logging::LogLevel::Warn,

@@ -25,7 +25,7 @@ impl App {
         let routes = self.fallback_candidate_routes();
         let current_model = self.current_model_for_fallback();
         let current_provider = self.current_provider_label_for_fallback();
-        let current_api_method = self.current_route_api_method().unwrap_or_default();
+        let current_api_method = self.fallback_source_method(&current_model);
 
         // A credential failure (expired OAuth session, failed token refresh,
         // broken API key) breaks every route behind that credential, so widen
@@ -127,6 +127,7 @@ impl App {
                     &selection.routed_model_spec(),
                 ) && !config.failover_model_excluded(&route.model)
                     && pool_identity(&route.api_method, &route.provider) != source_identity
+                    && !self.exhausted_during_turn(&route.api_method)
             });
             if let Some(route) = approved {
                 let target_route =
@@ -290,7 +291,14 @@ impl App {
                 let Some(target) = prompt.target_route.as_ref() else {
                     return;
                 };
-                if self.automatic_failover_targets.contains(target)
+                if self
+                    .automatic_failover_targets
+                    .iter()
+                    .any(|attempt| attempt.target == *target)
+                    || (self.is_serverless_session()
+                        && target
+                            .split_once(':')
+                            .is_some_and(|(method, _)| self.exhausted_during_turn(method)))
                     || self.automatic_failover_targets.len()
                         >= usize::from(Self::AUTO_RETRY_MAX_ATTEMPTS)
                 {
@@ -309,7 +317,15 @@ impl App {
                 // fallback must not create an instantaneous account loop.
                 let immediate = config.exhausted_usage_immediate_failover
                     && self.automatic_failover_targets.is_empty();
-                self.automatic_failover_targets.push(target.clone());
+                let exhausted_account =
+                    jcode_provider_core::is_definitive_usage_exhaustion(&prompt.reason)
+                        .then(|| self.fallback_source_method(&self.current_model_for_fallback()))
+                        .and_then(|method| jcode_provider_core::route_pool_key(&method));
+                self.automatic_failover_targets
+                    .push(AutomaticFailoverAttempt {
+                        exhausted_account,
+                        target: target.clone(),
+                    });
                 self.pending_provider_failover = Some(super::PendingProviderFailover {
                     prompt: prompt.clone(),
                     deadline: Instant::now() + Duration::from_secs(if immediate { 0 } else { 3 }),
@@ -644,22 +660,16 @@ impl App {
         };
     }
 
-    fn effective_context_tokens_from_usage(
+    pub(super) fn effective_context_tokens_from_usage(
         &self,
         input_tokens: u64,
         cache_read_input_tokens: Option<u64>,
         cache_creation_input_tokens: Option<u64>,
     ) -> u64 {
-        let provider_name = if self.is_remote {
-            self.remote_provider_name.clone().unwrap_or_default()
-        } else {
-            self.provider.name().to_string()
-        };
-
         // Shared heuristic (jcode-compaction-core): keeps the sidebar figure
         // consistent with the compaction manager's observed-token feed.
         crate::compaction::effective_context_tokens_from_usage(
-            &provider_name,
+            &self.kv_cache_provider_name(),
             input_tokens,
             cache_read_input_tokens,
             cache_creation_input_tokens,
@@ -667,20 +677,20 @@ impl App {
     }
 
     pub(super) fn current_stream_context_tokens(&self) -> Option<u64> {
-        if self.streaming.streaming_input_tokens == 0 {
-            return None;
-        }
         // After a compaction event the last usage report describes the old,
         // pre-compaction message list; report "unknown" so the UI falls back
         // to the local estimate over the new active messages (issue #441).
-        if self.streaming.streaming_context_stale {
+        if self.streaming.streaming_context_stale || self.cost.remote_call.prompt_invalidated {
             return None;
         }
-        Some(self.effective_context_tokens_from_usage(
-            self.streaming.streaming_input_tokens,
-            self.streaming.streaming_cache_read_tokens,
-            self.streaming.streaming_cache_creation_tokens,
-        ))
+        if !self.is_replay
+            && self.streaming.streaming_usage_call_reset_pending
+            && let Some(prompt) = self.last_turn_input_tokens
+        {
+            return Some(prompt);
+        }
+        let prompt = self.stream_prompt_tokens();
+        (prompt > 0 || self.cost.remote_call.prompt_tokens == Some(0)).then_some(prompt)
     }
 
     /// The last provider-reported prompt size persisted with this session.
@@ -726,6 +736,7 @@ impl App {
             || cache_creation_input_tokens.is_some();
         if self.streaming.streaming_usage_call_reset_pending && has_any_report {
             self.streaming.streaming_usage_call_reset_pending = false;
+            self.streaming.streaming_input_tokens = 0;
             self.streaming.streaming_cache_read_tokens = None;
             self.streaming.streaming_cache_creation_tokens = None;
             usage_changed = true;
@@ -743,36 +754,30 @@ impl App {
             usage_changed = true;
         }
         if usage_changed {
-            // Fresh provider usage describes the current active message list
-            // again, so the stream-derived context figure is trustworthy.
-            self.streaming.streaming_context_stale = false;
+            // A late frame can still describe the pre-compaction request.
+            self.streaming.streaming_context_stale = self.cost.remote_call.prompt_invalidated;
         }
         usage_changed
     }
 
-    /// Mark the start of a new provider API call for usage accounting: the
-    /// next usage report replaces (rather than merges into) the cache
-    /// counters. See [`Self::apply_stream_usage_input_report`].
-    pub(super) fn mark_stream_usage_call_boundary(&mut self) {
-        self.streaming.streaming_usage_call_reset_pending = true;
-    }
-
-    pub(super) fn update_compaction_usage_from_stream(&mut self) {
-        if self.is_remote || !self.provider.uses_jcode_compaction() {
+    pub(super) async fn update_compaction_usage_from_stream(&self) {
+        if self.is_remote {
             return;
         }
-        let Some(tokens) = self.current_stream_context_tokens() else {
-            return;
-        };
-        // Same plausibility check as the daemon path: the provider can report
-        // more input tokens than the request carried, and this value feeds both
-        // the context percentage and the compaction trigger.
-        let messages = self.session.messages_for_provider_uncached();
         let compaction = self.registry.compaction();
-        if let Ok(mut manager) = compaction.try_write() {
+        let mut manager = compaction.write().await;
+        if (self.provider.uses_jcode_compaction() || self.provider.name() == "serverless")
+            && let Some(tokens) = self.current_stream_context_tokens()
+        {
+            let messages = self.session.messages_for_provider_uncached();
             let estimate = manager.token_estimate_with(&messages);
             manager.update_observed_input_tokens_with_estimate(tokens, estimate);
-        };
+            if tokens > 0 {
+                manager.push_token_snapshot(tokens);
+            }
+        } else {
+            manager.clear_observed_input_tokens();
+        }
     }
 
     /// Recover the complete user payload before a terminal retry path clears it.
@@ -855,7 +860,7 @@ impl App {
                 .iter()
                 .rev()
                 .take_while(|m| m.role != "user")
-                .any(|m| m.title.as_deref() == Some("Account router"))
+                .any(|m| m.role != "account_router" && m.title.as_deref() == Some("Account router"))
         {
             notice.title = Some("Account router".into());
         }
@@ -994,6 +999,7 @@ impl App {
                 ));
                 match manager.hard_compact_with(&provider_messages) {
                     Ok(dropped) => {
+                        self.invalidate_kv_cache_after_compaction();
                         self.sync_session_compaction_state_from_manager(&manager);
                         Some(format!(
                             "⚡ Emergency compaction: dropped {} old messages. You can continue.",
@@ -1061,22 +1067,20 @@ impl App {
     /// Reset session and streaming state so a turn can be safely retried after
     /// an emergency compaction or truncation changed the context.
     ///
-    /// Every auto-recovery path used to inline this same ~15-line block; keeping
-    /// it in one place means they can no longer drift apart (e.g. one path
-    /// forgetting to clear `streaming_cache_creation_tokens`). Callers that hold
-    /// the compaction manager lock must `drop` it before calling this.
+    /// Synchronous recovery and payload trimming can bypass the regular
+    /// compaction event. Do not reuse the old context if the retry fails.
     fn reset_state_for_compaction_retry(&mut self) {
         self.provider_session_id = None;
         self.session.forget_provider_session();
         self.context_warning_shown = false;
+        if !self.cost.remote_call.prompt_invalidated {
+            self.invalidate_kv_cache_after_compaction();
+        }
+        self.mark_stream_usage_call_boundary();
+        self.withdraw_stream_prompt();
         self.clear_streaming_render_state();
         self.stream_buffer.clear();
         self.streaming_tool_calls.clear();
-        self.streaming.streaming_input_tokens = 0;
-        self.streaming.streaming_output_tokens = 0;
-        self.streaming.streaming_cache_read_tokens = None;
-        self.streaming.streaming_cache_creation_tokens = None;
-        self.kv_cache.current_api_usage_recorded = false;
         self.thought_line_inserted = false;
         self.thinking_prefix_emitted = false;
         self.thinking_buffer.clear();
@@ -1110,6 +1114,9 @@ impl App {
     pub(super) fn handle_usage_report(&mut self, results: Vec<crate::usage::ProviderUsage>) {
         self.usage_report_refreshing = false;
         crate::tui::ui::prepare::invalidate_header_prep_cache();
+        if self.update_reset_usage_card(&results) {
+            return;
+        }
         self.clear_usage_transient_ui();
         let shown = self.filter_usage_reports(&results);
         let cards = self.usage_cards(&shown, false, results.len(), results.len(), false);
@@ -1126,6 +1133,9 @@ impl App {
         progress: crate::usage::ProviderUsageProgress,
     ) {
         self.usage_report_refreshing = !progress.done;
+        if self.update_reset_usage_card(&progress.results) {
+            return;
+        }
         self.clear_usage_transient_ui();
         let shown = self.filter_usage_reports(&progress.results);
         let cards = self.usage_cards(
@@ -1158,11 +1168,47 @@ impl App {
 
     pub(super) fn push_usage_loading_card(&mut self) {
         self.clear_usage_transient_ui();
+        if self.usage_reset.display_source_key.is_some() {
+            self.push_display_message(DisplayMessage::usage(
+                "*busy\trefreshing\n- Checking this account's limits…",
+            ));
+            self.set_status_notice("Usage → refreshing");
+            return;
+        }
         for (title, content) in self.usage_cards(&[], true, 0, 0, false) {
             let mut message = DisplayMessage::usage(content);
             message.title = Some(title);
             self.push_display_message(message);
         }
+    }
+
+    /// A reset owns one card. Ignore other logins, including their progress
+    /// and errors, even if a previous `/usage` request is still in flight.
+    fn update_reset_usage_card(&mut self, reports: &[crate::usage::ProviderUsage]) -> bool {
+        let Some(key) = &self.usage_reset.display_source_key else {
+            return false;
+        };
+        let report = reports
+            .iter()
+            .find(|r| r.oauth_source_key.as_ref() == Some(key));
+        let card = match report {
+            Some(report) => (
+                report.provider_name.clone(),
+                Self::format_usage_provider_card(report),
+            ),
+            None if self.usage_report_refreshing => return true,
+            None => (
+                "Usage".into(),
+                "*none\tunavailable\n- Usage is unavailable for this account.".into(),
+            ),
+        };
+        self.replace_usage_cards(vec![card]);
+        self.set_status_notice(if report.is_some_and(|r| r.error.is_none()) {
+            "Usage → updated"
+        } else {
+            "Usage → unavailable"
+        });
+        true
     }
 
     fn clear_usage_transient_ui(&mut self) {
@@ -1192,6 +1238,10 @@ impl App {
                         .is_some_and(|title| title == "Usage" || title.starts_with("Usage · ")))
         };
         let Some(end) = self.display_messages.iter().rposition(is_report) else {
+            // A cleared transcript or a new session no longer owns this reset.
+            if self.usage_reset.display_source_key.is_some() {
+                return;
+            }
             for (title, content) in cards {
                 let mut message = DisplayMessage::usage(content);
                 message.title = Some(title);
@@ -1290,16 +1340,29 @@ impl App {
     /// (`*%\tpeak` for utilization), `= label\tpct\treset` gauges,
     /// `: key\tvalue` details (`+` highlights the value), `! alert`, `- note`,
     /// and blank spacer rows.
-    fn format_usage_provider_card(provider: &crate::usage::ProviderUsage) -> String {
+    pub(super) fn format_usage_provider_card(provider: &crate::usage::ProviderUsage) -> String {
         let one_line = |text: &str| text.replace(['\t', '\n'], " ");
         let mut lines = vec![Self::format_usage_provider_summary(provider)];
 
         if let Some(error) = &provider.error {
             lines.push(format!("! {}", one_line(error)));
+            // Local estimates do not depend on the provider's quota endpoint.
+            for (key, value) in &provider.extra_info {
+                if crate::usage::is_local_usage_detail(key) {
+                    lines.push(format!(": {}\t{}", one_line(key), one_line(value)));
+                }
+            }
             return lines.join("\n");
         }
         if provider.hard_limit_reached {
-            lines.push("! Hard limit reached".to_string());
+            lines.push(
+                if provider.openai_credits.is_some() {
+                    "! Included limit reached"
+                } else {
+                    "! Hard limit reached"
+                }
+                .to_string(),
+            );
         }
 
         // Held resets lead the gauges, the way every other client shows them.
@@ -1330,7 +1393,6 @@ impl App {
             ));
         }
         if let Some(credits) = &provider.credits {
-            // An unreadable balance reads `unknown`, never `0`.
             let marker = if credits.state == crate::usage::CreditsState::Known {
                 '+'
             } else {
@@ -1339,6 +1401,24 @@ impl App {
             details.push(format!(
                 "{marker} Credits\t{}",
                 one_line(&crate::usage::credits_line(credits))
+            ));
+        }
+        if let Some(credits) = &provider.openai_credits {
+            details.push(format!(
+                ": {}\t{}",
+                credits.label(),
+                credits.display_value()
+            ));
+        }
+        if let Some(credits) = &provider.openai_reset_credits {
+            let marker = if credits.available_count > 0 {
+                '+'
+            } else {
+                ':'
+            };
+            details.push(format!(
+                "{marker} Banked resets\t{} available",
+                credits.available_count
             ));
         }
         if let Some(offer) = &provider.anthropic_limit_reset {
@@ -1380,6 +1460,9 @@ impl App {
             return "*crit\terror".to_string();
         }
         if provider.hard_limit_reached {
+            if provider.openai_credits.is_some() {
+                return "*crit\tincluded limit".to_string();
+            }
             return "*crit\thard limit".to_string();
         }
         if let Some(peak) = provider
@@ -1389,12 +1472,39 @@ impl App {
             .reduce(f32::max)
         {
             format!("*%\t{:.0}", peak.clamp(0.0, 100.0))
-        } else if provider.extra_info.is_empty()
+        } else if let Some((_, status)) =
+            provider.extra_info.iter().find(|(k, _)| k == "Key status")
+        {
+            // Key probes report failures as details rather than provider errors.
+            match status.as_str() {
+                "valid" | "valid (balance available)" => "*ok\tconnected",
+                s if s.starts_with("invalid") => "*crit\tkey error",
+                "balance exhausted" => "*crit\texhausted",
+                s if s.starts_with("rate limited") => "*warn\trate limited",
+                _ => "*warn\tunverified",
+            }
+            .to_string()
+        } else if provider
+            .extra_info
+            .iter()
+            .any(|(_, value)| value.starts_with("unavailable") || value.starts_with("Unavailable"))
+        {
+            "*warn\tunavailable".to_string()
+        } else if provider
+            .extra_info
+            .iter()
+            .all(|(key, _)| crate::usage::is_local_usage_detail(key))
+            && provider.openai_credits.is_none()
             && provider.openai_reset_credits.is_none()
             && provider.anthropic_limit_reset.is_none()
             && provider.anthropic_banked_resets.is_none()
         {
-            "*none\tno data".to_string()
+            // The local ledger outlives a credential. It is not a live probe.
+            if provider.extra_info.is_empty() {
+                "*none\tno data".to_string()
+            } else {
+                "*none\tlocal only".to_string()
+            }
         } else {
             "*ok\tconnected".to_string()
         }

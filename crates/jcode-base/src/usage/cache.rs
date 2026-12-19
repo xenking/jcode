@@ -538,13 +538,11 @@ pub(super) fn invalidate_openai_usage_after_reset(access_token: &str, account_la
             map.remove(&openai_usage_cache_key(access_token, None));
         }
     }
-    if let Some(cache) = super::PROVIDER_USAGE_CACHE.get()
-        && let Ok(mut map) = cache.lock()
-    {
+    if let Ok(mut cache) = super::PROVIDER_USAGE_CACHE.lock() {
         // Removing just OpenAI can leave an all-fresh map of other providers,
         // causing fetch_all_provider_usage to skip fetching OpenAI entirely.
         // Their per-account caches remain intact, so clearing this aggregate is cheap.
-        map.clear();
+        *cache = None;
     }
 }
 
@@ -575,11 +573,9 @@ pub(super) fn invalidate_anthropic_usage_after_reset(account_label: Option<&str>
             super::disk_cache::invalidate(|key| key.starts_with("token:") || key == "label:default")
         }
     }
-    if let Some(cache) = super::PROVIDER_USAGE_CACHE.get()
-        && let Ok(mut map) = cache.lock()
-    {
+    if let Ok(mut cache) = super::PROVIDER_USAGE_CACHE.lock() {
         // As for OpenAI: a partially cleared aggregate would skip the refetch.
-        map.clear();
+        *cache = None;
     }
 }
 
@@ -833,17 +829,8 @@ pub(super) fn provider_report_from_usage_data(
         provider_name: display_name,
         limits,
         extra_info,
-        models: None,
-        hard_limit_reached: false,
-        openai_credit_overage: false,
-        openai_reset_credits: None,
-        anthropic_limit_reset: None,
-        anthropic_banked_resets: None,
-        error: None,
-        oauth_source_key: None,
-        last_used_unix_secs: None,
-        account: None,
         credits: data.credits.clone(),
+        ..ProviderUsage::default()
     }
 }
 
@@ -933,6 +920,11 @@ pub(super) fn openai_usage_data_from_provider_report(report: &ProviderUsage) -> 
     } else {
         None
     };
+    data.openai_credits = if report.error.is_none() {
+        report.openai_credits.clone()
+    } else {
+        None
+    };
     data.fetched_at = Some(Instant::now());
     data.last_error = report.error.clone();
     data
@@ -980,14 +972,16 @@ pub(super) fn provider_report_from_openai_usage_data(
         models: None,
         hard_limit_reached: data.hard_limit_reached,
         openai_credit_overage: data.credit_overage,
+        // Transport failures can reuse old window data. Never present an expired
+        // balance as a fresh reading, or refresh the observation time on cache hits.
+        openai_credits: if data.is_stale() {
+            None
+        } else {
+            data.openai_credits.clone()
+        },
         openai_reset_credits: data.openai_reset_credits.clone(),
-        anthropic_limit_reset: None,
-        anthropic_banked_resets: None,
-        error: None,
-        oauth_source_key: None,
-        last_used_unix_secs: None,
-        account: None,
-        credits: data.credits.clone(),
+        credits: (!data.is_stale()).then(|| data.credits.clone()).flatten(),
+        ..ProviderUsage::default()
     }
 }
 

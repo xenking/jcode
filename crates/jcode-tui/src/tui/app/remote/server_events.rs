@@ -11,7 +11,6 @@ mod turn_identity_tests;
 
 use super::auto_reload_guard::{auto_reload_loop_guard_tripped, clear_auto_reload_loop_guard};
 use crate::tool::selfdev::ReloadContext;
-use crate::tui::TuiState;
 use crate::tui::app as app_mod;
 use crate::tui::app::remote::input_dispatch::restore_pending_startup_prompt_echo;
 use crate::tui::app::remote::swarm_plan_core::RemoteSwarmPlanSnapshot;
@@ -33,6 +32,8 @@ mod kv_cache_miss_tests;
 
 #[path = "server_events/cache_miss.rs"]
 mod cache_miss;
+#[path = "server_events/soft_interrupt.rs"]
+mod soft_interrupt;
 use cache_miss::handle_kv_cache_miss;
 #[cfg(test)]
 #[path = "tests/runtime_identity_tests.rs"]
@@ -67,31 +68,7 @@ fn handle_server_event_inner(
     event: ServerEvent,
     remote: &mut impl RemoteEventState,
 ) -> bool {
-    if !matches!(
-        &event,
-        ServerEvent::Pong { .. }
-            | ServerEvent::Ack { .. }
-            | ServerEvent::SwarmStatus { .. }
-            | ServerEvent::FederatedRoster(_)
-            | ServerEvent::SidePanelState { .. }
-            | ServerEvent::Todos { .. }
-            | ServerEvent::AccountUsage { .. }
-            | ServerEvent::ModelUsageUpdated { .. }
-            | ServerEvent::AvailableModelsUpdated { .. }
-            | ServerEvent::MemoryActivity { .. }
-            | ServerEvent::SkillAdvice { .. }
-            | ServerEvent::McpReady { .. }
-            | ServerEvent::McpStatus { .. }
-    ) {
-        let reason = match &event {
-            ServerEvent::History { .. } => "server_history",
-            ServerEvent::SidePaneImages { .. } => "server_images",
-            ServerEvent::SwarmPlan { .. } => "server_swarm_plan",
-            ServerEvent::Notification { .. } => "server_notification",
-            ServerEvent::ModelChanged { .. } => "server_model_changed",
-            ServerEvent::AgentModelsChanged { .. } => "server_agent_models_changed",
-            _ => "server_event",
-        };
+    if let Some(reason) = event_dispatch::wake_reason(&event) {
         app.wake_idle_hibernation_for(reason);
     }
     if let ServerEvent::Done { id } = &event
@@ -142,57 +119,7 @@ fn handle_server_event_inner(
 
     let had_remote_resume_activity = app.remote_resume_activity.is_some();
 
-    // A turn can start in this session without this client sending a message:
-    // swarm wake delivery, background-task wakes, scheduled tasks, resume-all,
-    // or another window attached to the same session. When live turn-stream
-    // events arrive while this client thinks the session is idle, adopt the
-    // turn so the status line/spinner reflect the in-progress work and the
-    // terminal Done/Error event can settle it like a resumed remote turn.
-    let externally_started_turn_event = app.current_message_id.is_none()
-        && !app.is_processing
-        && matches!(
-            &event,
-            ServerEvent::TextDelta { .. }
-                | ServerEvent::TextReplace { .. }
-                | ServerEvent::TextSuffixReplace { .. }
-                | ServerEvent::ReasoningDelta { .. }
-                | ServerEvent::ReasoningDone { .. }
-                | ServerEvent::ToolStart { .. }
-                | ServerEvent::ToolInput { .. }
-                | ServerEvent::ToolExec { .. }
-                | ServerEvent::ToolDone { .. }
-                | ServerEvent::BatchProgress { .. }
-                | ServerEvent::ConnectionPhase { .. }
-                | ServerEvent::UsageLimit { .. }
-                | ServerEvent::StatusDetail { .. }
-        );
-    if app.restored_failed_input.is_some()
-        && matches!(
-            &event,
-            ServerEvent::TextDelta { .. }
-                | ServerEvent::TextReplace { .. }
-                | ServerEvent::TextSuffixReplace { .. }
-                | ServerEvent::ReasoningDelta { .. }
-                | ServerEvent::ToolStart { .. }
-                | ServerEvent::ToolInput { .. }
-                | ServerEvent::ToolExec { .. }
-                | ServerEvent::ToolDone { .. }
-                | ServerEvent::BatchProgress { .. }
-        )
-    {
-        app.withdraw_restored_failed_input_on_resume();
-    }
-    if externally_started_turn_event {
-        app.streaming.response_output.reset();
-        crate::logging::info(
-            "Adopting externally started turn: stream event received while idle with no current_message_id",
-        );
-        app.is_processing = true;
-        if app.processing_started.is_none() {
-            app.processing_started = Some(Instant::now());
-        }
-        app.last_stream_activity = Some(Instant::now());
-    }
+    event_dispatch::observe_turn_stream(app, &event, remote);
 
     if matches!(
         &event,
@@ -239,6 +166,7 @@ fn handle_server_event_inner(
                 return eager_stream_redraw;
             }
             app.stream_message_ended = false;
+            app.note_output_for_cost(&text);
             app.streaming.response_output.text(&text);
             let mut needs_redraw = false;
             if matches!(
@@ -279,6 +207,7 @@ fn handle_server_event_inner(
             true
         }
         ServerEvent::ReasoningDelta { text } => {
+            app.note_output_for_cost(&text);
             // Reasoning streams live (dim+italic) before the answer, paced through
             // the same segment-aware StreamBuffer as normal text so provider
             // bursts trickle in smoothly and ordering is preserved without
@@ -340,6 +269,7 @@ fn handle_server_event_inner(
             eager_stream_redraw
         }
         ServerEvent::ToolInput { id, delta } => {
+            app.note_output_for_cost(&delta);
             remote
                 .tool_events()
                 .handle_tool_input(id.as_deref(), &delta);
@@ -462,8 +392,15 @@ fn handle_server_event_inner(
             ephemeral_chars,
             ephemeral_message_count,
         } => {
+            // An external legacy turn can send its KV boundary before any
+            // event that adopts the turn. Do not lose the closed-call fence.
+            if app.cost.remote_call.closed && app.current_message_id.is_none() && !app.is_processing
+            {
+                app.reset_streaming_tps();
+            }
             remote.reset_call_output_tokens_seen();
             app.begin_remote_kv_cache_request(app_mod::KvCacheRequestSignature {
+                wire: Default::default(),
                 system_static_hash,
                 tools_hash,
                 messages_hash,
@@ -479,7 +416,8 @@ fn handle_server_event_inner(
             });
             false
         }
-        ServerEvent::ConnectionType { connection } => {
+        ServerEvent::ConnectionType { connection, cache } => {
+            app.note_cache_connection(&connection, cache);
             app.connection_type = Some(connection);
             app.update_terminal_title();
             false
@@ -504,6 +442,7 @@ fn handle_server_event_inner(
             if let Some(listener) =
                 crate::network_retry::parse_waiting_for_network_connection_phase(&phase)
             {
+                app.retry_provisional_remote_usage(call_output_tokens_seen);
                 app.connection_phase_started = None;
                 app.status = ProcessingStatus::WaitingForNetwork { listener };
                 return true;
@@ -515,6 +454,7 @@ fn handle_server_event_inner(
                 "waiting for response" => crate::message::ConnectionPhase::WaitingForResponse,
                 "streaming" => crate::message::ConnectionPhase::Streaming,
                 _ if phase.starts_with("retrying (") && phase.ends_with(')') => {
+                    app.retry_provisional_remote_usage(call_output_tokens_seen);
                     let inner = &phase[10..phase.len() - 1];
                     let (attempt, max) = inner
                         .split_once('/')
@@ -553,6 +493,12 @@ fn handle_server_event_inner(
             if tier == "auto" {
                 return false;
             }
+            if !app.cost.remote_call.closed {
+                app.cost.remote_call.tier = Some(tier.clone());
+                if app.cost.remote_call.prior_total.is_some() {
+                    app.reprice_remote_call();
+                }
+            }
             // An older in-flight response must not confirm a newly requested tier.
             if app_mod::service_tier_display_label(requested.as_deref().unwrap_or("default"))
                 != app_mod::service_tier_display_label(
@@ -590,6 +536,15 @@ fn handle_server_event_inner(
         }
         ServerEvent::TextDone => false,
         ServerEvent::MessageEnd { stop_reason } => {
+            // Some providers send their final counters *after* MessageEnd.
+            // Until then, never display yesterday's context as this call.
+            app.cost.remote_call.message_ended = true;
+            if app.cost.remote_call.usage.is_empty() && !app.cost.remote_call.closed {
+                app.checkpoint_remote_prompt();
+                app.cost.remote_call.missing = true;
+                app.withdraw_stream_prompt();
+                app.broadcast_stream_usage();
+            }
             app.streaming.response_output.finish(stop_reason.as_deref());
             app.set_stream_output_counting(true);
             app.stream_message_ended = true;
@@ -607,7 +562,8 @@ fn handle_server_event_inner(
                 attempt, max
             ));
             app.rollback_streaming_attempt();
-            remote.tool_events().clear();
+            remote.clear_pending();
+            remote.reset_call_output_tokens_seen();
             app.connection_phase_started = Some(Instant::now());
             app.status = ProcessingStatus::Connecting(crate::message::ConnectionPhase::Retrying {
                 attempt,
@@ -615,9 +571,16 @@ fn handle_server_event_inner(
             });
             true
         }
-        ServerEvent::UpstreamProvider { provider } => {
+        ServerEvent::UpstreamProvider {
+            provider,
+            model,
+            auth_method,
+        } => {
+            if let Some(model) = model {
+                return app.observe_serving_route(provider, &model, auth_method);
+            }
             app.upstream_provider = Some(provider);
-            false
+            true
         }
         ServerEvent::AgentModelsChanged {
             id,
@@ -748,6 +711,8 @@ fn handle_server_event_inner(
         ServerEvent::Interrupted => {
             app.record_rex_turn_outcome(None);
             app.dismiss_routing_gate();
+            session_persistence::flush_pending_improve_mode(app);
+            app.finish_failed_remote_call();
             crate::logging::info(&format!(
                 "REMOTE_INTERRUPT_EVENT_RECEIVED kind=interrupted session={:?} current_message_id={:?} is_processing={} status={:?} streaming_text_bytes={} pending_soft_interrupts={} queued_messages={}",
                 app.remote_session_id,
@@ -811,7 +776,8 @@ fn handle_server_event_inner(
             app.stream_message_ended = false;
             app.processing_started = None;
             app.current_message_id = None;
-            remote.tool_events().clear();
+            app.finish_local_resume_if_idle();
+            remote.clear_pending();
             remote.reset_call_output_tokens_seen();
             let auto_poked = app.schedule_turn_end_followups();
             if !auto_poked {
@@ -876,19 +842,17 @@ fn handle_server_event_inner(
         }
         event @ ServerEvent::Error { .. } => handle_error_event(app, event, remote),
         ServerEvent::SessionId { session_id } => {
-            app.jarvis_session_changed(&session_id);
             if app.remote_session_id.as_deref() != Some(session_id.as_str()) {
                 app.remote_available_service_tiers = None;
                 app.server_queued_prompts.clear();
                 app.selected_queued_prompt = None;
             }
             remote.set_session_id(session_id.clone());
-            app.cloud_environment_session_changed(&session_id);
             if app.remote_session_id.as_ref() != Some(&session_id) {
                 app.remote_compaction_threshold = None;
                 app.remote_context_meter_request = remote.request_context_meter(&session_id);
             }
-            app.remote_session_id = Some(session_id.clone());
+            app.bind_remote_session(&session_id);
             crate::set_current_session(&session_id);
             if app.client_focused() {
                 app.note_client_focus(true);
@@ -950,6 +914,9 @@ fn handle_server_event_inner(
         ServerEvent::Reloading { .. } => {
             app.rollout_hold = None;
             app.scheduled_reload_recoveries.clear();
+            if !app.local_resume_needs_snapshot() {
+                app.local_resume = None;
+            }
             app.append_reload_message("🔄 Server reload initiated...");
             // In-process server reloads (self-dev build-reload) keep the same
             // server PID and never disconnect this client, so the reconnect-time
@@ -1085,10 +1052,7 @@ fn handle_server_event_inner(
             session_id,
             payload,
             pushes,
-        } => {
-            app.remote_todos_pushed = pushes;
-            app.receive_remote_todos(session_id, payload)
-        }
+        } => server_event_handlers::handle_todos(app, remote, session_id, payload, pushes),
         ServerEvent::FederatedRoster(snapshot) => {
             app.federated_roster = Some(snapshot);
             true
@@ -1489,8 +1453,12 @@ fn handle_server_event_inner(
             display_role,
             point,
             tools_skipped,
+            client_ids,
             ..
-        } => app.handle_injected_context(content, display_role, point, tools_skipped),
+        } => {
+            let role = soft_interrupt::display_role(display_role, &content, &client_ids);
+            app.handle_injected_context(content, Some(role), point, tools_skipped)
+        }
         ServerEvent::MemoryInjected {
             count,
             prompt,

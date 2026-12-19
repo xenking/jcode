@@ -789,6 +789,9 @@ fn test_handle_server_event_history_same_session_rewind_then_late_done_does_not_
 
     app.remote_session_id = Some("session_rewind_done_race".to_string());
     remote.set_session_id("session_rewind_done_race".to_string());
+    app.handle_server_event(corrected_report(700, 8), &mut remote);
+    assert_eq!(app.current_stream_context_tokens(), Some(700));
+    assert!(app.kv_cache.kv_cache_baseline.is_some());
     // Stale streaming state left over from the turn whose Done is still queued
     // behind the History payload.
     app.is_processing = true;
@@ -887,6 +890,10 @@ fn test_handle_server_event_history_same_session_rewind_then_late_done_does_not_
         "pending rewind notice should be consumed by the History re-apply"
     );
     let transcript_len_after_history = app.display_messages().len();
+    assert_eq!(app.current_stream_context_tokens(), None);
+    assert_eq!(app.observed_session_tokens(), (0, 0));
+    assert!(app.kv_cache.kv_cache_baseline.is_none());
+    assert!(app.last_api_completed.is_none());
 
     // The stale Done from the rewound-away turn arrives AFTER the truncated
     // History (mpsc forwarder ordering).

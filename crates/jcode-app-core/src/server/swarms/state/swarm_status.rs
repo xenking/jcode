@@ -167,9 +167,9 @@ pub(super) async fn broadcast_swarm_status_now(
                                 &m.session_id,
                             ),
                             stalled_secs: super::swarm_watchdog::stalled_for_secs(&m.session_id),
-                            context_tokens: tokens.map(|(context, _)| context).filter(|t| *t > 0),
+                            context_tokens: tokens.0,
                             context_limit,
-                            output_tokens: tokens.map(|(_, output)| output).filter(|t| *t > 0),
+                            output_tokens: tokens.1,
                         },
                     },
                 )

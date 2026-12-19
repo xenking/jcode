@@ -562,6 +562,7 @@ async fn handle_trigger_memory_extraction(
 
 #[path = "session_transfer_snapshot.rs"]
 mod session_transfer_snapshot;
+pub(in crate::server) use session_transfer_snapshot::fork_mobile_session;
 pub use session_transfer_snapshot::fork_session;
 use session_transfer_snapshot::*;
 

@@ -4,14 +4,15 @@ mod linux_prerelease;
 mod paths;
 mod platform_support;
 pub mod runtime_generation;
+mod selfdev_release;
 mod source_state;
 mod storage_helpers;
 mod update_install;
 mod version_gc;
 
 pub use linux_prerelease::{
-    LinuxReleaseStatus, dispatch_linux_prerelease, linux_prerelease_candidate,
-    linux_release_status_path, read_linux_release_status, read_linux_release_status_from,
+    LinuxReleaseStatus, dispatch_linux_prerelease, linux_release_status_path,
+    read_linux_release_status, read_linux_release_status_from,
 };
 pub use paths::{
     SELFDEV_CARGO_PROFILE, binary_name, binary_stem, client_update_candidate,
@@ -23,6 +24,7 @@ pub use paths::{
     update_launcher_symlink_to_current, update_launcher_symlink_to_stable,
     version_matches_installed_channel,
 };
+pub use selfdev_release::{SelfDevRelease, is_selfdev_test_session, linux_prerelease_candidate};
 pub use source_state::{
     current_build_info, current_git_diff, current_git_hash, current_git_hash_full,
     current_source_state, ensure_source_state_matches, get_commit_message, is_working_tree_dirty,

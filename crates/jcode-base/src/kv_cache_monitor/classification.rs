@@ -226,8 +226,13 @@ pub(super) fn classify(
     {
         detail.push_str("; comparable canonical provider input unavailable across restart");
     }
+    if let Some(observation) = pending.wire.diagnostics.change_detail(reason) {
+        detail.push_str("; ");
+        detail.push_str(observation);
+    }
     Some(KvCacheMiss {
         reason,
+        wire: pending.wire.diagnostics,
         prefix_unchanged,
         wire_suffix_change,
         expected_tokens: expected,
@@ -279,12 +284,14 @@ fn reason(
     let allow_projected_reason = baseline.completed_in_process.is_some();
     if (allow_projected_reason && prev.system_static_hash != cur.system_static_hash)
         || matches!(canonical_change, Some(CanonicalChange::System))
+        || pending.wire.diagnostics.changed() == Some(MissReason::SystemChanged)
     {
         return Some(MissReason::SystemChanged);
     }
     if (allow_projected_reason
         && (prev.tools_hash != cur.tools_hash || prev.tool_count != cur.tool_count))
         || matches!(canonical_change, Some(CanonicalChange::Tools))
+        || pending.wire.diagnostics.changed() == Some(MissReason::ToolsChanged)
     {
         return Some(MissReason::ToolsChanged);
     }
@@ -295,6 +302,7 @@ fn reason(
     }
     if (allow_projected_reason && !cur.extends(prev))
         || matches!(canonical_change, Some(CanonicalChange::Item(_)))
+        || pending.wire.diagnostics.changed() == Some(MissReason::PrefixChanged)
     {
         return Some(if checkpoint_predates_compaction {
             MissReason::Compaction

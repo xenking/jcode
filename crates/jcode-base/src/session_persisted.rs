@@ -6,6 +6,7 @@ use std::sync::Mutex;
 // Evicted hints are recovered by the periodic snapshot/journal reconciliation.
 pub(crate) const MAX_DIRTY_SESSIONS: usize = 1024;
 static PERSISTED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+static PRIORITY_WAKE: tokio::sync::Notify = tokio::sync::Notify::const_new();
 static DIRTY_SESSIONS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 /// Called only after a durable session write, never after sync-state writes.
@@ -14,6 +15,7 @@ static DIRTY_SESSIONS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 pub(crate) fn notify_session_persisted(id: &str) {
     mark_dirty(id);
     PERSISTED.notify_one();
+    PRIORITY_WAKE.notify_one();
 }
 
 pub(crate) fn mark_dirty(id: &str) {
@@ -52,4 +54,23 @@ pub(crate) fn wake_sync() {
 
 pub(crate) fn wait_for_save() -> tokio::sync::futures::Notified<'static> {
     PERSISTED.notified()
+}
+
+pub(crate) async fn wait_for_priority_save(excluding: &BTreeSet<String>) {
+    while !DIRTY_SESSIONS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .iter()
+        .any(|id| !excluding.contains(id))
+    {
+        PRIORITY_WAKE.notified().await;
+    }
+}
+
+pub(crate) fn take_priority_save(excluding: &BTreeSet<String>) -> Option<String> {
+    let mut dirty = DIRTY_SESSIONS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let id = dirty.iter().find(|id| !excluding.contains(*id))?.clone();
+    dirty.take(&id)
 }

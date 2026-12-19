@@ -19,84 +19,6 @@ use prompt_animation::{
 #[path = "ui_copy_pane_drag.rs"]
 mod copy_pane_drag;
 pub(crate) use copy_pane_drag::*;
-impl BodyCacheState {
-    fn take_best_incremental_base(
-        &mut self,
-        key: &BodyCacheKey,
-    ) -> Option<(Arc<PreparedMessages>, usize, usize)> {
-        let regular = self
-            .entries
-            .iter()
-            .enumerate()
-            .filter(|(_, entry)| {
-                entry.msg_count > 0
-                    && entry.key.width == key.width
-                    && entry.key.diff_mode == key.diff_mode
-                    && entry.key.diagram_mode == key.diagram_mode
-                    && entry.key.centered == key.centered
-                    && entry.key.compact_thinking == key.compact_thinking
-                    && entry.key.mermaid_aspect_bucket == key.mermaid_aspect_bucket
-                    // Anchored inline images render inside the body, and a
-                    // late-arriving image may target an already-prepared
-                    // message; only reuse bases built with the same image set.
-                    && entry.key.pin_images == key.pin_images
-                    && entry.key.inline_images_visible == key.inline_images_visible
-                    && entry.key.images_signature == key.images_signature
-                    && entry.key.expanded_images_version == key.expanded_images_version
-                    && entry.key.latex_rendering == key.latex_rendering
-                    && entry.key.show_link_urls == key.show_link_urls
-                    && entry.key.last_response_age_label == key.last_response_age_label
-            })
-            .max_by_key(|(_, entry)| entry.msg_count)
-            .map(|(idx, entry)| (false, idx, entry.msg_count));
-        let oversized = self
-            .oversized_entries
-            .iter()
-            .enumerate()
-            .filter(|(_, entry)| {
-                entry.msg_count > 0
-                    && entry.key.width == key.width
-                    && entry.key.diff_mode == key.diff_mode
-                    && entry.key.diagram_mode == key.diagram_mode
-                    && entry.key.centered == key.centered
-                    && entry.key.compact_thinking == key.compact_thinking
-                    && entry.key.mermaid_aspect_bucket == key.mermaid_aspect_bucket
-                    // Anchored inline images render inside the body, and a
-                    // late-arriving image may target an already-prepared
-                    // message; only reuse bases built with the same image set.
-                    && entry.key.pin_images == key.pin_images
-                    && entry.key.inline_images_visible == key.inline_images_visible
-                    && entry.key.images_signature == key.images_signature
-                    && entry.key.expanded_images_version == key.expanded_images_version
-                    && entry.key.latex_rendering == key.latex_rendering
-                    && entry.key.show_link_urls == key.show_link_urls
-                    && entry.key.last_response_age_label == key.last_response_age_label
-            })
-            .max_by_key(|(_, entry)| entry.msg_count)
-            .map(|(idx, entry)| (true, idx, entry.msg_count));
-
-        let chosen = match (regular, oversized) {
-            (Some(left), Some(right)) => {
-                if left.2 >= right.2 {
-                    left
-                } else {
-                    right
-                }
-            }
-            (Some(entry), None) | (None, Some(entry)) => entry,
-            (None, None) => return None,
-        };
-
-        let (is_oversized, idx, msg_count) = chosen;
-        let entry = if is_oversized {
-            self.oversized_entries.remove(idx)?
-        } else {
-            self.entries.remove(idx)?
-        };
-        Some((entry.prepared, msg_count, entry.prompt_offset))
-    }
-}
-
 #[path = "ui_frame_rendering.rs"]
 mod frame_rendering;
 pub use frame_rendering::draw;
@@ -247,12 +169,13 @@ use memory_ui::{
 };
 use memory_ui::{group_into_tiles, render_memory_tiles, split_by_display_width};
 use messages::get_cached_message_lines;
+#[cfg(test)]
+pub(crate) use messages::render_tool_message;
 #[cfg_attr(test, allow(unused_imports))]
 pub(crate) use messages::{
     SWARM_AGENT_SNAPSHOT_TITLE, TodoCardAgent, TodoCardBackgroundTask, compact_swarm_await_summary,
     encode_swarm_agent_snapshot, render_assistant_message, render_background_task_message,
-    render_reasoning_message, render_swarm_message, render_system_message, render_tool_message,
-    render_usage_message,
+    render_reasoning_message, render_swarm_message, render_system_message, render_usage_message,
 };
 pub(crate) use output_style::adapt_buffer_for_emoji_preference;
 pub use pinned_ui::{
@@ -968,6 +891,9 @@ struct BodyCacheKey {
     /// expand-level geometry into the body, so a level change must rebuild the
     /// body exactly like an image-set change does.
     expanded_images_version: u64,
+    /// Live swarm-member data renders beneath the tool call that spawned each
+    /// member. A change needs to refresh those rows, not the entire body.
+    swarm_members_signature: u64,
     latex_rendering: crate::config::LatexRenderingMode,
     show_link_urls: bool,
     last_response_age_label: Option<String>,
@@ -984,6 +910,8 @@ struct BodyCacheEntry {
     /// stitches older history above a cached suffix must verify numbering
     /// continuity against the offset the base was built with.
     prompt_offset: usize,
+    /// Includes queued prompts, which also affect baked-in prompt colors.
+    prompt_color_count: usize,
 }
 
 const BODY_CACHE_MAX_ENTRIES: usize = 8;
@@ -1042,74 +970,6 @@ impl BodyCacheState {
     }
 
     #[cfg(test)]
-    fn best_incremental_base(
-        &self,
-        key: &BodyCacheKey,
-        _msg_count: usize,
-    ) -> Option<(Arc<PreparedMessages>, usize)> {
-        let regular = self
-            .entries
-            .iter()
-            .filter(|entry| {
-                entry.msg_count > 0
-                    && entry.key.width == key.width
-                    && entry.key.diff_mode == key.diff_mode
-                    && entry.key.diagram_mode == key.diagram_mode
-                    && entry.key.centered == key.centered
-                    && entry.key.compact_thinking == key.compact_thinking
-                    && entry.key.mermaid_aspect_bucket == key.mermaid_aspect_bucket
-                    // Anchored inline images render inside the body, and a
-                    // late-arriving image may target an already-prepared
-                    // message; only reuse bases built with the same image set.
-                    && entry.key.pin_images == key.pin_images
-                    && entry.key.inline_images_visible == key.inline_images_visible
-                    && entry.key.images_signature == key.images_signature
-                    && entry.key.expanded_images_version == key.expanded_images_version
-                    && entry.key.latex_rendering == key.latex_rendering
-                    && entry.key.show_link_urls == key.show_link_urls
-                    && entry.key.last_response_age_label == key.last_response_age_label
-            })
-            .max_by_key(|entry| entry.msg_count)
-            .map(|entry| (entry.prepared.clone(), entry.msg_count));
-        let oversized = self
-            .oversized_entries
-            .iter()
-            .filter(|entry| {
-                entry.msg_count > 0
-                    && entry.key.width == key.width
-                    && entry.key.diff_mode == key.diff_mode
-                    && entry.key.diagram_mode == key.diagram_mode
-                    && entry.key.centered == key.centered
-                    && entry.key.compact_thinking == key.compact_thinking
-                    && entry.key.mermaid_aspect_bucket == key.mermaid_aspect_bucket
-                    // Anchored inline images render inside the body, and a
-                    // late-arriving image may target an already-prepared
-                    // message; only reuse bases built with the same image set.
-                    && entry.key.pin_images == key.pin_images
-                    && entry.key.inline_images_visible == key.inline_images_visible
-                    && entry.key.images_signature == key.images_signature
-                    && entry.key.expanded_images_version == key.expanded_images_version
-                    && entry.key.latex_rendering == key.latex_rendering
-                    && entry.key.show_link_urls == key.show_link_urls
-                    && entry.key.last_response_age_label == key.last_response_age_label
-            })
-            .max_by_key(|entry| entry.msg_count)
-            .map(|entry| (entry.prepared.clone(), entry.msg_count));
-
-        match (regular, oversized) {
-            (Some(left), Some(right)) => {
-                if left.1 >= right.1 {
-                    Some(left)
-                } else {
-                    Some(right)
-                }
-            }
-            (Some(entry), None) | (None, Some(entry)) => Some(entry),
-            (None, None) => None,
-        }
-    }
-
-    #[cfg(test)]
     fn insert(
         &mut self,
         key: BodyCacheKey,
@@ -1118,7 +978,7 @@ impl BodyCacheState {
         prompt_offset: usize,
     ) {
         let prepared_bytes = estimate_prepared_messages_bytes(&prepared);
-        self.insert_with_bytes(key, prepared, prepared_bytes, msg_count, prompt_offset);
+        self.insert_with_bytes(key, prepared, prepared_bytes, msg_count, prompt_offset, 0);
     }
 
     fn insert_with_bytes(
@@ -1128,6 +988,7 @@ impl BodyCacheState {
         prepared_bytes: usize,
         msg_count: usize,
         prompt_offset: usize,
+        prompt_color_count: usize,
     ) {
         if prepared_bytes > BODY_CACHE_MAX_BYTES {
             if let Some(pos) = self
@@ -1143,6 +1004,7 @@ impl BodyCacheState {
                 prepared_bytes,
                 msg_count,
                 prompt_offset,
+                prompt_color_count,
             });
             while self.oversized_entries.len() > BODY_OVERSIZED_CACHE_MAX_ENTRIES {
                 self.oversized_entries.pop_back();
@@ -1175,6 +1037,7 @@ impl BodyCacheState {
             prepared_bytes,
             msg_count,
             prompt_offset,
+            prompt_color_count,
         });
         while self.entries.len() > BODY_CACHE_MAX_ENTRIES
             || self.total_bytes() > BODY_CACHE_MAX_BYTES
@@ -1212,6 +1075,7 @@ struct FullPrepCacheKey {
     /// Per-image expand-level version; anchored image geometry is embedded in
     /// the prepared frame, so a level change must invalidate it.
     expanded_images_version: u64,
+    swarm_members_signature: u64,
     latex_rendering: crate::config::LatexRenderingMode,
     show_link_urls: bool,
     last_response_age_label: Option<String>,
@@ -1390,6 +1254,7 @@ pub(super) fn release_frame_refs_to_body(base: &Arc<PreparedMessages>) {
 /// Drop only reconstructible presentation data. Call after retaining a bounded
 /// terminal frame so idle repaints cannot immediately recreate these caches.
 pub(crate) fn release_idle_render_caches() {
+    messages::clear_todo_payload_cache();
     jcode_tui_messages::clear_message_cache();
     jcode_tui_markdown::clear_highlight_cache();
     if let Ok(mut cache) = body_cache().lock() {
@@ -1756,6 +1621,8 @@ mod overflow;
 use overflow::transcript_definitely_overflows;
 #[path = "ui/draw_frame.rs"]
 mod draw_frame;
+#[path = "ui/replay.rs"]
+mod replay;
 #[allow(unused_imports)]
 pub(crate) use draw_frame::*;
 

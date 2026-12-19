@@ -485,6 +485,12 @@ fn clear_persisted_test_ui_state() {
 struct EnvRestoreGuard(Vec<(&'static str, Option<std::ffi::OsString>)>);
 
 impl EnvRestoreGuard {
+    fn set(key: &'static str, value: &str) -> Self {
+        let guard = Self::capture([key]);
+        crate::env::set_var(key, value);
+        guard
+    }
+
     fn capture(keys: impl IntoIterator<Item = &'static str>) -> Self {
         Self(
             keys.into_iter()

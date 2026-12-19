@@ -275,6 +275,8 @@ const RUST_ONLY: &[&str] = &[
     // Rust's native process transport/launch strategy. TypeScript accepts a
     // caller-supplied transport; a built-in SSH launcher is not yet mirrored.
     "connect_ssh",
+    // Embedded Rust bridge for one native daemon, not an API capability.
+    "connect_to_daemon",
     // Rust-only shared OpenSSH ownership lease for independent reconnects.
     "shared_ssh_transport",
     // TypeScript can inspect the handshake capabilities directly.
@@ -324,12 +326,13 @@ const RUST_SOURCE_FILES: &[&str] = &[
     "client/global_session_workers.rs",
     "client/queued_prompts.rs",
     "client/routing.rs",
+    "client/run.rs",
     "client/session_policy.rs",
     "client/session_tools.rs",
     "client/side_questions.rs",
-    "client/turn.rs",
     "native_ssh.rs",
     "iroh.rs",
+    "local_bridge.rs",
     "paired_harness.rs",
     "structured.rs",
 ];

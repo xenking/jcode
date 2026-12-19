@@ -42,6 +42,7 @@ pub use search::{
 mod blocking_io;
 mod sockets;
 mod swarm_metadata;
+pub mod transcript;
 mod worker_meta;
 
 pub use await_state::{PendingAwait, pending_awaits_for_session, pending_awaits_in};

@@ -138,6 +138,40 @@ pub(super) fn private_verify_exec_binary() -> Option<std::path::PathBuf> {
     }
 }
 
+pub(super) fn hosted_daemon() -> bool {
+    jcode_env::var(crate::serverless_client::SERVERLESS_RUNTIME_ENV)
+        .is_ok_and(|value| !value.trim().is_empty())
+}
+
+/// History and Reload each hold one request reservation. Background workers
+/// can outlive their turns. This is a hint only: a peer can start work before
+/// the listener reserves idle below.
+pub(super) fn hosted_reload_busy() -> bool {
+    hosted_daemon()
+        && (!crate::turn_cancel_registry::active_session_ids().is_empty()
+            || crate::runtime_activity::global().has_other_activity())
+}
+
+/// A hosted stream is a relay, not the owner of the turn. Interrupting it
+/// drops the worker while the old gateway can still hold the session lease.
+/// Don't queue a writer behind an active turn: nested tool calls and Stop
+/// must still be admitted. Hold the idle reservation all the way to exec.
+async fn wait_for_hosted_idle(
+    gate: &crate::runtime_activity::ActivityGate,
+) -> tokio::sync::OwnedRwLockWriteGuard<()> {
+    loop {
+        if let Some(idle) = gate.try_idle() {
+            return idle;
+        }
+        // A release can race the notification subscription, and the last
+        // reader can still hold its runtime lock when it notifies waiters.
+        tokio::select! {
+            () = gate.changed() => {},
+            () = tokio::time::sleep(Duration::from_secs(1)) => {},
+        }
+    }
+}
+
 fn prepare_server_exec(cmd: &mut std::process::Command, socket_path: &std::path::Path) {
     // The replacement daemon must own the published socket paths. Unlink them
     // before exec so we never inherit a stale on-disk endpoint through reload.
@@ -284,11 +318,19 @@ pub(super) async fn await_reload_signal(
                 "prefer_selfdev_binary": signal.prefer_selfdev_binary,
             }),
         );
+        let hosted_idle = if signal.rollout.is_none() && hosted_daemon() {
+            Some(wait_for_hosted_idle(crate::runtime_activity::global()).await)
+        } else {
+            None
+        };
         let reload_started = std::time::Instant::now();
         if signal.rollout.is_none() {
             mark_reload_starting(&signal);
         }
         super::acknowledge_reload_signal(&signal);
+        if hosted_idle.is_some() {
+            super::client_session::notify_reloading(swarm_members).await;
+        }
 
         let verify_exec = private_verify_exec_binary().is_some_and(|binary| {
             signal
@@ -465,6 +507,7 @@ pub(super) async fn await_reload_signal(
                 swarm_members,
                 signal.triggering_session.as_deref(),
                 &snapshot,
+                hosted_idle.is_none(),
             )
             .await;
             super::checkpoint_swarm_workers_for_restart(&swarm_state).await;
@@ -474,15 +517,19 @@ pub(super) async fn await_reload_signal(
                 serde_json::json!({}),
             );
 
-            let unfinished = graceful_shutdown_sessions(
-                &signal.request_id,
-                &sessions,
-                swarm_members,
-                &shutdown_signals,
-                &swarm_event_tx,
-                signal.triggering_session.as_deref(),
-            )
-            .await;
+            let unfinished = if hosted_idle.is_some() {
+                Vec::new()
+            } else {
+                graceful_shutdown_sessions(
+                    &signal.request_id,
+                    &sessions,
+                    swarm_members,
+                    &shutdown_signals,
+                    &swarm_event_tx,
+                    signal.triggering_session.as_deref(),
+                )
+                .await
+            };
             if signal
                 .rollout
                 .as_ref()
@@ -573,7 +620,7 @@ pub(super) async fn await_reload_signal(
                 if verify_exec {
                     cmd.args(["--no-update", "--no-selfdev", "--debug-socket"]);
                 }
-                cmd.arg("serve").arg("--socket").arg(socket.as_os_str());
+                super::lifecycle::append_reexec_serve_args(&mut cmd, &socket);
                 // A daemon an embedder's seat once spawned carries that seat's
                 // identity; its replacement must not keep it.
                 jcode_env::remove_embedder_seat_env(&mut cmd);
@@ -724,6 +771,7 @@ pub(super) async fn persist_reload_recovery_intents(
         swarm_members,
         triggering_session,
         &crate::turn_activity::global().snapshot(),
+        true,
     )
     .await;
 }
@@ -744,6 +792,7 @@ async fn persist_reload_recovery_intents_from_snapshot(
     swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
     triggering_session: Option<&str>,
     activity: &crate::turn_activity::ActivitySnapshot,
+    interrupting: bool,
 ) {
     let candidates = {
         let members = swarm_members.read().await;
@@ -784,7 +833,7 @@ async fn persist_reload_recovery_intents_from_snapshot(
         let Some(directive) = ReloadContext::recovery_directive_for_session(
             &session_id,
             reload_ctx.as_ref(),
-            true,
+            interrupting,
             None,
         ) else {
             super::reload_trace::record_value(

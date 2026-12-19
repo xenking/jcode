@@ -1,6 +1,7 @@
 #[test]
 fn test_body_cache_state_keeps_multiple_width_entries() {
     let key_a = BodyCacheKey {
+        swarm_members_signature: 0,
         width: 40,
         diff_mode: crate::config::DiffDisplayMode::Off,
         messages_version: 1,
@@ -105,6 +106,7 @@ fn test_body_cache_state_keeps_multiple_width_entries() {
 #[test]
 fn test_body_cache_state_does_not_reuse_a_different_mermaid_aspect_profile() {
     let key = BodyCacheKey {
+        swarm_members_signature: 0,
         width: 80,
         diff_mode: crate::config::DiffDisplayMode::Off,
         messages_version: 1,
@@ -140,6 +142,7 @@ fn test_body_cache_state_evicts_oldest_entries() {
 
     for idx in 0..(BODY_CACHE_MAX_ENTRIES + 2) {
         let key = BodyCacheKey {
+            swarm_members_signature: 0,
             width: 40 + idx as u16,
             diff_mode: crate::config::DiffDisplayMode::Off,
             messages_version: 1,
@@ -184,6 +187,7 @@ fn test_body_cache_state_evicts_oldest_entries() {
 #[test]
 fn test_body_cache_state_accepts_large_single_entry_within_total_budget() {
     let key = BodyCacheKey {
+        swarm_members_signature: 0,
         width: 120,
         diff_mode: crate::config::DiffDisplayMode::Off,
         messages_version: 99,
@@ -216,6 +220,7 @@ fn test_body_cache_state_accepts_large_single_entry_within_total_budget() {
 #[test]
 fn test_body_cache_state_retains_oversized_hot_entry() {
     let key = BodyCacheKey {
+        swarm_members_signature: 0,
         width: 140,
         diff_mode: crate::config::DiffDisplayMode::Off,
         messages_version: 120,
@@ -249,6 +254,7 @@ fn test_body_cache_state_retains_oversized_hot_entry() {
 #[test]
 fn test_body_cache_state_keeps_two_oversized_width_entries_hot() {
     let key_a = BodyCacheKey {
+        swarm_members_signature: 0,
         width: 140,
         diff_mode: crate::config::DiffDisplayMode::Off,
         messages_version: 120,
@@ -289,6 +295,7 @@ fn test_body_cache_state_keeps_two_oversized_width_entries_hot() {
 #[test]
 fn test_body_cache_state_uses_oversized_hot_entry_as_incremental_base() {
     let key = BodyCacheKey {
+        swarm_members_signature: 0,
         width: 140,
         diff_mode: crate::config::DiffDisplayMode::Off,
         messages_version: 120,
@@ -566,6 +573,7 @@ fn test_prepare_body_incremental_applies_compaction_prompt_offset() {
 #[test]
 fn test_full_prep_cache_state_keeps_multiple_width_entries() {
     let key_a = FullPrepCacheKey {
+        swarm_members_signature: 0,
         width: 40,
         height: 20,
         diff_mode: crate::config::DiffDisplayMode::Off,
@@ -668,6 +676,7 @@ fn test_full_prep_cache_state_keeps_multiple_width_entries() {
 #[test]
 fn test_full_prep_cache_state_does_not_reuse_a_different_mermaid_aspect_profile() {
     let key = FullPrepCacheKey {
+        swarm_members_signature: 0,
         width: 80,
         height: 30,
         diff_mode: crate::config::DiffDisplayMode::Off,
@@ -705,6 +714,7 @@ fn test_full_prep_cache_state_evicts_oldest_entries() {
 
     for idx in 0..(FULL_PREP_CACHE_MAX_ENTRIES + 2) {
         let key = FullPrepCacheKey {
+            swarm_members_signature: 0,
             width: 40 + idx as u16,
             height: 20,
             diff_mode: crate::config::DiffDisplayMode::Off,
@@ -753,6 +763,7 @@ fn test_full_prep_cache_state_evicts_oldest_entries() {
 #[test]
 fn test_full_prep_cache_state_accepts_large_single_entry_within_total_budget() {
     let key = FullPrepCacheKey {
+        swarm_members_signature: 0,
         width: 120,
         height: 40,
         diff_mode: crate::config::DiffDisplayMode::Off,
@@ -788,6 +799,7 @@ fn test_full_prep_cache_state_accepts_large_single_entry_within_total_budget() {
 #[test]
 fn test_full_prep_cache_state_retains_oversized_hot_entry() {
     let key = FullPrepCacheKey {
+        swarm_members_signature: 0,
         width: 140,
         height: 42,
         diff_mode: crate::config::DiffDisplayMode::Off,
@@ -825,6 +837,7 @@ fn test_full_prep_cache_state_retains_oversized_hot_entry() {
 #[test]
 fn test_full_prep_cache_state_keeps_two_oversized_width_entries_hot() {
     let key_a = FullPrepCacheKey {
+        swarm_members_signature: 0,
         width: 140,
         height: 42,
         diff_mode: crate::config::DiffDisplayMode::Off,
@@ -1054,6 +1067,7 @@ use cache_equivalence::assert_prepared_equivalent;
 fn test_full_prep_cache_drops_superseded_streaming_frames() {
     let mut cache = FullPrepCacheState::default();
     let key_for = |streaming_text_len: usize, width: u16| FullPrepCacheKey {
+        swarm_members_signature: 0,
         width,
         height: 20,
         diff_mode: crate::config::DiffDisplayMode::Off,
@@ -1114,6 +1128,7 @@ fn test_full_prep_cache_drops_superseded_streaming_frames() {
 fn test_body_cache_drops_superseded_message_versions() {
     let mut cache = BodyCacheState::default();
     let key_for = |width: u16, version: u64| BodyCacheKey {
+        swarm_members_signature: 0,
         width,
         diff_mode: crate::config::DiffDisplayMode::Off,
         messages_version: version,

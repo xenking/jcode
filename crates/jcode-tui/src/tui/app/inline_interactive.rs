@@ -21,6 +21,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 #[path = "inline_interactive/helpers.rs"]
 mod helpers;
+#[path = "inline_interactive/model_filter.rs"]
+mod model_filter;
+#[path = "inline_interactive/model_release.rs"]
+mod model_release;
 #[path = "inline_interactive/openers.rs"]
 mod openers;
 #[path = "inline_interactive/preview.rs"]
@@ -395,11 +399,12 @@ fn next_model_favorite_after_current(picker: &InlineInteractiveState) -> Option<
 }
 
 fn picker_is_runtime_model_picker(picker: &InlineInteractiveState) -> bool {
-    picker.kind == PickerKind::Model
-        && picker
-            .entries
-            .iter()
-            .any(|entry| matches!(entry.action, PickerAction::Model))
+    picker.is_loading_model_picker()
+        || (picker.kind == PickerKind::Model
+            && picker
+                .entries
+                .iter()
+                .any(|entry| matches!(entry.action, PickerAction::Model)))
 }
 
 /// Which `/agents` view is open, if any.
@@ -466,21 +471,34 @@ fn model_picker_route_is_current(
     if model_name != current_model {
         return false;
     }
+    if let Some(method) = current_api_method {
+        use jcode_provider_core::AuthRoute;
+        // Session credentials may use `openai-api` while the catalog uses
+        // `openai-api-key`. Never fold two different named OAuth accounts.
+        let same_credential =
+            AuthRoute::parse_explicit_credential_prefix(method).is_some_and(|auth| {
+                AuthRoute::parse_explicit_credential_prefix(&route.api_method) == Some(auth)
+            });
+        if !same_credential && !route.api_method.eq_ignore_ascii_case(method) {
+            return false;
+        }
+        // In a hosted catalog the transport is `serverless` but the column
+        // names the credential (e.g. `OpenAI (API key)`). Only a concrete
+        // method identifies that row, not a model name shared across accounts.
+        if current_provider.eq_ignore_ascii_case("serverless")
+            && (same_credential || jcode_provider_core::oauth_account_label(method).is_some())
+        {
+            return true;
+        }
+    }
     // Remote sessions whose catalog arrives as names-only do not carry a
     // provider name, so `current_provider` is the generic "remote"
     // placeholder. The model name was synthesized into a real provider route
     // (Copilot/OpenAI/...), so a provider-label comparison would never match
     // and the current model would not preselect. Fall back to name-only
     // matching in that case.
-    if current_provider.trim().eq_ignore_ascii_case("remote") {
-        return current_api_method
-            .map(|method| route.api_method.eq_ignore_ascii_case(method))
-            .unwrap_or(true);
-    }
-    jcode_provider_core::model_route_provider_labels_match(&route.provider, current_provider)
-        && current_api_method
-            .map(|method| route.api_method.eq_ignore_ascii_case(method))
-            .unwrap_or(true)
+    current_provider.trim().eq_ignore_ascii_case("remote")
+        || jcode_provider_core::model_route_provider_labels_match(&route.provider, current_provider)
 }
 
 const RECOMMENDED_MODELS: &[&str] = &[
@@ -688,46 +706,6 @@ impl App {
         }
     }
 
-    fn open_loading_model_picker(&mut self, current_model: &str) {
-        let model_label = if current_model.trim().is_empty() || current_model == "unknown" {
-            "Loading models…".to_string()
-        } else {
-            current_model.to_string()
-        };
-        self.clear_inline_view();
-        self.inline_interactive_state = Some(InlineInteractiveState {
-            kind: PickerKind::Model,
-            filtered: vec![0],
-            entries: vec![PickerEntry {
-                name: model_label,
-                options: vec![PickerOption {
-                    provider: self.provider.name().to_string(),
-                    api_method: "current".to_string(),
-                    available: true,
-                    detail: "updating model list…".to_string(),
-                    estimated_reference_cost_micros: None,
-                    icon: None,
-                }],
-                action: PickerAction::Model,
-                selected_option: 0,
-                is_current: true,
-                is_default: false,
-                is_favorite: false,
-                recommended: false,
-                recommendation_rank: usize::MAX,
-                usage_score: 0,
-                old: false,
-                created_date: None,
-                effort: None,
-            }],
-            selected: 0,
-            column: 0,
-            filter: String::new(),
-            preview: false,
-        });
-        self.set_status_notice("Updating model list…");
-    }
-
     fn start_model_picker_route_load(
         &mut self,
         signature: ModelPickerCacheSignature,
@@ -761,7 +739,7 @@ impl App {
     ) {
         self.model_picker_load_request_id = self.model_picker_load_request_id.wrapping_add(1);
         let request_id = self.model_picker_load_request_id;
-        let ctx = self.model_picker_build_context();
+        let ctx = self.model_picker_build_context(&signature);
         let (tx, rx) = std::sync::mpsc::channel();
         let build = move || {
             let routes_started = std::time::Instant::now();
@@ -915,37 +893,29 @@ impl App {
         preserve_input: bool,
         cache_entries: bool,
     ) -> Vec<crate::provider::ModelRoute> {
-        let ctx = self.model_picker_build_context();
+        let ctx = self.model_picker_build_context(&cache_signature);
         let outcome = Self::build_model_picker_entries(ctx, routes, routes_ms, picker_started);
         self.apply_built_model_picker(cache_signature, outcome, preserve_input, cache_entries)
     }
 
     /// Snapshot of the App state the picker entry builder needs, so the
     /// expensive build can run off the UI thread.
-    fn model_picker_build_context(&self) -> ModelPickerBuildContext {
+    fn model_picker_build_context(
+        &self,
+        signature: &ModelPickerCacheSignature,
+    ) -> ModelPickerBuildContext {
         ModelPickerBuildContext {
             is_remote: self.is_remote,
-            current_model: if self.is_remote {
-                self.remote_provider_model
-                    .clone()
-                    .unwrap_or_else(|| "unknown".to_string())
-            } else {
-                self.provider.model().to_string()
-            },
+            current_model: signature.current_model.clone(),
             current_provider: if self.is_remote {
-                self.remote_provider_name
-                    .clone()
-                    .unwrap_or_else(|| "remote".to_string())
+                signature.provider_name.clone()
             } else {
                 self.provider.display_name()
             },
-            remote_provider_name: self.remote_provider_name.clone(),
+            remote_provider_name: signature.remote_provider_name.clone(),
             current_api_method: self.current_route_api_method(),
-            current_effort: if self.is_remote {
-                self.remote_reasoning_effort.clone()
-            } else {
-                self.provider.reasoning_effort()
-            },
+            serverless_account_key: signature.serverless_account_key.clone(),
+            current_effort: signature.reasoning_effort.clone(),
             recent_authenticated_provider: self
                 .recent_authenticated_provider
                 .as_ref()
@@ -1218,9 +1188,15 @@ impl App {
                 Ok(true)
             }
             KeyCode::Enter => {
+                self.note_picker_command();
                 if let Some(ref mut picker) = self.inline_interactive_state {
                     if picker.filtered.is_empty() {
-                        self.inline_interactive_state = None;
+                        if picker.is_loading_model_picker() {
+                            // Focus the picker so the catalog can replace it in place.
+                            picker.preview = false;
+                        } else {
+                            self.inline_interactive_state = None;
+                        }
                         self.input.clear();
                         self.cursor_pos = 0;
                         return Ok(true);
@@ -1453,12 +1429,13 @@ impl App {
     /// level rows are ordinary model entries carrying `effort`, so the existing
     /// switch path applies model and level together.
     fn open_model_picker_effort_step(&mut self, entry: &PickerEntry) {
-        let ctx = self.model_picker_build_context();
-        let rows = model_picker_stage::effort_entries(
-            entry,
-            &ctx.current_model,
-            ctx.current_effort.as_deref(),
-        );
+        let model = crate::tui::TuiState::provider_model(self);
+        let effort = if self.is_remote {
+            self.remote_reasoning_effort.clone()
+        } else {
+            self.provider.reasoning_effort()
+        };
+        let rows = model_picker_stage::effort_entries(entry, &model, effort.as_deref());
         let Some(kind) = self
             .inline_interactive_state
             .as_ref()
@@ -1474,7 +1451,7 @@ impl App {
             .iter()
             .position(|row| row.is_current)
             .or_else(|| {
-                let current = ctx.current_effort.as_deref();
+                let current = effort.as_deref();
                 rows.iter().position(|row| row.effort.as_deref() == current)
             })
             .or_else(|| {

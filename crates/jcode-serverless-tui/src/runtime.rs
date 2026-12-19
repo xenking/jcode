@@ -1,6 +1,11 @@
 //! Dashboard startup, background polling, and terminal lifecycle.
 
 use super::*;
+use std::sync::mpsc;
+
+mod input;
+mod open;
+pub(super) use input::Input;
 
 #[cfg(target_os = "linux")]
 #[path = "replacement.rs"]
@@ -9,10 +14,17 @@ mod replacement;
 pub(super) fn run() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let onboarding = onboarding_dash::requested(&args);
+    let sandbox = sandbox::requested(&args);
+    anyhow::ensure!(
+        !sandbox || !onboarding,
+        "Choose sandbox or onboarding, not both"
+    );
     if args.iter().any(|a| a == "-h" || a == "--help") {
         println!(
             "{}",
-            if onboarding {
+            if sandbox {
+                sandbox::HELP
+            } else if onboarding {
                 onboarding_dash::HELP
             } else {
                 HELP
@@ -26,7 +38,25 @@ pub(super) fn run() -> Result<()> {
             .and_then(|i| args.get(i + 1).cloned())
     };
     let demo = args.iter().any(|a| a == "--demo");
-    let dump_mode = args.iter().any(|a| a == "--dump");
+    let dump_size = if args.iter().any(|a| a == "--dump") {
+        Some(
+            match value("--dump").filter(|value| !value.starts_with('-')) {
+                Some(size) => parse_dump_size(&size)?,
+                None => (120, 34),
+            },
+        )
+    } else {
+        None
+    };
+    // Sandbox has a separate read-only data source. Never load gateway
+    // credentials, fetch sessions, or start the host/billing/history pollers.
+    if sandbox {
+        anyhow::ensure!(
+            !args.iter().any(|a| a == "--logs"),
+            "No logs in sandbox mode"
+        );
+        return sandbox::run(demo, dump_size);
+    }
     let aws = !demo && !onboarding && args.iter().any(|a| a == "--aws");
     let gateway_url = value("--gateway")
         .or_else(|| {
@@ -37,6 +67,7 @@ pub(super) fn run() -> Result<()> {
         .unwrap_or_else(|| "http://127.0.0.1:8788".to_string());
     let admin_token = match value("--admin-token") {
         Some(token) => Some(token),
+        None if demo && !args.iter().any(|a| a == "--logs") => None,
         None => load_admin_token()?,
     };
 
@@ -48,208 +79,228 @@ pub(super) fn run() -> Result<()> {
         );
     }
 
-    let (snapshot, last_error) = if demo {
-        (Some(demo_snapshot()), None)
-    } else {
-        match fetch_status(&gateway_url, admin_token.as_deref()) {
-            Ok(snapshot) => (Some(snapshot), None),
-            Err(error) => (None, Some(error.to_string())),
-        }
-    };
-
-    let state = DashboardState {
-        notice: None,
+    let mut state = DashboardState {
         gateway_url: gateway_url.clone(),
         demo,
-        snapshot,
-        billing: Default::default(),
-        aws_host: None,
-        last_error,
-        last_fetch_unix_s: now_unix_s(),
-        poll_count: 1,
+        ..Default::default()
     };
-
-    let view = View::default();
-
-    if dump_mode {
-        let mut dump_state = state;
-        if aws {
-            dump_state.aws_host = Some(fetch_aws_host());
+    if demo {
+        state.snapshot = Some(Snapshot::prepare(demo_snapshot()));
+        state.history = Arc::new(history::Saved {
+            loaded: true,
+            ..Default::default()
+        });
+    }
+    if let Some((w, h)) = dump_size {
+        if !demo {
+            // A one-shot dump needs both results, but neither depends on the other.
+            let mut host = None;
+            let result = std::thread::scope(|scope| {
+                if aws {
+                    scope.spawn(|| host = Some(aws::fetch(&aws::region())));
+                }
+                fetch_status(&gateway_url, admin_token.as_deref()).map(Snapshot::prepare)
+            });
+            state.publish(result);
+            state.aws_host = host;
         }
-        let (w, h) = match value("--dump").filter(|value| !value.starts_with('-')) {
-            Some(size) => parse_dump_size(&size)?,
-            None => (120, 34),
-        };
+        let view = View::default();
         let frame = if onboarding {
-            onboarding_dash::dump(&view, &dump_state, w, h)?
+            onboarding_dash::dump(&view, &state, w, h)?
         } else {
-            dump(&view, &dump_state, w, h)?
+            dump(&view, &state, w, h)?
         };
         print!("{frame}");
         return Ok(());
     }
 
-    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
-        eprintln!(
-            "jcode-serverless-tui: interactive mode needs a terminal. Use --dump for plain text."
-        );
-        std::process::exit(2);
+    interactive(state, admin_token, onboarding, aws)
+}
+
+fn interactive(
+    state: DashboardState,
+    admin_token: Option<String>,
+    onboarding: bool,
+    aws: bool,
+) -> Result<()> {
+    let (mut screen, mut view) = Screen::open()?;
+    let demo = state.demo;
+    if onboarding {
+        view.tabs[0] %= onboarding_dash::FILTERS.len();
     }
-
-    #[cfg(target_os = "linux")]
-    let (mut watcher, mut view) = (replacement::Watch::start(), replacement::saved_view());
-    #[cfg(not(target_os = "linux"))]
-    let mut view = view;
-
+    let mut displayed = state.clone();
     let shared = Arc::new(Mutex::new(state));
     if aws {
-        billing::start(Arc::clone(&shared));
+        billing::start(shared.clone());
+        aws::start(shared.clone());
     }
-    if !demo && !onboarding {
-        history::start(gateway_url.clone(), admin_token.clone());
-    }
-    let (refresh_tx, refresh_rx) = std::sync::mpsc::channel::<()>();
-
-    // Background 1s real-time gateway poller + 15s AWS EC2 host poller.
-    {
-        let shared = Arc::clone(&shared);
-        let url = gateway_url.clone();
-        let admin_token = admin_token.clone();
-        std::thread::spawn(move || {
-            let mut last_aws = Instant::now() - Duration::from_secs(60);
-            loop {
-                if !demo {
-                    match fetch_status(&url, admin_token.as_deref()) {
-                        Ok(snap) => {
-                            let mut s = dashboard_lock(&shared);
-                            s.snapshot = Some(snap);
-                            s.last_error = None;
-                            s.last_fetch_unix_s = now_unix_s();
-                            s.poll_count = s.poll_count.wrapping_add(1);
-                        }
-                        Err(err) => {
-                            let mut s = dashboard_lock(&shared);
-                            s.last_error = Some(err.to_string());
-                            s.last_fetch_unix_s = now_unix_s();
-                            s.poll_count = s.poll_count.wrapping_add(1);
-                        }
-                    }
-                }
-                if aws && last_aws.elapsed() >= Duration::from_secs(15) {
-                    let host = fetch_aws_host();
-                    dashboard_lock(&shared).aws_host = Some(host);
-                    last_aws = Instant::now();
-                }
-                match refresh_rx.recv_timeout(Duration::from_secs(1)) {
-                    Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
-                }
-            }
-        });
-    }
-
-    enable_raw_mode()?;
-    let mut terminal_mode = TerminalMode(true);
-    let mut stdout = std::io::stdout();
-    execute!(stdout, EnterAlternateScreen)?;
-    let backend = ratatui::backend::CrosstermBackend::new(stdout);
-    let mut terminal = Terminal::new(backend)?;
-
+    // The first request runs in this poller too. Opening the terminal never
+    // waits on a gateway, and startup does not issue two back-to-back reads.
+    let refresh = (!demo).then(|| {
+        start_status(
+            shared.clone(),
+            displayed.gateway_url.clone(),
+            admin_token.clone(),
+        )
+    });
+    let mut history = history::Poller::default();
+    let mut loader = open::Loader::default();
+    let mut dirty = true;
+    let mut next_draw = Instant::now();
+    let mut manual = false;
     loop {
-        #[cfg(target_os = "linux")]
-        if let Some(watch) = &mut watcher
-            && watch.changed()
-        {
-            terminal_mode.restore()?;
-            let error = watch.exec(&view);
-            enable_raw_mode()?;
-            terminal_mode.0 = true;
-            execute!(terminal.backend_mut(), EnterAlternateScreen)?;
-            terminal.clear()?;
-            dashboard_lock(&shared).last_error = Some(format!("Dashboard reload failed: {error}"));
+        if let Some(error) = screen.reload(&view)? {
+            displayed.notice = Some(format!("Dashboard reload failed: {error}"));
+            dirty = true;
         }
-        let snap = dashboard_lock(&shared).clone();
-        terminal.draw(|f| {
-            if onboarding {
-                onboarding_dash::draw(f, &view, &snap)
-            } else {
-                draw(f, &view, &snap)
+        if !demo && !onboarding {
+            dirty |= history.update(
+                &mut displayed,
+                view.history_visible(),
+                manual,
+                admin_token.as_deref(),
+            );
+        }
+        manual = false;
+        if let Some(result) = loader.poll() {
+            let shown = result.and_then(|ready| ready.show(&mut screen));
+            displayed.notice = shown.err().map(|e| format!("{e:#}"));
+            dirty = true;
+        }
+        dirty |= displayed.sync(&shared, Instant::now() >= next_draw);
+        if dirty {
+            view.clamp_cursors(&displayed, onboarding);
+            let mut animated = false;
+            screen.terminal.draw(|f| {
+                if onboarding {
+                    onboarding_dash::draw(f, &view, &displayed);
+                } else {
+                    animated = draw(f, &view, &displayed);
+                }
+            })?;
+            next_draw = Instant::now()
+                + if animated {
+                    SPINNER_TICK
+                } else {
+                    Duration::from_secs(1)
+                };
+            dirty = false;
+        }
+        // Crossterm wakes immediately on input. Only check background work on
+        // timeouts, not a complete clone and render of an unchanged screen.
+        let wait = next_draw.saturating_duration_since(Instant::now());
+        let check_ms = if loader.pending() || displayed.poll_count == 0 && !demo {
+            10
+        } else {
+            50
+        };
+        let input = Input::read(wait.min(Duration::from_millis(check_ms)))?;
+        dirty |= input.resized;
+        for key in input.keys {
+            if key.code == KeyCode::Enter {
+                if !loader.pending()
+                    && let Some(notice) = loader.open(
+                        &displayed,
+                        &view,
+                        onboarding,
+                        &shared,
+                        admin_token.as_deref(),
+                    )
+                {
+                    displayed.notice = Some(notice);
+                    dirty = true;
+                }
+                continue;
             }
-        })?;
-        let mut do_refresh = false;
-        if event::poll(Duration::from_millis(150))?
-            && let Event::Key(k) = event::read()?
-            && k.kind == KeyEventKind::Press
-        {
-            dashboard_lock(&shared).notice = None;
-            if k.code == KeyCode::Enter
-                && (onboarding
-                    || (view.focus == Panel::Workers
-                        && matches!(view.tabs[Panel::Workers as usize], 0 | 4 | 5)))
+            if key.code == KeyCode::Esc && loader.pending() {
+                loader.cancel();
+                displayed.notice = None;
+                dirty = true;
+                continue;
+            }
+            let before = view;
+            let keep_running = if onboarding {
+                onboarding_dash::on_key(&mut view, key.code, key.modifiers, &mut manual)
+            } else {
+                view.on_key(key.code, key.modifiers, &mut manual)
+            };
+            if !keep_running {
+                return screen.close();
+            }
+            view.clamp_cursors(&displayed, onboarding);
+            if view != before {
+                loader.cancel();
+                dirty = true;
+            }
+            if !loader.pending() {
+                dirty |= displayed.notice.take().is_some();
+            }
+        }
+        if manual && let Some(tx) = &refresh {
+            match tx.try_send(()) {
+                Ok(()) | Err(mpsc::TrySendError::Full(())) => {}
+                Err(mpsc::TrySendError::Disconnected(())) => {
+                    anyhow::bail!("dashboard poller stopped")
+                }
+            }
+        }
+    }
+}
+
+impl DashboardState {
+    /// Pollers own the latest telemetry. Notices, history and Enter selection
+    /// belong to the UI and stay consistent with the last frame until a swap.
+    fn sync(&mut self, shared: &Mutex<Self>, tick: bool) -> bool {
+        let latest = dashboard_lock(shared);
+        if !tick && self.poll_count == latest.poll_count {
+            return false;
+        }
+        let next = Self {
+            notice: self.notice.take(),
+            history: self.history.clone(),
+            ..latest.clone()
+        };
+        drop(latest);
+        *self = next;
+        true
+    }
+
+    /// Return the retired generation for destruction outside the short lock.
+    fn publish(&mut self, result: Result<Arc<Snapshot>>) -> Option<Arc<Snapshot>> {
+        self.poll_count = self.poll_count.wrapping_add(1);
+        match result {
+            Ok(snapshot) => {
+                self.last_fetch_unix_s = now_unix_s();
+                self.last_error = None;
+                self.snapshot.replace(snapshot)
+            }
+            Err(error) => {
+                self.last_error = Some(error.to_string());
+                None
+            }
+        }
+    }
+}
+
+fn start_status(
+    shared: Arc<Mutex<DashboardState>>,
+    url: String,
+    token: Option<String>,
+) -> mpsc::SyncSender<()> {
+    let (tx, rx) = mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        loop {
+            let result = fetch_status(&url, token.as_deref()).map(Snapshot::prepare);
+            let retired = dashboard_lock(&shared).publish(result);
+            drop(retired);
+            if let Err(mpsc::RecvTimeoutError::Disconnected) =
+                rx.recv_timeout(Duration::from_secs(1))
             {
-                let target = snap.snapshot.as_ref().and_then(|s| {
-                    if onboarding {
-                        onboarding_dash::selected_session(s, &view)
-                    } else {
-                        session_columns::selected_session(s, view.cursor[Panel::Workers as usize])
-                    }
-                    .map(|(t, id)| (tenant_email(s, &t).to_owned(), t, id))
-                });
-                if let Some((email, tenant, session)) = target {
-                    let refresh = {
-                        let (gateway_url, admin_token, shared, session) = (
-                            gateway_url.clone(),
-                            admin_token.clone(),
-                            Arc::clone(&shared),
-                            session.clone(),
-                        );
-                        move || -> Result<_> {
-                            let saved = transcript::fetch(
-                                &gateway_url,
-                                admin_token.as_deref(),
-                                &tenant,
-                                &session,
-                            )?;
-                            let mut file = transcript::to_session(
-                                &saved,
-                                &session,
-                                &format!("{email} · {session}"),
-                            )?;
-                            if let Some(s) = dashboard_lock(&shared).snapshot.as_ref() {
-                                transcript::apply_live_metadata(&mut file, s, &tenant, &session);
-                            }
-                            Ok(file)
-                        }
-                    };
-                    let result = refresh().and_then(|file| {
-                        terminal_mode.restore()?;
-                        let shown = transcript::replay(&file, &session, refresh);
-                        enable_raw_mode()?;
-                        terminal_mode.0 = true;
-                        execute!(terminal.backend_mut(), EnterAlternateScreen)?;
-                        terminal.clear()?;
-                        shown
-                    });
-                    if let Err(error) = result {
-                        dashboard_lock(&shared).notice =
-                            Some(format!("View session {session}: {error:#}"));
-                    }
-                }
-            } else if onboarding {
-                if !onboarding_dash::on_key(&mut view, k.code, k.modifiers, &mut do_refresh) {
-                    break;
-                }
-            } else if !view.on_key(k.code, k.modifiers, &mut do_refresh) {
                 break;
             }
         }
-        if do_refresh {
-            refresh_tx.send(()).context("dashboard poller stopped")?;
-        }
-    }
-
-    terminal_mode.restore()?;
-    Ok(())
+    });
+    tx
 }
 
 pub(super) fn dashboard_lock(
@@ -260,6 +311,66 @@ pub(super) fn dashboard_lock(
         shared.clear_poison();
         poisoned.into_inner()
     })
+}
+
+pub(super) struct Screen {
+    pub terminal: Terminal<ratatui::backend::CrosstermBackend<std::io::BufWriter<std::io::Stdout>>>,
+    mode: TerminalMode,
+    #[cfg(target_os = "linux")]
+    watcher: Option<replacement::Watch>,
+}
+
+impl Screen {
+    pub fn open() -> Result<(Self, View)> {
+        if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+            eprintln!("Interactive mode needs a terminal. Use --dump for plain text.");
+            std::process::exit(2);
+        }
+        #[cfg(target_os = "linux")]
+        let view = replacement::saved_view();
+        #[cfg(not(target_os = "linux"))]
+        let view = View::default();
+        enable_raw_mode()?;
+        let mode = TerminalMode(true);
+        let mut stdout = std::io::stdout();
+        execute!(stdout, EnterAlternateScreen)?;
+        let writer = std::io::BufWriter::with_capacity(64 * 1024, stdout);
+        let terminal = Terminal::new(ratatui::backend::CrosstermBackend::new(writer))?;
+        Ok((
+            Self {
+                terminal,
+                mode,
+                #[cfg(target_os = "linux")]
+                watcher: replacement::Watch::start(),
+            },
+            view,
+        ))
+    }
+
+    pub fn reload(&mut self, _view: &View) -> Result<Option<std::io::Error>> {
+        #[cfg(target_os = "linux")]
+        if let Some(watch) = &mut self.watcher
+            && watch.changed()
+        {
+            self.mode.restore()?;
+            let error = watch.exec(_view);
+            self.resume()?;
+            return Ok(Some(error));
+        }
+        Ok(None)
+    }
+
+    fn resume(&mut self) -> Result<()> {
+        enable_raw_mode()?;
+        self.mode.0 = true;
+        execute!(self.terminal.backend_mut(), EnterAlternateScreen)?;
+        self.terminal.clear()?;
+        Ok(())
+    }
+
+    pub fn close(mut self) -> Result<()> {
+        self.mode.restore()
+    }
 }
 
 /// Restore the terminal even if drawing, input, or a poller notification fails.
@@ -313,17 +424,52 @@ mod tests {
     }
 
     #[test]
+    fn new_generations_wake_the_view_and_failed_polls_keep_last_good_data() {
+        let shared = Mutex::new(DashboardState::default());
+        let mut view = DashboardState {
+            notice: Some("loading".into()),
+            ..Default::default()
+        };
+        let list = view.history.clone();
+        let original = Snapshot::prepare(demo_snapshot());
+        assert!(!view.sync(&shared, false));
+        assert!(view.sync(&shared, true));
+        assert!(
+            dump(&View::default(), &view, 120, 30)
+                .unwrap()
+                .contains("Connecting")
+        );
+        dashboard_lock(&shared).publish(Ok(original.clone()));
+        assert!(view.sync(&shared, false));
+        assert!(!view.sync(&shared, false));
+        assert!(Arc::ptr_eq(view.snapshot.as_ref().unwrap(), &original));
+        dashboard_lock(&shared).last_fetch_unix_s = 123;
+        dashboard_lock(&shared).publish(Err(anyhow::anyhow!("timeout")));
+        assert!(view.sync(&shared, false));
+        assert_eq!(view.last_fetch_unix_s, 123);
+        assert!(Arc::ptr_eq(view.snapshot.as_ref().unwrap(), &original));
+        assert!(
+            dump(&View::default(), &view, 120, 30)
+                .unwrap()
+                .contains("Stale")
+        );
+        dashboard_lock(&shared).publish(Ok(Snapshot::prepare(demo_snapshot())));
+        assert!(view.sync(&shared, false));
+        assert!(!Arc::ptr_eq(view.snapshot.as_ref().unwrap(), &original));
+        assert!(view.last_error.is_none());
+        assert!(Arc::ptr_eq(&view.history, &list));
+        assert_eq!(view.notice.as_deref(), Some("loading"));
+    }
+
+    #[test]
     fn a_poisoned_dashboard_lock_keeps_the_last_snapshot_available() {
         let shared = Mutex::new(DashboardState {
             notice: None,
             gateway_url: "http://unused".into(),
             demo: true,
-            snapshot: Some(demo_snapshot()),
-            billing: Default::default(),
-            aws_host: None,
-            last_error: None,
-            last_fetch_unix_s: 0,
+            snapshot: Some(Snapshot::prepare(demo_snapshot())),
             poll_count: 7,
+            ..Default::default()
         });
         let _panic = std::panic::catch_unwind(|| {
             let _guard = shared.lock().unwrap();

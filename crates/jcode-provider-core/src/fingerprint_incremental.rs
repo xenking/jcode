@@ -98,7 +98,7 @@ impl ResponsesFingerprintCache {
         stable_item_count: usize,
         tool_count: usize,
         extra_fields: &[(&str, String)],
-    ) -> Vec<u64> {
+    ) -> jcode_message_types::cache::WireInput {
         let items = request["input"].as_array().map_or(&[][..], Vec::as_slice);
         let fingerprints = self.fingerprints(request, stable_item_count);
         capture_request_input(
@@ -117,7 +117,11 @@ impl ResponsesFingerprintCache {
             Some(tool_count),
             extra_fields,
         );
-        fingerprints.items.0
+        jcode_message_types::cache::WireInput {
+            system: fingerprints.system.map(|(hash, _)| hash),
+            tools: fingerprints.tools.map(|(hash, _)| hash),
+            items: fingerprints.items.0,
+        }
     }
 
     pub(super) fn fingerprints(

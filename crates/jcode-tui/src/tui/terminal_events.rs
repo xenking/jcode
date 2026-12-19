@@ -1,4 +1,4 @@
-//! Runtime terminal-background queries using the existing crossterm reader.
+//! Startup and runtime terminal-background queries using the crossterm reader.
 //!
 //! Never run colorsaurus once an event reader exists: two stdin readers race
 //! and a color report can become composer input. Crossterm 0.29 decodes OSC
@@ -269,6 +269,21 @@ impl RuntimeTheme {
         self.reports.push(event, now);
     }
 
+    /// Stop at the first input or complete reply. Neither is removed from
+    /// the filter here, so priming the first frame never consumes a key.
+    fn read_available(&mut self) -> io::Result<()> {
+        for _ in 0..64 {
+            if !self.reports.ready.is_empty()
+                || self.reports.mode.is_some()
+                || !crossterm::event::poll(Duration::ZERO)?
+            {
+                break;
+            }
+            self.ingest(crossterm::event::read()?, Instant::now());
+        }
+        Ok(())
+    }
+
     /// Timer tick: expire a stale held report, then send a query if one is due.
     fn on_timer(&mut self, now: Instant) {
         self.reports.expire(now);
@@ -437,6 +452,21 @@ fn tmux_passthrough_enabled() -> bool {
     })
 }
 
+/// Overlap the OSC round trip with app setup, never a separate stdin reader.
+pub(super) fn request_initial_theme() {
+    if !super::theme_detect::runtime_queries_enabled() {
+        return;
+    }
+    let mut state = runtime().lock().unwrap_or_else(|error| error.into_inner());
+    let now = Instant::now();
+    // Ask tmux for its cached color now. Leave the live passthrough check
+    // (which may launch a subprocess) to the regular event loop.
+    if !super::inside_tmux() {
+        state.last_query = Some(now);
+    }
+    state.reports.query_background(now, false);
+}
+
 /// Crossterm resolves Windows keys using the active layout and discards the
 /// Kitty base-layout codepoint on Unix. Recover Ctrl letter bindings for
 /// the standard Cyrillic layout without translating text input or AltGr chords.
@@ -517,6 +547,16 @@ pub(super) struct EventStream {
 
 impl EventStream {
     pub(super) fn new() -> Self {
+        // Use a prompt reply for the first frame without delaying a silent
+        // terminal. A partial reply or queued paste stays in the same filter.
+        let mut state = runtime().lock().unwrap_or_else(|error| error.into_inner());
+        if state.reports.expecting_until.is_some() {
+            if let Err(error) = state.read_available() {
+                crate::logging::debug(&format!("Initial terminal event poll failed: {error}"));
+            }
+            state.reports.apply_detected_theme();
+        }
+        drop(state);
         Self {
             inner: crossterm::event::EventStream::new(),
             tick: Box::pin(tokio::time::sleep(Duration::ZERO)),

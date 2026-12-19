@@ -250,7 +250,7 @@ fn model_picker_top_hint(picker: &crate::tui::InlineInteractiveState) -> Option<
             .any(|entry| matches!(entry.action, crate::tui::PickerAction::Model));
     if is_runtime_model_picker {
         Some(
-            " keys: Ctrl+O set default · Ctrl+N favorite · Shift+Tab switch active model to next favorite",
+            " keys: type high or effort:all · Ctrl+O set default · Ctrl+N favorite · Shift+Tab next favorite",
         )
     } else {
         None
@@ -483,7 +483,9 @@ pub(super) fn model_suggestion_lines(
     }
     let dim = Style::default().fg(dim_color());
     if picker.filtered.is_empty() {
-        let message = if picker.filter.is_empty() {
+        let message = if picker.is_loading_model_picker() {
+            "Loading models…".to_string()
+        } else if picker.filter.is_empty() {
             "No matching models".to_string()
         } else {
             format!("No matching models for {}", picker.filter)
@@ -496,7 +498,13 @@ pub(super) fn model_suggestion_lines(
     let hint = model_picker_top_hint(picker);
     let hint_rows = usize::from(available_rows > 1);
     let notice_rows = usize::from(notice.is_some() && available_rows > hint_rows + 1);
-    let visible = crate::tui::composer_grammar::COMMAND_SUGGESTION_VISIBLE_LIMIT
+    const MODEL_SUGGESTION_VISIBLE_LIMIT: usize = 16;
+    let limit = if matches!(selected_entry.action, crate::tui::PickerAction::Model) {
+        MODEL_SUGGESTION_VISIBLE_LIMIT
+    } else {
+        crate::tui::composer_grammar::COMMAND_SUGGESTION_VISIBLE_LIMIT
+    };
+    let visible = limit
         .min(available_rows - hint_rows - notice_rows)
         .min(picker.filtered.len());
     let start = selected.saturating_sub(visible - 1);
@@ -846,7 +854,11 @@ pub(super) fn draw_inline_interactive(frame: &mut Frame, app: &dyn TuiState, are
 
     if picker.filtered.is_empty() {
         lines.push(Line::from(Span::styled(
-            "   no matches",
+            if picker.is_loading_model_picker() {
+                "   Loading models…"
+            } else {
+                "   no matches"
+            },
             Style::default().fg(dim_color()).italic(),
         )));
         frame.render_widget(Paragraph::new(lines), inner);

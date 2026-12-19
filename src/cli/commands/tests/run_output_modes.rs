@@ -101,6 +101,87 @@ async fn run_legacy_related_directions_do_not_add_turns_in_all_output_modes() {
 }
 
 #[tokio::test]
+async fn two_tool_free_pokes_stop_in_all_output_modes() {
+    let _guard = crate::storage::lock_test_env();
+    let _saved = SavedEnv::capture(&[
+        "JCODE_HOME",
+        "JCODE_RUN_AUTO_POKE",
+        "JCODE_RUN_AUTO_POKE_MAX_TURNS",
+    ]);
+    let home = tempfile::tempdir().unwrap();
+    crate::env::set_var("JCODE_HOME", home.path());
+    crate::env::set_var("JCODE_RUN_AUTO_POKE", "1");
+    // Bound a regression without letting the ordinary turn limit mask it.
+    crate::env::set_var("JCODE_RUN_AUTO_POKE_MAX_TURNS", "6");
+    #[derive(Clone)]
+    struct UpdatingProvider(String);
+    #[async_trait]
+    impl Provider for UpdatingProvider {
+        async fn complete(
+            &self,
+            messages: &[Message],
+            tools: &[ToolDefinition],
+            system: &str,
+            resume: Option<&str>,
+        ) -> Result<EventStream> {
+            // A peer updates the task without a tool call by the responding agent.
+            let mut todos = crate::todo::load_todos(&self.0)?;
+            todos[0].content.push('!');
+            crate::todo::save_todos(&self.0, &todos)?;
+            TestProvider.complete(messages, tools, system, resume).await
+        }
+        fn name(&self) -> &str {
+            "test"
+        }
+        fn fork(&self) -> Arc<dyn Provider> {
+            Arc::new(self.clone())
+        }
+    }
+    for (mode, format) in RUN_MODES {
+        for changed in [false, true] {
+            let session = crate::session::Session::create(None, None);
+            let provider: Arc<dyn Provider> = if changed {
+                Arc::new(UpdatingProvider(session.id().to_owned()))
+            } else {
+                Arc::new(TestProvider)
+            };
+            let mut agent = crate::agent::Agent::new_with_session(
+                provider.clone(),
+                Registry::empty(),
+                session,
+                None,
+            );
+            let mut todos = [test_todo("deploy", "pending", "high", None, None)];
+            crate::todo::save_todos(agent.session_id(), &todos).unwrap();
+            run_single_message_with_agent(
+                &mut agent,
+                provider,
+                "go",
+                RunOutput {
+                    format,
+                    last_message: None,
+                },
+            )
+            .await
+            .unwrap();
+            let session = crate::session::Session::load(agent.session_id()).unwrap();
+            let pokes = user_texts(&session)
+                .filter(|text| crate::todo::is_auto_poke_message(text))
+                .count();
+            assert_eq!(
+                pokes,
+                if changed { 2 } else { 1 },
+                "{mode}, changed={changed}"
+            );
+            if changed {
+                todos[0].content.push_str("!!!");
+            }
+            assert_eq!(crate::todo::load_todos(agent.session_id()).unwrap(), todos);
+        }
+    }
+}
+
+#[tokio::test]
 async fn run_video_attaches_once_in_all_output_modes() {
     let _guard = crate::storage::lock_test_env();
     let _saved = SavedEnv::capture(&[

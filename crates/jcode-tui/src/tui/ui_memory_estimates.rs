@@ -487,6 +487,7 @@ mod diagnostic_tests {
         let p = Arc::new(fixture());
         let frame = Arc::new(PreparedChatFrame::from_single(p.clone()));
         let body_key = BodyCacheKey {
+            swarm_members_signature: 0,
             width: 40,
             diff_mode: crate::config::DiffDisplayMode::Off,
             messages_version: 1,
@@ -503,6 +504,7 @@ mod diagnostic_tests {
             last_response_age_label: None,
         };
         let full_key = FullPrepCacheKey {
+            swarm_members_signature: 0,
             width: 40,
             height: 20,
             diff_mode: crate::config::DiffDisplayMode::Off,
@@ -528,6 +530,7 @@ mod diagnostic_tests {
             prepared_bytes: 0,
             msg_count: 3,
             prompt_offset: 0,
+            prompt_color_count: 0,
         };
         let mut body = BodyCacheState::default();
         body.entries.push_back(entry.clone());

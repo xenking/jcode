@@ -43,12 +43,12 @@ fn stamp(path: &std::path::Path) -> Option<FileStamp> {
 
 /// Snapshot and journal stamps of one session at a point in time.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-struct Fingerprint {
+pub(super) struct Fingerprint {
     snapshot: Option<FileStamp>,
     journal: Option<FileStamp>,
 }
 
-fn fingerprint(session_id: &str) -> Option<Fingerprint> {
+pub(super) fn fingerprint(session_id: &str) -> Option<Fingerprint> {
     let path = session_path(session_id).ok()?;
     let journal = session_journal_path_from_snapshot(&path);
     Some(Fingerprint {

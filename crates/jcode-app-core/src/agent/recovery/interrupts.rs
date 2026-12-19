@@ -292,15 +292,6 @@ impl Agent {
             drop(queue);
             crate::incoming_message::bind(self.session_id(), &self.soft_interrupt_queue);
             crate::incoming_message::notify_if_user(self.session_id(), source);
-            if matches!(
-                source,
-                SoftInterruptSource::User | SoftInterruptSource::JarvisUser
-            ) {
-                crate::wait_registry::notify_user_input(self.session_id());
-                if source == SoftInterruptSource::JarvisUser {
-                    crate::incoming_message::notify(self.session_id());
-                }
-            }
         } else {
             logging::warn(&format!(
                 "AGENT_SOFT_INTERRUPT_QUEUE_PUSH_FAILED session={} source={:?} urgent={} content_bytes={} content_chars={} image_count={} reason=queue_lock_poisoned",
@@ -428,12 +419,7 @@ impl Agent {
             "features": {
                 "memory_enabled": self.memory_enabled,
             },
-            "token_usage": {
-                "input": self.last_usage.input_tokens,
-                "output": self.last_usage.output_tokens,
-                "cache_read": self.last_usage.cache_read_input_tokens,
-                "cache_write": self.last_usage.cache_creation_input_tokens,
-            },
+            "token_usage": self.last_usage.debug_json(),
         })
     }
 
@@ -466,12 +452,7 @@ impl Agent {
                 "disabled_tools_count": self.disabled_tools.len(),
                 "tool_call_ids": self.tool_call_ids.len(),
                 "tool_result_ids": self.tool_result_ids.len(),
-                "last_usage": {
-                    "input": self.last_usage.input_tokens,
-                    "output": self.last_usage.output_tokens,
-                    "cache_read": self.last_usage.cache_read_input_tokens,
-                    "cache_write": self.last_usage.cache_creation_input_tokens,
-                },
+                "last_usage": self.last_usage.debug_json(),
             }
         })
     }
@@ -624,6 +605,12 @@ impl Agent {
                     }
                     blocks
                 });
+                if matches!(
+                    source,
+                    SoftInterruptSource::User | SoftInterruptSource::JarvisUser
+                ) {
+                    agent.auto_poke_guard = Default::default();
+                }
                 agent.add_message_with_display_role(Role::User, blocks, role);
                 let author = author.take();
                 agent.session.set_last_message_author(author.clone());
@@ -828,11 +815,31 @@ impl Agent {
         injected
     }
 
+    /// Both delivery confirmation and persistence must agree on provenance.
+    /// Only legacy events without a caller id need content-based recovery.
+    pub(crate) fn relayed_display_role(
+        content: &str,
+        display_role: Option<&str>,
+        client_ids: &[String],
+    ) -> Option<StoredDisplayRole> {
+        match display_role {
+            Some("user") => None,
+            Some("jarvis_user") => Some(StoredDisplayRole::JarvisUser),
+            Some("file_activity") => Some(StoredDisplayRole::FileActivity),
+            Some("background_task") => Some(StoredDisplayRole::BackgroundTask),
+            // Unknown future notice types must not acknowledge user input.
+            Some(_) => Some(StoredDisplayRole::System),
+            None if client_ids.is_empty() => crate::message::legacy_display_role(content),
+            None => None,
+        }
+    }
+
     /// Record a message a remote agent loop injected mid-turn, as if the
     /// local loop had injected it, and return the client notification.
     pub(super) fn record_relayed_soft_interrupt(
         &mut self,
         content: String,
+        display_role: Option<String>,
         client_ids: Vec<String>,
     ) -> ServerEvent {
         logging::info(&format!(
@@ -841,26 +848,22 @@ impl Agent {
             content.len(),
             client_ids.len()
         ));
-        // Gateway interleaves do not carry display roles. Keep this synthetic
-        // notice out of user prompt history, even on clients without a renderer.
-        let source =
-            if client_ids.is_empty() && content == crate::todo::SWARM_PARALLELISM_NUDGE_MESSAGE {
-                SoftInterruptSource::System
-            } else {
-                SoftInterruptSource::User
-            };
+        let role = Self::relayed_display_role(&content, display_role.as_deref(), &client_ids);
+        if matches!(role, None | Some(StoredDisplayRole::JarvisUser)) {
+            self.auto_poke_guard = Default::default();
+        }
         self.add_message_with_display_role(
             Role::User,
             vec![ContentBlock::Text {
                 text: content.clone(),
                 cache_control: None,
             }],
-            soft_interrupt_session_display_role(source),
+            role,
         );
         self.persist_session_best_effort("relayed soft interrupt");
         ServerEvent::SoftInterruptInjected {
             content,
-            display_role: soft_interrupt_protocol_display_role(source),
+            display_role: role.map(StoredDisplayRole::wire_name),
             point: "remote".to_string(),
             tools_skipped: None,
             client_ids,

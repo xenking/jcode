@@ -158,7 +158,9 @@ impl Agent {
         self.tool_lock.unlock();
         self.reset_tool_output_tracking();
         self.reset_compaction_manager_from_session(&mut manager);
+        manager.clear_observed_input_tokens();
         drop(manager);
+        self.invalidate_rewind_usage();
         self.persist_session_best_effort("conversation rewind");
         Ok(())
     }
@@ -222,8 +224,19 @@ impl Agent {
         self.tool_lock.unlock();
         self.reset_tool_output_tracking();
         self.reset_compaction_manager_from_session(&mut manager);
+        manager.clear_observed_input_tokens();
         drop(manager);
+        self.invalidate_rewind_usage();
         self.persist_session_best_effort("conversation rewind undo");
         Ok(restored)
+    }
+
+    fn invalidate_rewind_usage(&mut self) {
+        crate::session_telemetry::clear_context(self.session.id());
+        crate::session_metrics::invalidate_context(self.session.id());
+        self.last_usage = TokenUsage {
+            pricing: Some(crate::protocol::UsagePricingStatus::Partial),
+            ..Default::default()
+        };
     }
 }

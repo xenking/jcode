@@ -428,6 +428,9 @@ impl BridgeState {
                     // be older than the live Agent. Never override either with
                     // the bridge's process cwd just to bootstrap attachment.
                     subscribe["target_session_id"] = json!(target);
+                    if self.require_live {
+                        subscribe["require_live"] = json!(true);
+                    }
                 }
                 // The daemon assigns the session during subscribe but reports
                 // the id via `state`, so chase the subscribe with get_state.
@@ -975,7 +978,7 @@ impl BridgeState {
             }
             "set_context_cap" => {
                 let cap = &request["max_context_tokens"];
-                if !cap.is_null() && cap.as_u64().and_then(|n| usize::try_from(n).ok()).is_none() {
+                if !cap.is_null() && context_tokens(cap).is_none() {
                     return Self::error_reply(
                         api_id,
                         ErrorCode::InvalidRequest,

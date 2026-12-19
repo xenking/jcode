@@ -27,6 +27,7 @@ impl App {
             },
             current_model: current_model.to_string(),
             hidden_models: crate::config::desktop_hidden_models(),
+            serverless_account_key: crate::tui::TuiState::confirmed_serverless_account_key(self),
             config_default_model,
             config_default_provider,
             reasoning_effort: current_effort,

@@ -108,6 +108,7 @@ impl Provider for Logins {
                 output_tokens: None,
                 cache_read_input_tokens: None,
                 cache_creation_input_tokens: None,
+                ..Default::default()
             },
         ))
     }

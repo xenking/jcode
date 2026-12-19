@@ -22,10 +22,7 @@ use crossterm::event::KeyCode;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-/// How long we wait on a yes/no decision phase (login import, telemetry
-/// consent) before auto-selecting the highlighted default. We keep this short
-/// enough that the user doesn't get stuck deliberating, but long enough to
-/// read the prompt.
+/// Time before the import summary or legacy continue prompt commits its default.
 pub(crate) const DECISION_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub(crate) use crate::tui::session_picker::ExternalCli;
@@ -63,7 +60,7 @@ impl TelemetrySettings {
 /// Claude Code, Copilot, OpenClaw, Hermes, ...). The default screen is a
 /// read-only SUMMARY: it lists everything we detected and lands the user on a
 /// preselected "Continue" pill that imports all of it with one Enter. A second
-/// "Choose what to import" pill switches to the per-login checkbox list
+/// "Import less" pill switches to the per-login checkbox list
 /// (`choosing = true`) for users who want to opt logins out individually.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ImportReview {
@@ -78,7 +75,7 @@ pub(crate) struct ImportReview {
     ///
     /// On the summary screen (`choosing == false`) this is `true` when the
     /// "Continue" pill is focused (the default landing spot) and `false` when
-    /// the "Choose what to import" pill is focused.
+    /// the "Import less" pill is focused.
     ///
     /// On the checkbox list (`choosing == true`) it is `true` while the
     /// "Continue" pill above/below the rows is focused rather than a login row.
@@ -162,34 +159,6 @@ impl ImportReview {
         self.choosing = true;
         self.continue_focused = false;
         self.cursor = 0;
-        self.telemetry = None;
-    }
-
-    /// Open the telemetry settings sub-page with the persisted choices and
-    /// the Continue button focused.
-    pub(crate) fn open_telemetry(&mut self) {
-        self.telemetry = Some(TelemetrySettings::current());
-    }
-
-    /// Close the telemetry sub-page and return to the summary screen with the
-    /// "Telemetry settings" pill still focused.
-    pub(crate) fn close_telemetry(&mut self) {
-        self.telemetry = None;
-    }
-
-    /// Move the summary pill focus. Keeps `continue_focused` in sync so the
-    /// existing rendering/commit paths stay correct.
-    pub(crate) fn summary_step(&mut self, forward: bool) {
-        self.summary_pill = self.summary_pill.step(forward);
-        self.continue_focused = self.summary_pill == SummaryPill::Continue;
-    }
-
-    /// Focus a specific summary pill (used by tests to land directly on a
-    /// given screen state).
-    #[cfg(test)]
-    pub(crate) fn focus_summary_pill(&mut self, pill: SummaryPill) {
-        self.summary_pill = pill;
-        self.continue_focused = pill == SummaryPill::Continue;
     }
 
     /// The candidate the cursor is currently on, if any. Returns `None` while
@@ -302,6 +271,25 @@ impl ImportReview {
         DECISION_TIMEOUT
             .saturating_sub(self.shown_at.elapsed())
             .as_secs()
+    }
+
+    pub(crate) fn open_telemetry(&mut self) {
+        self.telemetry = Some(TelemetrySettings::current());
+    }
+
+    fn close_telemetry(&mut self) {
+        self.telemetry = None;
+    }
+
+    fn summary_step(&mut self, forward: bool) {
+        self.summary_pill = self.summary_pill.step(forward);
+        self.continue_focused = self.summary_pill == SummaryPill::Continue;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn focus_summary_pill(&mut self, pill: SummaryPill) {
+        self.summary_pill = pill;
+        self.continue_focused = pill == SummaryPill::Continue;
     }
 
     /// Apply one key to the walkthrough.
@@ -448,7 +436,7 @@ impl ImportReview {
     /// settings sub-page or the per-login "Import less" list is open, so the
     /// screen never commits the import out from under a user who is choosing.
     pub(crate) fn timed_out(&self) -> bool {
-        self.telemetry.is_none() && !self.choosing && self.shown_at.elapsed() >= DECISION_TIMEOUT
+        !self.choosing && self.shown_at.elapsed() >= DECISION_TIMEOUT
     }
 }
 
@@ -466,7 +454,7 @@ pub(crate) enum OnboardingPhase {
     Login { import: Option<ImportReview> },
     /// Ask the user how to log in on a fresh install when no importable
     /// external logins were detected: OpenAI, Claude, API key, or Skip.
-    /// Defaults to OpenAI. Unlike the import/telemetry prompts this one has no
+    /// Defaults to OpenAI. Unlike the import summary this one has no
     /// auto-timeout: logging in is a meaningful first step, so we wait for the
     /// user rather than opening a browser on a countdown.
     LoginOpenAi {
@@ -474,7 +462,7 @@ pub(crate) enum OnboardingPhase {
         choice: crate::tui::OnboardingLoginChoice,
     },
     /// Offer the serverless Jcode runtime: create a Jcode account from a
-    /// detected email (or Google), with the free monthly hours. Skippable.
+    /// detected email (or Google), with the free monthly hours.
     Serverless {
         page: super::onboarding_serverless::ServerlessPage,
     },
@@ -765,8 +753,6 @@ mod tests {
                 shown_at: past,
             },
         };
-        // The continue prompt now shares the longer DECISION_TIMEOUT with the
-        // import and telemetry prompts (not the short AUTO_ADVANCE).
         assert_eq!(flow.decision_seconds_remaining(), Some(0));
         assert!(flow.decision_timed_out());
     }

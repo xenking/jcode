@@ -183,6 +183,8 @@ struct UsageProviderReport {
     /// Credit balance and spend for accounts paid in credits or dollars.
     #[serde(skip_serializing_if = "Option::is_none")]
     credits: Option<UsageCreditsReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    openai_credits: Option<crate::usage::OpenAiCredits>,
     error: Option<String>,
 }
 
@@ -601,6 +603,9 @@ pub(super) async fn run_usage_command(emit_json: bool) -> Result<()> {
 
         if let Some(error) = &provider.error {
             println!("error: {}", error);
+            for (key, value) in &provider.extra_info {
+                println!("{key}: {value}");
+            }
             continue;
         }
 
@@ -608,6 +613,7 @@ pub(super) async fn run_usage_command(emit_json: bool) -> Result<()> {
             && provider.extra_info.is_empty()
             && provider.banked_reset.is_none()
             && provider.credits.is_none()
+            && provider.openai_credits.is_none()
         {
             println!("No usage data available.");
             continue;
@@ -638,9 +644,12 @@ pub(super) async fn run_usage_command(emit_json: bool) -> Result<()> {
             }
         }
 
-        if !provider.extra_info.is_empty() {
+        if !provider.extra_info.is_empty() || provider.openai_credits.is_some() {
             if !provider.limits.is_empty() {
                 println!();
+            }
+            if let Some(credits) = &provider.openai_credits {
+                println!("{}: {}", credits.label(), credits.display_value());
             }
             for (key, value) in &provider.extra_info {
                 println!("{}: {}", key, value);
@@ -739,11 +748,14 @@ fn select_auth_doctor_providers(
 }
 
 fn usage_provider_report(provider: &crate::usage::ProviderUsage) -> UsageProviderReport {
+    // A failed quota probe may carry stale provider details. Filter them here
+    // so JSON and text both keep only the independent local activity rows.
+    let failed = provider.error.is_some();
+    let limits: &[_] = if failed { &[] } else { &provider.limits };
     UsageProviderReport {
         provider_name: provider.provider_name.clone(),
         models: provider.models,
-        limits: provider
-            .limits
+        limits: limits
             .iter()
             .map(|limit| UsageLimitReport {
                 name: limit.name.clone(),
@@ -755,14 +767,28 @@ fn usage_provider_report(provider: &crate::usage::ProviderUsage) -> UsageProvide
                     .map(crate::usage::format_reset_time),
             })
             .collect(),
-        extra_info: provider.extra_info.clone(),
+        extra_info: provider
+            .extra_info
+            .iter()
+            .filter(|(key, _)| !failed || crate::usage::is_local_usage_detail(key))
+            .cloned()
+            .collect(),
         banked_reset: banked_reset_report(provider),
         auto_reset: auto_reset_report(provider),
         account: provider.account.clone(),
-        credits: provider.credits.clone().map(|credits| UsageCreditsReport {
-            summary: crate::usage::credits_line(&credits),
-            credits,
-        }),
+        credits: provider
+            .credits
+            .clone()
+            .filter(|_| !failed)
+            .map(|credits| UsageCreditsReport {
+                summary: crate::usage::credits_line(&credits),
+                credits,
+            }),
+        openai_credits: if failed {
+            None
+        } else {
+            provider.openai_credits.clone()
+        },
         error: provider.error.clone(),
     }
 }
@@ -990,6 +1016,64 @@ mod tests {
             usage_title(&usage_provider_report(&usage)),
             "🦊 Anthropic (claude-fox)"
         );
+    }
+
+    #[test]
+    fn usage_json_keeps_local_spend_but_not_stale_quota_on_failure() {
+        let spend = (
+            "Local spend (this machine)".into(),
+            "$1.23 + unknown cost (1 unpriced) today".into(),
+        );
+        let mut provider = crate::usage::ProviderUsage {
+            limits: vec![crate::usage::UsageLimit {
+                name: "Credits".into(),
+                usage_percent: 42.0,
+                resets_at: None,
+            }],
+            extra_info: vec![("Balance".into(), "$50.00".into()), spend.clone()],
+            ..Default::default()
+        };
+        let report = usage_provider_report(&provider);
+        assert_eq!(report.limits.len(), 1);
+        assert_eq!(report.extra_info, provider.extra_info);
+        provider.error = Some("Quota unavailable".into());
+        let json = serde_json::to_value(usage_provider_report(&provider)).unwrap();
+        assert_eq!(json["error"], "Quota unavailable");
+        assert_eq!(json["limits"], serde_json::json!([]));
+        assert_eq!(json["extra_info"], serde_json::json!([spend]));
+        provider.extra_info.pop();
+        assert!(usage_provider_report(&provider).extra_info.is_empty());
+    }
+
+    #[test]
+    fn usage_json_preserves_nullable_openai_credits_separately_from_banked_resets() {
+        use crate::usage::{OpenAiCredits, ProviderUsage};
+        let json = |provider: &ProviderUsage| {
+            serde_json::to_value(usage_provider_report(provider)).unwrap()
+        };
+        let mut provider = ProviderUsage::default();
+        assert!(json(&provider).get("openai_credits").is_none());
+        for balance in [None, Some(0.0), Some(1234.5678)] {
+            provider.openai_credits = Some(OpenAiCredits {
+                workspace: true,
+                balance,
+                observed_at: "2026-09-01T10:11:12Z".into(),
+                ..Default::default()
+            });
+            let report = json(&provider);
+            assert_eq!(report["openai_credits"]["workspace"], true);
+            assert_eq!(
+                report["openai_credits"]["observed_at"],
+                "2026-09-01T10:11:12Z"
+            );
+            assert_eq!(
+                report["openai_credits"].get("balance"),
+                Some(&serde_json::json!(balance))
+            );
+            assert!(report.get("banked_reset").is_none());
+        }
+        provider.error = Some("unavailable".into());
+        assert!(json(&provider).get("openai_credits").is_none());
     }
 
     #[test]

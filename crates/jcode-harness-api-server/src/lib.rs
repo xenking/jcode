@@ -402,6 +402,13 @@ pub async fn run_bridge_stdio_with_cleanup(
     .await
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BridgeMode {
+    Standard,
+    CleanupOnEof,
+    LiveHandoff,
+}
+
 /// Serve one stable API connection over a duplex byte stream, including SSH
 /// stdio. No API listener or filesystem socket is created for this connection.
 pub async fn run_bridge_stream<R, W>(
@@ -423,6 +430,28 @@ where
     .await
 }
 
+/// An embedded observer joining a live terminal session. Unlike a regular
+/// attach, reusing the socket path must not revive a saved chat on disk.
+pub async fn run_live_bridge_stream<R, W>(
+    read_half: R,
+    write_half: W,
+    legacy_socket: PathBuf,
+) -> Result<()>
+where
+    R: tokio::io::AsyncRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    run_bridge_stream_in_mode(
+        read_half,
+        write_half,
+        legacy_socket,
+        None,
+        transcribe::installed(),
+        BridgeMode::LiveHandoff,
+    )
+    .await
+}
+
 async fn run_bridge_stream_inner<R, W>(
     read_half: R,
     write_half: W,
@@ -434,24 +463,52 @@ where
     R: tokio::io::AsyncRead + Unpin,
     W: tokio::io::AsyncWrite + Unpin,
 {
-    run_bridge_stream_with_cleanup(
+    run_bridge_stream_in_mode(
         read_half,
         write_half,
         legacy_socket,
         retiring,
         transcriber,
-        false,
+        BridgeMode::Standard,
     )
     .await
 }
 
 async fn run_bridge_stream_with_cleanup<R, W>(
     read_half: R,
-    mut write_half: W,
+    write_half: W,
     legacy_socket: PathBuf,
     retiring: Option<Arc<AtomicBool>>,
     transcriber: Option<Arc<dyn AudioTranscriber>>,
     cleanup_on_eof: bool,
+) -> Result<()>
+where
+    R: tokio::io::AsyncRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    let mode = if cleanup_on_eof {
+        BridgeMode::CleanupOnEof
+    } else {
+        BridgeMode::Standard
+    };
+    run_bridge_stream_in_mode(
+        read_half,
+        write_half,
+        legacy_socket,
+        retiring,
+        transcriber,
+        mode,
+    )
+    .await
+}
+
+async fn run_bridge_stream_in_mode<R, W>(
+    read_half: R,
+    mut write_half: W,
+    legacy_socket: PathBuf,
+    retiring: Option<Arc<AtomicBool>>,
+    transcriber: Option<Arc<dyn AudioTranscriber>>,
+    mode: BridgeMode,
 ) -> Result<()>
 where
     R: tokio::io::AsyncRead + Unpin,
@@ -589,6 +646,7 @@ where
         timing::ms(daemon_connected_at.saturating_duration_since(hello_at)),
         timing::ms(daemon_connected_at.elapsed()),
     ));
+    let live_attach_supported = daemon_caps.iter().any(|cap| cap == "live_attach");
     let daemon = DaemonCapabilities::from_daemon(&daemon_caps)
         .with_transcription(transcriber.as_ref().is_some_and(|t| t.available()));
     let mut capabilities = daemon.hello_capabilities(openrig_host_cap);
@@ -622,6 +680,7 @@ where
 
     let mut state = translate::BridgeState::open(&daemon, &hello, client_name);
     state.client_name = daemon_client_name(&hello);
+    state.require_live = mode == BridgeMode::LiveHandoff;
 
     // 3. Pump both directions in one select loop so translation state stays
     //    single-threaded.
@@ -653,7 +712,7 @@ where
                     }
                 };
                 if n == 0 {
-                    if cleanup_on_eof && let Some((session, cancel)) = state.eof_cleanup() {
+                    if mode == BridgeMode::CleanupOnEof && let Some((session, cancel)) = state.eof_cleanup() {
                         if let Some(cancel) = cancel {
                             tokio::time::timeout(std::time::Duration::from_secs(2), write_json_line(&mut legacy_write, &cancel)).await.context("EOF cancellation timed out")??;
                         }
@@ -702,6 +761,22 @@ where
                             )).await?;
                             continue;
                         }
+                    }
+                }
+                // Older TUI daemons ignore require_live. Probe the exact socket
+                // with a fresh control connection, never cached or persisted sessions.
+                if state.require_live && !live_attach_supported && request["req"] == "attach_session" {
+                    let target = request["session_id"].as_str().unwrap_or_default();
+                    let presence = DaemonControl::default().user_connections(&legacy_socket).await;
+                    if !presence.session_ids.contains(target) {
+                        write_json_line(&mut write_half, &ServerFrame::reply(
+                            request["id"].as_u64().unwrap_or(0),
+                            ApiEvent::Error {
+                                code: ErrorCode::UnknownSession,
+                                message: format!("Could not confirm a live connection for session '{target}' on this daemon"),
+                            },
+                        )).await?;
+                        continue;
                     }
                 }
                 if request["req"] == "session_context_breakdown" && !daemon.context_breakdown() {

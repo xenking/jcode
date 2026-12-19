@@ -20,7 +20,7 @@ pub mod external;
 mod failover;
 mod fingerprint;
 pub mod gemini;
-mod image_clamp;
+pub(crate) mod image_clamp;
 pub mod jcode;
 pub mod model_subset;
 pub mod models;
@@ -70,7 +70,7 @@ pub use jcode_provider_core::{
     JCODE_USER_AGENT, ModelCapabilities, ModelCatalogRefreshSummary, ModelRoute,
     ModelRouteApiMethod, NativeCompactionResult, NativeToolResult, NativeToolResultSender,
     PremiumMode, Provider, RouteBillingKind, RouteCheapnessEstimate, RouteCostConfidence,
-    RouteCostSource, RouteSelection, RuntimeKey, dedupe_model_routes,
+    RouteCostSource, RouteSelection, RuntimeKey, SimpleCompletionUsage, dedupe_model_routes,
     explicit_model_provider_prefix, fresh_transport_client, grok_build_model_spec,
     inferred_reasoning_efforts, model_name_for_provider, normalize_copilot_model_name,
     oauth_account_label, provider_from_model_key, reasoning::default_reasoning_effort,
@@ -134,7 +134,7 @@ fn promote_bedrock_placeholder_default(bedrock: &bedrock::BedrockProvider) {
 /// Build a Bedrock provider whose default is already the newest flagship in its
 /// cached catalog, instead of the stale placeholder.
 pub(crate) fn new_bedrock_provider() -> bedrock::BedrockProvider {
-    let provider = bedrock::BedrockProvider::new();
+    let provider = bedrock::metered_provider();
     promote_bedrock_placeholder_default(&provider);
     provider
 }
@@ -691,6 +691,7 @@ impl MultiProvider {
         let sequence = Self::fallback_sequence(active);
         let mut notes: Vec<String> = Vec::new();
         let mut failover_reason: Option<String> = None;
+        let mut active_runtime_missing = false;
         let (estimated_input_chars, estimated_input_tokens) = Self::estimate_request_input(
             jcode_message_types::TokenFamily::from_model(&self.model()),
             messages,
@@ -729,15 +730,14 @@ impl MultiProvider {
             }
 
             if !self.provider_is_configured(candidate) {
-                let note = format!("{}: not configured", label);
-                if candidate == active {
-                    crate::logging::warn(&format!(
-                        "Failover{}: skipping active provider {} (not configured)",
-                        mode.log_suffix(),
-                        label
-                    ));
-                }
-                notes.push(note);
+                // Only the reconciled slot check establishes a missing runtime.
+                // Keep looking for an approved route before suggesting login.
+                active_runtime_missing = true;
+                crate::logging::warn(&format!(
+                    "Failover{}: skipping active provider {} (not configured)",
+                    mode.log_suffix(),
+                    label
+                ));
                 continue;
             }
 
@@ -852,6 +852,9 @@ impl MultiProvider {
             }
         }
 
+        if active_runtime_missing {
+            return Err(Self::missing_provider_error());
+        }
         Err(self.no_provider_available_error(&notes))
     }
 
@@ -1848,6 +1851,15 @@ impl Provider for MultiProvider {
         }
     }
 
+    fn ensure_inference_ready(&self) -> Result<()> {
+        // A deferred-auth slot still displays a default model. Reconcile the
+        // selected runtime just as dispatch does, without choosing a fallback.
+        if !self.provider_is_configured(self.active_provider()) {
+            return Err(Self::missing_provider_error());
+        }
+        Ok(())
+    }
+
     async fn complete(
         &self,
         messages: &[Message],
@@ -2392,6 +2404,33 @@ impl Provider for MultiProvider {
         // so this orchestrator and every single-runtime provider agree on the
         // spec string. set_model then dispatches it to the right sub-provider.
         self.set_model(&selection.routed_model_spec())
+    }
+
+    fn set_onboarding_route(&self, selection: &RouteSelection) -> Result<()> {
+        if selection.runtime_key != RuntimeKey::Copilot {
+            return self.set_route_selection(selection);
+        }
+        self.reconcile_auth_if_provider_missing(ActiveProvider::Copilot);
+        self.copilot_provider()
+            .context("GitHub Copilot is not available. Run `/login copilot`.")?
+            .set_onboarding_route(selection)?;
+        self.set_active_provider(ActiveProvider::Copilot);
+        Ok(())
+    }
+
+    fn automatic_model_fallback(&self) -> bool {
+        self.active_provider() == ActiveProvider::Copilot
+            && self
+                .copilot_provider()
+                .is_some_and(|p| p.automatic_model_fallback())
+    }
+
+    fn set_automatic_model_fallback_for(&self, model: &str, method: Option<&str>) {
+        if self.active_provider() == ActiveProvider::Copilot
+            && let Some(p) = self.copilot_provider()
+        {
+            p.set_automatic_model_fallback_for(model, method);
+        }
     }
 
     fn available_models(&self) -> Vec<&'static str> {
@@ -3118,8 +3157,12 @@ impl Provider for MultiProvider {
         provider.spawn_openai_catalog_refresh_if_needed();
         let catalog_ms = catalog_start.elapsed().as_millis();
         let set_model_start = std::time::Instant::now();
-        let switch_request = self.fork_model_switch_request(active, &current_model);
-        let _ = provider.set_model(&switch_request);
+        // Copilot's fork already copied its pin or automatic selection. Replaying
+        // its current model would turn a temporary offline default into a pin.
+        if active != ActiveProvider::Copilot {
+            let switch_request = self.fork_model_switch_request(active, &current_model);
+            let _ = provider.set_model(&switch_request);
+        }
         crate::logging::info(&format!(
             "[TIMING] provider fork: runtimes={}ms ({}), catalog_spawn={}ms, set_model={}ms, total={}ms",
             runtimes_ms,
@@ -3148,7 +3191,7 @@ impl Provider for MultiProvider {
 
         // An explicit CLI initial provider/model remains the starting selection
         // for new sessions, while each session can switch freely afterward.
-        if self.initial_provider.is_some() {
+        if self.initial_provider.is_some() && !self.automatic_model_fallback() {
             let active = self.active_provider();
             let current_model = self.model();
             let switch_request = self.fork_model_switch_request(active, &current_model);

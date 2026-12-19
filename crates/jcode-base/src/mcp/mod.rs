@@ -8,6 +8,7 @@
 pub mod approvals;
 pub mod budget;
 mod client;
+mod discovery;
 pub mod failure_ledger;
 mod manager;
 pub mod oauth;

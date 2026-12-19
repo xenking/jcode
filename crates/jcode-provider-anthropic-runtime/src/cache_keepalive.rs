@@ -145,7 +145,9 @@ async fn send(
         ..SseStreamState::default()
     };
     usage_recording::update_usage(&mut state, response.usage);
-    usage_recording::record(label, &request.model, &state).await;
+    if let Some(label) = label {
+        let _ = usage_recording::record(true, Some(label), &request.model, &state).await;
+    }
     anyhow::ensure!(
         state.served_model.as_deref() == Some(&request.model),
         "Cache ping model changed"

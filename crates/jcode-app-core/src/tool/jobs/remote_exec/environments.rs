@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "sandbox.rs"]
+pub(crate) mod sandbox;
+
 /// Name used for a worker that did not announce one.
 pub const DEFAULT_ENV_NAME: &str = "worker";
 /// Name of the in-runtime environment for sessions with no remote worker.
@@ -72,7 +75,7 @@ where
     W: AsyncWrite + Unpin + Send + 'static,
 {
     let session_id = session_id.into();
-    if session_id.starts_with(SWARM_CHILD_PREFIX) {
+    if sandbox::managed(&session_id) || session_id.starts_with(SWARM_CHILD_PREFIX) {
         return oneshot::channel().1;
     }
     let announced = env_name
@@ -185,8 +188,8 @@ pub fn list_envs(session_id: &str) -> Vec<EnvStatus> {
 /// Make `name` the active execution environment for `session_id`.
 pub async fn switch_env(session_id: &str, name: &str) -> Result<EnvStatus> {
     anyhow::ensure!(
-        !session_id.starts_with(SWARM_CHILD_PREFIX),
-        "swarm children are pinned to their parent's attached worker"
+        !session_id.starts_with(SWARM_CHILD_PREFIX) && !sandbox::managed(session_id),
+        "this session is pinned to its attached worker"
     );
     let mut pool = CLIENTS.lock().await;
     let (config, client) = {
@@ -257,6 +260,9 @@ pub async fn wait_for_env(
 /// Short guidance appended to disconnect errors so the agent can pick a
 /// sensible next step instead of retrying blindly.
 pub(super) fn env_hint(session_id: &str) -> String {
+    if sandbox::managed(session_id) {
+        return " Use the env tool with action=start to reconnect. Verify the previous outcome before retrying.".into();
+    }
     let envs = list_envs(session_id);
     if envs.is_empty() {
         return String::new();

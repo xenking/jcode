@@ -181,6 +181,8 @@ mod errors;
 #[cfg(feature = "iroh")]
 mod iroh;
 mod launch;
+#[cfg(feature = "local-bridge")]
+mod local_bridge;
 #[cfg(feature = "ssh-native")]
 mod native_ssh;
 mod paired_harness;
@@ -201,8 +203,8 @@ pub use auth::{
 pub use bounded_history::HistoryPage;
 pub use client::{
     AssistantTextMessage, ConnectOptions, CreateSessionOptions, EventStream, FileContent,
-    FileStatus, GlobalEventStream, GlobalEventsOptions, JcodeClient, RunOptions, RuntimeInfo,
-    SearchTextOptions, ToolCall, Transport, TurnResult, UnixTransport, Usage,
+    FileStatus, GlobalEventStream, GlobalEventsOptions, HistorySnapshot, JcodeClient, RunOptions,
+    RuntimeInfo, SearchTextOptions, ToolCall, Transport, TurnResult, UnixTransport, Usage,
 };
 pub use diagnostics::{SocketState, Stage, describe_disconnect, explain, human_duration};
 pub use errors::{Error, ErrorKind, PairedFailure, Result};
@@ -242,13 +244,14 @@ pub use turn_retry::{FailureKind, RetryDecision, RetryPolicy, TurnRetry, classif
 /// The protocol types, re-exported so a client needs one dependency, not two.
 pub use jcode_harness_api as api;
 pub use jcode_harness_api::HISTORY_ROW_IDS_CAPABILITY;
+pub use jcode_harness_api::transcript;
 pub use jcode_harness_api::{
-    ApiEvent, ApiRequest, HistoryMessage, HistoryTool, ModelRouteInfo, PermissionDecision,
-    RenderedImage, RenderedImageAnchor, RenderedImageSource, ResponseStats, SessionInfo,
-    SessionSearchHighlight, SessionSearchHit, SessionSearchResults, SessionSearchRole,
+    ApiEvent, ApiRequest, CacheWriteTtls, HistoryMessage, HistoryTool, ModelRouteInfo,
+    PermissionDecision, RenderedImage, RenderedImageAnchor, RenderedImageSource, ResponseStats,
+    SessionInfo, SessionSearchHighlight, SessionSearchHit, SessionSearchResults, SessionSearchRole,
     SessionToolDefinition, SidePanelPage, SidePanelPageFormat, SidePanelPageSource,
-    SidePanelSnapshot, SwarmMemberInfo, TextMatch, ToolConfiguration, TurnStopReason, WorkerMeta,
-    WorkerPhase, api_socket_path,
+    SidePanelSnapshot, SwarmMemberInfo, TextMatch, ToolConfiguration, TurnStopReason,
+    UsagePricingStatus, WorkerMeta, WorkerPhase, api_socket_path,
 };
 pub use jcode_harness_api::{
     ModelUsage, RuntimeCommand, RuntimeCommandOutput, compare_model_usage,

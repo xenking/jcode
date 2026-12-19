@@ -1,7 +1,7 @@
 #![cfg_attr(test, allow(clippy::await_holding_lock))]
 use super::*;
 use crate::message::{Message, StreamEvent, ToolDefinition};
-use crate::provider::{EventStream, ModelRoute, Provider};
+use crate::provider::{EventStream, ModelRoute, Provider, catalog_scheduler::AuthRefreshGuard};
 use crate::tool::Registry;
 use async_trait::async_trait;
 use std::collections::HashMap;
@@ -86,7 +86,7 @@ struct AuthChangeMockState {
     routes_override: StdRwLock<Option<Vec<ModelRoute>>>,
     expose_selected_model_in_routes: StdRwLock<bool>,
     auth_refresh_delay_ms: AtomicUsize,
-    auth_refresh_pending: AtomicUsize,
+    auth_refresh_pending: Arc<AtomicUsize>,
     complete_calls: AtomicUsize,
     complete_models: StdMutex<Vec<String>>,
 }
@@ -382,13 +382,13 @@ impl Provider for AuthChangeMockProvider {
             return;
         }
 
-        self.state.auth_refresh_pending.store(1, Ordering::Release);
+        let pending = AuthRefreshGuard::start(&self.state.auth_refresh_pending);
         let state = Arc::clone(&self.state);
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(delay_ms as u64)).await;
             *state.logged_in.write().unwrap() = true;
-            state.auth_refresh_pending.store(0, Ordering::Release);
             crate::bus::Bus::global().publish_models_updated();
+            drop(pending);
         });
     }
 
@@ -417,9 +417,7 @@ impl Provider for AuthChangeMockProvider {
                 auth_refresh_delay_ms: AtomicUsize::new(
                     state.auth_refresh_delay_ms.load(Ordering::SeqCst),
                 ),
-                auth_refresh_pending: AtomicUsize::new(
-                    state.auth_refresh_pending.load(Ordering::SeqCst),
-                ),
+                auth_refresh_pending: Arc::clone(&state.auth_refresh_pending),
                 complete_calls: AtomicUsize::new(0),
                 complete_models: StdMutex::new(Vec::new()),
             }),

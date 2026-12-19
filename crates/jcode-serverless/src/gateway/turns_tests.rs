@@ -18,6 +18,25 @@ fn recovery_metrics(root: &std::path::Path) -> StdMutex<GatewayMetrics> {
 }
 
 #[tokio::test]
+async fn boot_never_dispatches_a_legacy_credential_paste() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = context(root.path());
+    let mut cp = checkpoint();
+    cp.prompt = "hf_0123456789abcdefghijklmnop".into();
+    store_checkpoint(&ctx, &cp).unwrap();
+    let metrics = recovery_metrics(root.path());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let executor = successful_executor(calls.clone());
+    let error = resume_checkpoint(ctx, cp, &executor, None, &metrics)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("/login key"));
+    assert!(!error.to_string().contains("hf_"));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert!(scan_inflight_checkpoints(root.path()).is_empty());
+}
+
+#[tokio::test]
 async fn boot_honors_stop_for_the_original_turn_before_admission() {
     let root = tempfile::tempdir().unwrap();
     let ctx = context(root.path());
@@ -81,6 +100,24 @@ fn transcript_loading_only_defaults_when_the_file_is_missing() {
     std::fs::remove_file(ctx.store().resolve("sessions/session.json").unwrap()).unwrap();
     std::fs::create_dir(ctx.store().resolve("sessions/session.json").unwrap()).unwrap();
     assert!(load_transcript(&ctx, "session").is_err());
+}
+
+#[test]
+fn positional_session_upload_cannot_supply_a_response_receipt() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = context(root.path());
+    let data = br#"[[{"prompt":"old","response":"reply"}],"t",null,"native",null,null,{"input_tokens":999}]"#;
+    ctx.store()
+        .write_scoped("sessions/session.json", data)
+        .unwrap();
+    let transcript = load_transcript(&ctx, "session").unwrap();
+    assert_eq!(transcript.last_response_usage, None);
+    assert!(
+        serde_json::from_str::<StoredTranscript>(
+            r#"{"turns":[],"last_response_usage":[1,2,3,4,true]}"#
+        )
+        .is_err()
+    );
 }
 
 #[tokio::test]
@@ -305,7 +342,7 @@ async fn live_turn_with(
     executor: Option<TurnExecutor>,
     stream_events: bool,
 ) -> (String, Arc<StdMutex<GatewayMetrics>>) {
-    admitted_turn(ctx, executor, stream_events, None).await
+    admitted_turn(ctx, executor, stream_events, None, br#"{"prompt":"hello"}"#).await
 }
 
 async fn admitted_turn(
@@ -313,6 +350,7 @@ async fn admitted_turn(
     executor: Option<TurnExecutor>,
     stream_events: bool,
     admission: Option<TurnAdmission>,
+    body: &'static [u8],
 ) -> (String, Arc<StdMutex<GatewayMetrics>>) {
     let metrics = Arc::new(StdMutex::new(GatewayMetrics::new(
         "http://unused".into(),
@@ -329,15 +367,16 @@ async fn admitted_turn(
             &mut server,
             &ctx,
             "session",
-            br#"{"prompt":"hello"}"#,
+            body,
             Some("live-turn"),
             None,
             None,
             admission,
             executor,
-            false,
+            None,
             stream_events,
             true,
+            false,
             Default::default(),
             task_metrics,
         )
@@ -375,6 +414,7 @@ async fn streaming_upgrade_wait_is_unmetered_and_runs_once() {
         Some(successful_executor(calls.clone())),
         true,
         Some(admission),
+        br#"{"prompt":"hello"}"#,
     ));
     tokio::time::timeout(std::time::Duration::from_secs(5), waiting.notified())
         .await
@@ -462,6 +502,43 @@ async fn anthropic_byok_rate_limit_returns_429_preserves_error_and_settles_metri
     assert!(!metrics.recent_turns[0].ok);
     assert_eq!(metrics.recent_turns[0].status, "429 Too Many Requests");
     assert!(scan_inflight_checkpoints(root.path()).is_empty());
+}
+
+#[tokio::test]
+async fn only_an_unambiguous_missing_worker_slot_is_a_setup_conflict() {
+    const OLD: &str = "No tokens/providers left: no usable provider right now. Anthropic/OpenAI usage may be exhausted and GitHub Copilot is not authenticated or currently unavailable. Details: Anthropic: not configured Use `/usage` to check limits and `/login <provider>` to re-authenticate.";
+    let root = tempfile::tempdir().unwrap();
+    for message in [OLD, jcode_provider_core::failover::MISSING_PROVIDER] {
+        let wrapped = anyhow::anyhow!("{message}").context("hosted turn not replayable");
+        assert!(!missing_worker_login(&wrapped));
+        for stream in [false, true] {
+            let executor: TurnExecutor =
+                Arc::new(move |_, _, _| Box::pin(async move { anyhow::bail!("{message}") }));
+            let (wire, metrics) = admitted_turn(
+                context(root.path()),
+                Some(executor),
+                stream,
+                None,
+                br#"{"prompt":"hello","provider":"worker"}"#,
+            )
+            .await;
+            assert!(wire.contains("409 Conflict"), "{wire}");
+            assert!(wire.contains("/login") && wire.contains("/model"), "{wire}");
+            assert!(!wire.contains("exhausted"));
+            let metrics = metrics.lock().unwrap();
+            assert_eq!(metrics.recent_turns[0].status, "409 Conflict");
+            assert_eq!(metrics.total_turns, 1);
+            assert_eq!(metrics.active_turns, 0);
+            assert!(scan_inflight_checkpoints(root.path()).is_empty());
+        }
+    }
+    let mixed = OLD.replace("Details: ", "Details: OpenAI: usage limit reached | ");
+    let error = anyhow::anyhow!(mixed);
+    assert!(!missing_worker_login(&error));
+    assert_eq!(upstream_failure_status(&error), "429 Too Many Requests");
+    let native: TurnExecutor = Arc::new(|_, _, _| Box::pin(async { anyhow::bail!(OLD) }));
+    let (wire, _) = live_turn(context(root.path()), Some(native)).await;
+    assert!(wire.starts_with("HTTP/1.1 502"));
 }
 
 #[tokio::test]
@@ -577,6 +654,46 @@ fn sse_events(response: &str) -> Vec<serde_json::Value> {
 }
 
 #[tokio::test]
+async fn plain_receipt_persists_only_safe_native_models_and_clears_stale_metadata() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = context(root.path());
+    for (model, expected) in [
+        ("claude-actual", Some("claude-actual")),
+        ("bad\nmodel", None),
+    ] {
+        let executor: TurnExecutor = Arc::new(move |_, _, _| {
+            Box::pin(async move {
+                Ok(TurnResult {
+                    response: "reply".into(),
+                    context: None,
+                    served_account: Some("claude:work".into()),
+                    usage: Some(TurnUsage {
+                        response_usage: None,
+                        model: model.into(),
+                        tokens: None,
+                        input_tokens: None,
+                        output_tokens: None,
+                        api_cost_usd: None,
+                        execution_env: Some("private".into()),
+                        execution_env_local: None,
+                    }),
+                })
+            })
+        });
+        let (response, _) = live_turn(ctx.clone(), Some(executor)).await;
+        let (headers, body) = response.split_once("\r\n\r\n").unwrap();
+        assert!(headers.starts_with("HTTP/1.1 200"), "{response}");
+        let body: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(body.get("served_model").and_then(|v| v.as_str()), expected);
+        assert_eq!(body["served_account"], "claude:work");
+        assert!(body.get("usage").is_none() && !response.contains("private"));
+        let saved = load_transcript(&ctx, "session").unwrap();
+        assert_eq!(saved.last_served_model.as_deref(), expected);
+    }
+    assert!(receipt_model("worker", "gpt-client-supplied").is_none());
+}
+
+#[tokio::test]
 async fn streaming_turn_sends_live_text_then_the_plain_result() {
     let root = tempfile::tempdir().unwrap();
     let ctx = context(root.path());
@@ -619,6 +736,7 @@ async fn late_vault_conflicts_preserve_completed_tools_and_do_not_masquerade_as_
     for streaming in [false, true] {
         for fault in [
             VaultRouteError::Missing,
+            VaultRouteError::RenewalUnavailable,
             VaultRouteError::Exhausted,
             VaultRouteError::CoolingDown,
             VaultRouteError::PoolUnavailable,
@@ -938,9 +1056,17 @@ async fn result_lookup_only_returns_the_exact_committed_turn() {
             .await
             .unwrap();
         let (mut server, _) = listener.accept().await.unwrap();
-        handle_result(&mut server, &ctx, "GET", session, id, &metrics)
-            .await
-            .unwrap();
+        handle_result(
+            &mut server,
+            &ctx,
+            "GET",
+            session,
+            id,
+            Default::default(),
+            &metrics,
+        )
+        .await
+        .unwrap();
         drop(server);
         let mut wire = String::new();
         client.read_to_string(&mut wire).await.unwrap();

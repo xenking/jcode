@@ -28,6 +28,7 @@ fn openai_usage_is_priced_against_the_served_model_and_credential() {
         provider: "openai".into(),
         model: attempt.model.clone(),
         counters: [Some(29_063), Some(59), Some(4_224), Some(0)],
+        input_includes_cache: None,
     };
     let rate = AttemptRateDetails::default();
     assert_eq!(
@@ -47,6 +48,7 @@ fn claude_usage_prices_cache_reads_and_writes_outside_fresh_input() {
         provider: "anthropic".into(),
         model: "claude-opus-5-5".into(),
         counters: [Some(4), Some(208), Some(0), Some(42_090)],
+        input_includes_cache: None,
     };
     let attempt = AttemptAccounting {
         provider: "anthropic".into(),

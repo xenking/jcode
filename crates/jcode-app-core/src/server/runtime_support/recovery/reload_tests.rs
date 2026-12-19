@@ -54,6 +54,31 @@ fn isolated(future: impl std::future::Future<Output = ()>) {
 }
 
 #[tokio::test]
+async fn hosted_reload_drains_without_blocking_nested_work_and_fences_exec() {
+    let gate = crate::runtime_activity::ActivityGate::default();
+    let turn = gate.try_enter_session("worker").unwrap();
+    let pending = super::wait_for_hosted_idle(&gate);
+    tokio::pin!(pending);
+    assert!(futures::poll!(&mut pending).is_pending());
+
+    // A queued exclusive writer would block a tool, a stop request, and
+    // completion publication, preventing the very turn we need to drain.
+    let tool = gate.try_enter_session("worker").unwrap();
+    let control = gate.try_enter_session("peer").unwrap();
+    drop(turn);
+    assert!(futures::poll!(&mut pending).is_pending());
+    drop(tool);
+    assert!(futures::poll!(&mut pending).is_pending());
+    drop(control);
+    let idle = tokio::time::timeout(std::time::Duration::from_secs(2), pending)
+        .await
+        .expect("reload should proceed once the last reservation drains");
+    assert!(gate.try_enter_session("new").is_err());
+    drop(idle);
+    assert!(gate.try_enter_session("new").is_ok());
+}
+
+#[tokio::test]
 async fn receive_reload_signal_consumes_already_pending_value() {
     let (tx, mut rx) = watch::channel(None::<ReloadSignal>);
     tx.send(Some(ReloadSignal {
@@ -131,6 +156,7 @@ fn reload_capture_uses_admission_and_tools_not_roster_and_keeps_initiator() {
             &roster,
             Some("capture-initiator"),
             &fence.snapshot(),
+            true,
         )
         .await;
         for id in ["capture-initiator", "capture-lagging", "capture-absent"] {

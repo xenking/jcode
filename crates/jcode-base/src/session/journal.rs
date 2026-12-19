@@ -1,5 +1,6 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 use super::{
     AuthorizedWorkerModel, EnvSnapshot, Session, SessionImproveMode, SessionStatus,
@@ -41,6 +42,8 @@ pub(super) struct SessionJournalMeta {
         skip_serializing_if = "jcode_session_types::UnknownSpendTotals::is_empty"
     )]
     pub(super) unknown_spend: jcode_session_types::UnknownSpendTotals,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(super) omitted_response_after: BTreeSet<String>,
     pub(super) provider_key: Option<String>,
     #[serde(default)]
     pub(super) route_api_method: Option<String>,
@@ -50,6 +53,8 @@ pub(super) struct SessionJournalMeta {
     pub(super) route_api_method_present: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) allow_account_failover: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) allow_model_fallback: bool,
     pub(super) model: Option<String>,
     #[serde(default)]
     pub(super) reasoning_effort: Option<String>,
@@ -143,6 +148,7 @@ impl PersistVectorMode {
 #[derive(Debug, Clone, Default)]
 pub(super) struct SessionPersistState {
     pub(super) snapshot_exists: bool,
+    pub(super) relay_version: Option<super::prewarm_store::Fingerprint>,
     pub(super) messages_len: usize,
     pub(super) env_snapshots_len: usize,
     pub(super) memory_injections_len: usize,
@@ -176,10 +182,12 @@ impl Session {
             provider_session_id: self.provider_session_id.clone(),
             model_usage_turn_id: self.model_usage_turn_id.clone(),
             unknown_spend: self.unknown_spend,
+            omitted_response_after: self.omitted_response_after.clone(),
             provider_key: self.provider_key.clone(),
             route_api_method: self.route_api_method.clone(),
             route_api_method_present: true,
             allow_account_failover: self.allow_account_failover,
+            allow_model_fallback: self.allow_model_fallback,
             model: self.model.clone(),
             reasoning_effort: self.reasoning_effort.clone(),
             speed_selection: self.speed_selection.clone(),
@@ -220,6 +228,11 @@ impl Session {
     pub(super) fn reset_persist_state(&mut self, snapshot_exists: bool) {
         self.persist_state = SessionPersistState {
             snapshot_exists,
+            relay_version: (snapshot_exists
+                && !self.externally_stored
+                && self.has_serverless_route())
+            .then(|| super::prewarm_store::fingerprint(&self.id))
+            .flatten(),
             messages_len: self.messages.len(),
             env_snapshots_len: self.env_snapshots.len(),
             memory_injections_len: self.memory_injections.len(),
@@ -250,10 +263,13 @@ impl Session {
         self.provider_session_id = meta.provider_session_id;
         self.model_usage_turn_id = meta.model_usage_turn_id;
         self.unknown_spend = meta.unknown_spend;
+        self.omitted_response_after
+            .extend(meta.omitted_response_after);
         self.provider_key = meta.provider_key;
         if meta.route_api_method_present {
             self.route_api_method = meta.route_api_method;
             self.allow_account_failover = meta.allow_account_failover;
+            self.allow_model_fallback = meta.allow_model_fallback;
         }
         self.model = meta.model;
         self.normalize_placeholder_model();
@@ -316,9 +332,11 @@ pub(super) fn metadata_requires_snapshot(
         || prev.pinned_skill_arguments != current.pinned_skill_arguments
         || prev.legacy_mode_prefix_len != current.legacy_mode_prefix_len
         || prev.tool_allowlist != current.tool_allowlist
+        || prev.omitted_response_after != current.omitted_response_after
         || prev.provider_key != current.provider_key
         || prev.route_api_method != current.route_api_method
         || prev.allow_account_failover != current.allow_account_failover
+        || prev.allow_model_fallback != current.allow_model_fallback
         || prev.reasoning_effort != current.reasoning_effort
         || prev.speed_selection != current.speed_selection
         || prev.worker_speed != current.worker_speed

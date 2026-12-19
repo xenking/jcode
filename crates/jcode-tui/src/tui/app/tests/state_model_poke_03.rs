@@ -1784,7 +1784,7 @@ fn test_local_model_picker_openrouter_bare_openai_route_uses_openai_catalog_pref
 
     let picker = app
         .inline_interactive_state
-        .as_ref()
+        .as_mut()
         .expect("model picker should be open");
     let model_idx = picker
         .entries

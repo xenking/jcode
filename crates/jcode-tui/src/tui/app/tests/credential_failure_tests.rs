@@ -69,7 +69,7 @@ fn test_rejected_refresh_token_stops_all_automatic_resends_immediately() {
                 // a terminal credential failure.
                 app.auto_poke_default_on = true;
                 crate::todo::save_todos(
-                    &app.session.id,
+                    app.session.id(),
                     &[crate::todo::TodoItem {
                         id: "todo-1".to_string(),
                         content: "Finish work".to_string(),
@@ -157,7 +157,7 @@ fn test_local_rejected_refresh_token_stops_pokes_and_preserves_input() {
         app.auto_poke_default_on = true;
         app.last_submitted_input = Some("keep going".to_string());
         crate::todo::save_todos(
-            &app.session.id,
+            app.session.id(),
             &[crate::todo::TodoItem {
                 id: "todo-1".to_string(),
                 content: "Finish work".to_string(),

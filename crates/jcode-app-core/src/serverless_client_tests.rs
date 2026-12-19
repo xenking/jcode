@@ -375,6 +375,7 @@ async fn ssh_free_client_exchanges_grant_and_runs_turn() {
         "http://127.0.0.1:8787".to_string(),
         signer,
         GatewayHandlers {
+            mobile_models: None,
             turn_admission: None,
             turn_executor: Some(exec),
             worker_attach: None,
@@ -453,7 +454,11 @@ fn live_relay_mirrors_gateway_card_only_to_bound_session() {
     p.events
         .push(serde_json::from_value(serde_json::to_value(event).unwrap()).unwrap());
     let mut relay = LiveRelay::default();
-    assert!(relay.advance(&p, "session-a").is_empty());
+    assert!(
+        relay
+            .progress(Progress::Snapshot(p.clone()), "session-a")
+            .is_empty()
+    );
     assert_eq!(todo::load_todos("session-a").unwrap(), [item]);
     assert_eq!(todo::load_goals("session-a").unwrap(), [goal]);
     assert_eq!(turn_plan_title("session-a").as_deref(), Some("Greetings"));
@@ -461,7 +466,11 @@ fn live_relay_mirrors_gateway_card_only_to_bound_session() {
     todo::save_todos(remote, &[]).unwrap();
     p.events
         .push(serverless_todos::snapshot(remote, &mut last).unwrap());
-    assert!(relay.advance(&p, "session-a").is_empty());
+    assert!(
+        relay
+            .progress(Progress::Snapshot(p.clone()), "session-a")
+            .is_empty()
+    );
     assert!(todo::load_todos("session-a").unwrap().is_empty());
 }
 
@@ -472,12 +481,22 @@ fn silent_video_preview_is_shown_once_without_changing_the_answer() {
         silent_video_preview: true,
         ..Default::default()
     };
-    assert!(matches!(&relay.advance(&p, "test")[..],
-        [crate::message::StreamEvent::StatusDetail { detail }] if detail.contains("without audio")));
+    assert!(
+        matches!(&relay.progress(Progress::Snapshot(p.clone()), "test")[..],
+        [crate::message::StreamEvent::StatusDetail { detail }] if detail.contains("without audio"))
+    );
     p.seq += 1;
-    assert!(relay.advance(&p, "test").is_empty());
+    assert!(
+        relay
+            .progress(Progress::Snapshot(p.clone()), "test")
+            .is_empty()
+    );
     assert!(relay.progress(Progress::Handoff, "test").is_empty());
-    assert!(relay.advance(&p, "test").is_empty());
+    assert!(
+        relay
+            .progress(Progress::Snapshot(p.clone()), "test")
+            .is_empty()
+    );
     assert!(!relay.shown_any);
     assert_eq!(relay.final_rest("answer".into()), "answer");
 }
@@ -492,7 +511,9 @@ fn live_relay_renders_remote_tools_and_reasoning_like_a_local_turn() {
         text: "Let me ".into(),
         ..Default::default()
     };
-    assert!(matches!(&relay.advance(&p, "test")[..], [S::TextDelta(t)] if t == "Let me "));
+    assert!(
+        matches!(&relay.progress(Progress::Snapshot(p.clone()), "test")[..], [S::TextDelta(t)] if t == "Let me ")
+    );
     p.text.push_str("look.");
     p.events = vec![
         L::Reasoning { text: "hmm".into() },
@@ -520,7 +541,7 @@ fn live_relay_renders_remote_tools_and_reasoning_like_a_local_turn() {
             text: "Done".into(),
         },
     ];
-    let out = relay.advance(&p, "test");
+    let out = relay.progress(Progress::Snapshot(p.clone()), "test");
     assert!(matches!(&out[0], S::ThinkingDelta(t) if t == "hmm"));
     assert!(matches!(&out[1], S::ThinkingDone { duration_secs } if *duration_secs == 1.5));
     // Only the not-yet-shown part of the text event is emitted.
@@ -534,7 +555,11 @@ fn live_relay_renders_remote_tools_and_reasoning_like_a_local_turn() {
     assert!(matches!(&out[7], S::TextDelta(t) if t == "Done"));
     assert_eq!(out.len(), 8);
     // Replayed snapshots are not re-rendered.
-    assert!(relay.advance(&p, "test").is_empty());
+    assert!(
+        relay
+            .progress(Progress::Snapshot(p.clone()), "test")
+            .is_empty()
+    );
     // The final reply is the last assistant message: no duplicate append.
     assert_eq!(relay.final_rest("Done, all good".into()), ", all good");
 }

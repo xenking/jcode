@@ -79,6 +79,7 @@ async fn handle_resume_session_publishes_restored_source_membership() -> Result<
         45,
         target_session_id.to_string(),
         None,
+        false,
         None,
         false,
         None,

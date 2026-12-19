@@ -32,10 +32,10 @@ use tokio::process::Command as TokioCommand;
 const DEFAULT_TIMEOUT_MS: u64 = 120000;
 const PROGRESS_MARKER_PREFIX: &str = "JCODE_PROGRESS ";
 const CHECKPOINT_MARKER_PREFIX: &str = "JCODE_CHECKPOINT ";
-const BASH_TOOL_DESCRIPTION: &str =
-    "Run bash. Prefer agentgrep for code search and read for file views.";
-const WINDOWS_SHELL_TOOL_DESCRIPTION: &str =
-    "Run a Windows cmd.exe command (compatibility name `bash`). Use cmd.exe syntax, not Bash.";
+const BASH_TOOL_DESCRIPTION: &str = "Run Bash commands for builds, tests, Git, and other shell tasks. \
+    Prefer agentgrep for code search and read for file views. Keep output focused.";
+const WINDOWS_SHELL_TOOL_DESCRIPTION: &str = "Run Windows cmd.exe commands (compatibility name `bash`) using cmd.exe syntax, not Bash. \
+    Prefer agentgrep for code search and read for file views. Keep output focused.";
 
 tokio::task_local! {
     pub(crate) static BASH_HANDOFF: BashHandoff;

@@ -241,6 +241,8 @@ impl Server {
         // On the user's own computer, take messages the phone sends to
         // sessions running here (only while mobile sync is enabled).
         mobile_local::spawn(mobile_local::DaemonSessions {
+            provider: Arc::clone(&self.handles.provider),
+            mcp_pool: Arc::clone(&self.handles.mcp_pool),
             sessions: Arc::clone(&self.handles.sessions),
             soft_interrupt_queues: Arc::clone(&self.handles.soft_interrupt_queues),
             swarm: live_turn::LiveTurnSwarmContext::new(
@@ -312,18 +314,20 @@ impl Server {
         // history load) rarely fire on a server hosting mostly-idle sessions.
         // Periodically check the allocator's freed-but-retained byte count and
         // trim when it crosses the threshold, returning the pages to the OS.
-        let retention_threshold = crate::process_memory::retention_trim_threshold_bytes();
-        if retention_threshold != u64::MAX {
+        let temporary = temporary_server_policy.is_some();
+        if let Some(policy) = heap_retention_policy(temporary) {
             tokio::spawn(async move {
-                let mut interval = tokio::time::interval(std::time::Duration::from_secs(
-                    HEAP_RETENTION_CHECK_SECS,
-                ));
+                let mut interval = tokio::time::interval(policy.check_interval);
+                if temporary {
+                    interval.reset();
+                    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                }
                 loop {
                     interval.tick().await;
                     crate::process_memory::release_retained_heap_if_excessive(
                         "server_retention_watchdog",
-                        retention_threshold,
-                        std::time::Duration::from_secs(60),
+                        policy.threshold_bytes,
+                        policy.debounce,
                     );
                 }
             });

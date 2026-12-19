@@ -228,6 +228,8 @@ pub(super) async fn generate_compaction_artifact_indexed(
         ));
     }
 
+    // Native compaction also sends the original multimodal conversation.
+    image_history::ImageWindow::compact_summary(&mut messages);
     let can_archive = can_render_snapcompact(snapcompact_enabled, existing_summary.as_ref());
     if prefer_native_artifact(
         &*provider,

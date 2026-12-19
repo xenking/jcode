@@ -28,14 +28,6 @@ impl App {
         remote::begin_remote_send(self, remote, content, images, is_system, None, false, 0).await
     }
 
-    pub(super) fn schedule_pending_remote_retry(&mut self, reason: &str) -> bool {
-        self.schedule_pending_remote_retry_with_limit(reason, Self::AUTO_RETRY_MAX_ATTEMPTS)
-    }
-
-    pub(super) fn schedule_pending_remote_network_wait(&mut self, reason: &str) -> bool {
-        self.schedule_pending_remote_network_wait_with_force(reason, false)
-    }
-
     /// Hold the in-flight remote turn until the network recovers, then resume it.
     ///
     /// Connectivity failures (DNS, connection reset, no route, transient TLS,
@@ -350,6 +342,7 @@ impl App {
             batch_progress: None,
             processing_started: None,
             visible_turn_started: None,
+            poke_timing: Default::default(),
             last_api_completed: None,
             last_api_completed_provider: None,
             last_api_completed_model: None,
@@ -372,9 +365,11 @@ impl App {
             timed_loop: None,
             overnight_auto_poke: None,
             pending_provider_failover: None,
+            hosted_failover_source: None,
             automatic_failover_targets: Vec::new(),
             automatic_failover_stopped: false,
             pending_fallback_offer: None,
+            local_resume: None,
             pending_fallback_resend: None,
             pending_merge_offer: None,
             session_save_pending: false,
@@ -405,6 +400,7 @@ impl App {
             background_client_action: None,
             pending_background_client_reload: None,
             restart_requested: None,
+            restart_local_requested: None,
             hibernate_exit_requested: None,
             cloud_handoff_requested: None,
             cloud_job: None,
@@ -428,7 +424,6 @@ impl App {
             onboarding_startup_checked: false,
             onboarding_import_in_progress: None,
             onboarding_import_error: None,
-            onboarding_telemetry_choice_made: false,
             onboarding_import_failed_provider: None,
             onboarding_pending_model_validation: None,
             onboarding_recent_project_prefetch: None,
@@ -448,11 +443,14 @@ impl App {
             replay_facts: None,
             remote_model_catalog_generation: 0,
             remote_resolved_credential: None,
+            remote_serverless_account_confirmed: false,
+            serving_route: None,
             remote_provider_oauth_email: None,
             remote_provider_oauth_account_label: None,
             remote_session_facts_provisional: false,
             remote_startup_phase: None,
             remote_startup_phase_started: None,
+            observation: Default::default(),
             pending_startup_transcript: None,
             pending_history_base: None,
             startup_display_snapshot: None,
@@ -500,6 +498,7 @@ impl App {
             tool_result_ids: HashSet::new(),
             tool_output_scan_index: 0,
             remote_session_id: None,
+            accept_startup_pastes: true,
             cloud_environment: Default::default(),
             jarvis_speech: None,
             jarvis_listener: Default::default(),
@@ -524,6 +523,7 @@ impl App {
             autoreview_enabled,
             autojudge_enabled,
             improve_mode,
+            pending_improve_mode_session: None,
             last_injected_memory_signature: None,
             swarm_enabled: features.swarm,
             debug_force_inline_gallery: false,
@@ -900,6 +900,7 @@ impl App {
             batch_progress: None,
             processing_started: None,
             visible_turn_started: None,
+            poke_timing: Default::default(),
             last_api_completed: None,
             last_api_completed_provider: None,
             last_api_completed_model: None,
@@ -922,9 +923,11 @@ impl App {
             timed_loop: None,
             overnight_auto_poke: None,
             pending_provider_failover: None,
+            hosted_failover_source: None,
             automatic_failover_targets: Vec::new(),
             automatic_failover_stopped: false,
             pending_fallback_offer: None,
+            local_resume: None,
             pending_fallback_resend: None,
             pending_merge_offer: None,
             session_save_pending: false,
@@ -955,6 +958,7 @@ impl App {
             background_client_action: None,
             pending_background_client_reload: None,
             restart_requested: None,
+            restart_local_requested: None,
             hibernate_exit_requested: None,
             cloud_handoff_requested: None,
             cloud_job: None,
@@ -978,7 +982,6 @@ impl App {
             onboarding_startup_checked: false,
             onboarding_import_in_progress: None,
             onboarding_import_error: None,
-            onboarding_telemetry_choice_made: false,
             onboarding_import_failed_provider: None,
             onboarding_pending_model_validation: None,
             onboarding_recent_project_prefetch: None,
@@ -998,11 +1001,14 @@ impl App {
             replay_facts: None,
             remote_model_catalog_generation: 0,
             remote_resolved_credential: None,
+            remote_serverless_account_confirmed: false,
+            serving_route: None,
             remote_provider_oauth_email: None,
             remote_provider_oauth_account_label: None,
             remote_session_facts_provisional: false,
             remote_startup_phase: None,
             remote_startup_phase_started: None,
+            observation: Default::default(),
             pending_startup_transcript: None,
             pending_history_base: None,
             startup_display_snapshot: None,
@@ -1050,6 +1056,7 @@ impl App {
             tool_result_ids: HashSet::new(),
             tool_output_scan_index: 0,
             remote_session_id: None,
+            accept_startup_pastes: true,
             cloud_environment: Default::default(),
             jarvis_speech: None,
             jarvis_listener: Default::default(),
@@ -1074,6 +1081,7 @@ impl App {
             autoreview_enabled,
             autojudge_enabled,
             improve_mode,
+            pending_improve_mode_session: None,
             last_injected_memory_signature: None,
             swarm_enabled: features.swarm,
             debug_force_inline_gallery: false,
@@ -1447,5 +1455,11 @@ impl App {
                 false
             }
         }
+    }
+
+    /// Stage a CLI-requested model spec (`--provider`/`--model`) to apply once
+    /// after connecting to an already-running shared server.
+    pub fn set_initial_model_spec(&mut self, model_spec: String) {
+        self.pending_initial_model_spec = Some(model_spec);
     }
 }

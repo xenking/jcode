@@ -80,6 +80,7 @@ use swarm_background::{render_background_compact, render_background_widget, rend
 use text::clip;
 pub(crate) use tips::occasional_status_tip;
 use tips::render_tips_widget;
+pub(crate) use usage_render::render_inline_limit_bar;
 pub(crate) use usage_render::render_labeled_bar as render_usage_limit_bar;
 pub(crate) use usage_render::{LimitBar, limit_color as usage_limit_color};
 use usage_render::{render_usage_compact, render_usage_widget};
@@ -389,7 +390,7 @@ pub enum AuthMethod {
     GeminiOAuth,
 }
 
-/// Subscription usage info for the info widget
+/// Subscription limits or session token usage for the info widget.
 #[derive(Debug, Default, Clone)]
 pub struct UsageInfo {
     /// Which provider this usage is for
@@ -412,17 +413,21 @@ pub struct UsageInfo {
     pub spark_resets_at: Option<String>,
     /// Total cost in USD - for API-key providers (OpenRouter, direct API key)
     pub total_cost: f32,
+    /// Unreported output only. A display hint, never part of recorded spend.
+    pub estimated_output_cost: f32,
     /// Input tokens used - for cost calculation
     pub input_tokens: u64,
     /// Output tokens used - for cost calculation
     pub output_tokens: u64,
+    /// Only some token counts were reported. A zero may mean missing data.
+    pub tokens_partial: bool,
     /// Cache read tokens (from cache, cheaper) - for API-key providers
     pub cache_read_tokens: Option<u64>,
     /// Cache write tokens (creating cache, more expensive) - for API-key providers
     pub cache_write_tokens: Option<u64>,
     /// Output tokens per second (live streaming)
     pub output_tps: Option<f32>,
-    /// Whether data was successfully fetched / available to show
+    /// Complete API cost (independent of token visibility) or a fetched quota snapshot.
     pub available: bool,
     /// A request was rejected for a usage limit, even without a fresh snapshot.
     pub limit_reached: bool,
@@ -530,6 +535,26 @@ impl CacheHitInfo {
 }
 
 impl UsageInfo {
+    /// Token reports remain useful even when a call could not be priced.
+    fn should_render(&self) -> bool {
+        self.available
+            || self.limit_reached
+            || (self.provider == UsageProvider::CostBased
+                && (self.tokens_partial || self.input_tokens > 0 || self.output_tokens > 0))
+    }
+
+    /// Never present a subtotal (including a default zero) as a session price.
+    pub(super) fn token_caveat(&self) -> Option<&'static str> {
+        if self.tokens_partial {
+            return Some("partial tokens");
+        }
+        let priced = self.available
+            && self.total_cost >= 0.0
+            && self.estimated_output_cost >= 0.0
+            && (self.total_cost + self.estimated_output_cost).is_finite();
+        (self.provider == UsageProvider::CostBased && !priced).then_some("price unknown")
+    }
+
     /// Return the highest usage percentage, treating a rejected request as exhausted.
     pub fn max_usage_pct(&self) -> u8 {
         if self.limit_reached {
@@ -751,10 +776,19 @@ impl InfoWidgetData {
         matches!(kind, WidgetKind::AmbientMode | WidgetKind::Tips)
     }
 
+    pub(super) fn visible_usage(&self) -> Option<&UsageInfo> {
+        self.usage_info.as_ref().filter(|info| info.should_render())
+    }
+
+    fn has_usage(&self) -> bool {
+        self.visible_usage().is_some() || self.usage_pending_at_startup()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.context_info.is_none()
             && self.queue_mode.is_none()
             && self.model.is_none()
+            && !self.has_usage()
             && self.memory_info.is_none()
             && self.swarm_info.is_none()
             && self.background_info.is_none()
@@ -790,13 +824,7 @@ impl InfoWidgetData {
                 if self.queue_mode.is_some() {
                     sections += 1;
                 }
-                if self.usage_pending_at_startup()
-                    || self
-                        .usage_info
-                        .as_ref()
-                        .map(|u| u.available || u.limit_reached)
-                        .unwrap_or(false)
-                {
+                if self.has_usage() {
                     sections += 1;
                 }
                 if self.cache_hit_info.is_some() {
@@ -835,14 +863,7 @@ impl InfoWidgetData {
                 .unwrap_or(false),
             WidgetKind::Compaction => self.compaction_info.is_some(),
             WidgetKind::AmbientMode => false,
-            WidgetKind::UsageLimits => {
-                self.usage_pending_at_startup()
-                    || self
-                        .usage_info
-                        .as_ref()
-                        .map(|u| u.available || u.limit_reached)
-                        .unwrap_or(false)
-            }
+            WidgetKind::UsageLimits => self.has_usage(),
             WidgetKind::KvCache => self.cache_hit_info.is_some(),
             WidgetKind::ModelInfo => self.has_runtime_data(),
             WidgetKind::Tips => false,
@@ -1580,25 +1601,5 @@ fn format_event_for_expanded(
 }
 
 #[cfg(test)]
-mod tight_rect_tests {
-    use super::tight_rects;
-    use ratatui::layout::Rect;
-
-    #[test]
-    fn border_hugs_shorter_body() {
-        let rect = Rect::new(10, 5, 30, 12);
-        let inner = Rect::new(11, 6, 28, 10);
-        let (outer, body) = tight_rects(rect, inner, 4);
-        assert_eq!(outer, Rect::new(10, 5, 30, 6));
-        assert_eq!(body, Rect::new(11, 6, 28, 4));
-    }
-
-    #[test]
-    fn full_or_overflowing_body_keeps_slot() {
-        let rect = Rect::new(0, 0, 30, 12);
-        let inner = Rect::new(1, 1, 28, 10);
-        assert_eq!(tight_rects(rect, inner, 10), (rect, inner));
-        assert_eq!(tight_rects(rect, inner, 25), (rect, inner));
-        assert_eq!(tight_rects(rect, inner, 0), (rect, inner));
-    }
-}
+#[path = "info_widget/tight_rect_tests.rs"]
+mod tight_rect_tests;

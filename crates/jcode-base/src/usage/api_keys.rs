@@ -10,25 +10,11 @@
 //!   - Last-used recency from the activity ledger.
 
 use super::*;
-use crate::provider_activity;
 
 const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
 
 fn configured_key(env_key: &str, env_file: &str) -> Option<String> {
     crate::provider_catalog::load_api_key_from_env_or_config(env_key, env_file)
-}
-
-/// Append locally tracked spend ("$ today / month / all-time") when present.
-fn push_local_spend(extra_info: &mut Vec<(String, String)>, source_key: &str) {
-    if let Some(spend) = provider_activity::spend_snapshot(source_key) {
-        extra_info.push((
-            "Local spend (this machine)".to_string(),
-            format!(
-                "${:.2} today · ${:.2} this month · ${:.2} all-time",
-                spend.day_usd, spend.month_usd, spend.all_time_usd
-            ),
-        ));
-    }
 }
 
 fn key_status_from_response(status: reqwest::StatusCode) -> String {
@@ -162,6 +148,7 @@ fn month_start_utc() -> chrono::DateTime<chrono::Utc> {
 /// number of tasks spawned.
 pub(super) fn enqueue_api_key_usage_tasks(
     tasks: &mut tokio::task::JoinSet<Option<ProviderUsage>>,
+    activity: &local_activity::Snapshot,
 ) -> usize {
     let mut total = 0usize;
 
@@ -176,7 +163,11 @@ pub(super) fn enqueue_api_key_usage_tasks(
     }
 
     for profile in crate::provider_catalog::openai_compatible_profiles() {
-        if !profile.requires_api_key {
+        // Native probe aliases use the same key and already have a dedicated
+        // report. Never create a second card with the same credential.
+        if !profile.requires_api_key
+            || crate::provider_activity::native_profile_source_key(profile.id).is_some()
+        {
             continue;
         }
         // The native Muse subscription keeps its credential in its own store
@@ -215,9 +206,7 @@ pub(super) fn enqueue_api_key_usage_tasks(
         );
         // Only surface profiles jcode has actually used (or that expose a real
         // balance API); listing every configured-but-idle key is noise.
-        let used_before = provider_activity::last_used_unix_secs(&source_key).is_some()
-            || provider_activity::spend_snapshot(&source_key).is_some();
-        if !has_balance_api && !used_before {
+        if !has_balance_api && !activity.used_before(&source_key) {
             continue;
         }
 
@@ -273,15 +262,12 @@ async fn fetch_anthropic_api_key_report() -> ProviderUsage {
         }
     }
 
-    push_local_spend(&mut extra_info, source_key);
-
-    let mut report = ProviderUsage {
+    ProviderUsage {
+        oauth_source_key: Some(source_key.into()),
         provider_name: display_name,
         extra_info,
         ..Default::default()
-    };
-    attach_activity(&mut report, source_key);
-    report
+    }
 }
 
 async fn fetch_openai_api_key_report() -> ProviderUsage {
@@ -323,15 +309,12 @@ async fn fetch_openai_api_key_report() -> ProviderUsage {
         }
     }
 
-    push_local_spend(&mut extra_info, source_key);
-
-    let mut report = ProviderUsage {
+    ProviderUsage {
+        oauth_source_key: Some(source_key.into()),
         provider_name: display_name,
         extra_info,
         ..Default::default()
-    };
-    attach_activity(&mut report, source_key);
-    report
+    }
 }
 
 async fn fetch_compatible_profile_report(
@@ -464,9 +447,6 @@ async fn fetch_compatible_profile_report_for(
                     }
                 }
             }
-            // Kimi for Coding is a flat-rate subscription, so the
-            // pay-as-you-go equivalent from the local spend ledger is
-            // meaningless here; skip push_local_spend.
         }
         "zai" => {
             if let Some(api_key) = key_for(profile.api_key_env, profile.env_file) {
@@ -539,16 +519,6 @@ async fn fetch_compatible_profile_report_for(
         }
     }
 
-    // Local pay-as-you-go spend is meaningless next to a flat-rate plan
-    // quota (Kimi, a Z.ai Coding Plan key that returned windows, or a Muse
-    // subscription, which is a flat-rate plan and not metered per token here).
-    let plan_quota_shown = profile.id == "kimi"
-        || profile.id == "muse-subscription"
-        || (matches!(profile.id, "zai" | "opencode" | "opencode-go") && !limits.is_empty());
-    if !plan_quota_shown {
-        push_local_spend(&mut extra_info, &source_key);
-    }
-
     // With several keys, say which account each report is and which one serves.
     let account_id = match labelled_key {
         Some(credential) => Some(credential.account_id.clone()),
@@ -582,15 +552,14 @@ async fn fetch_compatible_profile_report_for(
         Some(label) => format!("{} (API key) [{label}]", profile.display_name),
         None => format!("{} (API key)", profile.display_name),
     };
-    let mut report = ProviderUsage {
+    ProviderUsage {
         provider_name,
+        oauth_source_key: Some(source_key),
         limits,
         extra_info,
         error,
         ..Default::default()
-    };
-    attach_activity(&mut report, &source_key);
-    report
+    }
 }
 
 /// DeepSeek exposes a real balance endpoint for plain API keys.
@@ -1207,7 +1176,10 @@ mod tests {
             .unwrap();
         let mut reports = runtime.block_on(async {
             let mut tasks = tokio::task::JoinSet::new();
-            enqueue_api_key_usage_tasks(&mut tasks);
+            enqueue_api_key_usage_tasks(
+                &mut tasks,
+                &crate::usage::local_activity::Snapshot::read(),
+            );
             let mut reports = Vec::new();
             while let Some(report) = tasks.join_next().await {
                 reports.extend(report.unwrap());
@@ -1300,7 +1272,10 @@ mod tests {
 
         let mut reports = runtime.block_on(async {
             let mut tasks = tokio::task::JoinSet::new();
-            enqueue_api_key_usage_tasks(&mut tasks);
+            enqueue_api_key_usage_tasks(
+                &mut tasks,
+                &crate::usage::local_activity::Snapshot::read(),
+            );
             let mut reports = Vec::new();
             while let Some(report) = tasks.join_next().await {
                 reports.extend(report.unwrap());

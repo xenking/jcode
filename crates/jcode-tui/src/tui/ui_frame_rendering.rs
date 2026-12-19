@@ -2,6 +2,69 @@
 
 use super::*;
 
+impl BodyCacheKey {
+    pub(super) fn live_rows_changed(&self, other: &Self) -> bool {
+        self.swarm_members_signature != other.swarm_members_signature
+            || self.last_response_age_label != other.last_response_age_label
+    }
+
+    fn same_layout(&self, other: &Self) -> bool {
+        // Keep every geometry and expansion input in the comparison. Only
+        // messages and the live rows checked by the rebuild may differ.
+        Self {
+            messages_version: other.messages_version,
+            swarm_members_signature: other.swarm_members_signature,
+            last_response_age_label: other.last_response_age_label.clone(),
+            ..self.clone()
+        } == *other
+    }
+}
+
+impl BodyCacheState {
+    fn incremental_base_index(&self, key: &BodyCacheKey) -> Option<(bool, usize)> {
+        self.entries
+            .iter()
+            .enumerate()
+            .map(|(idx, entry)| (false, idx, entry))
+            .chain(
+                self.oversized_entries
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, entry)| (true, idx, entry)),
+            )
+            .filter(|(_, _, entry)| entry.msg_count > 0 && entry.key.same_layout(key))
+            .max_by_key(|(_, _, entry)| entry.msg_count)
+            .map(|(oversized, idx, _)| (oversized, idx))
+    }
+
+    pub(super) fn take_best_incremental_base(
+        &mut self,
+        key: &BodyCacheKey,
+    ) -> Option<BodyCacheEntry> {
+        let (oversized, idx) = self.incremental_base_index(key)?;
+        if oversized {
+            self.oversized_entries.remove(idx)
+        } else {
+            self.entries.remove(idx)
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn best_incremental_base(
+        &self,
+        key: &BodyCacheKey,
+        _msg_count: usize,
+    ) -> Option<(Arc<PreparedMessages>, usize)> {
+        let (oversized, idx) = self.incremental_base_index(key)?;
+        let entry = if oversized {
+            &self.oversized_entries[idx]
+        } else {
+            &self.entries[idx]
+        };
+        Some((entry.prepared.clone(), entry.msg_count))
+    }
+}
+
 pub fn draw(frame: &mut Frame, app: &dyn TuiState) {
     if !secondary_render_active() {
         record_idle_animation_area(None);
@@ -48,6 +111,9 @@ pub fn draw(frame: &mut Frame, app: &dyn TuiState) {
         }
         return;
     }
+    if !secondary_render_active() {
+        crate::tui::app::client_observation::begin_frame();
+    }
     // Suggestions are read many times while composing one frame. Bump the
     // epoch here so the memo is scoped to exactly this frame.
     app.advance_command_suggestions_epoch();
@@ -56,7 +122,12 @@ pub fn draw(frame: &mut Frame, app: &dyn TuiState) {
         crate::tui::markdown::with_deferred_mermaid_render_context(|| draw_inner(frame, app))
     }) {
         Ok(()) => layout_support::draw_side_panel_restore(frame, app),
-        Err(payload) => render_recovered_panic_frame(frame, &payload),
+        Err(payload) => {
+            if !secondary_render_active() {
+                crate::tui::app::client_observation::begin_frame();
+            }
+            render_recovered_panic_frame(frame, &payload);
+        }
     }
     // Adapt the finished frame at buffer level so every widget and overlay
     // follows the same policy. User-configured colors remain exact.

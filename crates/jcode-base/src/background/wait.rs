@@ -35,8 +35,7 @@ impl BackgroundTaskManager {
         let deadline = TokioInstant::now() + max_wait;
         let timeout = tokio::time::sleep_until(deadline);
         tokio::pin!(timeout);
-        let reconcile_external = initial.detached || !self.is_live_task(task_id);
-        let period = Duration::from_secs(1);
+        let period = self.wait_recheck_interval(std::slice::from_ref(&initial));
         let mut recheck = tokio::time::interval_at(TokioInstant::now() + period, period);
         recheck.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
@@ -70,7 +69,7 @@ impl BackgroundTaskManager {
                         });
                     }
                 }
-                _ = recheck.tick(), if reconcile_external => {
+                _ = recheck.tick() => {
                     let task = self.status(task_id).await?;
                     if task.status != BackgroundTaskStatus::Running {
                         return Some(BackgroundTaskWaitResult {

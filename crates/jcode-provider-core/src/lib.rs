@@ -55,6 +55,8 @@ pub use request_scope::{
     RequestScope, account_limit_fail_fast, roll_back_for_replay, with_account_limit_fail_fast,
 };
 
+pub use jcode_message_types::ServingAuth;
+pub use jcode_message_types::cache::input_includes_cache;
 pub use jcode_usage_types::{ModelUsage, compare_model_usage};
 pub use transport::is_transient_transport_error;
 
@@ -86,7 +88,7 @@ pub use models::{
     DEFAULT_CONTEXT_LIMIT, DEFAULT_OPENAI_MODEL, ModelCapabilities, OPENAI_API_ONLY_PRO_MODELS,
     context_limit_for_model, context_limit_for_model_with_provider,
     context_limit_for_model_with_provider_and_cache, is_listable_model_name,
-    is_openai_api_only_pro_model, normalize_copilot_model_name,
+    is_model_picker_placeholder, is_openai_api_only_pro_model, normalize_copilot_model_name,
     provider_for_model as core_provider_for_model,
     provider_for_model_with_hint as core_provider_for_model_with_hint, provider_key_from_hint,
 };
@@ -196,6 +198,13 @@ pub trait Provider: Send + Sync {
     /// input through this hook or wait for a network warmup to finish.
     async fn prewarm(&self, _tools: &[ToolDefinition], _system_static: &str) {}
 
+    /// Reject a known missing inference runtime before a relay submits a turn.
+    /// Do not probe the model or change routes. A concrete runtime can be
+    /// usable without a key or a populated model catalog.
+    fn ensure_inference_ready(&self) -> Result<()> {
+        Ok(())
+    }
+
     /// Send messages and get a streaming response.
     /// resume_session_id: Optional session ID to resume a previous conversation (provider-specific).
     async fn complete(
@@ -254,6 +263,31 @@ pub trait Provider: Send + Sync {
     /// Get the model identifier being used.
     fn model(&self) -> String {
         "unknown".to_string()
+    }
+
+    /// Model confirmed by the latest inference, when a relay knows it. This
+    /// is display metadata, never the model to persist, pin or send next.
+    fn serving_model(&self) -> Option<String> {
+        None
+    }
+
+    /// Actual upstream family behind a runtime wrapper, not the transport's
+    /// name and not an inference from the model's spelling.
+    fn serving_provider(&self) -> Option<String> {
+        None
+    }
+
+    /// Non-billing method observed by the executing transport. No credential
+    /// probes here: this can be read on the display path. Dual-auth providers
+    /// already report their authoritative credential via ModelChanged.
+    fn serving_auth_method(&self) -> Option<ServingAuth> {
+        None
+    }
+
+    /// Display name of the workspace executor selected by a relay, when
+    /// confirmed by this session's active worker. Never a routing authority.
+    fn execution_machine(&self) -> Option<String> {
+        None
     }
 
     /// Human-readable description of the auth method the active provider will
@@ -418,8 +452,24 @@ pub trait Provider: Send + Sync {
     fn fork_for_route_pin(&self, selection: &RouteSelection) -> Result<Arc<dyn Provider>> {
         self.fork_for_background_route(selection)
     }
+
+    /// A quality-first onboarding route is not a manual model choice.
+    fn set_onboarding_route(&self, selection: &RouteSelection) -> Result<()> {
+        self.set_route_selection(selection)?;
+        self.set_automatic_model_fallback_for(&selection.model, Some(&selection.api_method));
+        Ok(())
+    }
+
     /// Allow consented account rotation for an automatically selected source route.
+    /// Retrying on the same account is not consent to rotate.
     fn set_automatic_account_failover(&self, _enabled: bool) {}
+    /// Some(true) identifies an automatic default. None means a legacy client
+    /// whose choice is unknown, never permission to change models silently.
+    fn set_automatic_model_fallback(&self, _enabled: Option<bool>) {}
+    fn automatic_model_fallback(&self) -> bool {
+        false
+    }
+    fn set_automatic_model_fallback_for(&self, _model: &str, _method: Option<&str>) {}
     /// Selection intent, independent of the account's current availability.
     fn automatic_account_failover(&self) -> bool {
         false
@@ -831,12 +881,24 @@ pub async fn collect_simple_completion<P: Provider + ?Sized>(
     let response = provider.complete(&messages, &[], system, None).await?;
     let mut result = String::new();
     let mut usage = SimpleCompletionUsage {
+        request_provider: Some(provider_name.clone()),
         requested_model: Some(model.clone()),
         ..Default::default()
     };
     tokio::pin!(response);
 
-    while let Some(event) = response.next().await {
+    let mut refusal = None;
+    let failure = loop {
+        let Some(event) = response.next().await else {
+            match refusal {
+                Some(reason) => {
+                    break anyhow::anyhow!(
+                        "simple completion stopped by provider guardrail (stop_reason={reason})"
+                    );
+                }
+                None => return Ok((result, usage)),
+            }
+        };
         match event {
             Ok(StreamEvent::TextDelta(text)) => result.push_str(&text),
             Ok(StreamEvent::TextSuffixReplace { old_text, new_text }) => {
@@ -848,7 +910,7 @@ pub async fn collect_simple_completion<P: Provider + ?Sized>(
                 cache_read_input_tokens,
                 cache_creation_input_tokens,
             }) => {
-                usage.observe(
+                usage.observe_cumulative(
                     input_tokens,
                     output_tokens,
                     cache_read_input_tokens,
@@ -862,52 +924,25 @@ pub async fn collect_simple_completion<P: Provider + ?Sized>(
             }
             Ok(StreamEvent::RetryRollback { .. }) => {
                 result.clear();
-                usage = SimpleCompletionUsage {
-                    requested_model: Some(model.clone()),
-                    ..Default::default()
-                };
+                refusal = None;
+                usage.rollback_attempt();
             }
-            Ok(StreamEvent::UpstreamProvider { .. }) => {}
+            Ok(StreamEvent::InputIncludesCache(inclusive)) => {
+                usage.input_includes_cache.get_or_insert(inclusive);
+            }
             Ok(StreamEvent::MessageEnd { stop_reason })
                 if is_guardrail_stop_reason(stop_reason.as_deref()) =>
             {
-                // A refusal or content-filter stop is not a usable answer. Callers
-                // such as compaction would otherwise persist the refusal text as
-                // if it were real output (issue #2089).
-                return Err(SimpleCompletionError {
-                    usage,
-                    provider: provider_name,
-                    model,
-                    source: anyhow::anyhow!(
-                        "simple completion stopped by provider guardrail (stop_reason={})",
-                        stop_reason.as_deref().unwrap_or("")
-                    ),
-                }
-                .into());
+                // Anthropic can report usage *after* MessageEnd. Drain the
+                // trailer without accepting refusal text as a summary (#2089).
+                refusal = stop_reason;
             }
-            Ok(StreamEvent::Error { message, .. }) => {
-                return Err(SimpleCompletionError {
-                    usage,
-                    provider: provider_name,
-                    model,
-                    source: anyhow::anyhow!(message),
-                }
-                .into());
-            }
+            Ok(StreamEvent::Error { message, .. }) => break anyhow::anyhow!(message),
             Ok(_) => {}
-            Err(source) => {
-                return Err(SimpleCompletionError {
-                    usage,
-                    provider: provider_name,
-                    model,
-                    source,
-                }
-                .into());
-            }
+            Err(source) => break source,
         }
-    }
-
-    Ok((result, usage))
+    };
+    Err(SimpleCompletionError::new(failure, usage, provider_name, model).into())
 }
 
 /// True when a provider stop reason is a model-side refusal, safety, or
@@ -963,58 +998,10 @@ impl std::error::Error for SimpleCompletionError {
     }
 }
 
-/// Provider-reported usage for a non-agent completion.
-///
-/// Streams may report usage more than once (for example a start event with
-/// input tokens and a final event with output tokens). Each field keeps the
-/// latest value reported, matching how the agent turn loop treats repeated
-/// `TokenUsage` events (they are cumulative snapshots, not deltas).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct SimpleCompletionUsage {
-    /// Model requested before the call, including private routing aliases.
-    pub requested_model: Option<String>,
-    /// Actual model explicitly reported by this response, never inferred.
-    pub resolved_model: Option<String>,
-    pub input_tokens: Option<u64>,
-    pub output_tokens: Option<u64>,
-    pub cache_read_input_tokens: Option<u64>,
-    pub cache_creation_input_tokens: Option<u64>,
-}
-
-/// Normalize optional response metadata without falling back to a configured ID.
-pub fn nonempty_response_model(model: Option<&str>) -> Option<&str> {
-    model.map(str::trim).filter(|model| !model.is_empty())
-}
-
-impl SimpleCompletionUsage {
-    pub fn observe(
-        &mut self,
-        input: Option<u64>,
-        output: Option<u64>,
-        cache_read: Option<u64>,
-        cache_creation: Option<u64>,
-    ) {
-        if input.is_some() {
-            self.input_tokens = input;
-        }
-        if output.is_some() {
-            self.output_tokens = output;
-        }
-        if cache_read.is_some() {
-            self.cache_read_input_tokens = cache_read;
-        }
-        if cache_creation.is_some() {
-            self.cache_creation_input_tokens = cache_creation;
-        }
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.input_tokens.is_none()
-            && self.output_tokens.is_none()
-            && self.cache_read_input_tokens.is_none()
-            && self.cache_creation_input_tokens.is_none()
-    }
-}
+mod completion_usage;
+pub use completion_usage::{
+    SimpleCompletionUsage, display_response_model, nonempty_response_model,
+};
 
 /// Premium request conservation mode for Copilot-compatible providers.
 /// 0 = normal (every user message is premium)

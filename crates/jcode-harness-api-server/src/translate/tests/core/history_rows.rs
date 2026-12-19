@@ -390,6 +390,13 @@ fn peek_session_flattened_preview_rows_have_no_id() {
     std::fs::create_dir_all(&dir).unwrap();
     let record = json!({
         "messages": [{
+            "role": "user",
+            "content": "<system-reminder>not a prompt</system-reminder>"
+        }, {
+            "role": "user",
+            "display_role": "jarvis_user",
+            "content": "real voice prompt"
+        }, {
             "id": "message_1",
             "role": "assistant",
             "content": [
@@ -406,10 +413,28 @@ fn peek_session_flattened_preview_rows_have_no_id() {
     let ApiEvent::History { messages, .. } = event else {
         panic!("expected preview history")
     };
-    assert_eq!(messages.len(), 1);
-    assert_eq!(messages[0].id, None);
-    assert!(messages[0].content.contains("first"));
-    assert!(messages[0].content.contains("second"));
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[0].role, "jarvis_user");
+    assert_eq!(messages[0].content, "real voice prompt");
+    assert!(messages.iter().all(|message| message.id.is_none()));
+    assert!(messages[1].content.contains("first"));
+    assert!(messages[1].content.contains("second"));
+}
+
+#[test]
+fn legacy_history_only_repairs_untyped_user_rows() {
+    let content = "<system-reminder>legacy context</system-reminder>";
+    for (role, expected) in [
+        ("user", "system"),
+        ("assistant", "assistant"),
+        ("jarvis_user", "jarvis_user"),
+    ] {
+        let row =
+            BridgeState::history_message(&json!({"role":role, "content":content, "id":"stable"}));
+        assert_eq!(row.role, expected);
+        assert_eq!(row.content, content);
+        assert_eq!(row.id.as_deref(), Some("stable"));
+    }
 }
 
 #[test]

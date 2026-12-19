@@ -145,6 +145,8 @@ impl App {
     /// discarded. Render-only resets intentionally preserve these counters,
     /// so full session clears must call this separately.
     pub(in super::super) fn clear_live_usage_state(&mut self) {
+        self.replace_usage_state(Default::default());
+        self.streaming.response_output.reset();
         self.streaming.streaming_input_tokens = 0;
         self.streaming.streaming_output_tokens = 0;
         self.streaming.streaming_cache_read_tokens = None;
@@ -167,7 +169,7 @@ impl App {
     pub(in super::super) fn rollback_streaming_attempt(&mut self) {
         self.streaming.streaming_output_tps_milli = None;
         self.streaming.attempt_timing = None;
-        self.streaming.response_output.reset();
+        self.rollback_usage_attempt();
         self.stream_buffer.clear();
         self.clear_streaming_render_state();
         self.streaming_tool_calls.clear();
@@ -242,16 +244,29 @@ impl App {
         output_tokens: u64,
         call_output_tokens_seen: &mut u64,
     ) {
-        let delta = if output_tokens >= *call_output_tokens_seen {
-            output_tokens - *call_output_tokens_seen
-        } else {
-            // Usage snapshots should be monotonic within one API call. If they are not,
-            // treat this as a reset and count the full value once.
-            output_tokens
-        };
-        if self.streaming.count_stream_output {
-            self.streaming.streaming_total_output_tokens += delta;
+        // A cumulative provider snapshot replaces the preview.
+        self.streaming.response_output.unreported_bytes = 0;
+        let previous = std::mem::replace(call_output_tokens_seen, output_tokens);
+        if self.streaming.count_stream_output && !self.streaming.streaming_tps_incomplete {
+            let call = &mut self.cost.remote_call;
+            call.tps_timed = true;
+            let (prior, hidden) = *call.tps_base.get_or_insert((
+                self.streaming.streaming_total_output_tokens,
+                if previous <= output_tokens {
+                    previous
+                } else {
+                    0
+                },
+            ));
+            let Some(total) = prior.checked_add(output_tokens.saturating_sub(hidden)) else {
+                call.tps_overflow = true;
+                return;
+            };
+            call.tps_overflow = false;
+            if self.streaming.streaming_total_output_tokens != total {
+                self.streaming.streaming_total_output_tokens = total;
+                self.snapshot_streaming_tps();
+            }
         }
-        *call_output_tokens_seen = output_tokens;
     }
 }

@@ -21,6 +21,12 @@ pub struct ResponseStats {
     /// so clients can restore it after a restart without a local transcript.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_tokens: Option<u64>,
+    /// Sum of full prompts for all requests in a complete turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_prompt_tokens: Option<u64>,
+    /// Sum of recorded API-equivalent estimates in billionths of a US dollar.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metered_cost_nanos: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

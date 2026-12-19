@@ -5,6 +5,7 @@
 import net from "node:net";
 import { EventEmitter } from "node:events";
 import { NdjsonDecoder, encodeFrame } from "./framing.js";
+import { normalizeHistoryUsage, normalizeTokenUsage } from "./usage.js";
 import { apiSocketPath, transportEndpoint } from "./sockets.js";
 import { launchInstance, type LaunchOptions, type LaunchedInstance } from "./launch.js";
 import { HarnessError } from "./errors.js";
@@ -64,6 +65,7 @@ import {
   type TodoEffects,
   type TodoSnapshot,
   type TurnStopReason,
+  type UsagePricingStatus,
   type UsageStats,
   type UsageStatsQuery,
 } from "./protocol.js";
@@ -390,6 +392,8 @@ export class JcodeClient extends EventEmitter {
     }
     for (const raw of frames) {
       const frame = raw as ServerFrame;
+      if (frame.ev === "token_usage") normalizeTokenUsage(frame);
+      if (frame.ev === "history") normalizeHistoryUsage(frame);
       const replyTo = frame.reply_to;
       if (typeof replyTo === "number" && this.pending.has(replyTo)) {
         const waiter = this.pending.get(replyTo)!;
@@ -746,8 +750,13 @@ export class JcodeClient extends EventEmitter {
           options.acceptTimeoutMs ?? 10_000,
         )
       : undefined;
-    this.notify({ req: "send_message", session_id: sessionId, content, images, attachments: options.attachments });
-    await accepted;
+    try {
+      this.notify({ req: "send_message", session_id: sessionId, content, images, attachments: options.attachments });
+    } catch (error) {
+      accepted?.cancel();
+      throw error;
+    }
+    await accepted?.promise;
   }
 
   async sendMessageWithAttachments(sessionId: string, content: string, attachments: Attachment[], options: SendMessageOptions = {}): Promise<void> {
@@ -797,14 +806,19 @@ export class JcodeClient extends EventEmitter {
           options.acceptTimeoutMs ?? 10_000,
         )
       : undefined;
-    this.notify({
-      req: "send_message",
-      session_id: sessionId,
-      content,
-      images,
-      ...(reminder ? { system_reminder: reminder } : {}),
-    });
-    await accepted;
+    try {
+      this.notify({
+        req: "send_message",
+        session_id: sessionId,
+        content,
+        images,
+        ...(reminder ? { system_reminder: reminder } : {}),
+      });
+    } catch (error) {
+      accepted?.cancel();
+      throw error;
+    }
+    await accepted?.promise;
   }
 
   /** Write a request without expecting a request-level reply. */
@@ -814,13 +828,18 @@ export class JcodeClient extends EventEmitter {
     this.transport.write(encodeFrame({ v: API_VERSION_MAJOR, id, ...request }));
   }
 
-  /** Resolve on the first event matching `predicate`, or on timeout. */
+  /**
+   * Resolve on the first event matching `predicate`, or on timeout.
+   * `cancel()` releases the listeners and timer for a caller that no longer
+   * awaits the promise, such as when the write that would trigger it failed.
+   */
   private waitForEvent(
     predicate: (frame: ServerFrame) => boolean,
     timeoutMs: number,
-  ): Promise<void> {
-    return new Promise<void>((resolve) => {
-      const finish = () => {
+  ): { promise: Promise<void>; cancel: () => void } {
+    let finish!: () => void;
+    const promise = new Promise<void>((resolve) => {
+      finish = () => {
         clearTimeout(timer);
         this.off("event", onEvent);
         this.off("close", finish);
@@ -836,6 +855,7 @@ export class JcodeClient extends EventEmitter {
       this.on("event", onEvent);
       this.once("close", finish);
     });
+    return { promise, cancel: finish };
   }
 
   async cancel(sessionId: string): Promise<void> {
@@ -1893,7 +1913,12 @@ export class JcodeClient extends EventEmitter {
     options: RunOptions = {},
   ): Promise<TurnResult> {
     const stream = this.events(sessionId);
-    await this.sendMessage(sessionId, content, options.images ?? []);
+    try {
+      await this.sendMessage(sessionId, content, options.images ?? []);
+    } catch (error) {
+      await stream.return?.(undefined as never);
+      throw error;
+    }
     const result: TurnResult = {
       text: "", finalText: "", messages: [], reasoning: "", toolCalls: [], usage: undefined,
     };
@@ -1963,6 +1988,17 @@ export class JcodeClient extends EventEmitter {
             cacheReadInput: event.cache_read_input,
             effectiveBudget: event.effective_budget,
           };
+          if (event.prompt_tokens !== undefined) result.usage.promptTokens = event.prompt_tokens;
+          if (event.cache_creation_input !== undefined) {
+            result.usage.cacheCreationInput = event.cache_creation_input;
+          }
+          if (event.cache_write_ttls) {
+            result.usage.cacheWriteTtls = {
+              fiveMinutes: event.cache_write_ttls.five_minutes,
+              oneHour: event.cache_write_ttls.one_hour,
+            };
+          }
+          if (event.pricing !== undefined) result.usage.pricing = event.pricing;
           break;
         case "permission_request":
           if (options.autoApprove) {
@@ -2046,7 +2082,20 @@ export interface TurnResult {
   messages: AssistantTextMessage[];
   reasoning: string;
   toolCalls: Array<{ callId: string; name: string; output: string; error?: string }>;
-  usage?: { input: number; output: number; cacheReadInput?: number; effectiveBudget?: number };
+  /** Latest provider request in this turn, not a sum of calls. Missing counts are unknown. */
+  usage?: {
+    input: number;
+    output: number;
+    /** Full prompt, already including cache hits and writes. Absent if unknown. */
+    promptTokens?: number;
+    cacheReadInput?: number;
+    cacheCreationInput?: number;
+    /** Parts of cacheCreationInput, not additional tokens. */
+    cacheWriteTtls?: { fiveMinutes: number; oneHour: number };
+    /** This response only. Partial or absent coverage does not mean free. */
+    pricing?: UsagePricingStatus;
+    effectiveBudget?: number;
+  };
 }
 
 export interface AssistantTextMessage {

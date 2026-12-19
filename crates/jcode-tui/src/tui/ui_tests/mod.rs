@@ -1,5 +1,6 @@
 use super::*;
 
+mod browser_summary_tests;
 #[path = "cards/cloud_directories.rs"]
 mod cloud_directories;
 #[path = "cards/codemode_preview.rs"]
@@ -154,6 +155,7 @@ struct TestState {
     anim_elapsed: f32,
     now_ms: u64,
     time_since_activity: Option<Duration>,
+    time_since_last_response: Option<Duration>,
     /// `Some(pending)` overrides the trait's conservative default.
     stream_reveal_pending: Option<bool>,
     remote_startup_phase_active: bool,
@@ -174,6 +176,7 @@ struct TestState {
     status_notice: Option<String>,
     time_since_user_interaction: Option<Duration>,
     swarm_members: Vec<crate::protocol::SwarmMemberStatus>,
+    transcript_swarm_members: Option<Vec<crate::protocol::SwarmMemberStatus>>,
     swarm_panel_selected: usize,
     swarm_panel_focused: bool,
     pinned_todos_payload: Option<String>,
@@ -322,6 +325,9 @@ impl crate::tui::TuiState for TestState {
     fn time_since_activity(&self) -> Option<Duration> {
         self.time_since_activity
     }
+    fn time_since_last_response(&self) -> Option<Duration> {
+        self.time_since_last_response
+    }
     fn stream_reveal_pending(&self) -> bool {
         self.stream_reveal_pending.unwrap_or(true)
     }
@@ -368,6 +374,12 @@ impl crate::tui::TuiState for TestState {
     fn inline_swarm_gallery_active(&self) -> bool {
         !self.swarm_members.is_empty()
     }
+    fn swarm_members_for_transcript(&self) -> Vec<crate::protocol::SwarmMemberStatus> {
+        self.transcript_swarm_members
+            .clone()
+            .unwrap_or_else(|| self.inline_swarm_members())
+    }
+
     fn inline_swarm_members(&self) -> Vec<crate::protocol::SwarmMemberStatus> {
         self.swarm_members.clone()
     }

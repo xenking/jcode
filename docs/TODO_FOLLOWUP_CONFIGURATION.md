@@ -33,9 +33,15 @@ For daemon-backed sessions, the daemon owns the follow-up policy for every clien
 
 The host's configuration supplies the initial default. Per-session `/poke on` and `/poke off` controls are persisted, and attaching another client does not override them. `/poke off` can be sent while the agent is busy and stops subsequent continuation, without cancelling the current model response. Explicit cancellation still stops the current request.
 
+If the provider returns `invalid_request (cyber_policy)` with auto-poke on, the daemon sends one visible `[auto]` reminder to keep going only with permitted work, even without an open todo. It keeps the current model and conversation instead of resending the original prompt. The original request and its todo pokes share that one attempt. A second rejection ends the request and shows the provider error.
+
+Other policy errors, interrupted turns, and non-replayable failures do not trigger this reminder. The daemon also skips it for native agents that can only receive the last visible user prompt.
+
 Standalone `jcode run` creates an in-process Agent rather than submitting its turns to the daemon. It retains its local continuation loop. A daemon started for its swarm tools does not own that Agent.
 
-With auto-poke enabled, an unchanged incomplete todo list receives at most one automatic continuation attempt. The budgeted poke shows the attempt number and how many remain if the todos stay unchanged (`1/1: 0 left`). Upstream removed this limit. The fork keeps it so an unchanged list is not re-poked. If the next turn ends without progress, the runtime explains that retries are exhausted rather than sending another poke. A change to the incomplete list or a new todo cycle resets that budget. The daemon persists its remaining budget across reloads and client disconnects. Explicitly turning auto-poke off still stops these retries.
+With auto-poke enabled, an unchanged incomplete todo list receives at most one automatic continuation attempt. The budgeted poke shows the attempt number and how many remain if the todos stay unchanged (`1/1: 0 left`). The fork keeps it so an unchanged list is not re-poked. If the next turn ends without progress, the runtime explains that retries are exhausted rather than sending another poke. A change to the incomplete list or a new todo cycle resets that budget. The daemon persists its remaining budget across reloads and client disconnects. Explicitly turning auto-poke off still stops these retries.
+
+The reminder asks the agent to continue work already authorized without waiting for another reply. It does not grant new permission. If nothing else can proceed without approval, the agent should ask once and stop.
 
 Four conditions exempt unfinished work from automatic continuation: a todo `waiting_on` background tasks that are still running, a todo assigned to a worker with an active turn, a todo marked `requires_user_auth` (**✋ Needs your login**) until the user completes a login or other authentication the agent has no access to, and every todo of a goal whose `cannot_complete` reason is set. None of them marks work completed or spends the retry budget, and independent actionable todos still continue normally. There is no item-level "blocked" state and no timed blocker review. See "Pausing a todo" in `docs/HARNESS.md`.
 

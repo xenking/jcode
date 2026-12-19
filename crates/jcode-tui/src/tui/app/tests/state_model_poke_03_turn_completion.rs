@@ -5,7 +5,7 @@ fn test_finish_turn_auto_poke_preserves_visible_turn_started() {
     with_temp_jcode_home(|| {
         let mut app = create_test_app();
         crate::todo::save_todos(
-            &app.session.id,
+            app.session.id(),
             &[crate::todo::TodoItem {
                 lane_after: None,
                 lane_owner: None,
@@ -78,7 +78,7 @@ fn test_finish_turn_does_not_challenge_moderate_or_unrecorded_confidence_jumps()
             app.auto_poke_incomplete_todos = true;
             app.auto_poke_default_on = false;
             crate::todo::save_todos(
-                &app.session.id,
+                app.session.id(),
                 &[crate::todo::TodoItem {
                     id: "validated-result".into(),
                     content: "Validate the requested result".into(),
@@ -94,7 +94,7 @@ fn test_finish_turn_does_not_challenge_moderate_or_unrecorded_confidence_jumps()
             )
             .unwrap();
             // Missing goal metadata is not unfinished ownership work either.
-            crate::todo::save_goals(&app.session.id, &[]).unwrap();
+            crate::todo::save_goals(app.session.id(), &[]).unwrap();
             for id in 42..44 {
                 app.is_processing = true;
                 super::super::local::finish_turn(&mut app);

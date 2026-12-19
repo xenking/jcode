@@ -2,6 +2,8 @@ use super::interrupts::InputImageOrigin;
 use super::*;
 use crate::{terminal_eprintln as eprintln, terminal_println as println};
 
+#[path = "../turn_execution/local_resume.rs"]
+mod local_resume;
 #[path = "session_memory_extraction.rs"]
 mod session_memory_extraction;
 #[path = "session_restore.rs"]
@@ -30,6 +32,17 @@ impl Agent {
         user_message: &str,
         attachments: Vec<(String, String)>,
     ) -> Result<()> {
+        self.run_foreground(user_message, attachments, true)
+            .await
+            .map(|_| ())
+    }
+
+    async fn run_foreground(
+        &mut self,
+        user_message: &str,
+        attachments: Vec<(String, String)>,
+        print_output: bool,
+    ) -> Result<String> {
         crate::turn_activity::global()
             .wait_new_turns_open(self.session.id())
             .await;
@@ -46,8 +59,10 @@ impl Agent {
         let turn_started_at = Instant::now();
         let start_message_index = self.message_count();
         let start_unknown_spend = self.session.unknown_spend_totals();
+        crate::telemetry::record_turn();
+        crate::session_metrics::record_turn(self.session.id());
         self.fire_turn_start_hook("run");
-        let result = self.run_turn_observed(&lease, true, None).await.map(|_| ());
+        let result = self.run_turn_observed(&lease, print_output, None).await;
         self.finish_transcript_turn(result.as_ref().err());
         // `jcode run` uses this path, so headless turns fire the same
         // lifecycle hooks as streaming turns (docs/HOOKS.md).
@@ -92,8 +107,7 @@ impl Agent {
         user_message: &str,
         attachments: Vec<(String, String)>,
     ) -> Result<String> {
-        self.capture_with_attachments(user_message, attachments, None, None)
-            .await
+        self.run_foreground(user_message, attachments, false).await
     }
 
     async fn capture_with_attachments(
@@ -215,18 +229,36 @@ impl Agent {
         self.emit_context_messages_since(alert_start, &event_tx);
 
         let system_reminder = system_reminder.filter(|value| !value.trim().is_empty());
+        let local_resume = user_message.trim().is_empty()
+            && images.is_empty()
+            && system_reminder.as_deref() == Some(Self::LOCAL_RESUME_REMINDER);
+        if local_resume {
+            anyhow::ensure!(
+                self.uses_local_provider(),
+                "Local continuation requires a local provider"
+            );
+            anyhow::ensure!(
+                Self::local_resume_prompt(self.session.iter_messages().as_slice()).is_some(),
+                "Local continuation stopped: the request is missing or was already continued. Check the transcript before retrying."
+            );
+        }
         // A reload continuation for an interrupted ask resumes the existing turn.
         // It is only a control signal, not another prompt for the model.
         let resuming_ask = system_reminder.is_some()
             && user_message.trim().is_empty()
             && images.is_empty()
+            && !local_resume
             && self.has_interrupted_ask();
         // A reminder-only turn (e.g. reload recovery) used to persist an empty
         // user message, so the model saw a blank prompt and asked about it.
         // Carry the reminder as the turn's message instead.
         let (user_message, system_reminder, display_role, continues_turn) = match system_reminder {
             Some(reminder) if user_message.trim().is_empty() && images.is_empty() => (
-                std::borrow::Cow::Owned(format!("[auto] {}", reminder.trim())),
+                std::borrow::Cow::Owned(if local_resume {
+                    reminder
+                } else {
+                    format!("[auto] {}", reminder.trim())
+                }),
                 None,
                 display_role.or(Some(crate::session::StoredDisplayRole::System)),
                 true,
@@ -405,7 +437,7 @@ impl Agent {
         for event in image_events {
             let _ = event_tx.send(event);
         }
-        if !posted_wake {
+        if !posted_wake && !local_resume {
             let only_context = !continues_turn
                 && !display_role.is_some_and(crate::session::StoredDisplayRole::is_context);
             self.emit_input_messages_since(input_start, only_context, &event_tx);
@@ -425,6 +457,7 @@ impl Agent {
             crate::reminder_queue::reset_timer(self.session_id());
         }
         crate::telemetry::record_turn();
+        crate::session_metrics::record_turn(self.session.id());
         let turn_started_at = Instant::now();
         let start_message_index = self.message_count();
         let start_unknown_spend = self.session.unknown_spend_totals();
@@ -779,9 +812,9 @@ impl Agent {
 
     /// Fire the `turn_end` observer hook with turn outcome metadata.
     /// No-op (without building the payload) when the hook is not configured.
-    pub(super) fn fire_turn_end_hook(
+    pub(super) fn fire_turn_end_hook<T>(
         &self,
-        result: &Result<()>,
+        result: &Result<T>,
         started_at: Instant,
         start_message_index: usize,
         start_unknown_spend: jcode_session_types::UnknownSpendTotals,
@@ -804,8 +837,9 @@ impl Agent {
             let snippet: String = text.chars().take(LAST_TEXT_LIMIT).collect();
             event = event.field("LAST_ASSISTANT_TEXT", snippet);
         }
-        if let Some(usage) =
-            turn_token_usage_after(self.session.iter_messages(), start_message_index)
+        if !self.session.has_omitted_response_since(start_message_index)
+            && let Some(usage) =
+                turn_token_usage_after(self.session.iter_messages(), start_message_index)
         {
             if let Some(value) = usage.prompt_tokens {
                 event = event.field("PROMPT_TOKENS", value.to_string());

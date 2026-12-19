@@ -25,7 +25,11 @@ pub(super) fn push_text_rows(
 
 /// Attach response statistics and the stable identity of each stored row.
 pub(super) fn finalize(session: &Session, rendered: &mut [RenderedMessage]) {
-    super::response_stats::attach(&session.messages, rendered);
+    super::response_stats::attach_with_coverage(
+        &session.messages,
+        &session.omitted_response_after,
+        rendered,
+    );
     // A row's identity is the stored message's id and timestamp (which callers
     // can duplicate or leave empty), the duplicate ordinal among messages with
     // that same key, and the row ordinal within that message. These survive

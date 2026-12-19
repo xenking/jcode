@@ -24,6 +24,7 @@ pub struct HistoryMessage {
     /// and "memory" (daemon-formatted label and expandable detail).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author: Option<jcode_session_types::MessageAuthor>,
+    /// Daemon display role, not provider role. Use `transcript::history_role` for older servers.
     pub role: String,
     pub content: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

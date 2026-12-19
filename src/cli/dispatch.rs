@@ -123,6 +123,28 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
     if args.force_local_runtime() {
         crate::serverless_client::clear_serverless_env();
     }
+    if let Some(owner) = hot_exec::take_local_resume(
+        args.resume.as_deref(),
+        args.force_local_runtime()
+            && !args.has_socket_override()
+            && matches!(args.command, None | Some(Command::SelfDev { build: false })),
+    ) {
+        // This is a runtime switch, not a shared-server reload. The old
+        // serverless process can still be serving another attached window.
+        if args.command.is_some() {
+            crate::env::set_var(selfdev::CLIENT_SELFDEV_ENV, "1");
+        }
+        server::use_local_resume_socket();
+        server_lifecycle::spawn_owned_server_with_announce(&args.provider, None, None, false)
+            .await
+            .context("F2 could not start the local daemon. No continuation was sent")?;
+        return tui_launch::run_tui_client(tui_launch::TuiLaunchOptions {
+            resume_session: args.resume,
+            local_resume_from: Some(owner),
+            ..Default::default()
+        })
+        .await;
+    }
     let target = args.serverless_target(serverless_default_enabled);
     let use_serverless = target.is_some();
     if let Some(target) = target {
@@ -159,6 +181,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             server_name,
         }) => {
             let serve_start = Instant::now();
+            crate::session::enable_daemon_snapshot_sharing();
             crate::env::set_var("JCODE_NON_INTERACTIVE", "1");
             if persistent_server {
                 server::configure_persistent_server();
@@ -170,6 +193,8 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                     && crate::storage::running_with_sandboxed_home())
             {
                 server::configure_private_server(owner_pid, temp_idle_timeout_secs);
+            } else {
+                server::restore_legacy_server_lifetime(&server::socket_path());
             }
             // A launchd KeepAlive agent sets this. It restarts the process on
             // every exit, so the start waits instead of fighting a daemon a
@@ -887,8 +912,12 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             RestartCommand::Status => commands::run_restart_status_command()?,
             RestartCommand::Clear => commands::run_restart_clear_command()?,
         },
-        Some(Command::Menubar { once, json }) => {
-            commands::run_menubar_command(once, json)?;
+        Some(Command::Menubar { ensure, once, json }) => {
+            if ensure {
+                commands::ensure_menubar_helper_running();
+            } else {
+                commands::run_menubar_command(once, json)?;
+            }
         }
         None => {
             run_default_command(args, use_serverless).await?;
@@ -1088,14 +1117,6 @@ async fn run_default_command(args: Args, use_serverless: bool) -> Result<()> {
     }
 
     startup_profile::mark("client_mode_start");
-    // The terminal background (OSC 11) query is a blocking round trip that used
-    // to sit directly in front of TUI init. Start it here so it overlaps the
-    // server check/spawn below. Safe only because nothing has entered raw mode
-    // or started reading stdin yet, and it is skipped for exec handoffs where
-    // the inherited terminal is already live.
-    if jcode_env::var_os("JCODE_RESUMING").is_none() {
-        crate::tui::theme_detect::prewarm_theme_mode();
-    }
     // A serverless run's owned server is being started in the background;
     // render now and let the client connect when its socket comes up.
     let serverless_pending = SERVERLESS_SERVER_PENDING.load(std::sync::atomic::Ordering::SeqCst);
@@ -1182,6 +1203,7 @@ async fn run_default_command(args: Args, use_serverless: bool) -> Result<()> {
     }
     tui_launch::run_tui_client(tui_launch::TuiLaunchOptions {
         resume_session: args.resume,
+        local_resume_from: None,
         startup_hints,
         server_spawning: !server_running,
         fresh_spawn: args.fresh_spawn,

@@ -45,6 +45,7 @@ impl BridgeState {
         self.observed_turn_active = false;
         self.activity_version += 1;
         self.turn_stop_reason = None;
+        self.turn_usage = Default::default();
         self.observed_turn_active = false;
         self.text_message_id = None;
         self.text_attempt.clear();

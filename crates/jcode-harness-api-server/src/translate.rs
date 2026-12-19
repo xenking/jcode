@@ -20,13 +20,14 @@ mod turn_identity;
 #[cfg(test)]
 #[path = "translate/tests/turn_identity.rs"]
 mod turn_identity_tests;
+mod usage;
 
 use crate::background_progress::parse_background_notification;
 use crate::capabilities::DaemonCapabilities;
 use control_replies::SimpleKind;
 use jcode_harness_api::{
     ApiEvent, DirectoryEntry, ErrorCode, HistoryMessage, ModelRouteInfo, ModelSwitchState,
-    RewindAnchor, ServerFrame, SessionInfo, TextMatch,
+    RewindAnchor, ServerFrame, SessionInfo, TextMatch, TurnStopReason, transcript,
 };
 use jcode_session_types::StoredDisplayRole;
 use rusqlite::{Connection, params};
@@ -38,6 +39,10 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 use std::time::{SystemTime, UNIX_EPOCH};
+
+fn context_tokens(value: &Value) -> Option<usize> {
+    usize::try_from(value.as_u64()?).ok()
+}
 
 #[cfg(test)]
 pub(crate) fn jcode_home_test_lock() -> std::sync::MutexGuard<'static, ()> {
@@ -105,6 +110,7 @@ static NEXT_TEXT_ID: AtomicU64 = AtomicU64::new(1);
 #[derive(Debug, Default)]
 pub struct BridgeState {
     turn_fence: turn_identity::TurnFence,
+    turn_usage: usage::TurnUsage,
     /// Cleared before every redirect so EOF can never target a borrowed session.
     owns_attachment: bool,
     /// Refreshed from an authoritative source-daemon Ping before each list.
@@ -135,6 +141,8 @@ pub struct BridgeState {
     pending_soft_interrupts_at_done: Option<u32>,
     /// Whether an unannounced transport loss should crash the attached session.
     pub(crate) crash_on_disconnect: bool,
+    /// Embedded handoffs must not restore a disconnected target from disk.
+    pub(super) require_live: bool,
     /// Client-side inline response renderer, negotiated in Hello.
     pub(crate) supports_user_response: bool,
     pub(crate) supports_applets: Option<bool>,
@@ -156,7 +164,7 @@ pub struct BridgeState {
     /// A turn can belong to another attachment or a server-initiated wake.
     observed_turn_active: bool,
     /// Deduplicate specific limit/cancel notices from the subsequent failure.
-    turn_stop_reason: Option<jcode_harness_api::TurnStopReason>,
+    turn_stop_reason: Option<TurnStopReason>,
     activity_version: u64,
     pending_activity_snapshots: std::collections::HashMap<u64, u64>,
     /// Control requests also emit done, sometimes after their richer reply.
@@ -501,7 +509,11 @@ impl BridgeState {
         }
         match event["type"].as_str().unwrap_or("") {
             "turn_state" => {
+                let same_turn = self.turn_fence.accepts(event);
                 if self.turn_fence.state(event) {
+                    if !same_turn {
+                        self.turn_usage = Default::default();
+                    }
                     self.observed_turn_active = self.turn_fence.active();
                     self.activity_version += 1;
                     if let Some(session_id) = self.session_id.clone() {
@@ -520,7 +532,11 @@ impl BridgeState {
                 vec![]
             }
             "turn_started" => {
+                let same_turn = self.turn_fence.accepts(&event["identity"]);
                 if self.turn_fence.start(&event["identity"]) {
+                    if !same_turn {
+                        self.turn_usage = Default::default();
+                    }
                     self.scoped_text.reset();
                     self.observed_turn_active = true;
                     self.activity_version += 1;
@@ -632,6 +648,9 @@ impl BridgeState {
                 }
             }
             "interrupted"
+            | "tokens"
+            | "kv_cache_request"
+            | "retry_rollback"
             | "text_delta"
             | "text_replace"
             | "text_suffix_replace"
@@ -1220,7 +1239,7 @@ impl BridgeState {
                     .filter(|block| block.kind == "text")
                     .filter_map(|block| block.text.as_deref());
                 let first = texts.next()?;
-                if first.trim_start().starts_with("<system-reminder>") {
+                if transcript::history_role("user", first) != "user" {
                     return None;
                 }
                 std::iter::once(first)
@@ -1350,17 +1369,17 @@ impl BridgeState {
             .unwrap_or_default()
     }
 
-    fn saved_session_ids() -> Vec<String> {
+    fn saved_session_ids() -> BTreeSet<String> {
         let Some(path) = Self::recent_session_index_path() else {
-            return Vec::new();
+            return BTreeSet::new();
         };
         let Ok(connection) = Connection::open(path) else {
-            return Vec::new();
+            return BTreeSet::new();
         };
         let Ok(mut statement) =
             connection.prepare("SELECT session_id FROM recent_sessions WHERE saved != 0")
         else {
-            return Vec::new();
+            return BTreeSet::new();
         };
         statement
             .query_map([], |row| row.get(0))
@@ -1387,8 +1406,8 @@ impl BridgeState {
             let _ = transaction.execute(
                 "INSERT INTO recent_sessions (
                      session_id, working_dir, generated_title, custom_title,
-                     todo_title, updated_at_ms, last_active_at_ms
-                 ) VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?5)
+                     todo_title, updated_at_ms, last_active_at_ms, saved, save_label
+                 ) VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?5, ?6, ?7)
                  ON CONFLICT(session_id) DO NOTHING",
                 params![
                     session_id,
@@ -1396,6 +1415,8 @@ impl BridgeState {
                     metadata.title,
                     metadata.custom_title,
                     updated_at_ms,
+                    metadata.saved,
+                    metadata.save_label,
                 ],
             );
         }

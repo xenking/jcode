@@ -83,6 +83,8 @@ pub(super) fn handle_error_event(
         return true;
     }
     if app.is_processing || app.current_message_id == Some(id) {
+        super::super::session_persistence::flush_pending_improve_mode(app);
+        app.finish_failed_remote_call();
         app.record_rex_turn_outcome(Some(crate::tui::rex::TurnOutcome::Error));
         app.dismiss_routing_gate();
     }
@@ -477,6 +479,8 @@ pub(super) fn handle_done_event(
     let completes_resumed_turn =
         app.current_message_id.is_none() && app.is_processing && has_resumed_turn_evidence;
     if app.current_message_id == Some(id) || completes_resumed_turn {
+        super::super::session_persistence::flush_pending_improve_mode(app);
+        app.cost.settle_remote_call();
         app.deferred_stream_done_id = None;
         // A delivery acknowledgement is not proof that an AI turn ran.
         // This catches hidden continuation dedup/no-op completions at
@@ -499,7 +503,8 @@ pub(super) fn handle_done_event(
             "RECOVERY_TURN_SETTLED",
             "done_received",
         );
-        let turn_duration_secs = app.display_turn_duration_secs();
+        let elapsed = app.visible_turn_elapsed();
+        let turn_duration_secs = elapsed.map(|duration| duration.as_secs_f32());
         app.remember_terminal_title_work();
         if completes_resumed_turn {
             crate::logging::info(&format!(
@@ -556,6 +561,7 @@ pub(super) fn handle_done_event(
         app.batch_progress = None;
         app.streaming_tool_calls.clear();
         app.current_message_id = None;
+        app.finish_local_resume_if_idle();
         app.thought_line_inserted = false;
         app.thinking_prefix_emitted = false;
         app.thinking_buffer.clear();
@@ -577,12 +583,10 @@ pub(super) fn handle_done_event(
         stop_fields.push(("completed_request_id", id.to_string()));
         stop_fields.push(("followup_scheduled", auto_poked.to_string()));
         crate::logging::event_info("RECOVERY_TURN_FOLLOWUP_DECISION", stop_fields);
-        if !auto_poked {
-            app.clear_visible_turn_started();
-            if app.queued_messages.is_empty() {
-                app.maybe_offer_experience_feedback();
-                app.maybe_notify_turn_complete(turn_duration_secs);
-            }
+        app.finish_visible_turn(elapsed, auto_poked);
+        if !auto_poked && app.queued_messages.is_empty() {
+            app.maybe_offer_experience_feedback();
+            app.maybe_notify_turn_complete(turn_duration_secs);
         }
     } else if app.is_processing {
         let is_stale = app.current_message_id.is_some_and(|mid| id < mid);

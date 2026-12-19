@@ -108,6 +108,14 @@ pub(in super::super) fn parse_dropped_paths(text: &str) -> Option<Vec<PathBuf>> 
 }
 
 pub(in super::super) fn handle_text_paste(app: &mut App, text: String) {
+    if app.pending_login.is_none()
+        && app.pending_account_input.is_none()
+        && app.input.trim().is_empty()
+        && let Some(warning) = crate::provider_catalog::chat_key_warning(&text)
+    {
+        app.reject_chat_key(warning);
+        return;
+    }
     crate::logging::info(&format!(
         "Text paste: {} chars, {} lines",
         text.len(),
@@ -168,7 +176,7 @@ pub(super) fn expand_matching_paste(app: &mut App, text: &str) -> bool {
 }
 
 pub(in super::super) fn paste_from_clipboard(app: &mut App) {
-    app.set_status_notice("Reading clipboard...");
+    app.set_status_notice(READING_CLIPBOARD);
     spawn_clipboard_paste(app, ClipboardPasteKind::Smart);
 }
 
@@ -181,7 +189,8 @@ pub(super) fn is_clipboard_paste_shortcut(code: KeyCode, modifiers: KeyModifiers
 
 pub(super) fn active_clipboard_session_id(app: &App) -> String {
     app.active_client_session_id()
-        .unwrap_or(app.session.id())
+        .or(app.resume_session_id.as_deref())
+        .unwrap_or(&app.remote_client_instance_id)
         .to_string()
 }
 

@@ -20,22 +20,6 @@ fn welcome_accent() -> Color {
     rgb(138, 180, 248)
 }
 
-/// Append the universal "Esc to skip" hint shown on every guided onboarding
-/// phase. This advertises the escape hatch that guarantees the user can always
-/// leave onboarding (see `handle_onboarding_continue_prompt_key`), so a first-
-/// run user is never visibly trapped. Kept dim and on its own line so it never
-/// competes with the primary action.
-fn push_esc_skip_hint(lines: &mut Vec<Line<'static>>, align: Alignment) {
-    lines.push(Line::from(""));
-    lines.push(
-        Line::from(Span::styled(
-            "Esc to skip onboarding (log in later with /login).",
-            Style::default().fg(dim_color()),
-        ))
-        .alignment(align),
-    );
-}
-
 /// Whether the terminal renders the U+25D6/U+25D7 half-circle pill caps as
 /// clean full-cell semicircles. Kitty does; ghostty, Apple Terminal, and the
 /// VS Code terminal draw them as small floating glyphs that break the capsule
@@ -179,15 +163,13 @@ fn continue_pill_line(focused: bool, align: Alignment) -> Line<'static> {
     Line::from(lozenge_pill_spans("Continue", focused)).alignment(align)
 }
 
-/// The summary-screen action row. A new user can import the logins we found,
-/// with secondary controls for a selective import and telemetry settings.
+/// The summary actions for full import, selective import and telemetry settings.
 fn import_summary_pills_line(
     focused: crate::tui::ImportSummaryPill,
     align: Alignment,
 ) -> Line<'static> {
     use crate::tui::ImportSummaryPill as Pill;
-    let mut spans = Vec::new();
-    spans.extend(lozenge_pill_spans("Continue", focused == Pill::Continue));
+    let mut spans = lozenge_pill_spans("Continue", focused == Pill::Continue);
     spans.push(Span::raw("   "));
     spans.extend(lozenge_pill_spans(
         "Import less",
@@ -489,8 +471,6 @@ fn welcome_body_lines(app: &dyn TuiState, width: u16) -> Vec<Line<'static>> {
                     );
                 }
                 Some(prompt) if !prompt.choosing => {
-                    // Telemetry settings sub-page takes over the body while
-                    // it is open, then returns to the summary below.
                     if let Some(page) = prompt.telemetry {
                         lines.extend(telemetry_settings_lines(
                             page,
@@ -502,8 +482,7 @@ fn welcome_body_lines(app: &dyn TuiState, width: u16) -> Vec<Line<'static>> {
                     // Summary screen (default): show what we detected as a
                     // read-only checkmarked list, then land the user on a
                     // preselected "Continue" pill that imports everything.
-                    // "Import less" opens the per-login list; "Telemetry
-                    // settings" opens the telemetry sub-page.
+                    // "Import less" opens the per-login list.
                     let found = prompt.rows.len();
                     lines.push(
                         Line::from(Span::styled(
@@ -560,7 +539,6 @@ fn welcome_body_lines(app: &dyn TuiState, width: u16) -> Vec<Line<'static>> {
                     lines.extend(import_two_column_lines(&prompt));
                 }
             }
-            push_esc_skip_hint(&mut lines, align);
             return lines;
         }
         OnboardingWelcomeKind::LoginOpenAi { choice } => {
@@ -578,7 +556,6 @@ fn welcome_body_lines(app: &dyn TuiState, width: u16) -> Vec<Line<'static>> {
             // Rounded lozenge pills for the 4 primary choices; selection is
             // carried by fill + BOLD so monochrome terminals stay legible.
             lines.extend(login_choice_pill_lines(choice, width, align));
-            push_esc_skip_hint(&mut lines, align);
             return lines;
         }
         OnboardingWelcomeKind::ContinuePrompt {
@@ -609,7 +586,6 @@ fn welcome_body_lines(app: &dyn TuiState, width: u16) -> Vec<Line<'static>> {
                 ))
                 .alignment(align),
             );
-            push_esc_skip_hint(&mut lines, align);
             return lines;
         }
         OnboardingWelcomeKind::Serverless(view) => {
@@ -729,7 +705,7 @@ pub(super) fn draw_onboarding_welcome(frame: &mut Frame, app: &dyn TuiState, are
 }
 
 /// The serverless runtime page: what it is, the free hours, and how to create
-/// the Jcode account (detected email, another email, Google, or skip).
+/// the Jcode account (detected email, another email, or Google).
 fn serverless_page_lines(
     view: &crate::tui::ServerlessView,
     width: u16,
@@ -858,10 +834,7 @@ fn serverless_page_lines(
     }
     if matches!(view.step, Step::Choose) {
         lines.push(Line::from(""));
-        lines.push(text(
-            "Enter to choose · Esc to skip (not recommended)".into(),
-            dim,
-        ));
+        lines.push(text("Enter to choose".into(), dim));
     }
     lines
 }

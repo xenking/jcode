@@ -37,6 +37,18 @@ fn make_session(id: &str, short_name: &str, is_debug: bool, status: SessionStatu
 #[path = "session_picker_tests/identity_search.rs"]
 mod identity_search;
 
+fn preview_text(role: &str, content: impl Into<String>) -> PreviewMessage {
+    PreviewMessage {
+        role: role.into(),
+        content: content.into(),
+        tool_calls: Vec::new(),
+        tool_data: None,
+        duration_secs: None,
+        title: None,
+        timestamp: None,
+    }
+}
+
 fn make_session_with_flags(
     id: &str,
     short_name: &str,
@@ -48,24 +60,8 @@ fn make_session_with_flags(
     let title = "Test session".to_string();
     let working_dir = Some("/tmp".to_string());
     let messages_preview = vec![
-        PreviewMessage {
-            role: "user".to_string(),
-            content: "hello".to_string(),
-            tool_calls: Vec::new(),
-            tool_data: None,
-            duration_secs: None,
-            title: None,
-            timestamp: None,
-        },
-        PreviewMessage {
-            role: "assistant".to_string(),
-            content: "world".to_string(),
-            tool_calls: Vec::new(),
-            tool_data: None,
-            duration_secs: None,
-            title: None,
-            timestamp: None,
-        },
+        preview_text("user", "hello"),
+        preview_text("assistant", "world"),
     ];
     let search_index = build_search_index(
         id,
@@ -463,8 +459,7 @@ fn test_search_mode_ctrl_j_k_navigate_session_list() {
     );
 }
 
-#[test]
-fn test_search_mode_ctrl_backspace_deletes_word() {
+fn picker_with_typed_query(query: &str) -> SessionPicker {
     let mut picker = SessionPicker::new(vec![make_session(
         "session_a",
         "a",
@@ -474,11 +469,17 @@ fn test_search_mode_ctrl_backspace_deletes_word() {
     picker
         .handle_overlay_key(KeyCode::Char('/'), KeyModifiers::empty())
         .unwrap();
-    for c in "hello world".chars() {
+    for c in query.chars() {
         picker
             .handle_overlay_key(KeyCode::Char(c), KeyModifiers::empty())
             .unwrap();
     }
+    picker
+}
+
+#[test]
+fn test_search_mode_ctrl_backspace_deletes_word() {
+    let mut picker = picker_with_typed_query("hello world");
     assert_eq!(picker.search_query, "hello world");
 
     // Ctrl+Backspace deletes the trailing word.
@@ -507,20 +508,7 @@ fn test_search_mode_ctrl_backspace_deletes_word() {
 
 #[test]
 fn test_search_mode_ctrl_u_clears_query() {
-    let mut picker = SessionPicker::new(vec![make_session(
-        "session_a",
-        "a",
-        false,
-        SessionStatus::Closed,
-    )]);
-    picker
-        .handle_overlay_key(KeyCode::Char('/'), KeyModifiers::empty())
-        .unwrap();
-    for c in "needle".chars() {
-        picker
-            .handle_overlay_key(KeyCode::Char(c), KeyModifiers::empty())
-            .unwrap();
-    }
+    let mut picker = picker_with_typed_query("needle");
     assert_eq!(picker.search_query, "needle");
     picker
         .handle_overlay_key(KeyCode::Char('u'), KeyModifiers::CONTROL)
@@ -722,6 +710,42 @@ fn search_highlights_match_in_preview_and_scrolls_to_it() {
         highlighted,
         "matched term in preview body should be highlighted"
     );
+}
+
+#[test]
+fn preview_search_jumps_to_user_prompt_before_earlier_tool_or_reply_text() {
+    // Earlier assistant text mentions the word first, but the user's own
+    // prompt later in the transcript is where the search must land.
+    let mut session = make_session_with_many_turns("prompt_first", 60);
+    session.messages_preview[1].content = "assistant mentions zorblax early".to_string();
+    let prompt_idx = session
+        .messages_preview
+        .iter()
+        .rposition(|msg| msg.role == "user")
+        .unwrap();
+    session.messages_preview[prompt_idx].content = "please zorblax the router".to_string();
+    let mut picker = SessionPicker::new(vec![session]);
+    picker.focus = PaneFocus::Preview;
+    picker.search_query = "zorblax".to_string();
+    picker.auto_scroll_preview = true;
+    let text = buffer_text(&mut picker, 100, 16);
+    assert!(
+        text.contains("please zorblax the router"),
+        "preview should show the user's prompt, got: {text}"
+    );
+}
+
+#[test]
+fn search_hint_prefers_user_prompt_over_generated_intent() {
+    let mut session = make_session("hint", "hint", false, SessionStatus::Closed);
+    session.user_intention = Some("Generated routing summary".to_string());
+    session.first_user_prompt = Some("fix the routing bug".to_string());
+    let mut picker = SessionPicker::new(vec![session.clone()]);
+    picker.search_query = "routing".to_string();
+    let rows = picker.render_session_item_lines(&session, false);
+    let text: String = rows.iter().map(line_text).collect::<Vec<_>>().join("\n");
+    assert!(text.contains("prompt: fix the routing bug"), "{text}");
+    assert!(!text.contains("intent:"), "{text}");
 }
 
 #[test]

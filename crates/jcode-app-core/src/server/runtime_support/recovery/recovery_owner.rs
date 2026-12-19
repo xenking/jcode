@@ -510,6 +510,7 @@ impl RecoveryOwner {
                     Some(record.directive.continuation_message.clone()),
                     events.sender(),
                     true,
+                    false,
                     None,
                     Some(vec![record.input_id()]),
                     None,

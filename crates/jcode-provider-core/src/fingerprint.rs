@@ -1,3 +1,4 @@
+use jcode_message_types::cache::WireInput;
 use ring::digest::{Context, SHA256, digest};
 use serde::Serialize;
 use serde_json::Value;
@@ -394,6 +395,51 @@ pub fn log_provider_canonical_input(
         tool_count,
         extra_fields,
     );
+}
+
+/// Log a borrowed canonical object without cloning its potentially large fields.
+///
+/// `fields` must contain unique keys in the same order as the canonical JSON
+/// object (lexicographic order for serde_json's default map). Include explicit
+/// null values for absent fields when the historical object included them.
+/// No field references or serialized payload bytes survive this call.
+#[allow(clippy::too_many_arguments)]
+pub fn log_provider_canonical_input_fields(
+    provider: &str,
+    model: &str,
+    format: &str,
+    fields: &[(&str, &Value)],
+    items: &[Value],
+    system: Option<&Value>,
+    tools: Option<&Value>,
+    tool_count: Option<usize>,
+    extra_fields: &[(&str, String)],
+) -> WireInput {
+    debug_assert!(fields.windows(2).all(|pair| pair[0].0 < pair[1].0));
+    let fingerprints = object_fingerprints(fields.iter().copied(), items, system, tools)
+        .unwrap_or_else(|| CanonicalFingerprints {
+            // Value-to-Vec encoding is infallible in normal use. Match the
+            // historical empty encoding fallback rather than retaining a prefix.
+            request: (stable_hash_str(""), 0),
+            items: item_fingerprints(items),
+            system: system.map(stable_json_fingerprint),
+            tools: tools.map(stable_json_fingerprint),
+        });
+    capture_request_input(provider, model, format, &fingerprints, items);
+    log_canonical_fingerprints(
+        provider,
+        model,
+        format,
+        &fingerprints,
+        items.len(),
+        tool_count,
+        extra_fields,
+    );
+    WireInput {
+        system: fingerprints.system.map(|(hash, _)| hash),
+        tools: fingerprints.tools.map(|(hash, _)| hash),
+        items: fingerprints.items.0,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

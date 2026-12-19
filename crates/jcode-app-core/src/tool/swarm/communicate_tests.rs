@@ -546,6 +546,7 @@ impl RawClient {
             working_dir: Some(working_dir.display().to_string()),
             selfdev: None,
             target_session_id: None,
+            require_live: false,
             client_instance_id: None,
             client_has_local_history: false,
             history_base: None,

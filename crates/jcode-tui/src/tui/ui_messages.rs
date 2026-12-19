@@ -4,12 +4,17 @@ mod gmail_drafts;
 use gmail_drafts::*;
 #[path = "ui_messages_tool_rendering.rs"]
 mod tool_rendering;
+#[cfg(test)]
 pub(crate) use tool_rendering::render_tool_message;
+pub(super) use tool_rendering::render_tool_message_with_status;
 
 #[path = "ui_messages/mcp_announcement.rs"]
 mod mcp_announcement;
+#[path = "ui_messages/pinned_card.rs"]
+mod pinned_card;
 #[path = "ui_messages/cards/todo_completion.rs"]
 pub(crate) mod todo_completion;
+pub(super) use pinned_card::project_pinned_todo_card;
 #[cfg(test)]
 #[path = "ui_messages/tests/todo_payload_cache_tests.rs"]
 mod todo_payload_cache_tests;
@@ -37,8 +42,8 @@ use crate::message::{
     hosted_swarm_wait_outcome, parse_background_task_notification_markdown,
     parse_background_task_progress_notification_markdown, strip_ansi_escape_sequences,
 };
+pub(super) use cache_support::get_cached_message_lines;
 use cache_support::{centered_wrap_width, left_pad_lines_for_centered_mode};
-pub(super) use cache_support::{get_cached_message_lines, project_cached_message_lines};
 use git_diff::render_git_diff_lines;
 use jcode_tui_style::theme::{error_color, warning_color};
 use std::borrow::Cow;

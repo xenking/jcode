@@ -339,10 +339,20 @@ pub enum ApiEvent {
         input: u64,
         #[serde(alias = "output_tokens")]
         output: u64,
+        /// Full prompt size including cache hits and writes, normalized by the
+        /// daemon. Do not infer this by adding provider-specific counters.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prompt_tokens: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cache_read_input: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cache_creation_input: Option<u64>,
+        /// Breakdown of `cache_creation_input`. Absent when the split is unknown.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cache_write_ttls: Option<CacheWriteTtls>,
+        /// Replaces the previous response's estimate. Absence is unknown, not free.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pricing: Option<UsagePricingStatus>,
         /// Authoritative effective context budget, when supplied by the daemon.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effective_budget: Option<usize>,
@@ -568,7 +578,9 @@ pub enum ApiEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         author: Option<jcode_session_types::MessageAuthor>,
         session_id: String,
-        /// Message delivered to the model. Older bridges may omit it.
+        /// Delivered human input, including steers from another attachment.
+        /// Absent on older bridges and for daemon-originated context. Check
+        /// `client_ids`, not text equality, before settling a local preview.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         content: Option<String>,
         /// UTC Unix milliseconds of the stored message, if available.
@@ -1152,11 +1164,69 @@ pub struct ModelRouteInfo {
     pub icon: Option<String>,
 }
 
+/// Provider-reported portions of the cache write total, not additional tokens.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CacheWriteTtls {
+    pub five_minutes: u64,
+    pub one_hour: u64,
+}
+
+/// Price coverage of one provider response, never a turn total or a bill.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum UsagePricingStatus {
+    /// API-equivalent estimate in billionths of a US dollar. Zero is explicit.
+    Metered {
+        /// Decimal string on the public wire to preserve all 64 bits in JavaScript.
+        #[serde(with = "decimal_nanos")]
+        nanos: u64,
+    },
+    /// Counters are complete but the daemon could not price the response.
+    Unpriced,
+    /// Incomplete or ambiguous coverage. A zero counter may be a placeholder.
+    #[serde(other)]
+    Partial,
+}
+
+mod decimal_nanos {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(nanos: &u64, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(nanos)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+        String::deserialize(deserializer)?
+            .parse()
+            .map_err(serde::de::Error::custom)
+    }
+
+    pub mod optional {
+        use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+        #[derive(Serialize, Deserialize)]
+        struct Nanos(#[serde(with = "super")] u64);
+
+        pub fn serialize<S: Serializer>(
+            value: &Option<u64>,
+            serializer: S,
+        ) -> Result<S::Ok, S::Error> {
+            value.map(Nanos).serialize(serializer)
+        }
+
+        pub fn deserialize<'de, D: Deserializer<'de>>(
+            deserializer: D,
+        ) -> Result<Option<u64>, D::Error> {
+            Ok(Option::<Nanos>::deserialize(deserializer)?.map(|nanos| nanos.0))
+        }
+    }
+}
+
 /// Durable usage for one user turn, summed across its assistant/tool rounds.
 /// Input is the raw provider-reported count, not normalized across providers.
 /// Cache reads may be included in input (OpenAI) or separate (Anthropic).
 /// Missing telemetry is unknown, not zero. Counts are absent if any assistant
-/// round lacks that metric. This is not a session total or a billing estimate.
+/// round lacks that metric. This is not a session total or a bill.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct ResponseStats {
     /// Whole-turn wall-clock seconds, including tools. Currently not persisted,
@@ -1167,6 +1237,17 @@ pub struct ResponseStats {
     pub input_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_tokens: Option<u64>,
+    /// Complete sum of normalized prompts, already including cache reads and writes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_tokens: Option<u64>,
+    /// Complete sum of stored API-equivalent estimates in billionths of a US
+    /// dollar. A decimal string on the public wire. Missing is not zero.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "decimal_nanos::optional"
+    )]
+    pub metered_cost_nanos: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_read_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

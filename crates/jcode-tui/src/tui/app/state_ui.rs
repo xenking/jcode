@@ -787,18 +787,20 @@ impl App {
     }
 
     pub(super) fn toggle_centered_mode(&mut self) {
-        self.centered = !self.centered;
+        self.set_centered(!self.centered);
         let mode = if self.centered {
             "Centered"
         } else {
             "Left-aligned"
         };
         self.set_status_notice(format!("Layout: {}", mode));
-        self.prewarm_focused_side_panel();
     }
 
     pub fn set_centered(&mut self, centered: bool) {
         self.centered = centered;
+        if let Some(facts) = &mut self.replay_facts {
+            facts.centered_override = Some(centered);
+        }
         self.prewarm_focused_side_panel();
     }
 
@@ -897,10 +899,10 @@ impl App {
                 .map(|s| s.name.clone())
                 .collect(),
             session_id: self.provider_session_id.clone(),
-            input_tokens: self.streaming.streaming_input_tokens,
-            output_tokens: self.streaming.streaming_output_tokens,
-            cache_read_input_tokens: self.streaming.streaming_cache_read_tokens,
-            cache_creation_input_tokens: self.streaming.streaming_cache_creation_tokens,
+            input_tokens: self.cost.remote_call.usage.input_tokens,
+            output_tokens: self.cost.remote_call.usage.output_tokens,
+            cache_read_input_tokens: self.cost.remote_call.usage.cache_read_input_tokens,
+            cache_creation_input_tokens: self.cost.remote_call.usage.cache_creation_input_tokens,
             queued_messages: self.queued_messages.clone(),
         }
     }
@@ -1209,10 +1211,12 @@ pub(super) fn handle_info_command(app: &mut App, trimmed: &str) -> bool {
             "Duration: {} ({} turns)\n",
             duration_str, turn_count
         ));
-        info.push_str(&format!(
-            "Tokens: ↑{} ↓{}\n",
-            app.token_accounting.total_input_tokens, app.token_accounting.total_output_tokens
-        ));
+        let (prompt, output) = app.observed_session_tokens();
+        if app.session_tokens_partial() {
+            info.push_str("Tokens: partial usage\n");
+        } else {
+            info.push_str(&format!("Tokens: ↑{prompt} ↓{output}\n"));
+        }
         info.push_str(&format!("Terminal: {}\n", terminal_size));
         info.push_str(&format!("CWD: {}\n", cwd));
         info.push_str(&format!(
@@ -1283,7 +1287,7 @@ pub(super) fn handle_info_command(app: &mut App, trimmed: &str) -> bool {
                     app.remote_reasoning_effort.clone(),
                     app.remote_service_tier.clone(),
                     app.remote_transport.clone(),
-                    app.remote_total_tokens,
+                    app.total_session_tokens(),
                 )
             } else {
                 (
@@ -1292,10 +1296,7 @@ pub(super) fn handle_info_command(app: &mut App, trimmed: &str) -> bool {
                     app.provider.reasoning_effort(),
                     app.provider.service_tier(),
                     app.provider.transport(),
-                    Some((
-                        app.token_accounting.total_input_tokens,
-                        app.token_accounting.total_output_tokens,
-                    )),
+                    app.total_session_tokens(),
                 )
             };
 

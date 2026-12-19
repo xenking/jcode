@@ -226,44 +226,34 @@ pub(in super::super) fn file_activity_stack_message(
 pub(in super::super) fn swarm_delivery_display_message(
     content: &str,
 ) -> Option<crate::tui::DisplayMessage> {
-    let trimmed = content.trim();
-    if crate::message::hosted_swarm_wait_outcome(trimmed).is_some() {
-        return Some(crate::tui::DisplayMessage::background_task(content));
-    }
-    let (title, body) = if trimmed.starts_with("Agent ") {
-        // Completion wakes use plain prose rather than the DM wire prefix.
-        let notice = parse_completion_notice(trimmed)?;
+    let content = content.trim();
+    if let Some((identity, body)) = crate::tui::cross_swarm_dm::parse(content) {
         return Some(crate::tui::DisplayMessage::swarm(
-            format!("Swarm · {}", notice.sender),
-            completion_notice_content(trimmed, None)
-                .unwrap_or_else(|| jcode_tui_messages::collapse_long_swarm_content(trimmed)),
+            format!("DM from {identity}"),
+            jcode_tui_messages::collapse_long_swarm_content(body),
         ));
-    } else if let Some((identity, body)) = crate::tui::cross_swarm_dm::parse(trimmed) {
-        (format!("DM from {identity}"), body)
-    } else if let Some(rest) = trimmed.strip_prefix("DM from ") {
-        let (sender, body) = rest.split_once(": ")?;
-        if sender.contains(char::is_whitespace) {
-            return None;
-        }
-        (format!("DM from {}", sender), body)
-    } else if let Some(rest) = trimmed.strip_prefix("broadcast from ") {
-        let (sender, body) = rest.split_once(": ")?;
-        if sender.contains(char::is_whitespace) {
-            return None;
-        }
-        (format!("Broadcast · {}", sender), body)
-    } else {
-        let rest = trimmed.strip_prefix('#')?;
-        let (head, body) = rest.split_once(": ")?;
-        let (channel, sender) = head.split_once(" from ")?;
-        if channel.contains(char::is_whitespace) {
-            return None;
-        }
-        (format!("#{} · {}", channel, sender.trim()), body)
-    };
-    if title.contains('\n') {
-        return None;
     }
+    use jcode_session_types::transcript::{Delivery, delivery};
+    let (title, body) = match delivery(content)? {
+        Delivery::Await if crate::message::hosted_swarm_wait_outcome(content).is_some() => {
+            return Some(crate::tui::DisplayMessage::background_task(content));
+        }
+        Delivery::Report(notice) => {
+            return Some(crate::tui::DisplayMessage::swarm(
+                format!("Swarm · {}", notice.sender),
+                completion_notice_content(content, None)
+                    .unwrap_or_else(|| jcode_tui_messages::collapse_long_swarm_content(content)),
+            ));
+        }
+        Delivery::Direct { sender, body } => (format!("DM from {sender}"), body),
+        Delivery::Broadcast { sender, body } => (format!("Broadcast · {sender}"), body),
+        Delivery::Channel {
+            channel,
+            sender,
+            body,
+        } => (format!("#{channel} · {sender}"), body),
+        _ => return None,
+    };
     Some(crate::tui::DisplayMessage::swarm(
         title,
         jcode_tui_messages::collapse_long_swarm_content(body),

@@ -153,6 +153,10 @@ fn unattributed_legacy_requests_never_become_current_context_or_quota() {
                 cache_creation_input_tokens: None,
                 request_elapsed_ms: None,
                 attempt_timings: Vec::new(),
+                partial: false,
+                response_only: false,
+                unpriced: false,
+                metered_cost_nanos: None,
             }),
         );
     }

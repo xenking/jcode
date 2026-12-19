@@ -44,6 +44,7 @@ pub(crate) fn snapshot_contains_route(
 mod native_transport;
 #[path = "serverless_runtime/routing.rs"]
 mod routing;
+mod sandbox;
 pub(crate) mod swarm;
 #[path = "serverless_runtime/turn_usage.rs"]
 mod turn_usage;
@@ -342,7 +343,15 @@ impl ByokTenantProvider {
         tools: &[crate::message::ToolDefinition],
         system: &str,
     ) -> Result<crate::provider::EventStream> {
-        let allow_model_fallback = exact.is_none();
+        let allow_model_fallback = exact
+            .as_ref()
+            .is_none_or(|r| r.allow_model_fallback == Some(true));
+        let legacy_default = exact.as_ref().is_some_and(|r| {
+            r.allow_model_fallback.is_none()
+                && r.oauth == Some(true)
+                && r.label.is_some()
+                && r.model == jcode_provider_core::DEFAULT_OPENAI_MODEL
+        });
         let model = exact
             .as_ref()
             .map(|route| route.model.clone())
@@ -439,7 +448,8 @@ impl ByokTenantProvider {
                 read.reserve(None)?;
                 secret
             };
-            return self.complete_with_secret(&secret, true, &request).await;
+            let accepted = self.complete_with_secret(&secret, true, &request).await?;
+            return Ok(turn_usage::observe(request.model, None, accepted));
         };
         // Pool consent depends on the named source or implicit primary,
         // even when a higher-ranked alternate is tried first.
@@ -481,9 +491,21 @@ impl ByokTenantProvider {
                 .complete_with_secret(&secret, allow_model_fallback, &request)
                 .await
             {
-                Ok(stream) => {
+                Ok(accepted) => {
                     self.record_success(&route, request_started_at)?;
-                    return Ok(stream);
+                    return Ok(turn_usage::observe(request.model, Some(&route), accepted));
+                }
+                Err(error)
+                    if legacy_default
+                        && error.is::<jcode_provider_core::models::ChatGptModelUnavailable>()
+                        && automatic_source
+                            .as_ref()
+                            .is_some_and(|r| r.account_key == route.account_key)
+                        && !messages
+                            .iter()
+                            .any(|m| m.role == crate::message::Role::Assistant) =>
+                {
+                    return Err(byok_request::legacy_plan_offer(&route, messages));
                 }
                 Err(error) if byok_error_should_rotate(&error) => {
                     let delay = byok_failure_cooldown(&error);
@@ -590,43 +612,63 @@ impl Provider for ByokTenantProvider {
             if !exact.as_ref().is_some_and(|r| r.label.is_some()) {
                 return Err(error);
             }
-            match error.downcast_ref::<VaultRouteError>() {
+            let wait_for_sync = match error.downcast_ref::<VaultRouteError>() {
                 Some(VaultRouteError::RevisionChanged) if revisions_left > 0 => {
                     revisions_left -= 1;
+                    false
+                }
+                Some(VaultRouteError::RenewalUnavailable) => {
+                    // The selected login still exists, so the ordinary missing-
+                    // account 409/repost is inappropriate. Keep this turn and
+                    // the interrupted account pin while the relay syncs once.
+                    if !revision_pin
+                        .as_deref()
+                        .is_some_and(|key| self.vault_sync.request_renewal(key))
+                    {
+                        return Err(error);
+                    }
+                    true
                 }
                 Some(VaultRouteError::Missing) => {
                     // A new turn can still use the relay's ordinary 409 repair.
                     // A later round, including the first after a handoff, must
                     // stay on this agent. Older clients can also benefit from
                     // another session finishing its concurrent sync.
-                    let Some(delay) = waits.next() else {
-                        return Err(error);
-                    };
                     if !self.vault_sync.request() && self.serving_account_key().is_none() {
                         return Err(error);
                     }
-                    tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                    true
                 }
                 _ => return Err(error),
-            }
-            let Ok(Some(fresh)) = self.fetch_routing().await else {
-                return Err(error);
             };
-            // Do not downgrade to legacy routing or accept an unchanged
-            // revision after a credential/manifest mismatch.
-            if fresh
-                .routing
-                .as_ref()
-                .is_none_or(|m| m.version != jcode_provider_core::VAULT_ROUTING_MANIFEST_VERSION)
-                || (error.downcast_ref::<VaultRouteError>()
-                    == Some(&VaultRouteError::RevisionChanged)
-                    && snapshot
-                        .as_ref()
-                        .is_some_and(|old| fresh.routing_revision <= old.routing_revision))
-            {
-                return Err(error);
+            // Poll metadata only. An unchanged snapshot must not trigger
+            // another credential refresh or an upstream inference attempt.
+            loop {
+                if wait_for_sync {
+                    let Some(delay) = waits.next() else {
+                        return Err(error);
+                    };
+                    tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                }
+                let Ok(Some(fresh)) = self.fetch_routing().await else {
+                    return Err(error);
+                };
+                if fresh.routing.as_ref().is_none_or(|m| {
+                    m.version != jcode_provider_core::VAULT_ROUTING_MANIFEST_VERSION
+                }) {
+                    return Err(error);
+                }
+                if snapshot
+                    .as_ref()
+                    .is_none_or(|old| fresh.routing_revision > old.routing_revision)
+                {
+                    snapshot = Some(fresh);
+                    break;
+                }
+                if !wait_for_sync {
+                    return Err(error);
+                }
             }
-            snapshot = Some(fresh);
         }
     }
 
@@ -695,6 +737,17 @@ impl Provider for ByokTenantProvider {
     fn set_automatic_account_failover(&self, enabled: bool) {
         self.allow_account_failover
             .store(enabled, std::sync::atomic::Ordering::Release);
+    }
+
+    fn set_automatic_model_fallback(&self, enabled: Option<bool>) {
+        if let Some(route) = self
+            .exact_route
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_mut()
+        {
+            route.allow_model_fallback = enabled;
+        }
     }
 
     fn set_retry_recoverable_rate_limits(&self, enabled: bool) {
@@ -837,6 +890,29 @@ pub async fn start_agent_gateway(
     signer: TenantGrantSigner,
     provider_factory: ProviderFactory,
 ) -> Result<ServerlessGateway> {
+    let verifier =
+        account_verifier_with_storage(Some(storage_root.clone()), allowed_account_ids()?);
+    start_gateway_with(
+        bind_addr,
+        storage_root,
+        proxy_endpoint,
+        signer,
+        provider_factory,
+        verifier,
+        Arc::new(sandbox::Pool::default()),
+    )
+    .await
+}
+
+async fn start_gateway_with(
+    bind_addr: SocketAddr,
+    storage_root: PathBuf,
+    proxy_endpoint: String,
+    signer: TenantGrantSigner,
+    provider_factory: ProviderFactory,
+    account_verifier: Option<jcode_serverless::gateway::AccountVerifier>,
+    sandboxes: Arc<sandbox::Pool>,
+) -> Result<ServerlessGateway> {
     // Unit tests start gateways inside the shared test process. Marking it
     // would make every later local swarm test refuse its daemon socket.
     #[cfg(not(test))]
@@ -878,14 +954,17 @@ pub async fn start_agent_gateway(
     let swarms = Arc::new(swarm::Hub::default());
     let turn_admission = swarms.admission();
     let turn_executor: TurnExecutor = Arc::new(move |ctx, session_id, req: TurnRequest| {
+        let sandboxes = sandboxes.clone();
         let swarms = swarms.clone();
         let provider_factory = Arc::clone(&provider_factory);
         Box::pin(async move {
-            let scoped = scoped_session_id(ctx.tenant_id(), &session_id);
-            if ctx
-                .store()
-                .read_optional(worker_marker(&session_id))?
-                .is_some()
+            let scoped = ctx.execution_scope(&session_id);
+            let mobile = ctx.mobile_workspace(&session_id);
+            if mobile.is_none()
+                && ctx
+                    .store()
+                    .read_optional(worker_marker(&session_id))?
+                    .is_some()
             {
                 remote_exec::require_session_worker(scoped.clone());
             }
@@ -946,7 +1025,11 @@ pub async fn start_agent_gateway(
                 provider.set_reasoning_effort(effort)?;
             }
             let registry = serverless_registry(Arc::clone(&provider)).await;
-            if onboarding_enabled() && req.context.as_ref().is_some_and(|c| c.feedback_enabled) {
+            if let Some(workspace) = mobile {
+                sandboxes.install(&registry, workspace).await;
+            } else if onboarding_enabled()
+                && req.context.as_ref().is_some_and(|c| c.feedback_enabled)
+            {
                 registry
                     .register(
                         "maintainer_feedback".into(),
@@ -981,6 +1064,9 @@ pub async fn start_agent_gateway(
                 anyhow::ensure!(session.id() == scoped, "continuation scope mismatch");
             } else {
                 conversation::restore(&ctx, &session_id, &req, &mut session)?;
+            }
+            if mobile.is_some() {
+                session.set_system_prompt(Some(sandbox::system_prompt(false)));
             }
             session.use_external_store();
             session.apply_limits(crate::session::Limits {
@@ -1021,6 +1107,24 @@ pub async fn start_agent_gateway(
             let started_on =
                 remote_exec::selected_worker_usage(&scoped, submitting_env.as_deref()).await;
             let mut agent = Agent::new_with_session(provider, registry.clone(), session, None);
+            if mobile.is_some() {
+                agent.set_memory_enabled(false);
+            }
+            // Attaching the agent restores the session's concrete model through
+            // set_model. Only now can we restore the intent behind that route.
+            if req.provider == "openai" {
+                let policy = match req.context.as_ref() {
+                    Some(c)
+                        if c.route
+                            .as_ref()
+                            .is_some_and(|r| !is_internal_codex_model(&r.model)) =>
+                    {
+                        c.allow_model_fallback
+                    }
+                    _ => Some(true),
+                };
+                served.set_automatic_model_fallback(policy);
+            }
             if let Some(mode) = req.context.as_ref().and_then(|c| c.jarvis) {
                 let origin = submitting_env
                     .as_deref()
@@ -1037,7 +1141,7 @@ pub async fn start_agent_gateway(
                     agent.soft_interrupt_queue(),
                 )
                 .await?;
-            let (result, mut usage) = turn_usage::capture(
+            let (result, mut usage, served_account) = turn_usage::capture(
                 &req.provider,
                 &served.model(),
                 crate::message::video::SUBMITTER.scope(
@@ -1053,12 +1157,20 @@ pub async fn start_agent_gateway(
             )
             .await;
             let mut result: TurnResult = result?;
+            if mobile.is_some()
+                && let Some(context) = &mut result.context
+            {
+                // Rebuild trusted policy from the binary on each turn.
+                context.system = None;
+            }
             let finished_on =
                 remote_exec::selected_worker_usage(&scoped, submitting_env.as_deref()).await;
             (usage.execution_env, usage.execution_env_local) =
                 remote_exec::merge_worker_usage(started_on, finished_on);
             result.usage = Some(usage);
-            result.served_account = served.serving_account_key();
+            // The provider shares account health with worker forks. Only the
+            // coordinator's captured native attempts belong in this receipt.
+            result.served_account = served_account;
             Ok(result)
         })
     });
@@ -1087,14 +1199,13 @@ pub async fn start_agent_gateway(
                 })
             });
 
-    let account_verifier =
-        account_verifier_with_storage(Some(storage_root.clone()), allowed_account_ids()?);
     ServerlessGateway::start_with_handlers(
         bind_addr,
         storage_root,
         proxy_endpoint,
         signer,
         GatewayHandlers {
+            mobile_models: Some(crate::serverless_client::mobile_models),
             turn_admission: Some(turn_admission),
             turn_executor: Some(turn_executor),
             worker_attach: Some(worker_attach),
@@ -2575,7 +2686,7 @@ mod tests {
 }
 
 /// Internal Codex catalog entries that are not general agent models.
-fn is_internal_codex_model(model: &str) -> bool {
+pub(crate) fn is_internal_codex_model(model: &str) -> bool {
     let model = model.trim().to_ascii_lowercase();
     model.starts_with("codex-auto-review")
 }

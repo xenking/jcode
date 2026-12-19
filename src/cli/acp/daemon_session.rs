@@ -232,18 +232,17 @@ impl DaemonSession {
 
     pub(super) async fn context_usage(
         &self,
-        input: u64,
-        cached: Option<u64>,
-        created: Option<u64>,
-    ) -> (u64, u64) {
+        usage: &mut TurnUsage,
+        event: &ServerEvent,
+        effective_budget: Option<usize>,
+    ) -> Option<(u64, u64)> {
         let state = self.ui_state.lock().await;
-        let used = crate::compaction::effective_context_tokens_from_usage(
-            state.provider_name.as_deref().unwrap_or_default(),
-            input,
-            cached,
-            created,
-        );
-        (used, state.context_limit())
+        let used =
+            usage.observe_snapshot(event, state.provider_name.as_deref().unwrap_or_default())?;
+        let limit = effective_budget
+            .filter(|n| *n > 0)
+            .map_or_else(|| state.context_limit(), |n| n as u64);
+        Some((used, limit))
     }
 
     pub(super) async fn observe_model(

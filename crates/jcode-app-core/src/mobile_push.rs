@@ -5,6 +5,7 @@
 //! APNs. Sends never block or fail a turn.
 
 use crate::subscription_catalog::{JCODE_API_BASE_ENV, JCODE_API_KEY_ENV, JCODE_ENV_FILE};
+use jcode_core::notification;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -101,10 +102,9 @@ pub struct PushPayload {
     pub session_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_title: Option<String>,
-    /// The session's own name. The API shows it on the notification's second
-    /// line, leaving `session_title` as a short where/what/how-long headline.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub session_name: Option<String>,
+    /// The deployed API maps `session_name` directly to the APNs subtitle.
+    #[serde(rename = "session_name", skip_serializing_if = "Option::is_none")]
+    pub subtitle: Option<String>,
     pub body: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub turn_id: Option<u64>,
@@ -152,6 +152,7 @@ pub struct PushLabels {
     pub repo: Option<String>,
     pub elapsed: Option<Duration>,
     pub todos: Option<TodoProgress>,
+    pub prompt: Option<String>,
 }
 
 impl PushLabels {
@@ -177,6 +178,7 @@ impl PushLabels {
             origin: Some(origin_label().to_string()),
             repo: dir.and_then(|dir| repo_label(std::path::Path::new(dir))),
             elapsed,
+            prompt: None,
             todos: crate::todo::load_todos(session_id)
                 .ok()
                 .and_then(|items| TodoProgress::from_items(&items)),
@@ -185,9 +187,7 @@ impl PushLabels {
 }
 
 const CLOUD_ORIGIN: &str = "Cloud";
-const LABEL_SEPARATOR: &str = " \u{00B7} ";
 const LABEL_MAX_CHARS: usize = 24;
-const TITLE_MAX_CHARS: usize = 120;
 
 /// `Cloud` on a managed Jcode Cloud machine, otherwise this machine's name.
 pub(crate) fn origin_label() -> &'static str {
@@ -291,10 +291,6 @@ fn lookup_session_working_dir(session_id: &str) -> Option<String> {
     }
 }
 
-fn humanize_duration(elapsed: Duration) -> String {
-    humanize_secs(&elapsed.as_secs().to_string())
-}
-
 pub fn build_payload(
     kind: PushKind,
     session_id: &str,
@@ -320,11 +316,10 @@ pub fn build_payload_with(
     turn_id: Option<u64>,
     labels: &PushLabels,
 ) -> PushPayload {
-    let requested = kind;
     let title = session_title
         .map(str::trim)
         .filter(|t| !t.is_empty())
-        .map(|t| truncate_chars(&plain_inline(t), 120))
+        .map(plain_inline)
         .or_else(|| lookup_session_title(session_id));
     // An answer that ends by asking the user something is waiting on them.
     let (kind, summary) = match kind {
@@ -350,11 +345,11 @@ pub fn build_payload_with(
     } else {
         truncate_words(&collapsed, BODY_MAX_CHARS)
     };
-    let duration_secs = labels.elapsed.map(|elapsed| elapsed.as_secs());
-    // Each line has one job. The headline says where the session runs, which
-    // repo, what happened and how long it took, and is short enough to fit a
-    // lock screen. The session name gets the second line to itself and the
-    // body carries only the result.
+    let duration_secs = if kind == PushKind::Wake {
+        None
+    } else {
+        labels.elapsed.map(|elapsed| elapsed.as_secs())
+    };
     let clean_label = |label: &Option<String>| {
         label
             .as_deref()
@@ -369,36 +364,20 @@ pub fn build_payload_with(
     };
     let origin = clean_label(&labels.origin);
     let repo = clean_label(&labels.repo);
-    let run_time = labels.elapsed.map(humanize_duration);
-    let mut status = match (kind_status(kind), run_time) {
-        // A finished turn needs no word beyond its check mark and run time.
-        (_, Some(time)) if kind == PushKind::TurnDone => format!("{} {time}", kind_marker(kind)),
-        (word, Some(time)) => format!("{} {word}{LABEL_SEPARATOR}{time}", kind_marker(kind)),
-        (word, None) => format!("{} {word}", kind_marker(kind)),
+    let title = notification::title(title.as_deref().unwrap_or(""), duration_secs);
+    let subtitle = if kind == PushKind::Wake {
+        None
+    } else {
+        notification::subtitle(
+            labels.todos.map(|p| (p.done, p.total)),
+            labels.prompt.as_deref().unwrap_or(""),
+        )
     };
-    if requested == PushKind::TurnDone
-        && let Some(progress) = labels.todos.and_then(todo_indicator)
-    {
-        status = format!("{progress}{LABEL_SEPARATOR}{status}");
-    }
-    // Reserve the complete progress/status/runtime suffix before budgeting labels.
-    let context_budget = TITLE_MAX_CHARS
-        .saturating_sub(status.chars().count() + 2 * LABEL_SEPARATOR.chars().count());
-    let context_cap = LABEL_MAX_CHARS.min(context_budget / 2);
-    let origin = origin.map(|label| truncate_chars(&label, context_cap));
-    let repo = repo.map(|label| truncate_chars(&label, context_cap));
-    let headline = [origin.clone(), repo.clone(), Some(status)]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(LABEL_SEPARATOR);
-    let session_name = title;
-    let title = Some(truncate_chars(&headline, TITLE_MAX_CHARS));
     PushPayload {
         kind,
         session_id: session_id.to_string(),
-        session_title: title,
-        session_name,
+        session_title: Some(title),
+        subtitle,
         body,
         // Message ids are random u64s. JSON numbers above 2^53 lose precision
         // in JavaScript and the API rejects them, so fold into the safe range.
@@ -409,49 +388,7 @@ pub fn build_payload_with(
     }
 }
 
-/// Keep large plans bounded while retaining their actual task count.
-fn todo_indicator(progress: TodoProgress) -> Option<String> {
-    let total = progress.total;
-    if total == 0 {
-        return None;
-    }
-    let done = progress.done.min(total);
-    let active = progress.active.min(total - done);
-    let bubbles = if total <= 8 {
-        format!(
-            "{}{}{}",
-            "●".repeat(done as usize),
-            "◐".repeat(active as usize),
-            "○".repeat((total - done - active) as usize)
-        )
-    } else {
-        // Same filled/empty glyph convention as the info widget's limit bar.
-        let filled = (u64::from(done) * 8 / u64::from(total)) as usize;
-        format!("{}{}", "▰".repeat(filled), "▱".repeat(8 - filled))
-    };
-    Some(format!("{bubbles} {done}/{total}"))
-}
-
 const JS_SAFE_INT_MASK: u64 = (1 << 53) - 1;
-
-pub fn kind_marker(kind: PushKind) -> &'static str {
-    match kind {
-        PushKind::TurnDone => "\u{2705}",   // white check mark
-        PushKind::TurnError => "\u{274C}",  // cross mark
-        PushKind::NeedsInput => "\u{2753}", // question mark
-        PushKind::Wake => "\u{23F0}",       // alarm clock
-    }
-}
-
-/// The word that follows the marker in the headline.
-fn kind_status(kind: PushKind) -> &'static str {
-    match kind {
-        PushKind::TurnDone => "Done",
-        PushKind::TurnError => "Failed",
-        PushKind::NeedsInput => "Needs input",
-        PushKind::Wake => "Update",
-    }
-}
 
 fn lookup_session_title(session_id: &str) -> Option<String> {
     if cfg!(test) || session_id.is_empty() {
@@ -460,7 +397,6 @@ fn lookup_session_title(session_id: &str) -> Option<String> {
     crate::process_title::terminal_display_title_for_id(session_id)
         .map(|t| plain_inline(t.trim()))
         .filter(|t| !t.is_empty())
-        .map(|t| truncate_chars(&t, 120))
 }
 
 #[path = "mobile_push_summary.rs"]
@@ -644,16 +580,48 @@ pub fn notify(
     notify_turn(kind, session_id, session_title, body, turn_id, None, None);
 }
 
-/// Queue a push for a turn that just ended, labeled with how long it ran and
-/// the directory it worked in.
-pub fn notify_turn(
+/// Captured at the end of the turn, before another message can be admitted.
+pub(crate) struct TurnDetails {
+    pub elapsed: Duration,
+    pub prompt: Option<String>,
+}
+
+/// Work only from the messages in this turn. A delivered follow-up wins over
+/// the initial prompt, but a queued message or a tool result never does.
+pub(crate) fn turn_prompt(
+    messages: &[crate::session::StoredMessage],
+    submitted: &str,
+) -> Option<String> {
+    let text = match crate::session::last_user_prompt(messages) {
+        Some(prompt) => prompt,
+        // A turn can fail before persisting the user's message. Do not fall
+        // back past a later attachment-only prompt or synthetic continuation.
+        None if messages.is_empty() => submitted.trim(),
+        None => return None,
+    };
+    if crate::todo::is_auto_poke_message(text)
+        || crate::message::is_background_task_notification_content(text)
+        || text.starts_with("[Scheduled task]")
+    {
+        return None;
+    }
+    if text.contains("<system-reminder>") {
+        // The existing title cleaner removes complete model-only envelopes.
+        let visible = crate::session::prompt_title(text)?;
+        return (!visible.contains("<system-reminder>")).then_some(visible);
+    }
+    let (text, _) = jcode_session_types::strip_transcription(text);
+    notification::subtitle(None, &text)
+}
+
+pub(crate) fn notify_turn(
     kind: PushKind,
     session_id: &str,
     session_title: Option<&str>,
     body: &str,
     turn_id: Option<u64>,
     working_dir: Option<&str>,
-    elapsed: Option<Duration>,
+    turn: Option<TurnDetails>,
 ) {
     if cfg!(test) {
         return;
@@ -697,14 +665,10 @@ pub fn notify_turn(
         );
         return;
     };
-    let payload = build_payload_with(
-        kind,
-        session_id,
-        session_title,
-        body,
-        turn_id,
-        &PushLabels::for_session(session_id, working_dir, elapsed),
-    );
+    let mut labels =
+        PushLabels::for_session(session_id, working_dir, turn.as_ref().map(|t| t.elapsed));
+    labels.prompt = turn.and_then(|t| t.prompt);
+    let payload = build_payload_with(kind, session_id, session_title, body, turn_id, &labels);
     let source = body.to_string();
     let pending_error = if payload.kind == PushKind::TurnError {
         Some(queue_pending_error(session_id))
@@ -783,7 +747,7 @@ pub fn note_skipped(kind: PushKind, reason: &str) {
 }
 
 /// Append one line per push attempt to `~/.jcode/logs/mobile-push.jsonl`:
-/// what was requested, the exact payload sent, a source excerpt, and the
+/// what was requested, the payload without user input, a source excerpt, and the
 /// outcome. This is the push history used to debug notification quality.
 fn record(
     requested: PushKind,
@@ -800,7 +764,7 @@ fn record(
         "outcome": outcome,
         "detail": detail,
         "http_status": http_status,
-        "payload": payload,
+        "payload": payload.map(|p| PushPayload { subtitle: None, ..p.clone() }),
         "source_chars": source.chars().count(),
         "source_excerpt": truncate_chars(source, 1500),
     });
@@ -999,483 +963,5 @@ async fn send_inner(
 mod http_tests;
 
 #[cfg(test)]
-mod tests {
-    #[test]
-    fn resumed_turn_cancels_pending_failure_push() {
-        let token = super::queue_pending_error("push-recovered-turn");
-        super::clear_cancelled("push-recovered-turn");
-        assert!(!super::finish_pending_error("push-recovered-turn", &token));
-    }
-
-    #[test]
-    fn resuming_one_session_does_not_hide_another_failure() {
-        let recovered = super::queue_pending_error("push-isolated-recovered");
-        let stopped = super::queue_pending_error("push-isolated-stopped");
-        super::clear_cancelled("push-isolated-recovered");
-        assert!(!super::finish_pending_error(
-            "push-isolated-recovered",
-            &recovered
-        ));
-        assert!(super::finish_pending_error(
-            "push-isolated-stopped",
-            &stopped
-        ));
-    }
-
-    #[test]
-    fn stopped_turn_keeps_failure_push() {
-        let token = super::queue_pending_error("push-stopped-turn");
-        assert!(super::finish_pending_error("push-stopped-turn", &token));
-    }
-
-    #[test]
-    fn stale_error_cannot_remove_new_failure_push() {
-        let old = super::queue_pending_error("push-replaced-turn");
-        let new = super::queue_pending_error("push-replaced-turn");
-        assert!(!super::finish_pending_error("push-replaced-turn", &old));
-        super::mark_cancelled("push-replaced-turn");
-        assert!(!super::finish_pending_error("push-replaced-turn", &new));
-        super::take_cancelled("push-replaced-turn");
-    }
-
-    use super::*;
-
-    #[test]
-    fn invalid_summary_regex_is_cached_without_panicking() {
-        static CACHE: std::sync::OnceLock<Option<regex::Regex>> = std::sync::OnceLock::new();
-        assert!(cached_regex(&CACHE, "[").is_none());
-        assert!(
-            cached_regex(&CACHE, "valid").is_none(),
-            "failed initialization is cached"
-        );
-    }
-
-    #[test]
-    fn malformed_error_json_keeps_readable_context() {
-        assert_eq!(
-            summarize_error("request failed: {not json}: retry later"),
-            "request failed: retry later"
-        );
-        assert_eq!(
-            summarize_wake("**Background task stalled** partial"),
-            "has been silent for  and may be stuck"
-        );
-    }
-
-    #[test]
-    fn cancelled_marker_survives_poisoned_state() {
-        let state = Mutex::new(Some(HashSet::from(["cancelled".to_string()])));
-        let result = std::panic::catch_unwind(|| {
-            let _guard = state.lock().unwrap();
-            panic!("simulate interrupted state update");
-        });
-        assert!(result.is_err());
-        assert!(set_remove(&state, "cancelled"));
-        assert!(!set_remove(&state, "cancelled"));
-    }
-
-    #[tokio::test]
-    async fn explicit_resume_reports_delivery_and_preserves_session_target() {
-        use std::io::{Read, Write};
-        for (status, body, expected) in [
-            (200, r#"{"sent":1,"devices":1}"#, "Mobile notification sent"),
-            (
-                200,
-                r#"{"sent":0,"devices":0}"#,
-                "No mobile devices registered",
-            ),
-            (
-                200,
-                r#"{"sent":0,"devices":1}"#,
-                "No mobile notification was delivered",
-            ),
-            (200, "not json", "error decoding response body"),
-            (401, "{}", "401 Unauthorized"),
-        ] {
-            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            let base = format!("http://{}", listener.local_addr().unwrap());
-            let server = std::thread::spawn(move || {
-                let (mut stream, _) = listener.accept().unwrap();
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(5)))
-                    .unwrap();
-                let mut request = Vec::new();
-                let mut buf = [0u8; 4096];
-                loop {
-                    let n = stream.read(&mut buf).unwrap();
-                    assert!(n > 0);
-                    request.extend_from_slice(&buf[..n]);
-                    if let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
-                        let headers = String::from_utf8_lossy(&request[..end]).to_lowercase();
-                        let len: usize = headers
-                            .lines()
-                            .find_map(|line| line.strip_prefix("content-length: "))
-                            .unwrap()
-                            .parse()
-                            .unwrap();
-                        if request.len() >= end + 4 + len {
-                            break;
-                        }
-                    }
-                }
-                let reason = if status == 200 { "OK" } else { "Unauthorized" };
-                write!(stream, "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
-                String::from_utf8(request).unwrap()
-            });
-            let payload = build_payload(
-                PushKind::Wake,
-                "session_resume",
-                Some("My task"),
-                "Tap to resume",
-                None,
-            );
-            let result = send_mobile_resume("test-key", &base, &payload).await;
-            let message = match result {
-                Ok(message) => message,
-                Err(error) => error.to_string(),
-            };
-            assert!(
-                message.contains(expected),
-                "{message:?} should contain {expected:?}"
-            );
-            let request = server.join().unwrap();
-            assert!(request.starts_with("POST /push/send "));
-            assert!(
-                request
-                    .to_lowercase()
-                    .contains("authorization: bearer test-key")
-            );
-            let body = request.split_once("\r\n\r\n").unwrap().1;
-            let json: serde_json::Value = serde_json::from_str(body).unwrap();
-            assert_eq!(json["session_id"], "session_resume");
-            assert_eq!(json["kind"], "wake");
-        }
-    }
-
-    #[test]
-    fn mobile_push_payload_serializes_per_contract() {
-        let p = build_payload(
-            PushKind::TurnDone,
-            "session_x",
-            Some(" Fix login "),
-            "Done.\n\nAll   tests pass",
-            Some(42),
-        );
-        let v = serde_json::to_value(&p).unwrap();
-        assert_eq!(
-            v,
-            serde_json::json!({
-                "kind": "turn_done",
-                "session_id": "session_x",
-                "session_title": "\u{2705} Done",
-                "session_name": "Fix login",
-                "body": "Done. All tests pass",
-                "turn_id": 42
-            })
-        );
-    }
-
-    #[test]
-    fn mobile_push_title_leads_with_origin_repo_and_run_time() {
-        let labels = PushLabels {
-            origin: Some("XPS 14".to_string()),
-            repo: Some("jcode-mobile".to_string()),
-            elapsed: Some(Duration::from_secs(252)),
-            todos: None,
-        };
-        let p = build_payload_with(
-            PushKind::TurnDone,
-            "session_x",
-            Some("Fix login"),
-            "Done.",
-            Some(7),
-            &labels,
-        );
-        assert_eq!(
-            serde_json::to_value(&p).unwrap(),
-            serde_json::json!({
-                "kind": "turn_done",
-                "session_id": "session_x",
-                "session_title": "XPS 14 \u{00B7} jcode-mobile \u{00B7} \u{2705} 4m 12s",
-                "session_name": "Fix login",
-                "body": "Done.",
-                "turn_id": 7,
-                "origin": "XPS 14",
-                "repo": "jcode-mobile",
-                "duration_secs": 252
-            })
-        );
-        // Cloud sessions, wakes without a run time, and sessions outside a repo.
-        let cloud = PushLabels {
-            origin: Some("Cloud".to_string()),
-            ..PushLabels::default()
-        };
-        let p = build_payload_with(PushKind::Wake, "s", Some("Nightly"), "x", None, &cloud);
-        assert_eq!(
-            p.session_title.as_deref(),
-            Some("Cloud \u{00B7} \u{23F0} Update")
-        );
-        assert_eq!(p.session_name.as_deref(), Some("Nightly"));
-        assert_eq!(p.duration_secs, None);
-        // A question at the end still reports how long the turn ran.
-        let p = build_payload_with(
-            PushKind::TurnDone,
-            "s",
-            Some("T"),
-            "Done.\n\nShould I deploy it now?",
-            None,
-            &labels,
-        );
-        assert_eq!(p.kind, PushKind::NeedsInput);
-        assert_eq!(
-            p.session_title.as_deref(),
-            Some("XPS 14 \u{00B7} jcode-mobile \u{00B7} \u{2753} Needs input \u{00B7} 4m 12s")
-        );
-        assert_eq!(p.body, "Should I deploy it now?");
-        // Labels never push the title or body past the API's limits.
-        let long = "word ".repeat(60);
-        let p = build_payload_with(PushKind::TurnError, "s", Some(&long), &long, None, &labels);
-        assert_eq!(
-            p.session_title.as_deref(),
-            Some("XPS 14 \u{00B7} jcode-mobile \u{00B7} \u{274C} Failed \u{00B7} 4m 12s")
-        );
-        assert!(p.session_name.unwrap().chars().count() <= TITLE_MAX_CHARS);
-        assert!(p.body.chars().count() <= BODY_MAX_CHARS);
-        assert!(p.body.starts_with("word word"));
-    }
-
-    #[test]
-    fn mobile_push_failover_prompt_reads_as_plain_words() {
-        let prompt = jcode_provider_core::failover::ProviderFailoverPrompt {
-            from_provider: "claude".into(),
-            from_label: "Anthropic (claude-fox)".into(),
-            to_provider: "claude".into(),
-            to_label: "Anthropic (claude-otter)".into(),
-            target_route: None,
-            reason: "503".into(),
-            estimated_input_chars: 676703,
-            estimated_input_tokens: 169175,
-        };
-        let p = build_payload(
-            PushKind::TurnError,
-            "s",
-            Some("T"),
-            &prompt.to_error_message(),
-            None,
-        );
-        assert_eq!(
-            p.body,
-            "Anthropic (claude-fox) is unavailable. Open the session to continue on Anthropic (claude-otter)."
-        );
-    }
-
-    #[test]
-    fn mobile_push_repeat_guard_quiets_identical_errors_only() {
-        let mut guard = RepeatGuard::default();
-        let t0 = Instant::now();
-        assert!(!guard.is_repeat("a", "503", t0));
-        assert!(guard.is_repeat("a", "503", t0 + Duration::from_secs(60)));
-        // Another session, a different error, or any other push in between
-        // is news.
-        assert!(!guard.is_repeat("b", "503", t0));
-        assert!(!guard.is_repeat("a", "401", t0 + Duration::from_secs(61)));
-        assert!(guard.is_repeat("a", "401", t0 + Duration::from_secs(62)));
-        guard.clear("a");
-        assert!(!guard.is_repeat("a", "401", t0 + Duration::from_secs(63)));
-        // The quiet window ends on its own.
-        assert!(!guard.is_repeat(
-            "a",
-            "401",
-            t0 + Duration::from_secs(64) + REPEAT_ERROR_QUIET
-        ));
-    }
-
-    #[test]
-    fn mobile_push_machine_and_repo_labels() {
-        assert_eq!(
-            machine_label(Some("XPS 14 DA14260\n"), Some("xps14")),
-            "XPS 14"
-        );
-        assert_eq!(machine_label(Some("MacBook Pro"), None), "MacBook Pro");
-        // A product name that is only a SKU, or a board placeholder, says
-        // nothing: use the hostname.
-        assert_eq!(
-            machine_label(Some("20XW00FPUS"), Some("carbon.lan\n")),
-            "carbon"
-        );
-        assert_eq!(
-            machine_label(Some("System Product Name"), Some("tower")),
-            "tower"
-        );
-        assert_eq!(machine_label(None, Some("localhost")), "Local");
-        assert_eq!(machine_label(None, None), "Local");
-
-        let tmp = tempfile::tempdir().unwrap();
-        let repo = tmp.path().join("my-repo");
-        let nested = repo.join("crates").join("core");
-        std::fs::create_dir_all(&nested).unwrap();
-        // No repository above it: the directory names itself.
-        assert_eq!(repo_label(&nested).as_deref(), Some("core"));
-        std::fs::create_dir(repo.join(".git")).unwrap();
-        assert_eq!(repo_label(&nested).as_deref(), Some("my-repo"));
-        assert_eq!(repo_label(&repo).as_deref(), Some("my-repo"));
-        assert_eq!(repo_label(std::path::Path::new("/")), None);
-        if let Some(home) = jcode_env::home_dir() {
-            assert_eq!(repo_label(&home), None);
-        }
-    }
-
-    #[test]
-    fn mobile_push_payload_defaults_and_truncation() {
-        let p = build_payload(PushKind::NeedsInput, "s", Some("  "), "", None);
-        let v = serde_json::to_value(&p).unwrap();
-        assert_eq!(v["kind"], "needs_input");
-        assert_eq!(v["session_title"], "\u{2753} Needs input");
-        assert!(v.get("session_name").is_none());
-        assert!(v.get("turn_id").is_none());
-        assert_eq!(v["body"], "Waiting for your input");
-        let long = "a".repeat(500);
-        let p = build_payload(PushKind::TurnError, "s", None, &long, None);
-        assert_eq!(p.body.chars().count(), BODY_MAX_CHARS);
-        assert_eq!(
-            serde_json::to_value(PushKind::Wake).unwrap(),
-            serde_json::json!("wake")
-        );
-    }
-
-    #[test]
-    fn mobile_push_turn_id_is_js_safe() {
-        let p = build_payload(
-            PushKind::TurnDone,
-            "s",
-            None,
-            "ok",
-            Some(8338987288606337570),
-        );
-        assert!(p.turn_id.unwrap() < (1 << 53));
-        assert_eq!(
-            build_payload(PushKind::TurnDone, "s", None, "ok", Some(42)).turn_id,
-            Some(42)
-        );
-    }
-
-    #[test]
-    fn mobile_push_answer_uses_lead_paragraph_as_plain_text() {
-        let answer = "## Summary\n\nFixed the **login** bug in `auth.rs`; all 12 tests pass.\n\n- detail one\n- detail two\n\n```rust\nfn x() {}\n```";
-        let p = build_payload(PushKind::TurnDone, "s", Some("Fix `login`"), answer, None);
-        assert_eq!(p.body, "Fixed the login bug in auth.rs; all 12 tests pass.");
-        assert_eq!(p.session_title.as_deref(), Some("\u{2705} Done"));
-        assert_eq!(p.session_name.as_deref(), Some("Fix login"));
-        for (kind, body, marker) in [
-            (PushKind::TurnDone, "done", "\u{2705} Done"),
-            (PushKind::TurnDone, "Should I push?", "\u{2753} Needs input"),
-            (PushKind::TurnError, "boom", "\u{274C} Failed"),
-            (PushKind::Wake, "bash completed", "\u{23F0} Update"),
-        ] {
-            let t = build_payload(kind, "s", Some("T"), body, None)
-                .session_title
-                .unwrap();
-            assert_eq!(t, marker);
-        }
-        let bullets = "- Updated parser\n- Added tests\n- Shipped v2 to production servers today";
-        assert_eq!(
-            build_payload(PushKind::TurnDone, "s", None, bullets, None).body,
-            "Updated parser. Added tests. Shipped v2 to production servers today"
-        );
-    }
-
-    #[test]
-    fn mobile_push_trailing_question_becomes_needs_input() {
-        let p = build_payload(
-            PushKind::TurnDone,
-            "s",
-            None,
-            "I found two options.\n\nShould I use OAuth or a password?",
-            None,
-        );
-        assert_eq!(p.kind, PushKind::NeedsInput);
-        assert_eq!(p.body, "Should I use OAuth or a password?");
-        let p = build_payload(
-            PushKind::TurnDone,
-            "s",
-            None,
-            "Done. Want me to deploy it?",
-            None,
-        );
-        assert_eq!(
-            (p.kind, p.body.as_str()),
-            (PushKind::NeedsInput, "Want me to deploy it?")
-        );
-    }
-
-    #[test]
-    fn mobile_push_errors_and_wakes_are_readable() {
-        let e = r#"Provider request failed: HTTP 529: {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#;
-        assert_eq!(
-            build_payload(PushKind::TurnError, "s", None, e, None).body,
-            "Overloaded (Provider request failed: HTTP 529)"
-        );
-        let bg = "**Background task** `abc123` · `bash` · ✓ completed · 754.2s · exit 0\n\n```text\nCompiling...\ntest result: ok. 42 passed\n```\n\n_Full output:_ `bg action=\"output\" task_id=\"abc123\"`";
-        assert_eq!(
-            build_payload(PushKind::Wake, "s", None, bg, None).body,
-            "bash completed in 12m 34s: test result: ok. 42 passed"
-        );
-        let long = "word ".repeat(60);
-        let p = build_payload(PushKind::Wake, "s", None, &long, None);
-        assert!(p.body.ends_with("word…"));
-    }
-
-    #[test]
-    fn mobile_push_suppression_window() {
-        let now = Instant::now();
-        let mut s = Suppression::default();
-        assert!(!s.is_suppressed(now));
-        s.record_reply(Some(0), now);
-        assert!(s.is_suppressed(now + Duration::from_secs(60)));
-        assert!(!s.is_suppressed(now + NO_DEVICES_SUPPRESS));
-        s.record_reply(Some(0), now);
-        s.record_reply(Some(2), now);
-        assert!(!s.is_suppressed(now));
-        s.record_reply(None, now);
-        assert!(!s.is_suppressed(now));
-    }
-
-    #[test]
-    fn mobile_push_opt_out_and_threshold() {
-        assert!(env_opted_out(Some("0")));
-        assert!(env_opted_out(Some("false")));
-        assert!(!env_opted_out(Some("1")));
-        assert!(!env_opted_out(None));
-        let sid = "session_mobile_push_test_threshold";
-        assert!(!should_push_turn_done(sid, Duration::ZERO));
-        assert!(!should_push_turn_done(
-            sid,
-            MIN_TURN_DURATION_FOR_PUSH - Duration::from_nanos(1)
-        ));
-        assert!(should_push_turn_done(sid, MIN_TURN_DURATION_FOR_PUSH));
-        assert_eq!(threshold_for(true), Duration::ZERO);
-    }
-
-    #[test]
-    fn mobile_push_ios_sessions_and_cancel_markers() {
-        let sid = "session_mobile_push_test_ios";
-        assert!(!should_push_turn_done(sid, Duration::from_secs(1)));
-        note_client_attached(sid, "jcode-desktop/1.0");
-        assert!(!should_push_turn_done(sid, Duration::from_secs(1)));
-        note_client_attached(sid, "jcode-ios/0.3.0");
-        assert!(should_push_turn_done(sid, Duration::ZERO));
-
-        let c = "session_mobile_push_test_cancel";
-        assert!(!take_cancelled(c));
-        mark_cancelled(c);
-        assert!(take_cancelled(c));
-        assert!(!take_cancelled(c));
-        mark_cancelled(c);
-        clear_cancelled(c);
-        assert!(!take_cancelled(c));
-    }
-}
-
-#[cfg(test)]
 #[path = "mobile_push_tests.rs"]
-mod upstream_tests;
+mod tests;

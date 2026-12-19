@@ -67,7 +67,7 @@ fn include_old_saved_sessions_on_initial_load() -> bool {
 }
 
 const SESSION_LIST_CACHE_TTL: Duration = Duration::from_secs(5);
-const SESSION_LIST_DISK_CACHE_VERSION: u32 = 5;
+const SESSION_LIST_DISK_CACHE_VERSION: u32 = 6;
 const SESSION_LIST_DISK_CACHE_MAX_AGE_SECONDS: i64 = 7 * 24 * 60 * 60;
 const SAVED_METADATA_TAIL_SCAN_BYTES: u64 = 64 * 1024;
 const INITIAL_TRANSCRIPT_SEARCH_BUDGET_BYTES: usize = 64 * 1024;
@@ -488,6 +488,7 @@ use super::transcript_search::source::{BucketSink, Source, Walk, message_role_so
 use search_text::raw_value_search_excerpt;
 pub(super) use search_text::{
     build_search_index, classified_search_excerpt, classify_json_into, raw_value_display_text,
+    transcript_paths,
 };
 
 #[cfg(test)]
@@ -527,31 +528,9 @@ pub(super) fn session_matches_picker_query(session: &SessionInfo, query: &str) -
 
 #[cfg(test)]
 fn session_transcript_contains_query(session: &SessionInfo, query_lower: &str) -> bool {
-    transcript_paths_for_session(session)
+    transcript_paths(session)
         .into_iter()
         .any(|path| file_contains_case_insensitive_query(&path, query_lower))
-}
-
-#[cfg(test)]
-fn transcript_paths_for_session(session: &SessionInfo) -> Vec<PathBuf> {
-    match &session.resume_target {
-        ResumeTarget::JcodeSession { session_id } => {
-            let Ok(sessions_dir) = storage::jcode_dir().map(|dir| dir.join("sessions")) else {
-                return Vec::new();
-            };
-            vec![
-                sessions_dir.join(format!("{session_id}.json")),
-                sessions_dir.join(format!("{session_id}.journal.jsonl")),
-            ]
-        }
-        ResumeTarget::ClaudeCodeSession { session_path, .. }
-        | ResumeTarget::CodexSession { session_path, .. }
-        | ResumeTarget::PiSession { session_path }
-        | ResumeTarget::OpenCodeSession { session_path, .. }
-        | ResumeTarget::CursorSession { session_path, .. } => {
-            vec![PathBuf::from(session_path)]
-        }
-    }
 }
 
 #[cfg(test)]
@@ -748,13 +727,19 @@ pub(super) fn build_messages_preview_with_offset(
 ) -> (Vec<PreviewMessage>, usize) {
     let rendered = session::render_messages(session);
     let skip = rendered.len().saturating_sub(PREVIEW_MESSAGE_LIMIT);
-    let hidden_prompts = rendered[..skip]
-        .iter()
-        .filter(|msg| msg.role == "user" && !msg.content.trim().is_empty())
-        .count();
+    // Long tool runs must not push the user's own prompts out of the preview.
+    // Before the trailing window keep only (the newest) human prompts.
+    let is_prompt =
+        |msg: &session::RenderedMessage| msg.role == "user" && !msg.content.trim().is_empty();
+    let older: Vec<usize> = (0..skip).filter(|&i| is_prompt(&rendered[i])).collect();
+    let kept_from = older.len().saturating_sub(PREVIEW_MESSAGE_LIMIT);
+    let hidden_prompts = kept_from;
+    let keep: HashSet<usize> = older[kept_from..].iter().copied().collect();
     let preview = rendered
         .into_iter()
-        .skip(skip)
+        .enumerate()
+        .filter(|(i, _)| *i >= skip || keep.contains(i))
+        .map(|(_, msg)| msg)
         .map(crate::tui::DisplayMessage::from_rendered_message)
         .map(|msg| PreviewMessage {
             role: msg.role,

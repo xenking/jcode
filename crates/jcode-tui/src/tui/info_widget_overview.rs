@@ -1,5 +1,6 @@
 use super::{
-    AuthMethod, InfoWidgetData, changes_section_height, compact_usage_rows, model_info_height,
+    AuthMethod, InfoWidgetData, UsageProvider, changes_section_height, compact_usage_rows,
+    model_info_height,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,10 +107,7 @@ impl InfoWidgetData {
     pub(super) fn usage_pending_at_startup(&self) -> bool {
         self.startup_usage_pending
             && matches!(self.auth_method, AuthMethod::OpenAIOAuth)
-            && !self
-                .usage_info
-                .as_ref()
-                .is_some_and(|info| info.available || info.limit_reached)
+            && self.visible_usage().is_none()
     }
 }
 
@@ -120,27 +118,43 @@ pub(in crate::tui) fn render_overview_usage(
     if data.usage_pending_at_startup() {
         return super::startup_usage_lines(width);
     }
-    data.usage_info
-        .as_ref()
-        .filter(|info| info.available || info.limit_reached)
-        .map(|info| compact_usage_rows(info, width, data.usage_display_used))
-        .unwrap_or_default()
+    let Some(info) = data.visible_usage() else {
+        return Vec::new();
+    };
+    // Hosted models can change billing mid-turn. Token counts alone don't
+    // explain why the subscription windows just disappeared.
+    let hosted_key = data.provider_name.as_deref() == Some("serverless")
+        && matches!(
+            data.auth_method,
+            AuthMethod::OpenAIApiKey | AuthMethod::AnthropicApiKey
+        );
+    let prefix = ratatui::text::Span::raw("API key · ");
+    let token_width = if hosted_key {
+        width.saturating_sub(prefix.width() as u16)
+    } else {
+        width
+    };
+    let mut rows = compact_usage_rows(info, token_width, data.usage_display_used);
+    if hosted_key && let Some(row) = rows.first_mut() {
+        row.spans.insert(0, prefix);
+        *row = jcode_tui_render::truncate_line_with_ellipsis_to_width(row, usize::from(width));
+    }
+    rows
 }
 
 fn compact_usage_height(data: &InfoWidgetData) -> u16 {
     if data.usage_pending_at_startup() {
         return 2;
     }
-    let Some(info) = data.usage_info.as_ref() else {
+    let Some(info) = data.visible_usage() else {
         return 0;
     };
-    if info.limit_reached {
-        return 1;
-    }
-    if !info.available {
-        return 0;
-    }
-    if matches!(info.provider, super::UsageProvider::CostBased) {
+    if info.limit_reached
+        || matches!(
+            info.provider,
+            UsageProvider::CostBased | UsageProvider::Copilot
+        )
+    {
         return 1;
     }
     // Mirror render_usage_compact without formatting bars during measurement.

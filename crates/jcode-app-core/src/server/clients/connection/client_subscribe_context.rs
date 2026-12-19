@@ -39,15 +39,24 @@ pub(super) async fn resolve_target_subscribe_working_dir(
 ) -> std::result::Result<(), String> {
     let Request::Subscribe {
         working_dir,
-        target_session_id: Some(target),
+        target_session_id,
+        require_live,
         ..
     } = request
     else {
         return Ok(());
     };
+    let Some(target) = target_session_id else {
+        if *require_live {
+            return Err("Unknown session: require_live needs a target_session_id".to_string());
+        }
+        return Ok(());
+    };
     let live = sessions.get(target).await;
     let resolved = if let Some(live) = live {
         super::super::subscribe_working_dir::live_session_working_dir(&live, target, members).await
+    } else if *require_live {
+        return Err(super::super::client_session::not_live_message(target));
     } else {
         match crate::session::Session::load_startup_stub(target) {
             Ok(session) => session.working_dir().map(str::to_owned),

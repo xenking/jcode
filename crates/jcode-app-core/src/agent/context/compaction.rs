@@ -557,22 +557,26 @@ impl Agent {
     pub(crate) async fn gateway_continuation_history(&mut self) -> Vec<Message> {
         let compaction = self.registry.compaction();
         let mut manager = compaction.write().await;
-        manager.messages_for_api_with(self.session.provider_messages())
+        manager.messages_for_continuation_with(self.session.provider_messages())
     }
 
     pub(super) fn preflight_relay_context(&mut self) {
         let compaction = self.registry.compaction();
-        let due = {
+        let reason = {
             let Ok(manager) = compaction.try_read() else {
                 return;
             };
             let history = self.session.provider_messages();
-            manager.should_compact_with(history)
-                || manager.hard_context_usage_with(history) >= crate::compaction::CRITICAL_THRESHOLD
+            if manager.hard_context_usage_with(history) >= crate::compaction::CRITICAL_THRESHOLD {
+                crate::compaction::LocalCompactionReason::Critical
+            } else if manager.should_compact_with(history) {
+                crate::compaction::LocalCompactionReason::Threshold
+            } else {
+                return;
+            }
         };
-        if due {
-            self.checkpoint_relay("threshold");
-        }
+        let (notice, _) = self.checkpoint_relay(reason);
+        logging::info(&format!("Serverless checkpoint (threshold): {notice}"));
     }
 
     pub(super) fn checkpoint_relay_error(&mut self, message: &str) {
@@ -580,13 +584,35 @@ impl Agent {
             && crate::network_retry::hosted_turn_stop(message).is_none()
             && Self::is_context_limit_error(message)
         {
-            self.checkpoint_relay("context rejection");
+            let (notice, _) =
+                self.checkpoint_relay(crate::compaction::LocalCompactionReason::ContextOverflow);
+            logging::info(&format!(
+                "Serverless checkpoint (context rejection): {notice}"
+            ));
         }
     }
 
-    fn checkpoint_relay(&mut self, reason: &str) {
-        let (notice, _) = self.request_manual_compaction();
-        logging::info(&format!("Serverless checkpoint ({reason}): {notice}"));
+    fn checkpoint_relay(
+        &mut self,
+        reason: crate::compaction::LocalCompactionReason,
+    ) -> (String, bool) {
+        // A summary through the relay would execute another agent turn.
+        let compaction = self.registry.compaction();
+        let Ok(mut manager) = compaction.try_write() else {
+            return ("Compaction is busy. Try again shortly.".into(), false);
+        };
+        let dropped = match manager.compact_locally_with(self.session.provider_messages(), reason) {
+            Ok(count) => count,
+            Err(reason) => return (format!("Cannot compact: {reason}"), false),
+        };
+        self.sync_session_compaction_state_from_manager(&manager);
+        drop(manager);
+        self.note_compaction_applied();
+        self.persist_session_best_effort("serverless checkpoint");
+        (
+            format!("Compacted {dropped} earlier messages locally. Full transcript retained."),
+            true,
+        )
     }
 
     pub fn request_manual_compaction(&mut self) -> (String, bool) {
@@ -594,23 +620,7 @@ impl Agent {
             return (UNFUNDED_COMPACTION.into(), false);
         }
         if self.provider.name() == "serverless" {
-            // Requesting a summary through the relay would execute another agent turn.
-            let compaction = self.registry.compaction();
-            let Ok(mut manager) = compaction.try_write() else {
-                return ("Compaction is busy. Try again shortly.".into(), false);
-            };
-            let dropped = match manager.hard_compact_with(self.session.provider_messages()) {
-                Ok(count) => count,
-                Err(reason) => return (format!("Cannot compact: {reason}"), false),
-            };
-            self.sync_session_compaction_state_from_manager(&manager);
-            drop(manager);
-            self.note_compaction_applied();
-            self.persist_session_best_effort("manual serverless compaction");
-            return (
-                format!("Compacted {dropped} earlier messages locally. Full transcript retained."),
-                true,
-            );
+            return self.checkpoint_relay(crate::compaction::LocalCompactionReason::Manual);
         }
         if !self.provider.supports_compaction() {
             return (
@@ -958,33 +968,18 @@ impl Agent {
         )
     }
 
-    pub(super) fn update_compaction_usage_from_stream(
-        &mut self,
-        input_tokens: u64,
-        cache_read_input_tokens: Option<u64>,
-        cache_creation_input_tokens: Option<u64>,
-    ) {
-        if input_tokens == 0
-            || (!self.provider.uses_jcode_compaction() && self.provider.name() != "serverless")
-        {
-            return;
-        }
-        let observed = self.effective_context_tokens_from_usage(
-            input_tokens,
-            cache_read_input_tokens,
-            cache_creation_input_tokens,
-        );
-        // The provider can report more input tokens than the request carried, so
-        // the report is checked against the harness's own estimate of the same
-        // messages before it drives the context percentage or the compaction
-        // trigger.
-        let messages = self.session.provider_messages();
+    pub(super) async fn update_measured_compaction_usage(&mut self, observed: Option<u64>) {
         let compaction = self.registry.compaction();
-        if let Ok(mut manager) = compaction.try_write() {
-            let estimate = manager.token_estimate_with(messages);
+        let mut manager = compaction.write().await;
+        if let Some(observed) = observed.filter(|&n| n > 0)
+            && (self.provider.uses_jcode_compaction() || self.provider.name() == "serverless")
+        {
+            let estimate = manager.token_estimate_with(self.session.provider_messages());
             let accepted = manager.update_observed_input_tokens_with_estimate(observed, estimate);
             manager.push_token_snapshot(accepted);
-        };
+        } else {
+            manager.clear_observed_input_tokens();
+        }
     }
 
     /// Push an embedding snapshot for the semantic compaction mode.

@@ -18,12 +18,17 @@ async fn live_status_fanout_projects_worker_events_into_broadcast() {
     update_member_status(sid, "running", None, &members, &swarms, None, None, None).await;
     for event in [
         ServerEvent::ConnectionType {
+            cache: None,
             connection: "sse".into(),
         },
         ServerEvent::ConnectionPhase {
             phase: "streaming".into(),
         },
         ServerEvent::TokenUsage {
+            prompt_tokens: None,
+            response_only: false,
+            pricing: None,
+            cache_write_ttls: None,
             output_tps_milli: None,
             input: 123,
             output: 45,
@@ -71,6 +76,10 @@ async fn live_status_fanout_projects_worker_events_into_broadcast() {
         &members,
         sid,
         ServerEvent::TokenUsage {
+            prompt_tokens: None,
+            response_only: false,
+            pricing: None,
+            cache_write_ttls: None,
             output_tps_milli: None,
             input: 124,
             output: 46,

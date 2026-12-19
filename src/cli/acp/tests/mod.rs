@@ -576,68 +576,46 @@ fn json_rpc_parse_errors_use_standard_codes() {
 
 mod prompt_content_tests;
 
-#[test]
-fn prompt_usage_deduplicates_live_snapshots_and_resets_per_call() {
-    let mut usage = TurnUsage::default();
-    usage.observe_snapshot(10, 2, Some(4), None);
-    usage.observe_snapshot(10, 3, Some(4), Some(5));
-    usage.observe_snapshot(10, 3, Some(4), Some(5));
-    // Stale or partial snapshots must not lower the per-call watermark.
-    usage.observe_snapshot(8, 1, Some(2), None);
-    usage.observe_snapshot(10, 3, Some(4), Some(5));
-    assert_eq!(usage.input_tokens, 10);
-    assert_eq!(usage.output_tokens, 3);
-    assert_eq!(usage.cached_read_tokens, Some(4));
-    assert_eq!(usage.cached_write_tokens, Some(5));
-    usage.begin_call();
-    usage.observe_snapshot(20, 3, Some(6), Some(7));
-    assert_eq!(usage.input_tokens, 30);
-    assert_eq!(usage.output_tokens, 6);
-    assert_eq!(usage.cached_read_tokens, Some(10));
-    assert_eq!(usage.cached_write_tokens, Some(12));
-}
-
-#[test]
-fn prompt_response_reports_usage_accumulated_across_the_turn() {
-    let mut usage = TurnUsage::default();
-    usage.add(10, 2, Some(4), Some(5));
-    usage.add(20, 3, Some(6), Some(7));
-
-    assert_eq!(
-        prompt_response("end_turn", &usage),
-        json!({
-            "stopReason": "end_turn",
-            "usage": {
-                "totalTokens": 57,
-                "inputTokens": 30,
-                "outputTokens": 5,
-                "cachedReadTokens": 10,
-                "cachedWriteTokens": 12,
+#[tokio::test]
+async fn prompt_usage_socket_scopes_acks_retries_and_late_receipts() {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let mut fixture = AcpReconnectFixture::new(SessionEnvMode::Inherit, None).await;
+        fixture.prompt(42).await;
+        let (mut reader, mut writer) = fixture.daemon.take().unwrap();
+        let Request::Message { id, .. } = acp_daemon_request(&mut reader).await else {
+            panic!("expected prompt")
+        };
+        for event in [
+            json!({"type":"tokens","input":900,"output":900}),
+            json!({"type":"ack","id":id}),
+            json!({"type":"tokens","input":0,"output":2,"pricing":{"status":"partial"}}),
+            json!({"type":"tokens","input":10,"output":2,"cache_read_input":8,"prompt_tokens":10,"effective_budget":123}),
+            json!({"type":"retry_rollback","attempt":1,"max":2}),
+            json!({"type":"message_end"}),
+            json!({"type":"tokens","input":1,"output":2,"cache_read_input":3,"prompt_tokens":4,"pricing":{"status":"metered","nanos":0}}),
+            json!({"type":"done","id":id}),
+        ] {
+            acp_daemon_event(&mut writer, event).await;
+        }
+        let mut updates = Vec::new();
+        let result = loop {
+            let mut line = String::new();
+            assert_ne!(fixture.client.read_line(&mut line).await.unwrap(), 0);
+            let response: Value = serde_json::from_str(&line).unwrap();
+            if response["id"] == 42 {
+                break response;
             }
-        })
-    );
-}
-
-#[test]
-fn prompt_response_omits_unreported_usage_and_cache_fields() {
-    assert_eq!(
-        prompt_response("end_turn", &TurnUsage::default()),
-        json!({ "stopReason": "end_turn" })
-    );
-
-    let mut usage = TurnUsage::default();
-    usage.add(10, 2, None, None);
-    assert_eq!(
-        prompt_response("cancelled", &usage),
-        json!({
-            "stopReason": "cancelled",
-            "usage": {
-                "totalTokens": 12,
-                "inputTokens": 10,
-                "outputTokens": 2,
+            let update = &response["params"]["update"];
+            if update["sessionUpdate"] == "usage_update" {
+                updates.push(update.clone());
             }
-        })
-    );
+        };
+        assert_eq!(updates.len(), 2);
+        assert_eq!(updates[0], json!({"sessionUpdate":"usage_update","used":10,"size":123}));
+        assert_eq!(updates[1]["used"], 4);
+        assert_eq!(result["result"]["usage"],
+            json!({"inputTokens":14,"outputTokens":4,"totalTokens":18,"cachedReadTokens":11}));
+    }).await.unwrap();
 }
 
 #[test]

@@ -328,17 +328,21 @@ where
             } => {
                 let callbacks = callbacks.clone();
                 let results = results.clone();
-                let session = binding.as_ref().map(|(session, _)| session.clone());
-                let task = tasks.spawn(async move {
-                    let result = async {
-                        anyhow::ensure!(
-                            session.is_some() && !capability.trim().is_empty(),
-                            "inference requires a bound reverse worker"
-                        );
-                        let provider = crate::serverless_client::bound_inference_provider(
+                // Claim the coordinator generation in frame order, not in task
+                // scheduling order. Even a cancelled, unpolled root starts empty.
+                let bound = match &binding {
+                    Some((session, _)) if !capability.trim().is_empty() => {
+                        crate::serverless_client::bound_inference_provider(
                             &capability,
-                            session.as_deref().context("missing worker session")?,
-                        )?;
+                            session,
+                            callback_v1.is_some_and(|mode| mode.coordinator),
+                        )
+                    }
+                    _ => Err(anyhow::anyhow!("inference requires a bound reverse worker")),
+                };
+                let task = tasks.spawn(async move {
+                    let result: Result<_> = async {
+                        let (provider, observer) = bound?;
                         if let Some(mode) = callback_v1 {
                             anyhow::ensure!(
                                 mode.owns_loop == provider.owns_agent_loop()
@@ -354,18 +358,21 @@ where
                         let outbound =
                             crate::message::video::for_provider(&messages, provider.as_ref())?;
                         let stream = provider.complete(&outbound, &tools, &system, None).await?;
+                        // Only observe the bound provider's own stream, never a gateway receipt.
+                        let observe = observer.observe(provider.as_ref());
+                        let stream = Box::pin(futures::StreamExt::inspect(stream, observe));
                         callbacks
                             .forward(id, provider.as_ref(), callback_v1, stream, &results)
-                            .await
+                            .await?;
+                        Ok(observer)
                     }
                     .await;
-                    if results
-                        .send(Frame::InferEnd {
-                            id,
-                            error: result.err().map(|error| format!("{error:#}")),
-                        })
-                        .is_err()
-                    {
+                    let send_end = |error| results.send(Frame::InferEnd { id, error }).is_ok();
+                    let sent = match result {
+                        Ok(observer) => observer.finish(|| send_end(None)),
+                        Err(error) => send_end(Some(format!("{error:#}"))),
+                    };
+                    if !sent {
                         crate::logging::debug("Inference writer closed before completion");
                     }
                     id
@@ -778,14 +785,36 @@ where
 
     let mut reader = BufReader::new(stream);
     let mut status_line = String::new();
-    reader.read_line(&mut status_line).await?;
-    if status_line.split_whitespace().take(2).collect::<Vec<_>>() != ["HTTP/1.1", "101"] {
+    if reader.read_line(&mut status_line).await? == 0 {
+        return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into());
+    }
+    let mut status = status_line.split_whitespace();
+    let (version, code) = (status.next(), status.next());
+    if (version, code) != (Some("HTTP/1.1"), Some("101")) {
+        if version == Some("HTTP/1.1")
+            && let Some(code) = code
+            && crate::network_retry::transient_gateway_status(
+                code.parse().context("invalid worker upgrade status code")?,
+            )
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::ConnectionAborted,
+                "gateway temporarily unavailable for worker upgrade",
+            )
+            .into());
+        }
         anyhow::bail!("gateway rejected worker upgrade: {}", status_line.trim());
     }
     loop {
         let mut line = String::new();
         let n = reader.read_line(&mut line).await?;
-        anyhow::ensure!(n > 0, "worker upgrade ended before headers completed");
+        if n == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "worker upgrade ended before headers completed",
+            )
+            .into());
+        }
         if line == "\r\n" || line == "\n" {
             break;
         }

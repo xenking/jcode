@@ -2,7 +2,9 @@
 
 use serde::{Deserialize, Serialize};
 
+mod openai_credits;
 mod stats;
+pub use openai_credits::OpenAiCredits;
 pub use stats::*;
 
 /// Read-only banked reset metadata from the ChatGPT usage response, pinned to
@@ -204,6 +206,7 @@ pub struct ProviderUsage {
     /// OpenAI: paid credits fund requests, before or after the plan window is
     /// spent, so a reached plan limit does not make the account unusable.
     pub openai_credit_overage: bool,
+    pub openai_credits: Option<OpenAiCredits>,
     pub openai_reset_credits: Option<OpenAiResetCredits>,
     pub anthropic_limit_reset: Option<AnthropicLimitResetOffer>,
     pub anthropic_banked_resets: Option<AnthropicBankedResets>,

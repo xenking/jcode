@@ -1,3 +1,5 @@
+//! Collect one streamed turn, keeping the latest provider usage snapshot.
+
 use super::*;
 
 impl JcodeClient {
@@ -58,16 +60,22 @@ impl JcodeClient {
                 ApiEvent::TokenUsage {
                     input,
                     output,
+                    prompt_tokens,
                     cache_read_input,
                     cache_creation_input,
+                    cache_write_ttls,
+                    pricing,
                     effective_budget,
                     ..
                 } => {
                     result.usage = Some(Usage {
                         input,
                         output,
+                        prompt_tokens,
                         cache_read_input,
                         cache_creation_input,
+                        cache_write_ttls,
+                        pricing,
                         effective_budget,
                     })
                 }

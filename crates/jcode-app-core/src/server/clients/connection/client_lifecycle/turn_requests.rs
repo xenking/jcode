@@ -366,7 +366,9 @@ impl ClientConnection {
                 } else {
                     content.clone()
                 };
-                start_processing_message(
+                let reused_input = super::client_processing::start_processing_message_with_retry(
+                    Some(&self.env.sessions),
+                    Some(&mut self.account_retry),
                     ProcessingMessage {
                         inline_html: crate::tool::inline_html::advertised(
                             self.connection_client_name.as_deref(),
@@ -406,7 +408,10 @@ impl ClientConnection {
                 // Other windows attached to this session only see the turn's
                 // stream events, never the message that started it. Tell them
                 // so the prompt (or auto-poke notice) shows up everywhere.
-                if self.processing_message_id == Some(id) && !peer_content.trim().is_empty() {
+                if !reused_input
+                    && self.processing_message_id == Some(id)
+                    && !peer_content.trim().is_empty()
+                {
                     super::super::state::fanout_peer_client_event(
                         &self.env.swarm_members,
                         &self.client_session_id,

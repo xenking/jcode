@@ -155,6 +155,9 @@ enum Frame {
     InferEvent {
         id: u64,
         event: Box<crate::message::StreamEvent>,
+        /// Token counter layout only, never an account, provider or price.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        input_includes_cache: Option<bool>,
     },
     InferEnd {
         id: u64,
@@ -254,6 +257,7 @@ pub use environments::{
 
 #[path = "remote_exec/policy.rs"]
 mod policy;
+pub(crate) use environments::sandbox;
 pub(crate) use policy::scoped as reserved_worker_scope;
 
 #[path = "remote_exec/dispatch.rs"]
@@ -304,7 +308,9 @@ pub(crate) async fn selected_worker_usage(
     session_id: &str,
     submitting_env: Option<&str>,
 ) -> (Option<String>, Option<bool>) {
-    let client = if session_id.starts_with(SWARM_CHILD_PREFIX) {
+    let client = if sandbox::managed(session_id) {
+        sandbox::client(session_id).map(|(client, _)| client)
+    } else if session_id.starts_with(SWARM_CHILD_PREFIX) {
         match swarm_target(session_id) {
             Ok(target) => swarm_worker(&target),
             Err(error) => {
@@ -348,6 +354,9 @@ pub(crate) fn merge_worker_usage(
 }
 
 async fn client_for(session_id: &str) -> Result<(Arc<Client>, Option<PathBuf>)> {
+    if sandbox::managed(session_id) {
+        return sandbox::client(session_id).context(sandbox::NO_ENV);
+    }
     if session_id.starts_with(SWARM_CHILD_PREFIX) {
         return swarm_client(session_id).await;
     }
@@ -466,8 +475,17 @@ async fn execute_background(mut input: Value, ctx: &ToolContext) -> Result<ToolO
         fields.insert("run_in_background".into(), Value::Bool(false));
         fields.insert("timeout".into(), BACKGROUND_COMMAND_TIMEOUT_MS.into());
     }
-    let task_ctx = ctx.clone();
-    let handle = tokio::spawn(async move { call("bash", input, &task_ctx).await });
+    let handle =
+        if sandbox::managed(&ctx.session_id) || ctx.session_id.starts_with(SWARM_CHILD_PREFIX) {
+            // Never report a background task, or let it follow a later binding,
+            // if there was no worker when the model actually requested Bash.
+            let request = submit_call("bash", input, ctx, false).await?;
+            let session = ctx.session_id.clone();
+            tokio::spawn(async move { receive_call(request, &session).await })
+        } else {
+            let task_ctx = ctx.clone();
+            tokio::spawn(async move { call("bash", input, &task_ctx).await })
+        };
     let info = crate::background::global()
         .adopt_with_options(
             "bash",
@@ -551,9 +569,19 @@ async fn call_transport(
     ctx: &ToolContext,
     supervised_bash: bool,
 ) -> Result<ToolOutput> {
+    let request = submit_call(name, input, ctx, supervised_bash).await?;
+    receive_call(request, &ctx.session_id).await
+}
+
+async fn submit_call(
+    name: &str,
+    input: Value,
+    ctx: &ToolContext,
+    supervised_bash: bool,
+) -> Result<transport::Request> {
     let (client, configured_dir) = client_for(&ctx.session_id).await?;
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    let mut request = client.submit(Frame::Call {
+    client.submit(Frame::Call {
         id,
         name: name.into(),
         input,
@@ -563,13 +591,16 @@ async fn call_transport(
         working_dir: configured_dir.or_else(|| ctx.working_dir.clone()),
         read_only_checkout: super::session_policy::read_only_checkout(&ctx.session_id),
         supervised_bash,
-    })?;
+    })
+}
+
+async fn receive_call(mut request: transport::Request, session_id: &str) -> Result<ToolOutput> {
     // A submitted call may already have changed the workspace. Neither a
     // disconnect nor a late reply authorizes the next inference to repeat it.
     let frame = request.recv(TOOL_REPLY_TIMEOUT).await.map_err(|err| {
         anyhow::Error::new(UnknownToolOutcome::new(format!(
             "{err}.{}",
-            env_hint(&ctx.session_id)
+            env_hint(session_id)
         )))
     })?;
     let Frame::Result {

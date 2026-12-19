@@ -47,6 +47,7 @@ mod prompt_preview;
 #[path = "wire/swarm_roster.rs"]
 pub mod swarm_roster;
 pub use prompt_preview::*;
+pub mod builtin_commands;
 mod screen;
 pub use screen::*;
 mod notifications;
@@ -390,30 +391,8 @@ pub struct SessionActivitySnapshot {
     pub current_tool_name: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct TokenUsageTotals {
-    /// Sum of full prompt sizes for requests with cache telemetry. None means
-    /// legacy records lack per-request accounting, not that the total is zero.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cache_prompt_tokens: Option<u64>,
-    pub messages_with_token_usage: usize,
-    pub input_tokens: u64,
-    pub output_tokens: u64,
-    /// Input tokens from requests where the provider reported cache telemetry.
-    /// This may be lower than `input_tokens` for providers or older sessions that
-    /// did not expose cache-read/cache-write fields.
-    pub cache_reported_input_tokens: u64,
-    pub cache_read_input_tokens: u64,
-    pub cache_creation_input_tokens: u64,
-    #[serde(default, skip_serializing_if = "is_zero_u64")]
-    pub unknown_attempts: u64,
-    #[serde(default, skip_serializing_if = "is_zero_u64")]
-    pub unknown_input_tokens_estimate: u64,
-}
-
-fn is_zero_u64(value: &u64) -> bool {
-    *value == 0
-}
+mod usage;
+pub use usage::{TokenUsageTotals, UsagePricingStatus};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(transparent)]

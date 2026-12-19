@@ -11,6 +11,7 @@ impl Session {
 
     pub fn sync_account_failover_from(&mut self, provider: &dyn Provider) {
         self.allow_account_failover = provider.automatic_account_failover();
+        self.allow_model_fallback = provider.automatic_model_fallback();
     }
 
     pub fn apply_route_with_failover(&mut self, route: Route, allow_account_failover: bool) {
@@ -22,6 +23,7 @@ impl Session {
     pub fn pin_route(&mut self, method: String) {
         self.route_api_method = Some(method);
         self.allow_account_failover = false;
+        self.allow_model_fallback = false;
     }
 
     /// Copy route identity and selection intent together. Even an automatic
@@ -30,6 +32,7 @@ impl Session {
         self.provider_key.clone_from(&parent.provider_key);
         self.route_api_method.clone_from(&parent.route_api_method);
         self.allow_account_failover = parent.allow_account_failover;
+        self.allow_model_fallback = parent.allow_model_fallback;
     }
 
     pub fn initialize_provider(&mut self, provider: &dyn Provider) {
@@ -65,6 +68,7 @@ impl Session {
             return;
         }
         self.allow_account_failover = false;
+        self.allow_model_fallback = false;
         if provider.name().eq_ignore_ascii_case("antigravity") {
             self.route_api_method = Some("acp".into());
         } else if let Some(method) = provider.active_route_api_method() {

@@ -133,6 +133,8 @@ mod jarvis_listen;
 mod jarvis_status;
 mod local;
 mod misc_ui;
+mod session_usage;
+use session_usage::CostState;
 mod model_context;
 mod model_context_messages;
 mod model_picker_stage;
@@ -151,6 +153,8 @@ mod remote;
 mod remote_header_hint;
 mod remote_notifications;
 mod replay;
+mod serverless_recovery;
+mod serverless_serving;
 mod timed_loop;
 pub use replay::ReplayFacts;
 mod replay_export;
@@ -170,6 +174,7 @@ mod usage_reset;
 mod voice_input;
 pub(crate) use crate::tui::command_registry::registered_command_names;
 mod binary_watch;
+pub(super) mod client_observation;
 mod justrust_status;
 mod quota_projection;
 mod state_ui_history_marker;
@@ -187,15 +192,15 @@ mod terminal_title;
 mod todo_completion;
 mod todos_remote_cache;
 mod todos_view;
-mod wake_stats;
-
 mod tui_lifecycle;
 mod tui_lifecycle_runtime;
 mod tui_state;
 mod turn;
 mod turn_memory;
 mod turn_notify;
+mod turn_timing;
 mod ui_prefs;
+mod wake_stats;
 
 pub(crate) use self::state_ui_storage::compact_display_messages_for_storage;
 
@@ -299,6 +304,7 @@ struct ModelPickerBuildContext {
     current_provider: String,
     remote_provider_name: Option<String>,
     current_api_method: Option<String>,
+    serverless_account_key: Option<String>,
     current_effort: Option<String>,
     recent_authenticated_provider: Option<String>,
 }
@@ -320,6 +326,7 @@ struct ModelPickerCacheSignature {
     /// `[desktop.models] hidden`, so hiding a model in Desktop rebuilds the
     /// terminal picker instead of serving a cached list that still shows it.
     hidden_models: Vec<String>,
+    serverless_account_key: Option<String>,
     config_default_model: Option<String>,
     config_default_provider: Option<String>,
     reasoning_effort: Option<String>,
@@ -358,6 +365,14 @@ struct PendingProviderFailover {
     prompt: crate::provider::ProviderFailoverPrompt,
     deadline: Instant,
     remote_resend: Option<FallbackResendPayload>,
+}
+
+#[derive(Debug, Clone)]
+struct AutomaticFailoverAttempt {
+    /// A quota failure exhausts a login, not just one of its models. The
+    /// first failed account is not itself a target and must be remembered too.
+    exhausted_account: Option<String>,
+    target: String,
 }
 
 /// An interactive "switch to the next best model/method and resend" offer shown
@@ -507,6 +522,8 @@ pub struct RunResult {
     pub update_session: Option<String>,
     /// Session ID to restart (exec into current binary, no build)
     pub restart_session: Option<String>,
+    /// Resume the same saved conversation on the local daemon, not its serverless socket.
+    pub restart_local_session: Option<String>,
     /// Idle hibernation exited the client: wait for a key, then resume this session
     pub hibernate_session: Option<String>,
     /// After `/cloud` or `/local`: exec into the session at its new location.
@@ -715,6 +732,8 @@ struct TokenAccounting {
     // Total session KV cache usage for turns where the provider reported cache telemetry.
     total_cache_reported_input_tokens: u64,
     total_cache_prompt_tokens: u64,
+    /// The subtotal includes a lower bound, not a valid hit-rate denominator.
+    cache_prompt_incomplete: bool,
     total_cache_read_tokens: u64,
     total_cache_creation_tokens: u64,
     total_cache_optimal_input_tokens: u64,
@@ -849,29 +868,24 @@ struct StreamingProgress {
     /// report (issue #441).
     streaming_context_stale: bool,
     count_stream_output: bool,
+    // Accurate TPS tracking: counts model output generation time, not tool execution.
+    /// Set while the provider is generating output tokens (text, reasoning, or tool-call JSON).
+    streaming_tps_start: Option<Instant>,
+    /// Accumulated model-output generation time across agentic loop iterations.
+    streaming_tps_elapsed: Duration,
+    /// Whether incoming provider output-token deltas should contribute to TPS.
+    ///
+    /// This is enabled while an API call has generated model output, and can stay enabled
+    /// briefly after generation ends so late final usage snapshots still count.
+    streaming_tps_collect_output: bool,
+    /// The turn clock cannot measure a mirror's last response in isolation.
+    streaming_tps_incomplete: bool,
+    /// Output in completed calls plus this call's latest visible snapshot.
     streaming_total_output_tokens: u64,
+    streaming_tps_observed_output_tokens: u64,
+    streaming_tps_observed_elapsed: Duration,
     streaming_output_tps_milli: Option<u64>,
     attempt_timing: Option<jcode_session_types::AttemptTiming>,
-}
-
-/// Accumulated session cost and cached per-model pricing.
-///
-/// Grouped out of [`App`]. `total_cost` accrues across the session; the cached
-/// price fields memoize the active model's pricing so they are re-resolved only
-/// when `cached_price_model` no longer matches the current model.
-#[derive(Clone, Debug, Default)]
-struct CostState {
-    // Total cost in USD (for API-key providers)
-    total_cost: f32,
-    // Cached pricing (input $/1M tokens, output $/1M tokens)
-    cached_prompt_price: Option<f32>,
-    cached_completion_price: Option<f32>,
-    // Cached cache-read pricing ($/1M tokens), when known for the active model.
-    cached_cache_read_price: Option<f32>,
-    // Explicit cache-write price ($/1M tokens) from a config price override.
-    cached_cache_write_price: Option<f32>,
-    // Model the cached_*_price values were resolved for, so we re-resolve on switch.
-    cached_price_model: Option<String>,
 }
 
 /// State for an in-progress OAuth/API-key login flow triggered by `/login`.
@@ -946,6 +960,8 @@ pub struct App {
     hidden_queued_system_messages: Vec<String>,
     // Upstream provider (e.g., which provider OpenRouter routed to)
     upstream_provider: Option<String>,
+    // Display-only inference facts. Never write these back to the selection.
+    serving_route: Option<serverless_serving::ServingRoute>,
     // Active stream connection type (websocket/https/etc.)
     connection_type: Option<String>,
     // Provider-supplied human-readable transport detail for the current stream
@@ -1012,9 +1028,9 @@ pub struct App {
     // Batch progress (shown during batch tool execution)
     batch_progress: Option<crate::bus::BatchProgress>,
     processing_started: Option<Instant>,
-    // User-visible turn timer. Preserved across synthetic auto-poke follow-ups so elapsed time
-    // reflects the original user turn rather than only the latest poke resend.
+    // Start of the current live segment, retained across transport recovery.
     visible_turn_started: Option<Instant>,
+    poke_timing: turn_timing::PokeTiming,
     // When the last API response completed (for cache TTL tracking)
     last_api_completed: Option<Instant>,
     // Provider/model that produced the last completed API response. A warm cache is only
@@ -1077,13 +1093,17 @@ pub struct App {
     overnight_auto_poke: Option<OvernightAutoPokeState>,
     // Pending cross-provider resend after a failover warning/countdown.
     pending_provider_failover: Option<PendingProviderFailover>,
+    /// Selection at dispatch, only for quota errors before the first inference.
+    hosted_failover_source: Option<serverless_serving::Account>,
     /// Automatic targets attempted for the logical user turn, including held
     /// resends. Never reset this merely because a retry starts a new API call.
-    automatic_failover_targets: Vec<String>,
+    automatic_failover_targets: Vec<AutomaticFailoverAttempt>,
     automatic_failover_stopped: bool,
     // Interactive "switch to next best model/method and resend" offer surfaced
     // after a provider turn error; accepted with a keypress.
     pending_fallback_offer: Option<PendingFallbackOffer>,
+    // F2 is scoped to one failed request. Never mix it into the reload or user queues.
+    local_resume: Option<serverless_recovery::LocalResume>,
     // Remote sessions: the failed turn payload staged by an accepted fallback
     // offer, dispatched once the server confirms the route switch.
     pending_fallback_resend: Option<FallbackResendPayload>,
@@ -1170,6 +1190,7 @@ pub struct App {
     pending_background_client_reload: Option<(String, crate::bus::ClientMaintenanceAction)>,
     // Restart: if set, exec into current binary with this session ID (no build)
     restart_requested: Option<String>,
+    restart_local_requested: Option<String>,
     // Exit-mode idle hibernation: quit and leave a waiter that resumes this session
     hibernate_exit_requested: Option<String>,
     // `/cloud` or `/local` finished: reattach at the new location on quit.
@@ -1243,10 +1264,6 @@ pub struct App {
     /// to target the agent repair brief (`jcode auth-test --provider X`). `None`
     /// when unknown.
     onboarding_import_failed_provider: Option<String>,
-    /// Whether the user explicitly committed a choice on the onboarding
-    /// "Telemetry settings" page. When true, the post-login default write is
-    /// skipped so it cannot clobber an explicit "send everything" opt-in.
-    onboarding_telemetry_choice_made: bool,
     /// Pending first-run model-validation request for the new-session screen.
     /// In remote/client mode the live default model is reported by the server
     /// asynchronously, so we record that a validation is wanted and let the
@@ -1295,6 +1312,8 @@ pub struct App {
     /// subscription vs cost-based usage display for remote sessions without
     /// re-deriving it from the provider name.
     remote_resolved_credential: Option<jcode_provider_core::ResolvedCredential>,
+    /// A hosted inference confirmed this identity, not just a route preference.
+    remote_serverless_account_confirmed: bool,
     remote_provider_oauth_email: Option<crate::protocol::ProviderOAuthEmail>,
     /// Daemon-selected saved account identity, independent of telemetry/email sharing.
     remote_provider_oauth_account_label: Option<String>,
@@ -1311,6 +1330,7 @@ pub struct App {
     /// CLI-requested `--provider`/`--model` spec to apply once after connecting
     /// to an already-running shared server.
     pending_initial_model_spec: Option<String>,
+    observation: client_observation::Observation,
     pending_startup_transcript: Option<std::sync::mpsc::Receiver<StartupTranscript>>,
     /// Fingerprint of the locally rendered startup transcript, delivered by
     /// the startup transcript thread before display conversion so the
@@ -1409,8 +1429,8 @@ pub struct App {
     tool_result_ids: HashSet<String>,
     // Number of provider messages already indexed for missing tool-output repair
     tool_output_scan_index: usize,
-    // Current session ID (from server in remote mode)
     remote_session_id: Option<String>,
+    accept_startup_pastes: bool,
     cloud_environment: cloud_environment::CloudEnvironment,
     jarvis_speech: Option<jcode_voice::speech::SpeechPlayer>,
     jarvis_listener: jarvis_listen::AlwaysListening,
@@ -1453,8 +1473,10 @@ pub struct App {
     autoreview_enabled: bool,
     // Automatic end-of-turn judge toggle for this session
     autojudge_enabled: bool,
-    // Last requested `/improve` mode for this session.
+    // Last requested `/improve` or `/refactor` mode for this session.
     improve_mode: Option<ImproveMode>,
+    // Persist a submitted loop-mode change at this session's turn boundary.
+    pending_improve_mode_session: Option<String>,
     // Suppress duplicate memory injection messages for near-identical prompts.
     last_injected_memory_signature: Option<(String, Instant)>,
     // Swarm feature toggle for this session
