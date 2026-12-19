@@ -64,18 +64,23 @@ impl TenantStore {
 
     pub(super) fn open_hosted(&self, path: &Path, write: bool) -> io::Result<File> {
         let (dir, leaf) = self.pinned_parent(path, write)?;
-        let flags = OFlags::NOFOLLOW | OFlags::CLOEXEC;
-        let access = if write {
-            OFlags::RDWR | OFlags::CREATE
+        let flags = OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
+        let fd = if write {
+            // Concurrent O_CREAT opens on macOS can report ENOENT to the loser.
+            // Elect one creator, then open the same leaf via the pinned directory.
+            let write_flags = flags | OFlags::RDWR;
+            match openat(
+                &dir,
+                leaf,
+                write_flags | OFlags::CREATE | OFlags::EXCL,
+                Mode::RUSR | Mode::WUSR,
+            ) {
+                Err(rustix::io::Errno::EXIST) => openat(&dir, leaf, write_flags, Mode::empty())?,
+                result => result?,
+            }
         } else {
-            OFlags::RDONLY
+            openat(&dir, leaf, flags | OFlags::RDONLY, Mode::empty())?
         };
-        let fd = openat(
-            &dir,
-            leaf,
-            flags | access | OFlags::NONBLOCK,
-            Mode::RUSR | Mode::WUSR,
-        )?;
         let file = File::from(fd);
         let metadata = file.metadata()?;
         if !metadata.is_file() || metadata.nlink() != 1 {
@@ -126,6 +131,28 @@ mod tests {
     use super::*;
     use crate::TenantId;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn concurrent_first_open_uses_one_lock_inode() {
+        let root = tempfile::tempdir().unwrap();
+        let store = TenantStore::for_tenant(root.path(), TenantId::remote("a").unwrap()).unwrap();
+        let start = std::sync::Barrier::new(2);
+        let open_lock = || {
+            start.wait();
+            store.scoped_lock_file("mobile/settings.lock").unwrap()
+        };
+        let (one, two) = std::thread::scope(|scope| {
+            let peer = scope.spawn(open_lock);
+            (open_lock(), peer.join().unwrap())
+        });
+        one.lock().unwrap();
+        assert!(matches!(
+            two.try_lock(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ));
+        one.unlock().unwrap();
+        two.try_lock().unwrap();
+    }
 
     #[test]
     fn scoped_snapshot_lock_and_consume_never_follow_a_foreign_directory() {
