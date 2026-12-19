@@ -377,6 +377,19 @@ impl BudgetTree {
             .context("classified usage exceeds exposure")?;
         Ok(balance)
     }
+
+    /// Credits whose native charge must stay: every allocation except one
+    /// released with no debit at all, which returns its charge on restart if
+    /// the federation commit finished before the native release.
+    pub(super) fn keep_native_charge_ids(&self) -> Vec<String> {
+        self.allocations
+            .iter()
+            .filter(|(_, allocation)| {
+                !(allocation.sealed && allocation.usage.debited == Envelope::ZERO)
+            })
+            .map(|(id, _)| id.0.to_string())
+            .collect()
+    }
 }
 
 fn add(left: Envelope, right: Envelope) -> Result<Envelope> {

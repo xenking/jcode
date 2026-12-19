@@ -3,7 +3,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use jcode_federation_types::{
     Command, DaemonId, Digest, OpId, Operation, Refusal, RefusalKind, Reply, Request,
-    budget::BudgetOperation,
+    budget::{BudgetOperation, CreditId},
 };
 use rusqlite::{Connection, params};
 
@@ -107,16 +107,28 @@ async fn deliver_batch(store: &Store, requests: &Outbox) -> Result<()> {
         return Ok(());
     }
     let db = store.clone();
-    tokio::task::spawn_blocking(move || {
+    let releases = tokio::task::spawn_blocking(move || {
         db.commit(|tx| {
             let now = now_ms();
+            let mut releases = Vec::new();
             for (peer, op, outcome) in outcomes {
-                record_delivery(tx, peer, op, outcome, now)?;
+                if let Some(credit) = record_delivery(tx, peer, op, outcome, now)? {
+                    releases.push(credit);
+                }
             }
-            Ok(())
+            Ok(releases)
         })
     })
-    .await?
+    .await??;
+    for credit in releases {
+        if let Err(error) = jcode_base::worker_budget::release_remote_charge(&credit.0.to_string())
+        {
+            crate::logging::warn(&format!(
+                "federation budget refused credit native release: {error:#}"
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn record_delivery(
@@ -125,7 +137,7 @@ fn record_delivery(
     op: OpId,
     outcome: Result<Delivery>,
     now: i64,
-) -> Result<()> {
+) -> Result<Option<CreditId>> {
     match outcome {
         Ok(Delivery::Accepted) => {
             db.execute("DELETE FROM outbox WHERE op=?1", [op.to_string()])?;
@@ -139,7 +151,7 @@ fn record_delivery(
                 crate::logging::warn(&format!(
                     "federation budget {op} to {peer} permanently refused: {reason}"
                 ));
-                super::extensions::handle_rejected_command(db, op, &reason)?;
+                return super::extensions::handle_rejected_command(db, op, &reason);
             }
         }
         Err(error) => {
@@ -152,12 +164,17 @@ fn record_delivery(
             )?;
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 #[cfg(test)]
 pub(super) fn reject_for_test(store: &Store, peer: DaemonId, op: OpId, reason: &str) -> Result<()> {
-    store.commit(|db| record_delivery(db, peer, op, Ok(Delivery::Rejected(reason.to_owned())), 1))
+    let released = store
+        .commit(|db| record_delivery(db, peer, op, Ok(Delivery::Rejected(reason.to_owned())), 1))?;
+    if let Some(credit) = released {
+        jcode_base::worker_budget::release_remote_charge(&credit.0.to_string())?;
+    }
+    Ok(())
 }
 
 async fn deliver(requests: &Outbox, peer: DaemonId, command: Command) -> Result<Delivery> {

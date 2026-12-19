@@ -731,6 +731,7 @@ async fn restart_of_a_stuck_preparing_seat_fails_it_and_releases_its_credit() {
     let seat = SeatId(OpId::from_bytes([0x77; 16]));
     let credit = super::super::budget::spawn_reserve(
         &home_r,
+        "session_root",
         SeatId(OpId::from_bytes([0x66; 16])),
         seat,
         W,
