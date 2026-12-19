@@ -28,7 +28,7 @@ pub use projection::{PULSE_INTERVAL, PathKind};
 pub(in crate::server) use publication::activate_test;
 pub(super) use publication::start;
 pub(in crate::server) use publication::{
-    publish_local_stop, rows_for, rows_snapshot, stop_response,
+    observe_rows_snapshot, publish_local_stop, rows_for, rows_snapshot, stop_response,
 };
 use record::{Hosted, SeatRecord, StopIntent};
 pub(in crate::server) use stop::HostedStop;

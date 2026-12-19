@@ -660,7 +660,7 @@ async fn retry_returns_the_same_receipt_and_delivers_one_provider_turn() {
         stopped,
         Reply::Submitted {
             outcome: SubmitOutcome::Receipt(Receipt {
-                effect: jcode_federation_types::governance::Effect::StopAccepted,
+                effect: jcode_federation_types::governance::Effect::StopAccepted { .. },
                 ..
             })
         }
@@ -717,7 +717,10 @@ async fn retry_returns_the_same_receipt_and_delivers_one_provider_turn() {
         outcome: SubmitOutcome::Receipt(Receipt {
             op,
             seat,
-            effect: jcode_federation_types::governance::Effect::StopAccepted,
+            effect: jcode_federation_types::governance::Effect::StopAccepted {
+                stopped: None,
+                detail: None,
+            },
         }),
     };
     assert_eq!(request(&gov, CLIENT, retry.clone()).await, expected);
@@ -787,7 +790,7 @@ fn running_member(
     (member, event_rx)
 }
 
-async fn governance_with_member(home: &Path) -> (Arc<Governance>, String) {
+pub(super) async fn governance_with_member(home: &Path) -> (Arc<Governance>, String) {
     use crate::{agent::Agent, tool::Registry};
 
     let mut agent = Agent::new(Arc::new(EndTurn), Registry::empty());
@@ -1000,7 +1003,7 @@ async fn governance_stop_reports_executor_proof_to_a_roster_binding() {
         stopped,
         Reply::Submitted {
             outcome: SubmitOutcome::Receipt(Receipt {
-                effect: jcode_federation_types::governance::Effect::StopAccepted,
+                effect: jcode_federation_types::governance::Effect::StopAccepted { .. },
                 ..
             })
         }

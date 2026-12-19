@@ -57,7 +57,9 @@ use jcode_federation_types::{
 };
 pub use links::{Link, Links, RemoteAddress};
 pub use request::Outgoing;
-pub(in crate::server) use send::{linked_target, send_direct_message};
+pub(in crate::server) use send::{
+    DirectSend, linked_target, send_direct_message, send_direct_text_message_with_op,
+};
 use tokio::sync::{broadcast, mpsc};
 
 use inbox::Inbox;

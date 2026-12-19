@@ -2,6 +2,9 @@
 
 mod enrollment;
 mod projection;
+mod remote;
+#[cfg(test)]
+mod remote_tests;
 mod store;
 mod submit;
 #[cfg(test)]
@@ -22,13 +25,20 @@ mod transport;
 pub use enrollment::{Credential, enroll};
 pub use transport::local_socket_path;
 
-use std::{collections::HashMap, path::Path, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    path::Path,
+    sync::Arc,
+    time::Duration,
+};
 
 use anyhow::{Context, Result};
+#[cfg(test)]
+use jcode_federation_types::governance::Command;
 use jcode_federation_types::{
     Cursor, FrameError, OpId, decode_frame,
     governance::{
-        Command, HEARTBEAT, Position, Refusal, ReplayItem, Reply, Request, SeatId, Snapshot,
+        HEARTBEAT, Position, Refusal, ReplayItem, Reply, Request, Seat, SeatId, Snapshot,
         SubmitOutcome, SwarmId,
     },
 };
@@ -42,6 +52,7 @@ use super::{inbox::Inbox, next_boot, settle_forever, wake::SessionWakes};
 use crate::server::{SessionAgents, live_turn::LiveTurnSwarmContext};
 use enrollment::{Enrollment, Principal};
 use projection::{BindingFloors, Epoch};
+use remote::RemoteSeats;
 use store::Store;
 use transcript::{DELIVERY_BATCH, Transcript};
 pub(crate) use transcript::{
@@ -67,7 +78,10 @@ pub struct Governance {
     epoch: Epoch,
     binding_floors: BindingFloors,
     transcript: Arc<Transcript>,
+    remote: Arc<RemoteSeats>,
 }
+
+const REMOTE_POLL: Duration = Duration::from_millis(100);
 
 impl Governance {
     pub(in crate::server) fn configured(home: &Path) -> Result<bool> {
@@ -106,7 +120,8 @@ impl Governance {
         )?);
         let transcript = Arc::new(Transcript::open(&dir)?);
         let store = Store::open(dir)?;
-        Ok(Arc::new(Self {
+        let remote = Arc::new(RemoteSeats::new());
+        let governance = Arc::new(Self {
             store,
             writes: Mutex::new(()),
             swarm,
@@ -114,7 +129,41 @@ impl Governance {
             epoch,
             binding_floors,
             transcript,
-        }))
+            remote,
+        });
+        governance.start_remote_watch();
+        Ok(governance)
+    }
+
+    fn start_remote_watch(self: &Arc<Self>) {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let weak = Arc::downgrade(self);
+        handle.spawn(async move {
+            let mut tick = tokio::time::interval(REMOTE_POLL);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tick.tick().await;
+                let Some(governance) = weak.upgrade() else {
+                    return;
+                };
+                governance.refresh_remote();
+            }
+        });
+    }
+
+    fn refresh_remote(&self) {
+        let rows = crate::server::harness_listener::federation::roster::observe_rows_snapshot();
+        self.remote
+            .refresh(&rows, self.epoch, &self.swarm.event_counter);
+    }
+
+    async fn sessions_for(&self, native: &str) -> HashSet<String> {
+        match self.swarm.swarms_by_id.read().await.get(native) {
+            Some(sessions) => sessions.clone(),
+            None => HashSet::new(),
+        }
     }
 
     pub(in crate::server) async fn settle(self: Arc<Self>) {
@@ -207,6 +256,8 @@ impl Governance {
 
         let mut events = self.swarm.event_tx.subscribe();
         let mut transcript_wake = self.transcript.subscribe();
+        let mut remote_wake = self.remote.subscribe();
+        let mut unavailable = HashSet::new();
         let mut heartbeat = Instant::now();
         loop {
             let Some(tick) = self.subscribe_replay(credential, swarm, after).await? else {
@@ -217,6 +268,19 @@ impl Governance {
             let permitted = transcript_native.is_some();
             for item in tick.items {
                 transport::write(&mut send, &Reply::Replay { item }).await?;
+            }
+            if permitted {
+                for seat in tick.remote_seats {
+                    if unavailable.insert(seat) {
+                        transport::write(
+                            &mut send,
+                            &Reply::Replay {
+                                item: ReplayItem::TranscriptUnavailable { seat },
+                            },
+                        )
+                        .await?;
+                    }
+                }
             }
             let mut batch_full = false;
             if let Some(native) = transcript_native {
@@ -253,6 +317,11 @@ impl Governance {
                         return Ok(());
                     }
                 }
+                result = remote_wake.recv() => {
+                    if matches!(result, Err(RecvError::Closed)) {
+                        return Ok(());
+                    }
+                }
                 () = tokio::time::sleep_until(heartbeat) => {}
             }
         }
@@ -279,11 +348,28 @@ impl Governance {
     }
 
     async fn dispatch(&self, credential: Credential, request: Request) -> Result<Reply> {
-        // Read enrollment under the mutation gate, not before a request that
-        // could otherwise wait behind an obsolete authorization decision.
-        let _write = match request {
-            Request::EnsureSwarm { .. } | Request::Submit { .. } => Some(self.writes.lock().await),
+        // Mutation requests read enrollment under the mutation gate so an
+        // authorization decision cannot be obsolete by the time they act.
+        // EnsureSwarm holds it here; Submit acquires and reloads it inside
+        // `submit` so a remote network wait does not hold this gate.
+        let _write = match &request {
+            Request::EnsureSwarm { .. } => Some(self.writes.lock().await),
             _ => None,
+        };
+        let request = match request {
+            Request::Submit { op, seat, command } => {
+                let outcome = match self.submit(credential, op, seat, command).await {
+                    Ok(outcome) => outcome,
+                    Err(error) => {
+                        crate::logging::warn(&format!(
+                            "governance submit is unresolved: {error:#}"
+                        ));
+                        SubmitOutcome::Unknown { op }
+                    }
+                };
+                return Ok(Reply::Submitted { outcome });
+            }
+            other => other,
         };
         let Some((policy, principal)) = self.authority(credential)? else {
             return Ok(refused_for(&request, Refusal::NotVisible));
@@ -304,29 +390,10 @@ impl Governance {
                 };
                 Reply::Snapshot(self.inspect(swarm, native).await)
             }
-            Request::Submit { op, seat, command } => {
-                let outcome = match self.scope(&policy, &principal, seat.swarm)? {
-                    None => refused_submit(Some(op), Refusal::NotVisible),
-                    Some(_) if matches!(command, Command::Start {}) => {
-                        refused_submit(Some(op), Refusal::StartUnavailable)
-                    }
-                    Some(_) if matches!(command, Command::Restore {}) => {
-                        refused_submit(Some(op), Refusal::RestoreUnavailable)
-                    }
-                    Some(native) => {
-                        match self.submit(&principal, native, op, seat, command).await {
-                            Ok(outcome) => outcome,
-                            Err(error) => {
-                                crate::logging::warn(&format!(
-                                    "governance submit is unresolved: {error:#}"
-                                ));
-                                SubmitOutcome::Unknown { op }
-                            }
-                        }
-                    }
-                };
-                Reply::Submitted { outcome }
-            }
+            // Handled under its own mutation gate above.
+            Request::Submit { op, .. } => Reply::Submitted {
+                outcome: refused_submit(Some(op), Refusal::NotVisible),
+            },
             Request::GetObject { swarm, .. } => {
                 if self.scope(&policy, &principal, swarm)?.is_some() {
                     refused(Refusal::ObjectTransferUnavailable)
@@ -340,31 +407,56 @@ impl Governance {
     }
 
     async fn inspect(&self, swarm: SwarmId, native: Option<&str>) -> Snapshot {
-        let cursor = if native.is_some() {
-            let history = self.swarm.event_history.read().await;
-            let latest = self.epoch.latest(&history);
-            latest.max(self.binding_floors.floor(native, latest))
-        } else {
-            self.epoch.base()
+        self.refresh_remote();
+        let sessions = match native {
+            Some(native) => self.sessions_for(native).await,
+            None => HashSet::new(),
         };
-        let mut seats = Vec::new();
+        self.remote
+            .sync_visibility(swarm, &sessions, self.epoch, &self.swarm.event_counter);
+        let (cursor, remote_now) = if native.is_some() {
+            // Hold the native history read across the remote snapshot so a
+            // concurrent roster change cannot be allocated behind the cursor
+            // this snapshot returns.
+            let history = self.swarm.event_history.read().await;
+            let remote = self.remote.window(swarm);
+            let latest = self.epoch.latest(&history).max(
+                remote
+                    .entries
+                    .last()
+                    .map_or_else(|| self.epoch.base(), |entry| entry.cursor),
+            );
+            let binding_floor = self.binding_floors.floor(native, latest);
+            let floor = remote
+                .floor
+                .map_or_else(|| self.epoch.base(), |floor| floor.max(binding_floor));
+            let cursor = latest.max(binding_floor).max(floor);
+            let remote_now = self.remote.snapshot(&sessions);
+            (cursor, remote_now)
+        } else {
+            (self.epoch.base(), self.remote.snapshot(&sessions))
+        };
+        let mut seats: BTreeMap<SeatId, Seat> = BTreeMap::new();
         if let Some(native) = native {
             let members = self.swarm.members.read().await;
             let roster = self.swarm.swarms_by_id.read().await;
-            seats.extend(
-                roster
-                    .get(native)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|id| members.get(id))
-                    .filter(|member| member.swarm_id.as_deref() == Some(native))
-                    .map(|member| projection::seat(swarm, member)),
-            );
+            for member in roster
+                .get(native)
+                .into_iter()
+                .flatten()
+                .filter_map(|id| members.get(id))
+                .filter(|member| member.swarm_id.as_deref() == Some(native))
+            {
+                let seat = projection::seat(swarm, member);
+                seats.insert(seat.id, seat);
+            }
         }
-        seats.sort_unstable_by_key(|seat| seat.id);
+        for seat in remote_now {
+            seats.entry(seat.id).or_insert(seat);
+        }
         Snapshot {
             swarm,
-            seats,
+            seats: seats.into_values().collect(),
             cursor,
         }
     }
@@ -386,11 +478,40 @@ impl Governance {
             return Ok(None);
         };
         let native = policy.target(&mission);
+        self.refresh_remote();
+        let sessions = match native {
+            Some(native) => self.sessions_for(native).await,
+            None => HashSet::new(),
+        };
+        self.remote
+            .sync_visibility(swarm, &sessions, self.epoch, &self.swarm.event_counter);
+        // Hold the native history read while capturing the remote window. A
+        // native event id allocated after this point cannot overtake a remote
+        // entry appended after the window, so the cursor never skips it.
         let history = self.swarm.event_history.read().await;
-        let floor = self
-            .binding_floors
-            .floor(native, self.epoch.latest(&history));
-        let (cursor, items) = self.epoch.replay(&history, swarm, native, after, floor);
+        let remote = self.remote.window(swarm);
+        let remote_seats: Vec<SeatId> = self
+            .remote
+            .snapshot(&sessions)
+            .into_iter()
+            .map(|seat| seat.id)
+            .collect();
+        let latest = self.epoch.latest(&history).max(
+            remote
+                .entries
+                .last()
+                .map_or_else(|| self.epoch.base(), |entry| entry.cursor),
+        );
+        let floor = self.binding_floors.floor(native, latest);
+        let (cursor, items) = self.epoch.replay(
+            &history,
+            &remote.entries,
+            remote.floor,
+            swarm,
+            native,
+            after,
+            floor,
+        );
         let transcript_native = if principal.transcript_allows(&mission) {
             native.map(str::to_owned)
         } else {
@@ -400,6 +521,7 @@ impl Governance {
             cursor,
             items,
             transcript_native,
+            remote_seats,
         }))
     }
 
@@ -427,6 +549,9 @@ struct SubscribeTick {
     items: Vec<ReplayItem>,
     /// The bound native swarm when this principal may read transcripts.
     transcript_native: Option<String>,
+    /// Seats of this swarm that run on another daemon and have no transcript
+    /// journal on this daemon.
+    remote_seats: Vec<SeatId>,
 }
 
 fn refused(reason: Refusal) -> Reply {

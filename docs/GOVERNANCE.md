@@ -43,6 +43,22 @@ Use a fresh 32-digit lowercase hex operation ID for each new mutation. Keep that
 
 Snapshots and status changes carry a typed `SeatStatus`. Its JSON form is a string. Clients preserve an unrecognized status in `Unknown` with the original text.
 
+## Federated seats
+
+A swarm this daemon roots can include seats hosted on another daemon (a remote spawn). `inspect` and the status stream include those seats from the federation roster: an Observe row whose coordinator session is a member of the mission's bound native swarm. Each appears once with its opaque roster seat ID and an additive `remote` object: `address` (`name@machine`), `host` (the host daemon label), `link` (`connected`, `connecting` or `unreachable`), optional `last_seen_unix_ms` and optional `stop` (`pending`, `refused` or `unconfirmed`). Local seats omit `remote`, so a client tells remote from local by that field. `status` remains a known `SeatStatus` (a remote seat with no host status yet reports `pending`); unreachability and stop progress live in `remote`. A client built for the local shape ignores unknown fields and still sees a known status, never a missing seat.
+
+Remote changes arrive as `seat_status` items with the same optional `remote` object whenever the host status, link liveness or stop state changes, including `unreachable` and back. Their cursors share the native event sequence and resume like other status events. A roster row that disappears emits `seat_left`.
+
+`Send` to a remote seat takes the coordinator's direct-message path under the same mission scope. One remote operation ID is derived from the governance service and the submit `OpId`, so a retry with the same submit key, including after a dropped link, returns the same receipt and the host inbox delivers once. A missing link refuses with `unavailable`; a stopped seat or a pending stop refuses `submit` with `seat_stopped`. `Stop` uses the federation stop a coordinator uses and returns `stop_accepted` with additive `stopped` and `detail`: `stopped: true` means the host proved its stop now; `stopped: false` means the stop is queued and host proof is still outstanding. A retry of a committed stop returns the same receipt.
+
+The mission scope that gates `inspect` and `subscribe` also gates `submit`: a service enrolled for another mission cannot send or stop a remote seat, and a service outside the mission cannot discover it. This protocol has no separate read-only mission scope.
+
+A daemon that only hosts a seat does not expose it through its own governance entrance. It has no mission binding for the coordinator's rooted swarm, and Execute (`hosted_here`) roster rows are excluded from the governance projection.
+
+### What stays local
+
+A remote seat's turn-by-turn transcript is journaled only on the host daemon and is not read across the federation link. A transcript-permitted subscription receives `transcript_unavailable { seat }` once per connection for each remote seat and keeps delivering local transcript items. A `transcript` resume entry for a remote seat replays nothing from the host. `get_object` and byte-backed features remain local to the daemon holding the object.
+
 Persist the last consumed event cursor and supply it as `after` when reconnecting. Skip an unrecognized replay item. If it carries a valid cursor later than the last consumed one, record that cursor just as for a known item. If it has no valid cursor, keep the last one. A heartbeat confirms liveness but does not advance the cursor. Use a read deadline longer than the two-second heartbeat interval. If the cursor has expired, the daemon restarted, or the daemon first sees a native binding for the mission, the stream sends `gap` for an old cursor. Read a fresh snapshot and reopen from its cursor. A new binding never replays native activity preceding its activation.
 
 ## Seat transcript items

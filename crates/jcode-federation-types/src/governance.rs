@@ -180,7 +180,14 @@ pub enum Effect {
     },
     /// Stop intent is durable and the runtime was asked to cancel. Not proof
     /// of process exit or of a tool's external effects ending.
-    StopAccepted,
+    StopAccepted {
+        /// Present on a federated stop: whether the host proved its local
+        /// stop completed now. Absent means only that the stop was accepted.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stopped: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
     #[serde(untagged)]
     Unrecognized(FutureKind),
 }
@@ -225,6 +232,36 @@ pub struct Seat {
     pub id: SeatId,
     pub label: Option<String>,
     pub status: SeatStatus,
+    /// Present only for a seat hosted on another daemon. A client built for
+    /// the local shape ignores this field and still sees a known status.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<RemoteSeat>,
+}
+
+/// Federation facts about a seat hosted on another daemon.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteSeat {
+    /// `name@machine`, the address the coordinator uses.
+    pub address: String,
+    /// The host daemon's label.
+    pub host: String,
+    pub link: RemoteLink,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_seen_unix_ms: Option<u64>,
+    /// Present while the coordinator has queued a stop that the executor has
+    /// not proven complete, or when the host refused or did not confirm it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop: Option<RemoteStop>,
+}
+
+/// A coordinator's stop state for a federated seat. A pending stop is not
+/// proof that the host's turn has ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum RemoteStop {
+    Pending,
+    Refused { detail: String },
+    Unconfirmed { detail: String },
 }
 
 macro_rules! open_string_enum {
@@ -277,6 +314,12 @@ open_string_enum! { SeatStatus {
     Closed = "closed",
 } }
 
+// Liveness of the coordinator's federation link to a remote seat. Open so
+// an older client preserves a future value instead of failing to parse.
+open_string_enum! { RemoteLink {
+    Connected = "connected", Connecting = "connecting", Unreachable = "unreachable",
+} }
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ReplayItem {
@@ -284,6 +327,8 @@ pub enum ReplayItem {
         cursor: Cursor,
         seat: SeatId,
         status: SeatStatus,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        remote: Option<RemoteSeat>,
     },
     SeatJoined {
         cursor: Cursor,
@@ -364,6 +409,11 @@ pub enum ReplayItem {
     TranscriptGap {
         seat: SeatId,
         resume_after: Position,
+    },
+    /// This seat runs on another daemon, whose transcript is not part of this
+    /// daemon's journal. It is a typed notice, not silence.
+    TranscriptUnavailable {
+        seat: SeatId,
     },
     #[serde(untagged)]
     Unrecognized(FutureKind),
@@ -593,5 +643,138 @@ mod tests {
             serde_json::from_str::<SeatStatus>(r#""running""#).unwrap(),
             SeatStatus::Running
         );
+    }
+
+    #[test]
+    fn governance_remote_seat_fields_are_additive_and_old_shapes_still_parse() {
+        let seat = Seat {
+            id: SeatId(OpId::from_bytes([3; 16])),
+            label: Some("fox".into()),
+            status: SeatStatus::Running,
+            remote: Some(RemoteSeat {
+                address: "fox@ai-core".into(),
+                host: "ai-core".into(),
+                link: RemoteLink::Connected,
+                last_seen_unix_ms: Some(5),
+                stop: Some(RemoteStop::Pending),
+            }),
+        };
+        let snapshot = Snapshot {
+            swarm: SwarmId(OpId::from_bytes([1; 16])),
+            seats: vec![seat.clone()],
+            cursor: Cursor(9),
+        };
+        #[allow(dead_code)]
+        #[derive(Deserialize)]
+        struct LegacySnapshot {
+            seats: Vec<LegacySeat>,
+            cursor: Cursor,
+        }
+        #[allow(dead_code)]
+        #[derive(Deserialize)]
+        struct LegacySeat {
+            id: SeatId,
+            status: String,
+        }
+        let encoded = serde_json::to_value(Reply::Snapshot(snapshot)).unwrap();
+        let legacy: LegacySnapshot = serde_json::from_value(encoded).unwrap();
+        assert_eq!(legacy.cursor, Cursor(9));
+        assert_eq!(legacy.seats[0].status, "running");
+        assert_eq!(legacy.seats[0].id, seat.id);
+
+        let item = ReplayItem::SeatStatus {
+            cursor: Cursor(10),
+            seat: seat.id,
+            status: SeatStatus::Running,
+            remote: seat.remote.clone(),
+        };
+        let encoded = serde_json::to_string(&Reply::Replay { item }).unwrap();
+        #[allow(dead_code)]
+        #[derive(Deserialize)]
+        #[serde(tag = "type", rename_all = "snake_case")]
+        enum LegacyReply {
+            Replay { item: LegacyItem },
+        }
+        #[allow(dead_code)]
+        #[derive(Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum LegacyItem {
+            SeatStatus {
+                cursor: Cursor,
+                seat: SeatId,
+                status: String,
+            },
+        }
+        let legacy: LegacyReply = serde_json::from_str(&encoded).unwrap();
+        match legacy {
+            LegacyReply::Replay {
+                item: LegacyItem::SeatStatus { status, .. },
+            } => assert_eq!(status, "running"),
+        }
+
+        let receipt = Receipt {
+            op: OpId::from_bytes([7; 16]),
+            seat: SeatSelector {
+                swarm: SwarmId(OpId::from_bytes([1; 16])),
+                seat: seat.id,
+            },
+            effect: Effect::StopAccepted {
+                stopped: Some(false),
+                detail: Some("Stop pending".into()),
+            },
+        };
+        let encoded = serde_json::to_string(&Reply::Submitted {
+            outcome: SubmitOutcome::Receipt(receipt),
+        })
+        .unwrap();
+        #[allow(dead_code)]
+        #[derive(Debug, Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum LegacyEffect {
+            MessageAccepted {
+                message: MessageId,
+            },
+            StopAccepted,
+            #[serde(untagged)]
+            Unrecognized(FutureKind),
+        }
+        #[allow(dead_code)]
+        #[derive(Debug, Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum LegacyOutcome {
+            Receipt {
+                op: OpId,
+                seat: SeatSelector,
+                effect: LegacyEffect,
+            },
+        }
+        #[allow(dead_code)]
+        #[derive(Debug, Deserialize)]
+        #[serde(tag = "type", rename_all = "snake_case")]
+        enum LegacySubmitted {
+            Submitted { outcome: LegacyOutcome },
+        }
+        let legacy: LegacySubmitted = serde_json::from_str(&encoded).unwrap();
+        match legacy {
+            LegacySubmitted::Submitted {
+                outcome:
+                    LegacyOutcome::Receipt {
+                        effect: LegacyEffect::StopAccepted,
+                        ..
+                    },
+            } => {}
+            other => panic!("old client did not see stop_accepted: {other:?}"),
+        }
+
+        let old = r#"{"type":"snapshot","swarm":"01010101010101010101010101010101","seats":[{"id":"03030303030303030303030303030303","label":"fox","status":"running"}],"cursor":9}"#;
+        match serde_json::from_str::<Reply>(old).unwrap() {
+            Reply::Snapshot(snapshot) => {
+                assert_eq!(snapshot.seats[0].remote, None);
+                assert_eq!(snapshot.seats[0].status, SeatStatus::Running);
+            }
+            other => panic!("expected snapshot: {other:?}"),
+        }
+        let link: RemoteLink = serde_json::from_str(r#""degraded""#).unwrap();
+        assert_eq!(link, RemoteLink::Unknown("degraded".into()));
     }
 }

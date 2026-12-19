@@ -96,23 +96,38 @@ pub(in crate::server) fn linked_target(from_session: &str, to_session: &str) -> 
     }
 }
 
+/// Result of one direct message sent under a caller-chosen operation ID.
+/// `Unknown` means the receiver may have committed it; retry the same ID.
+#[derive(Debug)]
+pub(in crate::server) enum DirectSend {
+    Delivered(Receipt),
+    Refused(Refusal),
+    Unknown(OpId),
+}
+
 pub(in crate::server) async fn send_direct_message(
     link: &Link,
     text: String,
     tldr: Option<String>,
 ) -> Result<Receipt> {
-    let sender = MESSAGE_SENDER
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
-        .context("remote messages need `[iroh] enabled = true` and an iroh build")?;
-    let message = DirectMessage {
-        from: link.local.clone(),
-        to: link.remote.clone(),
-        text,
-        tldr,
-        attempt: super::spawn::attempt_for_dm(link.local.as_str(), &link.address.to_string()),
-    };
+    let op = OpId::from_bytes(uuid::Uuid::new_v4().into_bytes());
+    match send_direct_message_with_op(link, text, tldr, op).await? {
+        DirectSend::Delivered(receipt) => Ok(receipt),
+        DirectSend::Refused(refusal) => Err(failed_send(op, false, Some(refusal))),
+        DirectSend::Unknown(op) => Err(failed_send(op, true, None)),
+    }
+}
+
+/// Send a direct message under `op`, retrying the same operation ID and
+/// payload until a receipt, a refusal, or the send deadline.
+pub(in crate::server) async fn send_direct_message_with_op(
+    link: &Link,
+    text: String,
+    tldr: Option<String>,
+    op: OpId,
+) -> Result<DirectSend> {
+    let sender = message_sender()?;
+    let message = direct_message(link, text, tldr);
     #[cfg(feature = "federation-blobs")]
     let body = if message.text.contains("[#") {
         let (blobs, peer) = (sender.blobs.clone(), link.daemon);
@@ -122,13 +137,53 @@ pub(in crate::server) async fn send_direct_message(
     };
     #[cfg(not(feature = "federation-blobs"))]
     let body = Operation::DirectMessage(message);
+    send_body_with_op(&sender, link, op, body).await
+}
+
+/// Send text as text under `op`, without resolving attachment markers. Used
+/// by governance, whose local Send path never attaches or seals files.
+pub(in crate::server) async fn send_direct_text_message_with_op(
+    link: &Link,
+    text: String,
+    tldr: Option<String>,
+    op: OpId,
+) -> Result<DirectSend> {
+    let sender = message_sender()?;
+    let message = direct_message(link, text, tldr);
+    send_body_with_op(&sender, link, op, Operation::DirectMessage(message)).await
+}
+
+fn message_sender() -> Result<MessageSender> {
+    MESSAGE_SENDER
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+        .context("remote messages need `[iroh] enabled = true` and an iroh build")
+}
+
+fn direct_message(link: &Link, text: String, tldr: Option<String>) -> DirectMessage {
+    DirectMessage {
+        from: link.local.clone(),
+        to: link.remote.clone(),
+        text,
+        tldr,
+        attempt: super::spawn::attempt_for_dm(link.local.as_str(), &link.address.to_string()),
+    }
+}
+
+async fn send_body_with_op(
+    sender: &MessageSender,
+    link: &Link,
+    op: OpId,
+    body: Operation,
+) -> Result<DirectSend> {
     let attempt_timeout = if matches!(body, Operation::AttachedDirectMessage(_)) {
         SEND_DEADLINE - Duration::from_secs(1)
     } else {
         ATTEMPT_TIMEOUT
     };
     let command = Command {
-        op: OpId::from_bytes(uuid::Uuid::new_v4().into_bytes()),
+        op,
         body,
         pull_timeout_ms: None,
     };
@@ -162,10 +217,14 @@ pub(in crate::server) async fn send_direct_message(
                         ("total_us", started.elapsed().as_micros().to_string()),
                     ],
                 );
-                return Ok(receipt);
+                return Ok(DirectSend::Delivered(receipt));
             }
             Ok(Reply::Refused(refusal)) if refusal.kind != RefusalKind::Unavailable => {
-                return Err(failed_send(command.op, missing_reply, Some(refusal)));
+                return Ok(if missing_reply {
+                    DirectSend::Unknown(command.op)
+                } else {
+                    DirectSend::Refused(refusal)
+                });
             }
             Ok(Reply::Refused(refusal)) => (anyhow!(refusal.detail.clone()), Some(refusal)),
             Ok(Reply::OutcomeUnknown { op }) if op == command.op => {
@@ -188,7 +247,10 @@ pub(in crate::server) async fn send_direct_message(
             }
         };
         if started.elapsed() + RETRY_PAUSE >= SEND_DEADLINE {
-            return Err(failed_send(command.op, missing_reply, refusal));
+            return Ok(match refusal.filter(|_| !missing_reply) {
+                Some(refusal) => DirectSend::Refused(refusal),
+                None => DirectSend::Unknown(command.op),
+            });
         }
         crate::logging::event_warn(
             "FEDERATION_SEND",
