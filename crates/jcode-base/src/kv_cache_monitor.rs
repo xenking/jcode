@@ -1352,7 +1352,7 @@ mod tests {
             let miss = monitor.finish_request(52_000, Some(0)).expect("miss");
             assert_eq!(miss.prefix_unchanged, change == "none", "{change}");
             assert_eq!(
-                miss.message().contains("[checked fingerprints match]"),
+                miss.message().contains("[agent prefix matched]"),
                 change == "none",
                 "{change}"
             );

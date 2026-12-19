@@ -154,29 +154,29 @@ pub(super) async fn serve_stream<F: Inbound>(
     mut recv: RecvStream,
 ) -> Result<()> {
     let request = read_frame::<Request>(&mut recv).await?;
-    if let Request::Hello(hello) = &request {
-        if let Ok(id) = EndpointId::from_bytes(peer.as_bytes()) {
-            if let Some(minor) = federation.hello().common_minor(hello) {
-                pool.remember_inbound(id, connection, minor);
-            }
-            if !hello.addrs.is_empty() && pool.direct_addrs(id) != hello.addrs {
-                pool.remember_direct_addrs(id, hello.addrs.iter().copied());
-                crate::logging::event_info(
-                    "FEDERATION_PEER_ADDR",
-                    vec![
-                        ("peer", peer.to_string()),
-                        (
-                            "addr",
-                            hello
-                                .addrs
-                                .iter()
-                                .map(SocketAddr::to_string)
-                                .collect::<Vec<_>>()
-                                .join(","),
-                        ),
-                    ],
-                );
-            }
+    if let Request::Hello(hello) = &request
+        && let Ok(id) = EndpointId::from_bytes(peer.as_bytes())
+    {
+        if let Some(minor) = federation.hello().common_minor(hello) {
+            pool.remember_inbound(id, connection, minor);
+        }
+        if !hello.addrs.is_empty() && pool.direct_addrs(id) != hello.addrs {
+            pool.remember_direct_addrs(id, hello.addrs.iter().copied());
+            crate::logging::event_info(
+                "FEDERATION_PEER_ADDR",
+                vec![
+                    ("peer", peer.to_string()),
+                    (
+                        "addr",
+                        hello
+                            .addrs
+                            .iter()
+                            .map(SocketAddr::to_string)
+                            .collect::<Vec<_>>()
+                            .join(","),
+                    ),
+                ],
+            );
         }
     }
     match request {

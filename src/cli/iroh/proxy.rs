@@ -7,7 +7,9 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Mutex;
 use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
+use tokio_tungstenite::tungstenite::handshake::server::{
+    Callback, ErrorResponse, Request, Response,
+};
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
@@ -98,74 +100,76 @@ async fn serve_connection(stream: TcpStream, token: &str, remote: Arc<Remote>) -
 /// Accept a WebSocket connection on the loopback listener with the same
 /// Bearer-only `/harness/v1` rules as the local gateway.
 pub(super) async fn accept_ws(stream: TcpStream, token: &str) -> Result<Ws> {
-    let token = token.to_owned();
-    let ws = tokio_tungstenite::accept_hdr_async(
-        stream,
-        move |request: &Request, response: Response| {
-            check_handshake(request, &token).map(|()| response)
-        },
-    )
-    .await?;
-    Ok(ws)
+    Ok(tokio_tungstenite::accept_hdr_async(stream, HarnessHandshake(token)).await?)
 }
 
-fn check_handshake(request: &Request, token: &str) -> std::result::Result<(), ErrorResponse> {
-    if request.uri().path() != "/harness/v1" {
-        return Err(ws_error_response(
-            404,
-            "Not Found",
-            "WebSocket endpoint not found",
-        ));
+struct HarnessHandshake<'a>(&'a str);
+
+impl Callback for HarnessHandshake<'_> {
+    fn on_request(
+        self,
+        request: &Request,
+        response: Response,
+    ) -> std::result::Result<Response, ErrorResponse> {
+        let token = self.0;
+        if request.uri().path() != "/harness/v1" {
+            return Err(ws_error_response(
+                404,
+                "Not Found",
+                "WebSocket endpoint not found",
+            ));
+        }
+        if request.uri().query().is_some() {
+            return Err(ws_error_response(
+                401,
+                "Unauthorized",
+                "Harness requires Bearer authorization",
+            ));
+        }
+        let Some(header) = request.headers().get("authorization") else {
+            return Err(ws_error_response(
+                401,
+                "Unauthorized",
+                "Harness requires Bearer authorization",
+            ));
+        };
+        let Ok(header) = header.to_str() else {
+            return Err(ws_error_response(
+                401,
+                "Unauthorized",
+                "Authorization must be 'Bearer <token>'",
+            ));
+        };
+        let mut parts = header.split_whitespace();
+        let scheme = parts.next();
+        let Some(value) = parts.next() else {
+            return Err(ws_error_response(
+                401,
+                "Unauthorized",
+                "Authorization must be 'Bearer <token>'",
+            ));
+        };
+        if !scheme.is_some_and(|scheme| scheme.eq_ignore_ascii_case("bearer"))
+            || parts.next().is_some()
+        {
+            return Err(ws_error_response(
+                401,
+                "Unauthorized",
+                "Authorization must be 'Bearer <token>'",
+            ));
+        }
+        if value.len() != token.len()
+            || value
+                .as_bytes()
+                .iter()
+                .zip(token.as_bytes())
+                .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+                != 0
+        {
+            return Err(ws_error_response(401, "Unauthorized", "Unauthorized"));
+        }
+        Ok(response)
     }
-    if request.uri().query().is_some() {
-        return Err(ws_error_response(
-            401,
-            "Unauthorized",
-            "Harness requires Bearer authorization",
-        ));
-    }
-    let Some(header) = request.headers().get("authorization") else {
-        return Err(ws_error_response(
-            401,
-            "Unauthorized",
-            "Harness requires Bearer authorization",
-        ));
-    };
-    let Ok(header) = header.to_str() else {
-        return Err(ws_error_response(
-            401,
-            "Unauthorized",
-            "Authorization must be 'Bearer <token>'",
-        ));
-    };
-    let mut parts = header.split_whitespace();
-    let scheme = parts.next();
-    let Some(value) = parts.next() else {
-        return Err(ws_error_response(
-            401,
-            "Unauthorized",
-            "Authorization must be 'Bearer <token>'",
-        ));
-    };
-    if !scheme.is_some_and(|scheme| scheme.eq_ignore_ascii_case("bearer")) || parts.next().is_some()
-    {
-        return Err(ws_error_response(
-            401,
-            "Unauthorized",
-            "Authorization must be 'Bearer <token>'",
-        ));
-    }
-    if value.len() != token.len()
-        || value
-            .as_bytes()
-            .iter()
-            .zip(token.as_bytes())
-            .fold(0u8, |acc, (a, b)| acc | (a ^ b))
-            != 0
-    {
-        return Err(ws_error_response(401, "Unauthorized", "Unauthorized"));
-    }
-    Ok(())
 }
 
 fn ws_error_response(status: u16, reason: &str, body: &str) -> ErrorResponse {

@@ -477,8 +477,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                 args.provider_profile.as_deref(),
                 commands::RunPersistence::from_args(args.resume.as_deref(), ephemeral),
                 effort.as_deref(),
-                message,
-                &video,
+                commands::RunPrompt::load(commands::RunInput::from(message).read()?, &video)?,
                 commands::RunOutput {
                     format: if json {
                         commands::RunFormat::Json

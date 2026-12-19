@@ -38,6 +38,6 @@ fn run_turn_tool_call_detection_only_looks_at_new_messages() {
         input: serde_json::json!({"content": "done"}),
         thought_signature: None,
     };
-    let answered = vec![stored(vec![answer])];
+    let answered = [stored(vec![answer])];
     assert!(!todo_followup::run_turn_had_tool_calls(answered.get(0..)));
 }

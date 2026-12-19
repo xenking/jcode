@@ -23,7 +23,7 @@ async fn main() -> anyhow::Result<()> {
 
     const ALPN: &[u8] = b"jcode/governance/1";
     let home = std::path::PathBuf::from(
-        std::env::var_os("JCODE_HOME").context("set a private JCODE_HOME")?,
+        jcode_env::var_os("JCODE_HOME").context("set a private JCODE_HOME")?,
     );
     let identity = IrohIdentity::load_or_create(&home)?;
     let target = std::env::args()
