@@ -35,10 +35,10 @@ test("bounded history reassembles UTF-8 fragments and lazily fetches images", as
 });
 
 test("compact history requests its own presentation", async (t) => {
-  const requests: boolean[] = [];
+  const requests: boolean[][] = [];
   const server = await startMockHarness({ onRequest(request, send) {
     if (request.req === "get_history_page") {
-      requests.push(request.compact_error_runs === true);
+      requests.push([request.compact_error_runs === true, request.clean_chat === true]);
       send({ v: 1, reply_to: request.id, ev: "history_page", session_id: "s1", fragments: [], before: null });
     }
   }});
@@ -47,5 +47,6 @@ test("compact history requests its own presentation", async (t) => {
   t.after(() => client.close());
   await client.getHistoryPage("s1");
   await client.getHistoryPageCompactErrors("s1");
-  assert.deepEqual(requests, [false, true]);
+  await client.getCleanHistoryPage("s1");
+  assert.deepEqual(requests, [[false, false], [true, false], [false, true]]);
 });

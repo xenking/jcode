@@ -43,6 +43,7 @@ pub struct DaemonCapabilities {
     queued_skill_invocation: bool,
     queued_prompt_author: bool,
     bounded_history: bool,
+    clean_history: bool,
     prompt_previews: bool,
     ask_response_images: bool,
     ask_live_cards: bool,
@@ -86,6 +87,7 @@ impl DaemonCapabilities {
             queued_skill_invocation: has("queued_skill_invocation_v1"),
             queued_prompt_author: has("queued_prompt_author_v1"),
             bounded_history: has("bounded_history_v1"),
+            clean_history: has("bounded_history_v1") && has("clean_history_v1"),
             prompt_previews: has("prompt_previews_v1"),
             ask_response_images: has("ask_response_images"),
             ask_live_cards: has("ask_live_cards"),
@@ -271,6 +273,7 @@ impl DaemonCapabilities {
             (self.queued_prompt_author, "queued_prompt_author_v1"),
             (self.queued_skill_invocation, "queued_skill_invocation_v1"),
             (self.bounded_history, "bounded_history_v1"),
+            (self.clean_history, "clean_history_v1"),
             (self.prompt_previews, "prompt_previews_v1"),
             (self.ask_response_images, "ask_response_images"),
             (self.ask_live_cards, "ask_live_cards"),
@@ -361,6 +364,11 @@ mod tests {
             .hello_capabilities(None)
         };
         assert!(!named(&["bounded_history_v1"]).contains(&"prompt_previews_v1".into()));
+        assert!(!named(&["bounded_history_v1"]).contains(&"clean_history_v1".into()));
+        assert!(!named(&["clean_history_v1"]).contains(&"clean_history_v1".into()));
+        assert!(
+            named(&["bounded_history_v1", "clean_history_v1"]).contains(&"clean_history_v1".into())
+        );
         assert!(named(&["prompt_previews_v1"]).contains(&"prompt_previews_v1".into()));
     }
 
