@@ -147,6 +147,9 @@ pub const RIG_SKILL_INSTALL_CAPABILITY: &str = "rig_skill_install_v1";
 /// granted seat, generation and root. Never offered on the local socket.
 pub const RIG_AGENTS_MERGE_CAPABILITY: &str = "rig_agents_merge_v1";
 
+/// An Iroh owner-device peer with a rig-scoped grant can prune stale managed skills.
+pub const RIG_SKILLS_PRUNE_CAPABILITY: &str = "rig_skills_prune_v1";
+
 /// Envelope wrapping every client-to-server frame.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ClientFrame {

@@ -1021,12 +1021,16 @@ async fn rig_skill_install_binds_the_grant_to_the_transport_peer_and_role() {
     );
     let root = std::fs::canonicalize(temp.path()).unwrap().join("seat");
     std::fs::create_dir(&root).unwrap();
+    let scoped_root = root.with_file_name("scoped-seat");
+    std::fs::create_dir(&scoped_root).unwrap();
     std::fs::write(
         temp.path().join("rig-skill-grants.json"),
-        json!([{
-            "peer": owner.public().to_string(), "seat": "seat-1", "generation": "g1",
-            "root": root, "allow_agents_merge": true,
-        }])
+        json!([
+            {"peer": owner.public().to_string(), "seat": "seat-1", "generation": "g1",
+              "root": root, "allow_agents_merge": true},
+            {"peer": owner.public().to_string(), "rig_id": "rig-a", "seat": "seat-1",
+              "generation": "g1", "root": scoped_root},
+        ])
         .to_string(),
     )
     .unwrap();
@@ -1050,6 +1054,15 @@ async fn rig_skill_install_binds_the_grant_to_the_transport_peer_and_role() {
         }
     });
     let request = rig_skill_request(&root);
+    let mut scoped_install = rig_skill_request(&scoped_root);
+    scoped_install["rig_id"] = "rig-a".into();
+    scoped_install["operation_id"] = "install-probe".into();
+    let prune = json!({
+        "v": 1, "id": 4, "req": "prune_rig_skills", "rig_id": "rig-a",
+        "seat_id": "seat-1", "seat_generation": "g1", "target_cwd": scoped_root,
+        "active_skill_names": [], "operation_id": "prune-probe",
+    });
+    assert!(serde_json::from_value::<jcode_harness_api::ClientFrame>(prune.clone()).is_err());
     let skill = root.join(".jcode/skills/probe/SKILL.md");
     let agents = root.join("AGENTS.md");
     std::fs::write(&agents, "local user guidance\n").unwrap();
@@ -1061,6 +1074,7 @@ async fn rig_skill_install_binds_the_grant_to_the_transport_peer_and_role() {
     tokio::task::spawn_blocking(move || {
         let cap = json!("rig_skill_install_v1");
         let guidance_cap = json!("rig_agents_merge_v1");
+        let prune_cap = json!("rig_skills_prune_v1");
         // A daemon peer never sees the capability and is refused by role.
         let (hello, refused) = rig_skill_call(peer_daemon.clone(), addr.clone(), &request);
         assert!(!hello["capabilities"].as_array().unwrap().contains(&cap));
@@ -1080,12 +1094,20 @@ async fn rig_skill_install_binds_the_grant_to_the_transport_peer_and_role() {
         let (_, again) = rig_skill_call(owner.clone(), addr.clone(), &request);
         assert_eq!(again, installed);
         for key in [peer_daemon, other_owner] {
-            let (hello, denied) = rig_skill_call(key, addr.clone(), &guidance);
+            let (hello, denied) = rig_skill_call(key.clone(), addr.clone(), &guidance);
             assert!(
                 !hello["capabilities"]
                     .as_array()
                     .unwrap()
                     .contains(&guidance_cap)
+            );
+            assert_eq!(denied["code"], "permission_denied", "{denied}");
+            let (hello, denied) = rig_skill_call(key, addr.clone(), &prune);
+            assert!(
+                !hello["capabilities"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&prune_cap)
             );
             assert_eq!(denied["code"], "permission_denied", "{denied}");
         }
@@ -1104,9 +1126,31 @@ async fn rig_skill_install_binds_the_grant_to_the_transport_peer_and_role() {
         let saved = std::fs::read_to_string(&agents).unwrap();
         assert!(saved.starts_with("local user guidance\n"));
         assert!(saved.contains("\nmanaged remote guidance\n"));
-        let (_, retry) = rig_skill_call(owner, addr, &guidance);
+        let (_, retry) = rig_skill_call(owner.clone(), addr.clone(), &guidance);
         assert_eq!(retry, merged);
         assert_eq!(std::fs::read_to_string(&agents).unwrap(), saved);
+
+        let (hello, installed) = rig_skill_call(owner.clone(), addr.clone(), &scoped_install);
+        assert!(
+            hello["capabilities"]
+                .as_array()
+                .unwrap()
+                .contains(&prune_cap)
+        );
+        assert_eq!(installed["ev"], "rig_skill_installed", "{installed}");
+        let scoped_skill = scoped_root.join(".agents/skills/probe/SKILL.md");
+        assert!(scoped_skill.is_file());
+        let mut wrong_rig = prune.clone();
+        wrong_rig["rig_id"] = "rig-b".into();
+        let (_, denied) = rig_skill_call(owner.clone(), addr.clone(), &wrong_rig);
+        assert_eq!(denied["code"], "permission_denied", "{denied}");
+        assert!(scoped_skill.is_file());
+        let (_, pruned) = rig_skill_call(owner.clone(), addr.clone(), &prune);
+        assert_eq!(pruned["ev"], "rig_skills_pruned", "{pruned}");
+        assert_eq!(pruned["removed"], json!(["probe"]));
+        let (_, retry) = rig_skill_call(owner, addr, &prune);
+        assert_eq!(retry, pruned);
+        assert!(!scoped_skill.exists());
     })
     .await
     .unwrap();
@@ -1117,6 +1161,7 @@ async fn rig_skill_install_binds_the_grant_to_the_transport_peer_and_role() {
         );
         assert!(!frame.to_string().contains("install_rig_skill"));
         assert!(!frame.to_string().contains("merge_rig_agents"));
+        assert!(!frame.to_string().contains("prune_rig_skills"));
     }
     endpoint.close().await;
     accepts.await.unwrap();

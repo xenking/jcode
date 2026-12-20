@@ -5433,6 +5433,7 @@ name = "jcode-sys"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "rustix 1.1.3",
  "tempfile",
  "windows-sys 0.59.0",
 ]

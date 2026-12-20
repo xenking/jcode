@@ -156,6 +156,63 @@ pub fn renameat_noreplace(
     Err(io::ErrorKind::Unsupported.into())
 }
 
+/// Atomically exchange two directory entries without following either name.
+pub fn renameat_exchange(
+    from_dir: impl AsFd,
+    from: &CStr,
+    to_dir: impl AsFd,
+    to: &CStr,
+) -> io::Result<()> {
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    {
+        let (from_fd, to_fd) = (from_dir.as_fd().as_raw_fd(), to_dir.as_fd().as_raw_fd());
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        // SAFETY: live descriptors and NUL-terminated names.
+        let rc = unsafe {
+            libc::renameat2(
+                from_fd,
+                from.as_ptr(),
+                to_fd,
+                to.as_ptr(),
+                libc::RENAME_EXCHANGE,
+            )
+        };
+        #[cfg(target_os = "macos")]
+        // SAFETY: live descriptors and NUL-terminated names.
+        let rc = unsafe {
+            libc::renameatx_np(
+                from_fd,
+                from.as_ptr(),
+                to_fd,
+                to.as_ptr(),
+                libc::RENAME_SWAP,
+            )
+        };
+        check(rc).map(drop)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+    {
+        let _ = (from_dir, from, to_dir, to);
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+/// List at most `limit` names in an open directory. An extra entry indicates
+/// overflow so the caller can stop without traversing an unbounded tree.
+pub fn read_dir_names(dir: impl AsFd, limit: usize) -> io::Result<Vec<std::ffi::CString>> {
+    rustix::fs::Dir::read_from(dir)?
+        .filter_map(|entry| match entry {
+            Ok(entry) if matches!(entry.file_name().to_bytes(), b"." | b"..") => None,
+            result => Some(
+                result
+                    .map(|entry| entry.file_name().to_owned())
+                    .map_err(io::Error::from),
+            ),
+        })
+        .take(limit.saturating_add(1))
+        .collect()
+}
+
 /// `linkat(2)` without flags. Never replaces an existing `to`.
 pub fn linkat(from_dir: impl AsFd, from: &CStr, to_dir: impl AsFd, to: &CStr) -> io::Result<()> {
     // SAFETY: live descriptors and NUL-terminated names.

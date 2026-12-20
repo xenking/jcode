@@ -1,10 +1,8 @@
 //! Descriptor-relative publication of a checked guidance merge.
 
 use super::root::{CREATE_FLAGS, READ_FLAGS, Root, stage_name};
-use super::{Refusal, RigSkillAccess, grants::Mutation, guidance::MergeRequest};
-use jcode_sys::{
-    fchmod, geteuid, openat, renameat, renameat_noreplace, try_lock_exclusive, unlinkat,
-};
+use super::{Refusal, guidance::MergeRequest};
+use jcode_sys::{fchmod, geteuid, openat, renameat, renameat_noreplace, unlinkat};
 use std::{
     ffi::CString,
     fs::Metadata,
@@ -15,26 +13,12 @@ use std::{
 const TARGET: &std::ffi::CStr = c"AGENTS.md";
 const MAX_FILE: usize = 2 * 1024 * 1024;
 
-pub(super) fn merge(access: &RigSkillAccess, request: &MergeRequest) -> Result<String, Refusal> {
-    let authorize = || {
-        access.authorize(
-            Mutation::Guidance,
-            &request.seat,
-            &request.generation,
-            &request.working_dir,
-        )
-    };
-    let root = authorize()?;
-    let meta = root.metadata().map_err(filesystem)?;
-    if meta.uid() != geteuid() || meta.mode() & 0o022 != 0 {
-        return Err(Refusal::Denied(
-            "guidance root must be daemon-owned and not group- or world-writable".into(),
-        ));
-    }
-    if !try_lock_exclusive(&root).map_err(filesystem)? {
-        return Err(Refusal::Conflict("another guidance merge is active".into()));
-    }
-    let before = snapshot(&root)?;
+pub(super) fn merge(
+    root: &Root,
+    request: &MergeRequest,
+    recheck: impl FnOnce() -> Result<(), Refusal>,
+) -> Result<String, Refusal> {
+    let before = snapshot(root)?;
     let (digest, output) =
         request.merge(before.as_ref().map_or(&[], |file| file.bytes.as_slice()))?;
     let Some(output) = output else {
@@ -46,11 +30,9 @@ pub(super) fn merge(access: &RigSkillAccess, request: &MergeRequest) -> Result<S
     let mode = before
         .as_ref()
         .map_or(0o600, |file| file.stamp.mode & 0o777);
-    let stage = Stage::write(&root, &output, mode)?;
-    if !root.same_directory(&authorize()?) {
-        return Err(Refusal::Denied("working_dir changed during merge".into()));
-    }
-    if snapshot(&root)? != before {
+    let stage = Stage::write(root, &output, mode)?;
+    recheck()?;
+    if snapshot(root)? != before {
         return Err(Refusal::Conflict("AGENTS.md changed during merge".into()));
     }
     stage.publish(before.is_some())?;

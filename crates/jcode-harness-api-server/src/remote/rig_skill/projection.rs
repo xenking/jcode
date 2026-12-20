@@ -1,6 +1,7 @@
 //! Parse an `install_rig_skill` frame into a checked skill projection. Every
 //! limit and digest is verified here, before anything touches the disk.
 
+use super::{Refusal, scope::Scope};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -11,13 +12,15 @@ const MAX_DECODED_BYTES: usize = 1024 * 1024;
 const MAX_PATH_BYTES: usize = 255;
 const MAX_PATH_DEPTH: usize = 8;
 const MAX_NAME_BYTES: usize = 128;
-const MAX_LABEL_BYTES: usize = 256;
 pub(super) const SKILL_MANIFEST: &str = "SKILL.md";
 
 #[derive(Deserialize)]
 struct WireRequest {
-    seat: String,
-    generation: String,
+    #[serde(flatten)]
+    scope: Scope,
+    #[serde(default)]
+    operation_id: Option<String>,
+    #[serde(alias = "target_cwd")]
     working_dir: PathBuf,
     skill: WireSkill,
 }
@@ -39,6 +42,7 @@ struct WireFile {
 /// A request whose shape, limits and digests have all been checked.
 pub(super) struct InstallRequest {
     pub(super) working_dir: PathBuf,
+    pub(super) operation_id: Option<String>,
     pub(super) receipt: Receipt,
     /// File contents in the receipt's order.
     pub(super) contents: Vec<Vec<u8>>,
@@ -48,8 +52,8 @@ pub(super) struct InstallRequest {
 /// files. The same request always yields the same receipt bytes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Receipt {
-    pub(super) seat: String,
-    pub(super) generation: String,
+    #[serde(flatten)]
+    pub(super) scope: Scope,
     pub(super) name: String,
     /// Sorted by path.
     pub(super) files: Vec<ReceiptFile>,
@@ -67,17 +71,34 @@ impl Receipt {
         bytes.push(b'\n');
         bytes
     }
+
+    pub(super) fn validate(&self) -> Result<(), String> {
+        check_name(&self.name)?;
+        if !(1..=MAX_FILES).contains(&self.files.len())
+            || !self
+                .files
+                .windows(2)
+                .all(|pair| pair[0].path < pair[1].path)
+            || !self.files.iter().all(|file| is_sha256_hex(&file.sha256))
+        {
+            return Err("invalid skill manifest entries".into());
+        }
+        check_layout(self.files.iter().map(|file| file.path.as_str()))
+    }
 }
 
 pub(super) fn sha256_hex(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
-pub(super) fn parse(frame: serde_json::Value) -> Result<InstallRequest, String> {
-    let wire: WireRequest =
-        serde_json::from_value(frame).map_err(|error| format!("malformed request: {error}"))?;
-    check_label("seat", &wire.seat)?;
-    check_label("generation", &wire.generation)?;
+pub(super) fn parse(frame: serde_json::Value) -> Result<InstallRequest, Refusal> {
+    let wire: WireRequest = serde_json::from_value(frame)
+        .map_err(|error| Refusal::Invalid(format!("malformed request: {error}")))?;
+    wire.scope.validate(wire.operation_id.as_deref())?;
+    parse_skill(wire).map_err(Refusal::Invalid)
+}
+
+fn parse_skill(wire: WireRequest) -> Result<InstallRequest, String> {
     if !wire.working_dir.is_absolute() {
         return Err("working_dir must be absolute".into());
     }
@@ -126,9 +147,9 @@ pub(super) fn parse(frame: serde_json::Value) -> Result<InstallRequest, String> 
     }
     Ok(InstallRequest {
         working_dir: wire.working_dir,
+        operation_id: wire.operation_id,
         receipt: Receipt {
-            seat: wire.seat,
-            generation: wire.generation,
+            scope: wire.scope,
             name: skill.name,
             files: receipt_files,
         },
@@ -136,20 +157,11 @@ pub(super) fn parse(frame: serde_json::Value) -> Result<InstallRequest, String> 
     })
 }
 
-pub(super) fn check_label(field: &str, value: &str) -> Result<(), String> {
-    if value.is_empty() || value.len() > MAX_LABEL_BYTES || value.chars().any(char::is_control) {
-        return Err(format!(
-            "{field} must be 1 to {MAX_LABEL_BYTES} bytes without control characters"
-        ));
-    }
-    Ok(())
-}
-
 fn is_portable(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')
 }
 
-fn check_name(name: &str) -> Result<(), String> {
+pub(super) fn check_name(name: &str) -> Result<(), String> {
     let bytes = name.as_bytes();
     let valid = !bytes.is_empty()
         && bytes.len() <= MAX_NAME_BYTES
@@ -176,7 +188,7 @@ pub(super) fn is_sha256_hex(digest: &str) -> bool {
 /// would land on the same entry of a case-insensitive file system.
 fn check_layout<'a>(paths: impl Iterator<Item = &'a str>) -> Result<(), String> {
     let mut files = BTreeSet::new();
-    let mut dirs = BTreeSet::new();
+    let mut dirs = std::collections::BTreeMap::new();
     let mut manifests = 0;
     for path in paths {
         let components: Vec<&str> = path.split('/').collect();
@@ -199,7 +211,12 @@ fn check_layout<'a>(paths: impl Iterator<Item = &'a str>) -> Result<(), String> 
             return Err(format!("{path:?} collides with another file"));
         }
         for end in 1..components.len() {
-            dirs.insert(components[..end].join("/").to_ascii_lowercase());
+            let path = components[..end].join("/");
+            if let Some(previous) = dirs.insert(path.to_ascii_lowercase(), path.clone())
+                && previous != path
+            {
+                return Err(format!("{path:?} collides with another directory"));
+            }
         }
     }
     if manifests != 1 {
@@ -207,7 +224,7 @@ fn check_layout<'a>(paths: impl Iterator<Item = &'a str>) -> Result<(), String> 
             "a skill needs exactly one top-level {SKILL_MANIFEST}"
         ));
     }
-    if let Some(clash) = files.intersection(&dirs).next() {
+    if let Some(clash) = files.iter().find(|path| dirs.contains_key(*path)) {
         return Err(format!("{clash:?} is both a file and a directory"));
     }
     Ok(())

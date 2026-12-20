@@ -1,7 +1,7 @@
 //! A non-symlink directory opened from `/`, with identity for each ancestor.
 
 use super::Refusal;
-use jcode_sys::{open, openat};
+use jcode_sys::{flock, geteuid, open, openat};
 use std::{
     ffi::CString,
     fs::File,
@@ -63,6 +63,21 @@ impl Root {
         self.dir.metadata()
     }
 
+    pub(super) fn lock(&self) -> Result<(), Refusal> {
+        let metadata = self.metadata().map_err(root_io)?;
+        if metadata.uid() != geteuid() || metadata.mode() & 0o022 != 0 {
+            return Err(Refusal::Denied(
+                "projection root must be daemon-owned and not group- or world-writable".into(),
+            ));
+        }
+        loop {
+            match flock(self, libc::LOCK_EX) {
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                result => return result.map_err(root_io),
+            }
+        }
+    }
+
     pub(super) fn sync_all(&self) -> io::Result<()> {
         self.dir.sync_all()
     }
@@ -77,6 +92,10 @@ impl Root {
             || self.ancestors.contains(&other.identity)
             || other.ancestors.contains(&self.identity)
     }
+}
+
+fn root_io(error: io::Error) -> Refusal {
+    Refusal::Internal(format!("could not lock projection root: {error}"))
 }
 
 impl AsFd for Root {

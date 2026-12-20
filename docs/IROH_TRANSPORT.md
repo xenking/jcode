@@ -46,33 +46,51 @@ Neither role becomes the local owner UI. Pairing is not a project permission or 
 
 `$JCODE_HOME/iroh/peers` holds one `<endpoint-id> role=<role> <label>` line per key. A line without `role=` comes from an older release and means `owner-device`.
 
-## Install OpenRig skills on a remote seat
+## Project OpenRig skills and guidance on a remote seat
 
-An `owner-device` peer can install one OpenRig skill projection into a seat root on this daemon with the `install_rig_skill` request. The daemon offers `rig_skill_install_v1` in `hello_ok` only on Iroh `owner-device` connections, and only while `$JCODE_HOME/iroh/rig-skill-grants.json` exists. The local socket never offers it. Delete the file to switch the capability off. Installed skills stay.
+Only an authenticated Iroh `owner-device` peer can use these requests. They are not local Harness API requests. The daemon offers `rig_skill_install_v1` in `hello_ok` on those connections while `$JCODE_HOME/iroh/rig-skill-grants.json` exists. It advertises `rig_skills_prune_v1` only to a peer with a rig-scoped grant. Delete the grant file to turn access off. Installed skills stay.
 
 ```json
-[{"peer": "<owner endpoint ID>", "seat": "<seat ID>", "generation": "<generation>", "root": "/canonical/absolute/root"}]
+[{"peer":"<owner endpoint ID>","rig_id":"rig-1","seat":"seat-1","generation":"g1","root":"/canonical/absolute/root","allow_agents_merge":true}]
 ```
 
-The daemon reads the file for every install, and a file that does not parse refuses them all. It must be a regular file owned by the daemon user with mode `0600` (no group or other access), at most 256 KiB, and not a link. The peer is the connection's authenticated endpoint ID, never a request field. The request's `seat`, `generation` and `working_dir` must match one grant exactly. A root that equals, contains or lies inside a root granted to another peer or seat is refused. An unverifiable competing root also blocks the install. Roots must be canonical, with no link in any component, so on macOS write `/private/var/...`, not `/var/...`.
+The daemon rereads the grants on every request, including a replay, and before publication. The configuration must be a regular non-link file owned by the daemon user with no group or other access (`0600` recommended), at most 256 KiB. The authenticated Iroh endpoint ID, rig, seat, generation and root must match a single scope. Duplicate or overlapping grants, and competing grants with unverifiable roots, refuse scoped mutations. Roots must be daemon-owned, not group- or world-writable, and canonical with no symlinks in any component. For example, macOS roots under `/var` generally need the `/private/var/...` spelling. Use dedicated roots without mount aliases.
 
-The request carries the skill's `name`, `version: 1` and up to 64 `files`, each with a relative `path`, its lowercase `sha256` and `content_base64`. The files total at most 1 MiB decoded and include exactly one top-level `SKILL.md`. Path components use `[A-Za-z0-9._-]`, none start with a dot, and no two paths collide case-insensitively. Every digest is checked before anything is written.
+### Install or replace a skill
 
-The skill lands in `<root>/.jcode/skills/<name>/` with a receipt, `.rig-skill-receipt.json`. Every directory is opened from `/` down without following links. The files are staged in `<root>/.jcode/.rig-skill-stage-*` and published with one rename that never replaces an existing entry, so the skill is absent or complete. A failed install removes only the entries it staged, through the held directory. If anything else appeared there, the hidden stage stays behind, unpublished and never loaded. The reply is `rig_skill_installed` with the seat, generation, name and files sorted by path. Repeating the same request returns the same reply. Anything already at the destination that is not this install, including a user's own skill or a locally edited file, is a `conflict:` error and stays as it was. Updates are not supported yet.
+Send `install_rig_skill` with `rig_id`, `seat`, `generation`, `working_dir` and a `skill` object. The skill has `name`, `version: 1` and up to 64 `files`, each with a relative `path`, lowercase `sha256` and `content_base64`. The files total at most 1 MiB decoded and include exactly one top-level `SKILL.md`. Path components use `[A-Za-z0-9._-]`, none start with a dot, and file and directory paths cannot collide case-insensitively. The receiver verifies all content digests before writing.
 
-## Merge managed guidance on a remote seat
+Scoped skills land at `<root>/.agents/skills/<name>/`, which Jcode already discovers. The root ledger holds the authoritative manifest by rig, seat and skill name, even when no operation ID was supplied. The per-skill `.rig-skill-receipt.json` is checked against that record and cannot by itself prove ownership. A newly authorized generation can update the same rig and seat's old managed skills after the previous grant is revoked. The daemon stages the new tree beside `skills/` and publishes it by one exclusive rename for a new skill or an atomic directory exchange for an update. Updates require a complete, clean old tree: matching paths, file digests and safe types and modes, with no extra entries. Unmanaged skills, additions, deletions and local edits are preserved and return `skill_modified_conflict:`. The success event `rig_skill_installed` includes `rig_id`, `seat`, `generation`, `name` and files sorted by path.
+
+Legacy grants without `rig_id` still accept unscoped v1 requests and use `.jcode/skills` without replacement. The two grant forms are not interchangeable. Jcode gives `.jcode/skills` precedence over `.agents/skills`, so a scoped installation refuses a same-name entry there rather than overwriting or silently shadowing it. Inspect and move legacy content yourself before projecting that skill under a rig-scoped grant. Prune never touches `.jcode/skills`.
+
+### Merge managed guidance
 
 Set `"allow_agents_merge": true` on the exact entry in `rig-skill-grants.json` to let its Iroh `owner-device` peer merge one OpenRig-managed block in the root's `AGENTS.md`. The field defaults to false and does not change skill-install permissions. Only peers with an opt-in entry see `rig_agents_merge_v1` in `hello_ok`. Authorization rereads the grants for each request, including retries, and again just before publishing. Duplicate, overlapping or unverifiable competing roots block the merge, including overlap with another generation or a skill-only grant. Use dedicated directories without mount aliases, owned by the daemon user and not writable by group or others.
 
 ```json
-{"v":1,"id":7,"req":"merge_rig_agents","seat":"seat-1","generation":"g1","working_dir":"/canonical/absolute/root","expected_sha256":null,"content":"Managed Markdown guidance.\n"}
+{"v":1,"id":7,"req":"merge_rig_agents","rig_id":"rig-1","seat":"seat-1","generation":"g1","working_dir":"/canonical/absolute/root","operation_id":"merge-1","expected_sha256":null,"content":"Managed Markdown guidance.\n"}
 ```
 
 `expected_sha256` is required. Use `null` for first insertion or the last acknowledged lowercase SHA-256 for updates. The digest covers only the UTF-8 `content` bytes, including the required final LF. Content is limited to 64 KiB and cannot contain NUL or the reserved `OPENRIG MANAGED GUIDANCE` marker text. The receiver chooses the only target, `<root>/AGENTS.md`, and refuses additional request fields. It refuses links, non-regular files and documents over 2 MiB. User bytes outside the managed block are preserved, with one separating LF added if necessary on insertion.
 
 The receiver owns the `<!-- BEGIN OPENRIG MANAGED GUIDANCE -->` and `<!-- END OPENRIG MANAGED GUIDANCE -->` lines and an integrity comment between the opening line and content. It refuses edited bodies, malformed or duplicate markers and stale preconditions as `invalid_request` with `conflict:`. Success replies with `{"v":1,"reply_to":7,"ev":"rig_agents_merged","seat":"seat-1","generation":"g1","sha256":"<body digest>"}`. An exact retry of the last successful merge returns the same digest and doesn't rewrite the file. A deliberate deletion of all markers is indistinguishable from an unmanaged document. A request with a non-null precondition will reject it.
 
-Receiver writes to the same root are serialized. The receiver rechecks the file, then atomically publishes it relative to the opened root without following links. Do not edit `AGENTS.md` concurrently with a merge: Unix replacement cannot atomically test for an uncoordinated editor in the final check-to-rename window.
+The receiver rechecks the file, then atomically publishes it relative to the opened root without following links.
+
+### Prune stale skills
+
+```json
+{"v":1,"id":8,"req":"prune_rig_skills","rig_id":"rig-1","seat_id":"seat-1","seat_generation":"g1","target_cwd":"/canonical/absolute/root","active_skill_names":["keep-me"],"operation_id":"prune-1"}
+```
+
+`active_skill_names` is the full desired set for the rig and seat. An empty array prunes all clean skills previously managed there, including skills projected under earlier generations. The receiver compares active names case-insensitively. It detaches only clean stale trees in the root ledger, never a symlink, unrelated skill or tree managed by another rig or seat. `rig_skills_pruned` returns three sorted arrays of directory names: `removed` for clean stale skills, `skipped_modified` for known stale skills whose tree or local manifest no longer matches, and `unchanged` for managed skills in the active set. Names absent from the ledger are not returned.
+
+### Completed operation IDs and crash boundaries
+
+All three requests accept optional `operation_id` with a rig-scoped grant. For install and merge, `seat_id`, `seat_generation` and `target_cwd` are aliases for `seat`, `generation` and `working_dir`. Use a new operation ID for a new intended mutation and the same ID for retries. The root-local `.openrig-projected-receipts.json` is opened without following links and committed by a synced atomic rename as a daemon-owned, single-link mode `0600` file. It records each completed ID's rig, seat, generation, request kind, canonical digest and original result. The current frame ID is not part of the digest. Exact replays return the stored result without rewriting files, even after later updates. Reuse with a different scope, kind or input returns `invalid_request` with `operation_id_conflict:`. Files larger than 16 MiB, unsafe files and malformed receipt stores are refused, not reset or followed.
+
+The receiver serializes mutations to the same root. This is not a multi-file transaction: the projection is published before the updated ledger, and prune publishes each removal separately. A process or power failure, or a receipt write failure, in that gap can leave changes without a completed ID. A retry can recognize the last merged block, but a projected skill that no longer matches the authoritative manifest is refused, not adopted or pruned. A retried prune can return a different removal list. Pre-commit recovery is not guaranteed, and a hidden stage or detached clean tree can remain. Do not edit the projection, receipts or `AGENTS.md` concurrently with receiver operations. Local editors do not take the root lock, and Unix has no atomic compare-and-rename for these paths.
 
 ## Proxy a remote Harness API on loopback
 

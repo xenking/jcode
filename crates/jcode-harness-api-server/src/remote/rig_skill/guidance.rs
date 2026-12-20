@@ -1,7 +1,10 @@
 //! Merge exactly one managed block. Bytes outside its markers are opaque.
 
 use super::Refusal;
-use super::projection::{check_label, is_sha256_hex, sha256_hex};
+use super::{
+    projection::{is_sha256_hex, sha256_hex},
+    scope::Scope,
+};
 use serde::Deserialize;
 use std::{ops::Range, path::PathBuf};
 
@@ -22,8 +25,15 @@ pub(super) struct MergeRequest {
     #[serde(rename = "id")]
     _id: u64,
     req: String,
-    pub(super) seat: String,
-    pub(super) generation: String,
+    #[serde(default, alias = "rig")]
+    rig_id: Option<String>,
+    #[serde(alias = "seat_id")]
+    seat: String,
+    #[serde(alias = "seat_generation")]
+    generation: String,
+    #[serde(default)]
+    pub(super) operation_id: Option<String>,
+    #[serde(alias = "target_cwd")]
     pub(super) working_dir: PathBuf,
     #[serde(deserialize_with = "Deserialize::deserialize")]
     expected_sha256: Option<String>,
@@ -38,8 +48,7 @@ impl MergeRequest {
         if wire.v != jcode_harness_api::API_VERSION_MAJOR || wire.req != REQUEST {
             return Err(invalid("invalid guidance request envelope"));
         }
-        check_label("seat", &wire.seat).map_err(Refusal::Invalid)?;
-        check_label("generation", &wire.generation).map_err(Refusal::Invalid)?;
+        wire.scope().validate(wire.operation_id.as_deref())?;
         if !wire.working_dir.is_absolute() {
             return Err(invalid("working_dir must be absolute"));
         }
@@ -58,6 +67,18 @@ impl MergeRequest {
             ));
         }
         Ok(wire)
+    }
+
+    pub(super) fn scope(&self) -> Scope {
+        Scope::new(
+            self.rig_id.clone(),
+            self.seat.clone(),
+            self.generation.clone(),
+        )
+    }
+
+    pub(super) fn digest_inputs(&self) -> impl serde::Serialize + '_ {
+        (&self.expected_sha256, &self.content)
     }
 
     /// `None` for the output means an exact retry and never rewrites user bytes.

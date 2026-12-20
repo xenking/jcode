@@ -190,7 +190,7 @@ fn merge_checks_revocation_on_the_same_access_and_again_before_publish() {
     let access = RigSkillAccess::new(
         "peer-a".into(),
         Box::new(move || {
-            Ok(if calls.fetch_add(1, Ordering::Relaxed) == 0 {
+            Ok(if calls.fetch_add(1, Ordering::Relaxed) < 2 {
                 vec![grant.clone()]
             } else {
                 vec![]
@@ -212,7 +212,7 @@ fn merge_keeps_an_edit_that_arrived_while_staging() {
     let access = RigSkillAccess::new(
         "peer-a".into(),
         Box::new(move || {
-            if calls.fetch_add(1, Ordering::Relaxed) == 1 {
+            if calls.fetch_add(1, Ordering::Relaxed) == 2 {
                 fs::write(&current, "updated user text\n").unwrap();
             }
             Ok(vec![grant.clone()])

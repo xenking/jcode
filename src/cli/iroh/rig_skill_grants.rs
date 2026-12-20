@@ -23,6 +23,8 @@ const FILE: &str = "rig-skill-grants.json";
 #[serde(deny_unknown_fields)]
 struct Entry {
     peer: String,
+    #[serde(default, alias = "rig")]
+    rig_id: Option<String>,
     seat: String,
     generation: String,
     root: PathBuf,
@@ -98,8 +100,17 @@ fn parse(text: &str) -> Result<Vec<RigSkillGrant>> {
                 entry.root.is_absolute(),
                 "grant {index}: root must be an absolute path"
             );
-            let grant =
+            let mut grant =
                 RigSkillGrant::new(peer.to_string(), entry.seat, entry.generation, entry.root);
+            if let Some(rig_id) = entry.rig_id {
+                ensure!(
+                    !rig_id.is_empty()
+                        && rig_id.len() <= 256
+                        && !rig_id.chars().any(char::is_control),
+                    "grant {index}: invalid rig_id"
+                );
+                grant = grant.with_rig(rig_id);
+            }
             Ok(if entry.allow_agents_merge {
                 grant.with_agents_merge()
             } else {
