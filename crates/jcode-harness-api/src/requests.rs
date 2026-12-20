@@ -574,6 +574,8 @@ pub enum ApiRequest {
         limit: usize,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         compact_error_runs: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        clean_chat: bool,
     },
 
     /// Text-only owner prompt previews by session-wide ordinal.

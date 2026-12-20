@@ -91,7 +91,7 @@ pub use render::{
     CACHE_COLD_DIVIDER_METHOD, OwnerPrompt, RenderedCompactedHistoryInfo, RenderedImage,
     RenderedImageAnchor, RenderedImageSource, RenderedMessage, compaction_divider_content,
     has_rendered_images, is_attached_image_label_text, is_owner_prompt_row, last_user_prompt,
-    render_images, render_messages, render_messages_and_images,
+    render_clean_history, render_images, render_messages, render_messages_and_images,
     render_messages_and_images_with_compacted_history, render_messages_and_images_with_ids,
     summarize_message_tool_calls, summarize_tool_calls, tool_result_for_display,
 };

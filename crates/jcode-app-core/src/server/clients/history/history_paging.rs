@@ -7,6 +7,13 @@ mod bounded;
 #[path = "history_paging_bounded_tests.rs"]
 mod bounded_tests;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::server) enum HistoryPresentation {
+    Raw,
+    Compact,
+    Clean,
+}
+
 pub(in crate::server) async fn handle_history_page(
     id: u64,
     session_id: &str,
@@ -14,12 +21,12 @@ pub(in crate::server) async fn handle_history_page(
     writer: &Arc<Mutex<WriteHalf>>,
     before: Option<String>,
     limit: usize,
-    compact_error_runs: bool,
+    presentation: HistoryPresentation,
 ) -> Result<()> {
     let (rows, context_occupancy) = if let Ok(guard) = agent.try_lock() {
         Agent::read_session(&guard, |session| {
             (
-                bounded::records(session),
+                bounded::records(session, presentation),
                 session.context_occupancy_tokens(),
             )
         })
@@ -29,7 +36,7 @@ pub(in crate::server) async fn handle_history_page(
             .map_err(|e| e.to_string())
             .map(|session| {
                 (
-                    bounded::records(&session),
+                    bounded::records(&session, presentation),
                     session.context_occupancy_tokens(),
                 )
             })
@@ -37,12 +44,12 @@ pub(in crate::server) async fn handle_history_page(
     };
     let page = rows
         .and_then(|rows| {
-            let rows = if compact_error_runs {
+            let rows = if presentation == HistoryPresentation::Compact {
                 bounded::compact_error_runs(&rows)
             } else {
                 rows
             };
-            bounded::projected_page(&rows, before.as_deref(), limit, compact_error_runs)
+            bounded::projected_page(&rows, before.as_deref(), limit, presentation)
         })
         .and_then(|page| {
             let fragments = page

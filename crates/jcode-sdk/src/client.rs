@@ -1265,67 +1265,6 @@ impl JcodeClient {
             .map(|(messages, _)| messages)
     }
 
-    /// Fetch one bounded page, rebuilding records split over multiple frames.
-    pub fn get_history_page(
-        &self,
-        session_id: &str,
-        before: Option<String>,
-    ) -> Result<crate::HistoryPage> {
-        crate::bounded_history::page(self, session_id, before, false)
-    }
-
-    /// Fetch a page with consecutive identical error rows summarized. Cursors
-    /// from this method must only be used with this method. Use
-    /// `get_history_page` for the individual rows.
-    pub fn get_history_page_compact_errors(
-        &self,
-        session_id: &str,
-        before: Option<String>,
-    ) -> Result<crate::HistoryPage> {
-        crate::bounded_history::page(self, session_id, before, true)
-    }
-
-    /// Text-only owner prompt previews from ordinal `from`, at most `limit`
-    /// (server caps at 256). Returns the session's total owner prompts too.
-    /// Never pulls transcript pages, images or tool payloads.
-    pub fn get_prompt_previews(
-        &self,
-        session_id: &str,
-        from: usize,
-        limit: usize,
-    ) -> Result<(usize, Vec<crate::PromptPreview>)> {
-        if !self.supports("prompt_previews_v1") {
-            return Err(Error::new(
-                ErrorKind::UnsupportedCapability,
-                "This machine does not provide prompt previews.",
-            ));
-        }
-        let frame = self.request(ApiRequest::GetPromptPreviews {
-            session_id: session_id.into(),
-            from,
-            limit,
-        })?;
-        match frame.event {
-            ApiEvent::PromptPreviews {
-                session_id: got,
-                total,
-                previews,
-            } if got == session_id => Ok((total, previews)),
-            ApiEvent::Error { code, message } => {
-                Err(crate::Error::new(crate::ErrorKind::Harness(code), message))
-            }
-            other => Err(crate::Error::new(
-                crate::ErrorKind::Protocol,
-                format!("unexpected prompt_previews reply: {other:?}"),
-            )),
-        }
-    }
-
-    /// Fetch a lazy history image in bounded chunks.
-    pub fn get_history_image(&self, session_id: &str, key: &str) -> Result<String> {
-        crate::bounded_history::image(self, session_id, key)
-    }
-
     pub fn get_history_with_images(
         &self,
         session_id: &str,

@@ -76,6 +76,7 @@ const CAPABILITIES: &[Capability] = &[
     cap("edit_queued_prompt_with_attachments", "editQueuedPrompt"),
     cap("get_history", "getHistory"),
     cap("get_history_page", "getHistoryPage"),
+    cap("get_clean_history_page", "getCleanHistoryPage"),
     cap(
         "get_history_page_compact_errors",
         "getHistoryPageCompactErrors",
@@ -321,6 +322,7 @@ const TS_ONLY: &[(&str, &str)] = &[("close", "Rust closes through Drop")];
 /// `every_impl_file_is_scanned` enforces that registration.
 const RUST_SOURCE_FILES: &[&str] = &[
     "client.rs",
+    "bounded_history.rs",
     "client/drafts.rs",
     "client/file_previews.rs",
     "client/global_session_workers.rs",

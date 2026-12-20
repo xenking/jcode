@@ -470,8 +470,11 @@ pub fn render_messages_and_images_with_compacted_history(
     Vec<RenderedImage>,
     Option<RenderedCompactedHistoryInfo>,
 ) {
-    let (messages, images, info, _) =
-        render_messages_and_images_internal(session, compacted_history_visible, false);
+    let (messages, images, info, _) = render_messages_and_images_internal(
+        session,
+        compacted_history_visible,
+        RenderTarget::Transcript,
+    );
     (messages, images, info)
 }
 
@@ -485,19 +488,36 @@ pub fn render_messages_and_images_with_ids(
     Option<RenderedCompactedHistoryInfo>,
     Vec<String>,
 ) {
-    render_messages_and_images_internal(session, compacted_history_visible, true)
+    render_messages_and_images_internal(session, compacted_history_visible, RenderTarget::History)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RenderTarget {
+    Transcript,
+    History,
+    Clean,
+}
+
+pub fn render_clean_history(
+    session: &Session,
+) -> (Vec<RenderedMessage>, Vec<RenderedImage>, Vec<String>) {
+    let (messages, images, _, ids) =
+        render_messages_and_images_internal(session, usize::MAX, RenderTarget::Clean);
+    (messages, images, ids)
 }
 
 fn render_messages_and_images_internal(
     session: &Session,
     compacted_history_visible: usize,
-    include_archived: bool,
+    target: RenderTarget,
 ) -> (
     Vec<RenderedMessage>,
     Vec<RenderedImage>,
     Option<RenderedCompactedHistoryInfo>,
     Vec<String>,
 ) {
+    let clean = target == RenderTarget::Clean;
+    let include_archived = target != RenderTarget::Transcript;
     let mut rendered: Vec<RenderedMessage> = Vec::new();
     let mut image_ids = Vec::new();
     let image_index = session.image_index();
@@ -520,7 +540,7 @@ fn render_messages_and_images_internal(
     );
     let compacted_info = (compacted_count > 0).then_some(compacted_info);
 
-    if compacted_count > 0 {
+    if !clean && compacted_count > 0 {
         let visible_compacted = compacted_info
             .as_ref()
             .map(|info| info.visible_messages)
@@ -574,6 +594,7 @@ fn render_messages_and_images_internal(
     // divider survive reloads instead of living in one client's memory.
     let mut replay_rows = display_replay_rows(session, render_start_idx)
         .into_iter()
+        .filter(|(_, row)| !clean || row.role != "error")
         .peekable();
     // Automatic memory injections are transcript rows for humans only, exactly
     // like errors: the recalled text reached the model as a system reminder, so
@@ -592,6 +613,7 @@ fn render_messages_and_images_internal(
     let mut memory_rows: Vec<&StoredMemoryInjection> = session
         .memory_injections
         .iter()
+        .filter(|_| !clean)
         .filter(|injection| {
             injection
                 .before_message
@@ -629,6 +651,9 @@ fn render_messages_and_images_internal(
             }
         }
         if let Some(reminder) = Session::mode_notice(msg) {
+            if clean {
+                continue;
+            }
             let label = Session::mode_feed_label(reminder);
             if label != previous_mode {
                 if let Some(content) = &label {
@@ -667,6 +692,9 @@ fn render_messages_and_images_internal(
         // todos and fields. In the transcript the user only wants to know a
         // check happened, so replace the body with a one-liner.
         if let Some(summary) = auto_poke {
+            if clean {
+                continue;
+            }
             rendered.push(RenderedMessage {
                 role: "system".to_string(),
                 content: summary.to_string(),
@@ -674,6 +702,18 @@ fn render_messages_and_images_internal(
                 timestamp_ms: msg_timestamp_ms,
                 ..Default::default()
             });
+            continue;
+        }
+        if clean
+            && !matches!(role, "user" | "assistant" | "interruption_notice")
+            && msg.ask.is_none()
+            && !msg.content.iter().any(|block| {
+                matches!(
+                    block,
+                    ContentBlock::ToolUse { .. } | ContentBlock::ToolResult { .. }
+                )
+            })
+        {
             continue;
         }
         let message_role = msg.role.clone();
@@ -689,6 +729,7 @@ fn render_messages_and_images_internal(
         // Keep the owning row, not a second copy of its potentially large input.
         // Native result rows intentionally do not replace this association.
         let mut current_tool: Option<usize> = None;
+        let mut skip_attachment = false;
         let mut last_image_idx: Option<usize> = None;
         // Images from blocks with no owning tool result (e.g. a pasted user
         // screenshot). Their user-prompt ordinal is only known once we know the
@@ -705,6 +746,9 @@ fn render_messages_and_images_internal(
                     if super::images::is_archive_marker(t) {
                         let id = super::images::image_id(&session.id, &msg.id, image_ordinal);
                         image_ordinal += 1;
+                        if skip_attachment {
+                            continue;
+                        }
                         let session_image = image_index.reference(&id);
                         if session_image
                             .as_ref()
@@ -794,6 +838,15 @@ fn render_messages_and_images_internal(
                     input,
                     thought_signature,
                 } => {
+                    if clean
+                        && !matches!(
+                            name.trim_start_matches("functions."),
+                            "ask" | "user_response" | "swarm"
+                        )
+                        && !jcode_session_types::is_receipted_wrapper(name)
+                    {
+                        continue;
+                    }
                     let tool_call = ToolCall {
                         id: id.clone(),
                         name: name.clone(),
@@ -834,7 +887,25 @@ fn render_messages_and_images_internal(
                         );
                     }
 
-                    let tool = tool_map
+                    if clean {
+                        last_image_idx = None;
+                        current_tool = None;
+                        skip_attachment = true;
+                        let Some(call) = tool_map.get(tool_use_id) else {
+                            continue;
+                        };
+                        if call.name.trim_start_matches("functions.") == "swarm"
+                            && !content.starts_with("External DM sent to ")
+                            && !content.starts_with("External DM queued for ")
+                            && !content.starts_with("Cross-swarm DM sent to ")
+                        {
+                            continue;
+                        }
+                        if call.name == "user_response" && is_error.unwrap_or(false) {
+                            continue;
+                        }
+                    }
+                    let mut tool = tool_map
                         .get(tool_use_id)
                         .cloned()
                         .unwrap_or_else(|| ToolCall {
@@ -844,7 +915,6 @@ fn render_messages_and_images_internal(
                             intent: None,
                             thought_signature: None,
                         });
-                    current_tool = Some(rendered.len());
 
                     // This is a durable recovery marker, not an answer. The
                     // original ask is re-presented after reconnect and its
@@ -880,26 +950,55 @@ fn render_messages_and_images_internal(
                         content,
                         open_record.is_some(),
                     );
+                    let ask = open_record.or_else(|| msg.ask.clone());
+                    if clean
+                        && (ask_receipt
+                            || (jcode_session_types::is_ask_tool(&tool.name)
+                                && ask.is_none()
+                                && !is_error.unwrap_or(false)
+                                && matches!(
+                                    tool.input["action"].as_str(),
+                                    Some("open" | "update" | "list" | "withdraw")
+                                )))
+                    {
+                        continue;
+                    }
+                    let mut codemode = msg.codemode.clone().or_else(|| {
+                        if !jcode_session_types::is_receipted_wrapper(&tool.name) {
+                            return None;
+                        }
+                        super::background_receipts::load(&session.id, tool_use_id, content)
+                            .unwrap_or_else(|error| {
+                                crate::logging::warn(&format!(
+                                    "Could not load background tool receipts: {error}"
+                                ));
+                                None
+                            })
+                    });
+                    let external = clean && jcode_session_types::is_receipted_wrapper(&tool.name);
+                    if external {
+                        let Some(summary) = &mut codemode else {
+                            continue;
+                        };
+                        summary.calls.retain(|call| call.external);
+                        if summary.calls.is_empty() {
+                            continue;
+                        }
+                        tool.input = serde_json::Value::Null;
+                    }
+                    current_tool = Some(rendered.len());
+                    skip_attachment = clean && !jcode_session_types::is_ask_tool(&tool.name);
                     rendered.push(RenderedMessage {
-                        codemode: msg.codemode.clone().or_else(|| {
-                            if !jcode_session_types::is_receipted_wrapper(&tool.name) {
-                                return None;
-                            }
-                            super::background_receipts::load(&session.id, tool_use_id, content)
-                                .unwrap_or_else(|error| {
-                                    crate::logging::warn(&format!(
-                                        "Could not load background tool receipts: {error}"
-                                    ));
-                                    None
-                                })
-                        }),
-                        ask: open_record.or_else(|| msg.ask.clone()),
+                        codemode,
+                        ask,
                         ask_receipt,
                         memory: msg.memory.clone(),
                         tool_duration_ms: msg.tool_duration_ms,
                         is_error: is_error.unwrap_or(false),
                         role: "tool".to_string(),
-                        content: if is_error.unwrap_or(false) {
+                        content: if external {
+                            String::new()
+                        } else if is_error.unwrap_or(false) {
                             content.clone()
                         } else {
                             tool_result_for_display(&session.id, &tool.name, &tool.input, content)
@@ -912,19 +1011,24 @@ fn render_messages_and_images_internal(
                     });
                 }
                 ContentBlock::Reasoning { text: t } | ContentBlock::ReasoningTrace { text: t } => {
-                    reasoning.push_str(&format_reasoning_markup(t));
+                    if !clean {
+                        reasoning.push_str(&format_reasoning_markup(t));
+                    }
                 }
                 ContentBlock::AnthropicThinking { .. } | ContentBlock::OpenAIReasoning { .. } => {}
                 ContentBlock::Video { .. } => {
                     // Do not send video bytes to image renderers. Keep attachment-only
                     // turns visible even when the submitting client had no marker.
-                    if current_tool.is_none() && !msg.content.iter().any(|b| matches!(b, ContentBlock::Text {text, ..} if text.contains("[video "))) {
+                    if !skip_attachment && current_tool.is_none() && !msg.content.iter().any(|b| matches!(b, ContentBlock::Text {text, ..} if text.contains("[video "))) {
                         text.push_str("[Video] ");
                     }
                 }
                 ContentBlock::Image { media_type, data } => {
                     let id = super::images::image_id(&session.id, &msg.id, image_ordinal);
                     image_ordinal += 1;
+                    if skip_attachment {
+                        continue;
+                    }
                     let session_image = image_index.reference(&id);
                     if session_image
                         .as_ref()
@@ -933,6 +1037,11 @@ fn render_messages_and_images_internal(
                         last_image_idx = None;
                         continue;
                     }
+                    let data = if clean {
+                        format!("jcode-lazy:{id}")
+                    } else {
+                        data.clone()
+                    };
                     image_ids.push(id);
                     let current_tool =
                         current_tool.and_then(|index| rendered[index].tool_data.as_ref());
@@ -944,7 +1053,7 @@ fn render_messages_and_images_internal(
                         history_message_index: (swarm_delivery || current_tool.is_some())
                             .then_some(rendered.len()),
                         media_type: media_type.clone(),
-                        data: data.clone(),
+                        data,
                         label: current_tool.and_then(fallback_image_label_for_tool),
                         source: image_source_for_message(message_role.clone(), current_tool),
                         anchor,
@@ -956,6 +1065,9 @@ fn render_messages_and_images_internal(
                 }
                 ContentBlock::ProviderNative { provider, item } => {
                     use jcode_message_types::provider_native::provider_native_display;
+                    if clean {
+                        continue;
+                    }
                     let Some(display) = provider_native_display(provider, item) else {
                         continue;
                     };
@@ -1075,7 +1187,9 @@ fn render_messages_and_images_internal(
         rendered.push(memory_injection_row(injection));
     }
     rendered.extend(replay_rows.map(|(_, row)| row));
-    insert_compaction_rows(session, &mut rendered, render_start_idx);
+    if !clean {
+        insert_compaction_rows(session, &mut rendered, render_start_idx);
+    }
     row_ids::finalize(session, &mut rendered);
     (rendered, images, compacted_info, image_ids)
 }
@@ -1098,183 +1212,6 @@ fn memory_injection_row(injection: &StoredMemoryInjection) -> RenderedMessage {
     }
 }
 
-/// Divider method for a request sent on an expired prompt cache with nothing
-/// trimmed. It is a notice, not a compaction.
-pub const CACHE_COLD_DIVIDER_METHOD: &str = "cache_cold";
-
-/// The transcript divider body for a compaction: `label` + blank line + detail.
-///
-/// The label is what a collapsed divider shows (`compacted · snapcompact ·
-/// 180k→26k · 12s`); the detail is what a click or expand reveals. Live clients
-/// call this for the divider they paint when a compaction completes, and the
-/// stored-session renderer calls it for the row that survives reload, so the two
-/// can never drift apart.
-#[allow(clippy::too_many_arguments)]
-pub fn compaction_divider_content(
-    method: Option<&str>,
-    trigger: Option<&str>,
-    pre_tokens: Option<u64>,
-    post_tokens: Option<u64>,
-    duration_ms: Option<u64>,
-    messages_compacted: Option<usize>,
-    messages_dropped: Option<usize>,
-    active_messages: Option<usize>,
-    summary: Option<&str>,
-    idle: bool,
-) -> String {
-    // String writes cannot fail, and these format arguments are only built-in
-    // strings and integers, whose Display implementations cannot return Err.
-    use std::fmt::Write as _;
-    let method = method.unwrap_or("summary");
-    if method == CACHE_COLD_DIVIDER_METHOD {
-        let size = pre_tokens.map(compact_token_count);
-        let label = match &size {
-            Some(size) => format!("cache cold · ~{size} prompt"),
-            None => "cache cold".to_string(),
-        };
-        return format!(
-            "{label}\n\nThe prompt cache was expected to be cold. The size is an estimate \
-             from before the request. Cache writes are not confirmed. Nothing was removed \
-             from the conversation."
-        );
-    }
-    let mut parts: Vec<String> = Vec::new();
-    if idle {
-        parts.push("compacted while waiting".to_string());
-    } else {
-        parts.push("compacted".to_string());
-    }
-    parts.push(method.replace('_', " "));
-    match (pre_tokens, post_tokens) {
-        (Some(pre), Some(post)) => parts.push(format!(
-            "{}→{}",
-            compact_token_count(pre),
-            compact_token_count(post)
-        )),
-        (Some(pre), None) => parts.push(format!("{}→?", compact_token_count(pre))),
-        _ => {}
-    }
-    if let Some(duration_ms) = duration_ms {
-        parts.push(compaction_duration_label(duration_ms));
-    }
-    let label = parts.join(" · ");
-
-    let mut detail = String::new();
-    if let Some(trigger) = trigger {
-        let _ = writeln!(detail, "trigger: {trigger}");
-    }
-    let _ = writeln!(detail, "method: {method}");
-    if let Some(pre) = pre_tokens {
-        let _ = writeln!(detail, "tokens: {pre} before");
-    }
-    if let Some(post) = post_tokens {
-        let _ = writeln!(detail, "tokens: {post} after");
-    }
-    if let Some(count) = messages_compacted {
-        match method {
-            "shake" => {
-                let _ = writeln!(detail, "regions elided: {count}");
-            }
-            "snapcompact" => {
-                let _ = writeln!(detail, "messages archived: {count}");
-            }
-            _ => {
-                let _ = writeln!(detail, "messages summarized: {count}");
-            }
-        }
-    }
-    if let Some(count) = messages_dropped {
-        let _ = writeln!(detail, "messages dropped: {count}");
-    }
-    if let Some(count) = active_messages {
-        let _ = writeln!(detail, "messages kept verbatim: {count}");
-    }
-    // Snapcompact's summary is a reading guide for the model, not a recap.
-    if method == "snapcompact" {
-        detail.push_str("\nScroll up to read earlier messages.");
-    } else if method != "shake"
-        && let Some(summary) = summary.map(str::trim).filter(|summary| !summary.is_empty())
-    {
-        detail.push('\n');
-        detail.push_str(summary);
-    }
-    if detail.trim().is_empty() {
-        label
-    } else {
-        format!("{label}\n\n{detail}")
-    }
-}
-
-#[test]
-fn snapcompact_divider_explains_how_to_read_older_messages_without_model_instructions() {
-    let content = compaction_divider_content(
-        Some("snapcompact"),
-        Some("automatic"),
-        Some(524_000),
-        Some(100_000),
-        None,
-        Some(89),
-        None,
-        Some(10),
-        Some(
-            "Resume prior conversation.\n\nArchived transcript scopes:\n\nReading HISTORY:\n\nHISTORY\n===================\n",
-        ),
-        false,
-    );
-    let (label, detail) = content.split_once("\n\n").unwrap();
-    assert_eq!(label, "compacted · snapcompact · 524k→100k");
-    assert!(detail.contains("tokens: 524000 before"), "{detail}");
-    assert!(detail.contains("messages archived: 89"), "{detail}");
-    assert!(
-        detail.contains("Scroll up to read earlier messages."),
-        "{detail}"
-    );
-    assert!(
-        !detail.contains("Resume prior conversation") && !detail.contains("HISTORY"),
-        "{detail}"
-    );
-}
-
-#[test]
-fn shake_divider_reports_regions_without_an_old_summary() {
-    let content = compaction_divider_content(
-        Some("shake"),
-        Some("shake_cache_expiry"),
-        Some(194_793),
-        Some(138_332),
-        None,
-        Some(3),
-        None,
-        None,
-        Some("Old unrelated summary"),
-        false,
-    );
-    assert!(content.contains("regions elided: 3"), "{content}");
-    assert!(!content.contains("messages summarized"), "{content}");
-    assert!(!content.contains("Old unrelated summary"), "{content}");
-}
-
-#[test]
-fn summary_divider_still_shows_the_conversation_recap() {
-    let content = compaction_divider_content(
-        Some("summary"),
-        None,
-        None,
-        None,
-        None,
-        Some(2),
-        None,
-        None,
-        Some("The user chose the smaller build."),
-        false,
-    );
-    assert!(content.contains("messages summarized: 2"), "{content}");
-    assert!(
-        content.ends_with("The user chose the smaller build."),
-        "{content}"
-    );
-}
-
 /// Insert one divider row per persisted compaction at its original timestamp.
 ///
 /// The row body is `label` + blank line + `detail`, the same split both clients
@@ -1283,29 +1220,4 @@ fn summary_divider_still_shows_the_conversation_recap() {
 /// never disagree about what a compaction says.
 mod compaction_rows;
 use compaction_rows::insert_compaction_rows;
-
-/// `180k`-style token count for compact labels.
-fn compact_token_count(tokens: u64) -> String {
-    if tokens >= 1_000_000 {
-        format!("{:.1}M", tokens as f64 / 1_000_000.0)
-    } else if tokens >= 1_000 {
-        format!("{}k", tokens / 1_000)
-    } else {
-        tokens.to_string()
-    }
-}
-
-/// `12s` / `12.4s` / `2m14s` for compact labels.
-fn compaction_duration_label(duration_ms: u64) -> String {
-    if duration_ms >= 60_000 {
-        format!(
-            "{}m{}s",
-            duration_ms / 60_000,
-            (duration_ms % 60_000) / 1_000
-        )
-    } else if duration_ms >= 10_000 {
-        format!("{}s", duration_ms / 1_000)
-    } else {
-        format!("{:.1}s", duration_ms as f64 / 1_000.0)
-    }
-}
+pub use compaction_rows::{CACHE_COLD_DIVIDER_METHOD, compaction_divider_content};

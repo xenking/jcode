@@ -192,9 +192,10 @@ fn bounded_desktop_attach_suppresses_unpaged_bootstrap_only_when_negotiated() {
 #[test]
 fn history_page_forwards_compact_error_runs_and_defaults_to_raw() {
     let mut state = state_with_session();
-    for (input, expected) in [
-        (json!({}), false),
-        (json!({"compact_error_runs": true}), true),
+    for (input, expected, clean) in [
+        (json!({}), false, false),
+        (json!({"compact_error_runs": true}), true, false),
+        (json!({"clean_chat": true}), false, true),
     ] {
         let mut request =
             json!({"req":"get_history_page", "id":72, "session_id":"s1", "limit":128});
@@ -204,6 +205,7 @@ fn history_page_forwards_compact_error_runs_and_defaults_to_raw() {
             .extend(input.as_object().unwrap().clone());
         let out = state.api_request_to_legacy(&request);
         assert_eq!(legacy_out(&out)["compact_error_runs"], expected);
+        assert_eq!(legacy_out(&out)["clean_chat"], clean);
     }
 }
 

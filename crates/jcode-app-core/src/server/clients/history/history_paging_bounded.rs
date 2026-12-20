@@ -1,5 +1,6 @@
 //! Byte-bounded backward transcript fragments. Each fragment is a slice of one
 //! JSON record. The opaque cursor validates the boundary against rewind/edits.
+use super::HistoryPresentation;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::hash::{Hash, Hasher};
@@ -12,9 +13,17 @@ pub(super) fn image_key(data: &str) -> String {
 
 /// Every record contains one rendered row and only metadata for its images.
 /// Image bytes never enter a history response, even for the initial tail.
-pub(super) fn records(session: &crate::session::Session) -> Result<Vec<String>, String> {
-    let (messages, images, _, image_ids) =
-        crate::session::render_messages_and_images_with_ids(session, usize::MAX);
+pub(super) fn records(
+    session: &crate::session::Session,
+    presentation: HistoryPresentation,
+) -> Result<Vec<String>, String> {
+    let (messages, images, image_ids) = if presentation == HistoryPresentation::Clean {
+        crate::session::render_clean_history(session)
+    } else {
+        let (messages, images, _, ids) =
+            crate::session::render_messages_and_images_with_ids(session, usize::MAX);
+        (messages, images, ids)
+    };
     let mut image_rows = vec![Vec::new(); messages.len().max(1)];
     let user_indices: Vec<_> = messages
         .iter()
@@ -241,25 +250,31 @@ pub(super) fn projected_page(
     rows: &[String],
     before: Option<&str>,
     limit: usize,
-    compact: bool,
+    presentation: HistoryPresentation,
 ) -> Result<Page, String> {
-    let before = if compact {
+    let prefix = match presentation {
+        HistoryPresentation::Raw => "",
+        HistoryPresentation::Compact => "compact:",
+        HistoryPresentation::Clean => "clean:",
+    };
+    let before = if !prefix.is_empty() {
         before
             .map(|value| {
                 value
-                    .strip_prefix("compact:")
+                    .strip_prefix(prefix)
                     .ok_or("cursor presentation mismatch")
             })
             .transpose()?
     } else {
-        if before.is_some_and(|value| value.starts_with("compact:")) {
+        if before.is_some_and(|value| value.starts_with("compact:") || value.starts_with("clean:"))
+        {
             return Err("cursor presentation mismatch".into());
         }
         before
     };
     let mut page = page_records(rows, before, limit)?;
-    if compact {
-        page.before = page.before.map(|cursor| format!("compact:{cursor}"));
+    if !prefix.is_empty() {
+        page.before = page.before.map(|cursor| format!("{prefix}{cursor}"));
     }
     Ok(page)
 }

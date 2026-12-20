@@ -377,6 +377,8 @@ pub enum Request {
         limit: usize,
         #[serde(default)]
         compact_error_runs: bool,
+        #[serde(default)]
+        clean_chat: bool,
     },
 
     /// Text-only previews of owner prompts by session-wide ordinal, so a

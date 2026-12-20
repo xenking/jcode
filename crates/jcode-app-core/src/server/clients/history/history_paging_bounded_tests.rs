@@ -1,4 +1,4 @@
-use super::bounded::page_records;
+use super::{HistoryPresentation, bounded::page_records};
 
 #[test]
 fn settled_open_wait_has_one_paged_ordinal() {
@@ -56,7 +56,7 @@ fn settled_open_wait_has_one_paged_ordinal() {
             cache_control: None,
         }],
     );
-    let rows: Vec<serde_json::Value> = super::bounded::records(&session)
+    let rows: Vec<serde_json::Value> = super::bounded::records(&session, HistoryPresentation::Raw)
         .unwrap()
         .iter()
         .map(|s| serde_json::from_str(s).unwrap())
@@ -73,6 +73,10 @@ fn settled_open_wait_has_one_paged_ordinal() {
         .unwrap();
     assert_eq!(next["prompt_offset"], 1);
     let (total, previews) = super::bounded::prompt_previews(&session, 0, 10);
+    let clean = super::bounded::records(&session, HistoryPresentation::Clean).unwrap();
+    assert_eq!(clean.len(), 2);
+    assert!(clean[0].contains("Which?"));
+    assert!(clean[1].contains("next"));
     assert_eq!(total, 2);
     assert_eq!(previews.len(), 2);
     assert!(previews[0].text.contains("Which?"), "{}", previews[0].text);
@@ -153,7 +157,7 @@ fn legacy_ask_result_produces_a_readable_preview() {
     assert!(previews[0].text.contains("Choose?"));
     assert!(previews[0].text.contains("Yes"));
     assert!(previews[0].text.contains("important"));
-    let rows = super::bounded::records(&session).unwrap();
+    let rows = super::bounded::records(&session, HistoryPresentation::Raw).unwrap();
     assert!(rows.iter().any(|row| row.contains("User answers:")));
 }
 
@@ -182,12 +186,26 @@ fn compact_error_runs_keep_raw_history_and_separate_cursors() {
     assert_eq!(grouped["message"]["role"], "error");
     assert_eq!(compact[2], raw[3]);
     assert_eq!(compact[3], raw[4]);
-    let raw_page = super::bounded::projected_page(&raw, None, 1, false).unwrap();
-    assert!(super::bounded::projected_page(&compact, raw_page.before.as_deref(), 1, true).is_err());
-    let page = super::bounded::projected_page(&compact, None, 1, true).unwrap();
+    let raw_page = super::bounded::projected_page(&raw, None, 1, HistoryPresentation::Raw).unwrap();
+    assert!(
+        super::bounded::projected_page(
+            &compact,
+            raw_page.before.as_deref(),
+            1,
+            HistoryPresentation::Compact
+        )
+        .is_err()
+    );
+    let page =
+        super::bounded::projected_page(&compact, None, 1, HistoryPresentation::Compact).unwrap();
     let cursor = page.before.unwrap();
-    assert!(super::bounded::projected_page(&raw, Some(&cursor), 1, false).is_err());
-    assert!(super::bounded::projected_page(&compact, Some(&cursor), 1, true).is_ok());
+    assert!(
+        super::bounded::projected_page(&raw, Some(&cursor), 1, HistoryPresentation::Raw).is_err()
+    );
+    assert!(
+        super::bounded::projected_page(&compact, Some(&cursor), 1, HistoryPresentation::Compact)
+            .is_ok()
+    );
 }
 
 #[test]
@@ -289,7 +307,7 @@ async fn journal_tail_pages_from_live_to_busy_with_snapshot_replay_events() {
         let (stream, peer) = crate::transport::stream_pair().unwrap();
         let (_, write) = stream.into_split();
         let writer = Arc::new(Mutex::new(write));
-        handle_history_page(1, id, agent, &writer, before, 1, false)
+        handle_history_page(1, id, agent, &writer, before, 1, HistoryPresentation::Raw)
             .await
             .unwrap();
         let mut reader = tokio::io::BufReader::new(peer);
@@ -404,7 +422,7 @@ async fn initial_history_page_replays_context_occupancy_but_scrollback_does_not(
         let (stream, peer) = crate::transport::stream_pair().unwrap();
         let (_, write) = stream.into_split();
         let writer = Arc::new(Mutex::new(write));
-        handle_history_page(1, id, agent, &writer, before, 1, false)
+        handle_history_page(1, id, agent, &writer, before, 1, HistoryPresentation::Raw)
             .await
             .unwrap();
         drop(writer);
@@ -555,7 +573,7 @@ fn bounded_history_images_use_stable_session_ids_even_for_duplicate_payloads() {
         );
     }
     let ids = session.session_images();
-    let records = super::bounded::records(&session).unwrap();
+    let records = super::bounded::records(&session, HistoryPresentation::Raw).unwrap();
     let image_keys: Vec<String> = records
         .iter()
         .flat_map(|record| {
@@ -618,7 +636,7 @@ fn paging_restores_the_original_paste_for_each_message_not_the_model_excerpt() {
             }],
         });
     }
-    let records = super::bounded::records(&session).unwrap();
+    let records = super::bounded::records(&session, HistoryPresentation::Raw).unwrap();
     let mut cursor = None;
     for expected in bodies.iter().rev() {
         let page = page_records(&records, cursor.as_deref(), 1).unwrap();
@@ -669,7 +687,7 @@ fn prompt_offsets_count_answered_ask_results() {
             cache_control: None,
         }],
     );
-    let records = super::bounded::records(&session).unwrap();
+    let records = super::bounded::records(&session, HistoryPresentation::Raw).unwrap();
     let last: serde_json::Value = serde_json::from_str(records.last().unwrap()).unwrap();
     assert_eq!(last["message"]["content"], "last");
     assert_eq!(last["prompt_offset"], 2);
@@ -714,7 +732,7 @@ fn bounded_history_keeps_tool_and_client_ask_records() {
     );
     session.add_client_ask_record(client.clone());
 
-    let records = super::bounded::records(&session).unwrap();
+    let records = super::bounded::records(&session, HistoryPresentation::Raw).unwrap();
     let page = page_records(&records, None, 8).unwrap();
     let [client_row, tool_row] = &page.fragments[..] else {
         panic!("expected two decision rows")
@@ -769,7 +787,7 @@ fn bounded_history_keeps_a_failed_call_and_memory_entries() {
             memory,
         );
     }
-    let records = super::bounded::records(&session).unwrap();
+    let records = super::bounded::records(&session, HistoryPresentation::Raw).unwrap();
     let page = page_records(&records, None, 8).unwrap();
     let rows: Vec<serde_json::Value> = page
         .fragments
@@ -895,7 +913,7 @@ fn a_failed_tool_record_keeps_its_failure() {
             }],
         );
     }
-    let failed: Vec<_> = super::bounded::records(&session)
+    let failed: Vec<_> = super::bounded::records(&session, HistoryPresentation::Raw)
         .unwrap()
         .iter()
         .map(|record| serde_json::from_str::<serde_json::Value>(record).unwrap())
@@ -946,11 +964,12 @@ fn history_page_records_carry_the_same_row_ids_as_history() {
     );
     session.record_replay_display_message("error", None, "boom");
 
-    let records: Vec<serde_json::Value> = super::bounded::records(&session)
-        .unwrap()
-        .iter()
-        .map(|record| serde_json::from_str(record).unwrap())
-        .collect();
+    let records: Vec<serde_json::Value> =
+        super::bounded::records(&session, HistoryPresentation::Raw)
+            .unwrap()
+            .iter()
+            .map(|record| serde_json::from_str(record).unwrap())
+            .collect();
     assert_eq!(prompt, session.message_at(0).unwrap().id);
     assert_eq!(tool_results, session.message_at(2).unwrap().id);
     let stored_row_id = |index: usize, ordinal: usize| {
@@ -991,4 +1010,137 @@ fn history_page_records_carry_the_same_row_ids_as_history() {
         .find(|record| record["message"]["role"] == "error")
         .expect("error display row");
     assert!(error["message"].get("id").is_none());
+}
+
+#[test]
+fn clean_pages_preserve_turns_and_user_images_across_hidden_tool_runs() {
+    use super::bounded::{projected_page, records};
+    use crate::message::{ContentBlock, Role};
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let mut session = crate::session::Session::create_with_id("clean-pages".into(), None, None);
+    let text = |s: &str| ContentBlock::Text {
+        text: s.into(),
+        cache_control: None,
+    };
+    let image = |s: &str| ContentBlock::Image {
+        media_type: "image/png".into(),
+        data: s.into(),
+    };
+    session.add_message(Role::User, vec![text("first"), image("original")]);
+    for i in 0..260 {
+        let (name, input) = if i == 0 {
+            ("ask", serde_json::json!({"action":"withdraw"}))
+        } else {
+            ("read", serde_json::json!({"path":"hidden"}))
+        };
+        session.add_message(
+            Role::Assistant,
+            vec![ContentBlock::ToolUse {
+                id: i.to_string(),
+                name: name.into(),
+                input,
+                thought_signature: None,
+            }],
+        );
+        session.add_message(
+            Role::User,
+            vec![
+                ContentBlock::ToolResult {
+                    tool_use_id: i.to_string(),
+                    content: "private receipt".into(),
+                    is_error: None,
+                },
+                image("tool-image"),
+            ],
+        );
+    }
+    session.add_message(
+        Role::Assistant,
+        vec![
+            ContentBlock::ReasoningTrace {
+                text: "internal".into(),
+            },
+            text("done"),
+        ],
+    );
+    session.add_message(Role::User, vec![text("second")]);
+    let clean = records(&session, HistoryPresentation::Clean).unwrap();
+    let full = records(&session, HistoryPresentation::Raw).unwrap();
+    assert!(full.len() > 260);
+    assert_eq!(clean.len(), 3);
+    for hidden in [
+        "original",
+        "tool-image",
+        "private receipt",
+        "internal",
+        "hidden",
+    ] {
+        assert!(!clean.iter().any(|row| row.contains(hidden)));
+    }
+    let row = |s: &str| serde_json::from_str::<serde_json::Value>(s).unwrap();
+    assert_eq!(
+        row(&clean[0])["message"]["content"],
+        row(&full[0])["message"]["content"]
+    );
+    assert!(
+        row(&clean[0])["images"][0]["data"]
+            .as_str()
+            .unwrap()
+            .starts_with("jcode-lazy:img_")
+    );
+    assert_eq!(row(&clean[1])["message"]["content"], "done");
+    assert_eq!(row(&clean[2])["prompt_offset"], 1);
+    let page = projected_page(&clean, None, 2, HistoryPresentation::Clean).unwrap();
+    let cursor = page.before.unwrap();
+    for presentation in [HistoryPresentation::Raw, HistoryPresentation::Compact] {
+        assert!(projected_page(&full, Some(&cursor), 1, presentation).is_err());
+    }
+    let first = projected_page(&clean, Some(&cursor), 2, HistoryPresentation::Clean).unwrap();
+    assert!(first.before.is_none());
+    assert_eq!(first.fragments[0].text, clean[0]);
+}
+
+#[test]
+#[ignore]
+fn compare_history_presentations_on_copied_session() {
+    use super::bounded::{compact_error_runs, projected_page, records};
+    let path = std::env::var_os("JCODE_TEST_HISTORY_COPY").unwrap();
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let started = std::time::Instant::now();
+    let session = crate::session::Session::load_from_path(std::path::Path::new(&path)).unwrap();
+    eprintln!("load {:?}", started.elapsed());
+    for (name, view) in [
+        ("compact", HistoryPresentation::Compact),
+        ("clean", HistoryPresentation::Clean),
+    ] {
+        for _ in 0..3 {
+            let start = std::time::Instant::now();
+            let rows = records(&session, view).unwrap();
+            let rows = if view == HistoryPresentation::Compact {
+                compact_error_runs(&rows)
+            } else {
+                rows
+            };
+            let page = projected_page(&rows, None, 128, view).unwrap();
+            let time = start.elapsed();
+            let mut pages = 1;
+            let mut cursor = page.before;
+            while cursor.is_some() {
+                cursor = projected_page(&rows, cursor.as_deref(), 128, view)
+                    .unwrap()
+                    .before;
+                pages += 1;
+            }
+            eprintln!(
+                "{} build={:?} rows={} total_bytes={} pages={} tail_bytes={} tail_rows={}",
+                name,
+                time,
+                rows.len(),
+                rows.iter().map(String::len).sum::<usize>(),
+                pages,
+                page.fragments.iter().map(|f| f.text.len()).sum::<usize>(),
+                page.fragments.len()
+            );
+        }
+    }
 }

@@ -355,6 +355,7 @@ impl ClientConnection {
                 before,
                 limit,
                 compact_error_runs,
+                clean_chat,
             } => {
                 if handle_history_page(
                     id,
@@ -363,7 +364,13 @@ impl ClientConnection {
                     &self.writer,
                     before,
                     limit,
-                    compact_error_runs,
+                    if clean_chat {
+                        super::super::client_state::HistoryPresentation::Clean
+                    } else if compact_error_runs {
+                        super::super::client_state::HistoryPresentation::Compact
+                    } else {
+                        super::super::client_state::HistoryPresentation::Raw
+                    },
                 )
                 .await
                 .is_err()
