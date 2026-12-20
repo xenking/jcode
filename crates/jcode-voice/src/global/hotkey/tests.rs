@@ -12,7 +12,6 @@ fn decoder_chords_repeat_and_release() {
     let mut d = Decoder::default();
     assert_eq!(d.event(1, F23 as u16, 1), None);
     d.event(1, F23 as u16, 0);
-    // Hardware order: synthetic Meta, then Shift, then F23.
     d.event(1, 125, 1);
     d.event(1, 42, 1);
     assert_eq!(d.event(1, F23 as u16, 1), Some(Edge::Press));
@@ -40,7 +39,6 @@ fn shift_before_copilot_spawns_but_synthetic_shift_holds() {
     assert_eq!(d.event(1, F23 as u16, 1), Some(Edge::Spawn));
     assert_eq!(d.event(1, 42, 0), None);
     assert_eq!(d.event(1, F23 as u16, 0), Some(Edge::Release));
-    // Right Shift is never synthesized.
     let mut d = Decoder::default();
     d.event(1, 125, 1);
     d.event(1, 42, 1);
@@ -55,7 +53,6 @@ fn spawned_window_adopts_a_held_key_or_falls_back_to_a_tap() {
         if held {
             send(&mut writer, 1, 42, 1);
             send(&mut writer, 1, 125, 1);
-            // Lost to the opener's routing lock, still physically down.
             let routing = Lock::take(&dir.join("routing.lock")).unwrap();
             send(&mut writer, 1, F23 as u16, 1);
             assert!(listener.poll().is_empty());
@@ -178,8 +175,6 @@ fn confirm_active_at_does_not_steal_focus_from_peer_activated_after_query() {
     let mut desktop = Registration::new(dir.clone()).unwrap();
 
     companion.update(Some(true), true).unwrap();
-    // Companion records pre-query timestamp, then Desktop gains focus *after*
-    // that timestamp while the Niri query was in flight.
     let observed_at = now().unwrap();
     std::thread::sleep(Duration::from_millis(2));
     desktop.update(Some(true), true).unwrap();
@@ -247,7 +242,6 @@ fn capability_bitmap_and_native_abi() {
 }
 fn fake_listener() -> (Listener, File, PathBuf) {
     let dir = temp();
-    // Only a private anonymous pipe, no devices.
     let (read, write) = jcode_sys::pipe().unwrap();
     for fd in [&read, &write] {
         jcode_sys::set_nonblocking(fd).unwrap();
@@ -432,7 +426,6 @@ fn unsafe_directory_is_rejected() {
 }
 fn fn_listener() -> (Listener, File, PathBuf) {
     let (mut listener, writer, dir) = fake_listener();
-    // Not via set_fn_trigger: that reopens real devices.
     listener.fn_trigger = true;
     (listener, writer, dir)
 }
@@ -459,14 +452,12 @@ fn bare_fn_hold_arms_then_releases() {
 }
 #[test]
 fn quick_fn_tap_is_a_tap_and_fn_chords_never_record() {
-    // Tap shorter than the arming delay.
     let (mut listener, mut writer, dir) = fn_listener();
     send(&mut writer, 1, KEY_FN as u16, 1);
     send(&mut writer, 1, KEY_FN as u16, 0);
     assert_eq!(listener.poll(), vec![Edge::FnTap], "short bare tap");
     age_fn(&mut listener);
     assert!(listener.poll().is_empty());
-    // Fn+F-key (brightness) before arming.
     send(&mut writer, 1, KEY_FN as u16, 1);
     send(&mut writer, 1, 225, 1);
     send(&mut writer, 1, 225, 0);
@@ -474,7 +465,6 @@ fn quick_fn_tap_is_a_tap_and_fn_chords_never_record() {
     assert!(listener.poll().is_empty());
     send(&mut writer, 1, KEY_FN as u16, 0);
     assert!(listener.poll().is_empty());
-    // Fn while Ctrl is already down.
     send(&mut writer, 1, 29, 1);
     send(&mut writer, 1, KEY_FN as u16, 1);
     assert!(listener.poll().is_empty());
@@ -560,7 +550,6 @@ fn stuck_fn_press_arrives_as_repeats_and_ends_when_they_stop() {
     assert_eq!(listener.poll(), vec![Edge::FnPress]);
     send(&mut writer, 1, KEY_FN as u16, 2);
     assert!(listener.poll().is_empty(), "repeats while held");
-    // Repeats stop with no key-up: released.
     listener.fn_last = Some(Instant::now() - FN_REPEAT_LOST);
     assert_eq!(listener.poll(), vec![Edge::FnRelease]);
     assert!(listener.poll().is_empty());
@@ -577,18 +566,15 @@ fn right_shift_trigger_taps_holds_and_types_capitals() {
     let (mut listener, mut writer, dir) = fn_listener();
     listener.fn_key = KEY_RIGHTSHIFT;
     let rs = KEY_RIGHTSHIFT as u16;
-    // Bare tap.
     send(&mut writer, 1, rs, 1);
     send(&mut writer, 1, rs, 0);
     assert_eq!(listener.poll(), vec![Edge::FnTap]);
-    // Bare hold.
     send(&mut writer, 1, rs, 1);
     assert!(listener.poll().is_empty());
     age_fn(&mut listener);
     assert_eq!(listener.poll(), vec![Edge::FnPress]);
     send(&mut writer, 1, rs, 0);
     assert_eq!(listener.poll(), vec![Edge::FnRelease]);
-    // Right Shift + a letter (typing a capital) is never a trigger.
     send(&mut writer, 1, rs, 1);
     send(&mut writer, 1, 30, 1);
     send(&mut writer, 1, 30, 0);

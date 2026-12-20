@@ -218,9 +218,6 @@ pub(super) async fn handle_clear_session(
         remove_session_interrupt_queue(soft_interrupt_queues, client_session_id).await;
     }
 
-    // `/clear` creates a genuinely fresh session. Do not migrate the old
-    // session's swarm membership or plan participation to the replacement:
-    // doing so lets a subsequent plan snapshot repopulate the cleared UI.
     let (swarm_id_for_update, swarm_enabled, friendly_name) = {
         let mut members = swarm_members.write().await;
         let member = if retire_source {
@@ -249,9 +246,6 @@ pub(super) async fn handle_clear_session(
         )
         .await;
     }
-    // The connection remains subscribed across `/clear`, so there is no later
-    // subscribe request to register the replacement session. Register it as a
-    // fresh root while deliberately leaving the old swarm and plan behind.
     ensure_client_swarm_member(
         &new_id,
         client_connection_id,
@@ -625,10 +619,6 @@ pub(super) async fn handle_subscribe(
             let mut members = swarm_members.write().await;
             if let Some(member) = members.get_mut(client_session_id) {
                 old_swarm_id = member.swarm_id.clone();
-                // Existing members include reconnects and daemon-restored
-                // sessions. Keep their persisted swarm id so an intentional
-                // resume retains its workers and plan. Only a newly inserted
-                // root receives the new session-scoped identity.
                 let new_swarm_id = if inserted_swarm_member {
                     swarm_id_for_session(client_session_id)
                 } else {
@@ -854,8 +844,6 @@ pub(super) async fn handle_subscribe(
         ],
     );
 
-    // Re-send the current swarm plan so a reconnecting client renders the
-    // plan graph immediately instead of waiting for the next plan mutation.
     send_swarm_plan_to_session(client_session_id, swarm_members, swarm_plans).await;
 
     // Issue #1651: tell a reattaching owner about idle headless workers the
@@ -914,9 +902,6 @@ pub(super) async fn handle_reload(
             "handle_reload: skipping non-forced reload for client_session_id={} (no strictly-newer binary)",
             client_session_id
         ));
-        // Tell the requester this was a deliberate no-op (not a silent success)
-        // so callers like `jcode server reload` can report "already up to date"
-        // distinctly from an actual reload.
         let _ = client_event_tx.send(ServerEvent::ReloadProgress {
             step: "skip".to_string(),
             message: "Server already running the newest binary; no reload needed.".to_string(),
@@ -1622,9 +1607,6 @@ pub(super) async fn handle_resume_session(
             // serialize history I/O, MCP discovery, or a recovery provider turn.
             drop(resume_guard);
             drop(restore_lease);
-
-            // Route metadata was captured before the restored agent became
-            // available to recovery workers.
 
             lap("agent_route");
             let attach_ms = attach_start.elapsed().as_millis();

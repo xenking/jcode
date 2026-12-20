@@ -37,10 +37,6 @@ mod tests {
         assert!(lmstudio.contains("Local Server"), "{lmstudio}");
     }
 
-    // Verify the extracted next-step hints are byte-identical to what login.rs
-    // printed before extraction. A `\` line continuation swallows the newline *and*
-    // the following indentation, so a mis-indented continuation silently changes
-    // user-facing text while still compiling.
     #[test]
     fn extracted_hints_match_the_strings_login_printed_before_extraction() {
         assert_eq!(

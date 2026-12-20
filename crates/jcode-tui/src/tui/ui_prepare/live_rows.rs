@@ -10,8 +10,6 @@ pub(super) fn refresh(
 ) -> (Arc<PreparedMessages>, &'static str) {
     let messages = app.display_messages();
     let mut body = base.prepared;
-    // The low version bit encodes pinned-todo visibility. Keep the full path
-    // for layout changes, incomplete tracking, or pending deferred diagrams.
     if base.key.messages_version % 2 != key.messages_version % 2
         || body.message_boundaries.len() != base.msg_count
         || body.mermaid_pending_epoch.is_some()

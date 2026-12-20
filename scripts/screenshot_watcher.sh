@@ -43,7 +43,6 @@ capture_signal() {
         cat "$signal_path" | jq . 2>/dev/null || true
     fi
 
-    # Small delay to ensure UI is fully rendered
     sleep 0.15
 
     # Focus window if ID provided, otherwise use current focus
@@ -52,7 +51,6 @@ capture_signal() {
         sleep 0.1
     fi
 
-    # Capture screenshot
     niri msg action screenshot-window --path "$output_path"
 
     # Clear the signal
@@ -62,7 +60,6 @@ capture_signal() {
     echo ""
 }
 
-# Try inotifywait first, fall back to polling
 if command -v inotifywait &>/dev/null; then
     echo "Using inotifywait for efficient watching..."
     inotifywait -m -e create -e modify "$SIGNAL_DIR" 2>/dev/null | while read -r dir event file; do

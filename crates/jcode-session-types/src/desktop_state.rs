@@ -381,7 +381,6 @@ mod tests {
             rejection("draft/p1", json!({"v":2,"text":""})),
             DesktopStateRejection::Invalid
         );
-        // Another machine's resource is not a session of this daemon.
         assert_eq!(
             rejection(
                 "panel/p1",

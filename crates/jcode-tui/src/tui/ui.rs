@@ -915,8 +915,6 @@ struct BodyCacheEntry {
 }
 
 const BODY_CACHE_MAX_ENTRIES: usize = 8;
-// Keep enough room for a single large transcript snapshot so long sessions do not
-// fall off a hard per-entry cache cliff and get rebuilt every frame.
 const BODY_CACHE_MAX_BYTES: usize = 32 * 1024 * 1024;
 const BODY_OVERSIZED_CACHE_MAX_ENTRIES: usize = 2;
 
@@ -1089,8 +1087,6 @@ struct FullPrepCacheEntry {
 }
 
 const FULL_PREP_CACHE_MAX_ENTRIES: usize = 4;
-// Full prepared frames duplicate some body data, so give them enough headroom to
-// retain the active large transcript instead of forcing full recomposition.
 const FULL_PREP_CACHE_MAX_BYTES: usize = 24 * 1024 * 1024;
 const FULL_PREP_OVERSIZED_CACHE_MAX_ENTRIES: usize = 2;
 
@@ -1275,8 +1271,6 @@ pub(crate) fn release_idle_render_caches() {
     clear_copy_viewport_snapshot();
     clear_side_panel_render_caches();
     inline_image_ui::clear_staged_payloads();
-    // Unlike clear_cache(), this retains on-disk image artifacts and registered
-    // diagrams. They are needed to reconstruct exactly the same view on wake.
     crate::tui::mermaid::clear_image_state();
 }
 

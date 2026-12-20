@@ -243,7 +243,6 @@ fn settled_open_and_wait_are_one_owner_decision() {
     assert_eq!(waiter.content, answer);
     assert_eq!(visited(&session).1, rendered_prompts(&session));
 
-    // An unrelated wait with identical text remains an owner decision.
     session.add_message(
         Role::Assistant,
         vec![call(
@@ -256,7 +255,6 @@ fn settled_open_and_wait_are_one_owner_decision() {
     assert_eq!(visited(&session).0, 2);
     assert_eq!(visited(&session).1, rendered_prompts(&session));
 
-    // A second distinct open and answer is not merged by content.
     session.add_message(
         Role::Assistant,
         vec![call("open-2", serde_json::json!({"action":"open"}))],

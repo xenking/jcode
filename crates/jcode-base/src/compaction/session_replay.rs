@@ -175,7 +175,6 @@ impl CompactionManager {
                     crate::logging::warn(&format!(
                         "[compaction] Could not load plan for {session_id}: {error}"
                     ));
-                    // Keep the prefix stable if the store later becomes readable.
                     self.plan_context = Some(String::new());
                     checkpoint_changed = true;
                 }

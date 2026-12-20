@@ -125,7 +125,6 @@ def collect(root, instance, region, initialize):
                     atomic_json(path, event)
                 elif json.loads(path.read_text()) != event:
                     raise ValueError("conflicting gateway receipt")
-        # Permanent event files make retry safe even after a crash before this write.
         if last != state["cursor"]:
             state["cursor"] = last
             atomic_json(checkpoint, state)

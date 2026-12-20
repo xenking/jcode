@@ -390,7 +390,6 @@ impl Governance {
                 };
                 Reply::Snapshot(self.inspect(swarm, native).await)
             }
-            // Handled under its own mutation gate above.
             Request::Submit { op, .. } => Reply::Submitted {
                 outcome: refused_submit(Some(op), Refusal::NotVisible),
             },

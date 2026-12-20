@@ -39,7 +39,6 @@ pub fn drain_saves_for_shutdown(timeout: std::time::Duration) -> bool {
     loop {
         match SAVES_IN_FLIGHT.try_write() {
             Ok(guard) => {
-                // Leak the guard: saves stay blocked until the process exits.
                 std::mem::forget(guard);
                 return true;
             }
@@ -373,8 +372,6 @@ impl Session {
         if self.is_ephemeral() {
             return Ok(());
         }
-        // Remote `/restart` and `/reload` save the client's stub; writing it as a
-        // snapshot wiped the server-owned transcript and deleted its journal.
         if self.persist_state.transcript_stripped && snapshot_path.exists() {
             bail!(
                 "refusing to checkpoint transcript-less stub of session {} over the persisted transcript",
@@ -474,8 +471,6 @@ impl Session {
             session.schedule_checkpoint_after_corrupt_journal(&journal_path);
         }
         if snapshot_duplicates > 0 || dedupe.found_duplicates() {
-            // Rewrite a clean snapshot (and drop the stale journal) on the next
-            // save so the repair is durable.
             session.mark_messages_full_dirty();
             crate::logging::event_warn(
                 "SESSION_PERSISTENCE",
@@ -592,8 +587,6 @@ impl Session {
                 .map(|message| message.id),
         );
         let mut session = Self::session_from_startup_stub(stub);
-        // Metadata changes on large sessions are journaled instead of forcing
-        // a full snapshot rewrite, so the journal holds the latest metadata.
         apply_latest_journal_meta(
             &mut session,
             &session_journal_path_from_snapshot(&path),
@@ -659,8 +652,6 @@ impl Session {
         }
         #[cfg(unix)]
         std::fs::File::open(path.parent().expect("session directory"))?.sync_all()?;
-        // Verify the replay boundary without reconstructing a second transcript
-        // or buffering the entire snapshot in memory.
         let stub: SessionStartupStub = serde_json::from_reader(BufReader::new(snapshot))?;
         let mut dedupe = JournalReplayDedupe::with_ids(
             stub.updated_at,
@@ -690,7 +681,6 @@ impl Session {
         if self.is_ephemeral() || self.externally_stored {
             return Ok(());
         }
-        // Shutdown waits for this guard so it cannot exit mid-checkpoint.
         let pre_start = Instant::now();
         let _save_guard = SAVES_IN_FLIGHT
             .read()
@@ -701,9 +691,6 @@ impl Session {
         // "unknown" and hide the session's real route from swarm lists.
         self.normalize_placeholder_model();
         let overrides_ms = pre_start.elapsed().as_millis() - guard_ms;
-        // A session that migrated to another machine (or whose on-disk copy was
-        // replaced by a newer returned transcript) must not be overwritten by
-        // this stale in-memory copy.
         let lease = self.migration_lease_block();
         let pre_ms = pre_start.elapsed().as_millis();
         if pre_ms >= 50 {
@@ -1070,7 +1057,6 @@ mod tests {
         session.persist_state.snapshot_exists = true;
         session.persist_state.messages_len = 3;
         session.strip_transcript_for_remote_client();
-        // `/restart` changes status, which forces a full snapshot.
         session.mark_reloaded();
 
         let error = session

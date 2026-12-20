@@ -157,7 +157,6 @@ async fn long_sse_stream_queues_only_new_payload_and_backpressures_the_reader() 
                 }
             }
         }
-        // A large early result appears once, not once per subsequent frame.
         assert_eq!((events, text, output, inputs), (N + 2, N, OUTPUT, N));
     };
     tokio::join!(read, drain);

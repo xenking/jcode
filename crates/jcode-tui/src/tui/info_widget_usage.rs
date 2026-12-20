@@ -422,7 +422,6 @@ impl LimitBar<'_> {
             if UnicodeWidthStr::width(full.as_str()) <= budget {
                 full
             } else if left_pct == 0 {
-                // On narrow rows the reset matters more than a zero balance.
                 format!(" resets {reset}")
             } else {
                 percentage_suffix
@@ -733,7 +732,6 @@ mod tests {
             }),
             ..Default::default()
         };
-        // Live layout places the usage widget at 29 columns.
         let framed = render_usage_widget(&data, Rect::new(0, 0, 27, 2));
         let backend = ratatui::backend::TestBackend::new(29, 4);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();

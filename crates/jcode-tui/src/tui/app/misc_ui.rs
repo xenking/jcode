@@ -318,8 +318,6 @@ impl App {
         let prompt = self.cost.remote_call.prompt_tokens;
         self.cost.remote_call.missing = prompt.is_none() || usage.output_tokens.is_none();
         if !accepted || self.streaming.streaming_context_stale || prompt == Some(0) {
-            // Keep observed cache buckets, but no failed, absent or empty
-            // prompt establishes a fresh reusable prefix or renews a TTL.
             if usage.cache_read_input_tokens.is_some()
                 || usage.cache_creation_input_tokens.is_some()
             {
@@ -391,8 +389,6 @@ impl App {
     /// Never treat an OpenAI-compatible profile as a first-party OpenAI key.
     fn price_route(&self) -> Option<(String, String)> {
         use crate::tui::TuiState;
-        // A hosted model/account observation is display metadata. Even an
-        // exact match lacks the final call's service tier and cache TTL split.
         if self.cost.remote_call.response_only
             || self.is_serverless_session()
             || (!self.is_remote && self.provider.relays_remote_agent_activity())
@@ -440,7 +436,6 @@ impl App {
         let key = format!("{source}|{model}|{}", tier.as_deref().unwrap_or(""));
         if self.cost.cached_price_model.as_ref() != Some(&key) {
             let rates = UsagePricing::resolve(source, model, tier.as_deref());
-            // Retry misses after background catalog refresh. No generic rates.
             self.cost.cached_price_model = rates.map(|_| key);
             self.cost.cached_rates = rates;
         }
@@ -600,7 +595,6 @@ mod cache_cost_tests {
     #[test]
     fn openai_cache_writes_replace_uncached_input_cost() {
         let pricing = UsagePricing::resolve("openai:api-key", "gpt-6-astra", None).unwrap();
-        // 10K total = 2K ordinary + 6K cache reads + 2K cache writes.
         let cost = pricing.cost_for_usage(10_000, 100, 6_000, 2_000).unwrap();
         let expected = (2_000.0 * 10.0 + 6_000.0 + 2_000.0 * 12.5 + 100.0 * 50.0) / 1_000_000.0;
         assert!((cost - expected).abs() < 0.000001, "{cost} != {expected}");

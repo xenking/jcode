@@ -63,9 +63,6 @@ impl App {
         .to_lowercase();
         let pinned = self.session.pinned_skill_names();
         let known = self.known_skills();
-        // A skill typed out in full keeps its meaning: Enter submits
-        // `/mode <skill>` as typed, replacing the session's modes, instead of
-        // turning into a toggle row that needs a second Enter.
         let exact = known
             .iter()
             .any(|(name, _, _)| name == typed)
@@ -85,7 +82,6 @@ impl App {
                 (rank, name)
             })
             .collect();
-        // Stable: names are already sorted, so each group stays alphabetical.
         rows.sort_by_key(|(rank, _)| *rank);
         let mut suggestions: Vec<(String, &'static str)> = exact
             .into_iter()

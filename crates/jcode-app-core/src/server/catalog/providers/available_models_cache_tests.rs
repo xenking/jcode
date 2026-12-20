@@ -80,7 +80,6 @@ impl Provider for GatedProvider {
     }
 }
 
-// Release a blocked worker even if an assertion or timeout unwinds the test.
 struct Release(Option<std::sync::mpsc::Sender<()>>);
 impl Drop for Release {
     fn drop(&mut self) {
@@ -132,8 +131,6 @@ async fn offloaded_catalog_releases_agent_and_validates_selection_before_metadat
             .await
             .unwrap()
             .unwrap();
-        // On the current-thread runtime this also proves the catalog isn't
-        // running synchronously on the async worker. The gate is still closed.
         let mut guard = agent
             .try_lock()
             .expect("cold build must release the agent lock");

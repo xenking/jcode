@@ -379,8 +379,6 @@ async fn accept<F: Inbound>(
                 let pool = Arc::clone(&pool);
                 clients.spawn(async move {
                     let Ok(connection) = incoming.await else { return };
-                    // Read the files now so a key revoked a moment ago is
-                    // refused even before the next timed reload.
                     policy.reload();
                     let mut peers = policy.peers();
                     let Some(role) = peers.borrow_and_update().role(connection.remote_id()) else {

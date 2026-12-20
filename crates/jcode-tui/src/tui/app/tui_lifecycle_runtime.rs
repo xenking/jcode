@@ -109,9 +109,6 @@ impl App {
             .map(|s| s.to_string())
             .unwrap_or_else(|| session_id.to_string());
         let session_icon = crate::id::session_icon(&session_name);
-        // Keep the live terminal title aligned with /resume: an explicit rename
-        // wins, then the generated title. A todo group is a lane label, so it is
-        // only a last resort for sessions that have no title at all.
         let todo_title = (self.session.custom_title().is_none() && self.session.title().is_none())
             .then(|| crate::todo::load_session_title(session_id))
             .flatten();
@@ -347,7 +344,6 @@ impl App {
         if server_count > 0 {
             drop(manager);
 
-            // Log configured servers
             crate::logging::info(&format!("MCP: Found {} server(s) in config", server_count));
 
             let (successes, failures) = {
@@ -356,7 +352,6 @@ impl App {
                 // slow initialize handshake.
                 let manager = self.mcp_manager.read().await;
                 let result = manager.connect_all().await.unwrap_or((0, Vec::new()));
-                // Cache server names with tool counts
                 let servers = manager.connected_servers().await;
                 let all_tools = manager.all_tools().await;
                 self.mcp_server_names = servers
@@ -369,7 +364,6 @@ impl App {
                 result
             };
 
-            // Show connection results
             if successes > 0 {
                 let msg = format!("MCP: Connected to {} server(s)", successes);
                 crate::logging::info(&msg);
@@ -393,7 +387,6 @@ impl App {
             }
         }
 
-        // Register self-dev tools if this is a canary session
         if self.session.is_canary() {
             self.registry.register_selfdev_tools().await;
         }
@@ -405,7 +398,6 @@ impl App {
             self.apply_restored_reload_input(restored);
         }
         if let Ok(session) = Session::load(session_id) {
-            // Count stats before restoring
             let mut user_turns = 0;
             let mut assistant_turns = 0;
             let mut estimated_tokens = 0;
@@ -437,7 +429,6 @@ impl App {
                 self.session.id(),
                 &self.session.injected_memory_ids(),
             );
-            // Clear the saved provider_session_id since it's no longer valid
             self.session.forget_provider_session();
             let mut restored_model = false;
             if let Some(model) = self.session.model().map(str::to_owned) {
@@ -486,7 +477,6 @@ impl App {
                 });
             }
             self.update_context_limit_for_model(&active_model, None);
-            // Mark session as active now that it's being used again
             self.session.mark_active();
             self.set_side_panel_snapshot(
                 crate::side_panel::snapshot_for_session(session_id).unwrap_or_default(),
@@ -494,7 +484,6 @@ impl App {
             crate::telemetry::begin_resumed_session(self.provider.name(), &active_model);
             crate::logging::info(&format!("Restored session: {}", session_id));
 
-            // Build stats message
             let total_turns = user_turns + assistant_turns;
             let stats = if total_turns > 0 {
                 format!(
@@ -512,14 +501,10 @@ impl App {
                 .is_some();
             let message = format!("Reload complete - continuing.{}", stats);
 
-            // A status line, not a transcript row: the daemon resumes the turn
-            // in place, so no synthetic message belongs in the conversation.
             if total_turns > 0 || has_reload_ctx {
                 self.set_status_notice(message);
             }
 
-            // Continuation is daemon-owned. Never queue a synthetic prompt
-            // from the client: it would be attributed to the user.
             let reload_ctx = ReloadContext::load_for_session(session_id).ok().flatten();
             let background_task_note = super::reload_persisted_background_tasks_note(session_id);
             let directive = ReloadContext::recovery_directive(
@@ -550,7 +535,6 @@ impl App {
         } else {
             crate::logging::error(&format!("Failed to restore session: {}", session_id));
 
-            // Check if this was a reload that failed - inject failure message if so
             if let Ok(Some(ctx)) = ReloadContext::load_for_session(session_id) {
                 ReloadContext::log_recovery_outcome(
                     "local_restore",

@@ -669,7 +669,6 @@ fn live_api_cost_reprices_late_cache_and_settles_only_at_request_boundaries() {
             },
             None,
         );
-        // Output-only update on the *same* call, even after compaction.
         app.handle_server_event(live_cost_report(0, 3_000, None, None), &mut remote);
         assert!((app.cost.total_cost - 0.052).abs() < 1e-6);
         assert_eq!(app.token_accounting.total_input_tokens, 10_000);
@@ -695,7 +694,6 @@ fn live_api_cost_reprices_late_cache_and_settles_only_at_request_boundaries() {
         assert!(app.cost.remote_call.closed);
         assert!((app.cost.total_cost - 0.07825).abs() < 1e-6);
         drop(app);
-        // The native transport owns this charge, not an attached client.
         assert!(crate::provider_activity::spend_snapshot("openai:api-key").is_none());
     });
 }
@@ -752,7 +750,6 @@ fn live_api_cost_keeps_history_and_rounds_only_the_latest_report() {
         assert_eq!(app.token_accounting.total_input_tokens, 10_000);
         assert_eq!(app.token_accounting.total_output_tokens, 3_000);
         drop(app);
-        // The native transport owns this charge, not an attached client.
         assert!(crate::provider_activity::spend_snapshot("openai:api-key").is_none());
     });
 }
@@ -807,7 +804,6 @@ fn live_api_cost_ignores_stale_turns_and_never_rebills_on_exit() {
         app.note_output_for_cost(&"word".repeat(100));
         assert!((app.cost.total_cost - 0.055).abs() < 1e-6);
         drop(app);
-        // The native transport owns this charge, not an attached client.
         assert!(crate::provider_activity::spend_snapshot("openai:api-key").is_none());
     });
 }

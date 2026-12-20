@@ -172,7 +172,6 @@ impl NotificationDispatcher {
             action, description, request_id
         );
 
-        // Build rich HTML email with approve/deny buttons
         let reply_to = self
             .config
             .email_from
@@ -231,7 +230,6 @@ impl NotificationDispatcher {
             return;
         }
 
-        // ntfy.sh — uses SAFE body (may be publicly readable)
         if let Some(ref topic) = self.config.ntfy_topic {
             let client = self.client.clone();
             let url = format!("{}/{}", self.config.ntfy_server, topic);
@@ -244,7 +242,6 @@ impl NotificationDispatcher {
             });
         }
 
-        // Desktop notification — uses DETAILED body (local machine, private)
         if self.config.desktop_notifications {
             let title = title.to_string();
             let body = detailed_body.to_string();
@@ -257,8 +254,6 @@ impl NotificationDispatcher {
             });
         }
 
-        // Email — uses DETAILED body (sent to your own address, private)
-        // If email_html_override is provided, send it directly as HTML.
         if self.config.email_enabled
             && let (Some(to), Some(host), Some(from)) = (
                 &self.config.email_to,
@@ -296,15 +291,10 @@ impl NotificationDispatcher {
             });
         }
 
-        // Message channels (Telegram, Discord, etc.) — uses DETAILED body
         let channel_text = format!("*{}*\n\n{}", title, detailed_body);
         self.channels.send_all(&channel_text);
     }
 }
-
-// ---------------------------------------------------------------------------
-// ntfy.sh
-// ---------------------------------------------------------------------------
 
 async fn send_ntfy(
     client: &reqwest::Client,
@@ -431,10 +421,6 @@ fn macos_notification_broker_app_path() -> Option<std::path::PathBuf> {
         return Some(path.into());
     }
     let home = jcode_env::home_dir()?;
-    // Current location: hidden beside the inbox so Spotlight and Launchpad do
-    // not list the faceless helper as a second "Jcode" app. Older CLIs
-    // published it in ~/Applications; keep using that copy until the next
-    // interactive launch migrates it.
     let current = home
         .join(".jcode")
         .join("notifications")
@@ -842,10 +828,6 @@ pub fn send_desktop_notification_rich(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Desktop (notify-send)
-// ---------------------------------------------------------------------------
-
 fn send_desktop(title: &str, body: &str, urgency: &str) {
     // On macOS notify-send does not exist; route through Notification Center.
     #[cfg(target_os = "macos")]
@@ -873,16 +855,11 @@ fn send_desktop(title: &str, body: &str, urgency: &str) {
                 logging::warn(&format!("notify-send exited with {}", status));
             }
             Err(e) => {
-                // notify-send not available - not an error, just skip
                 logging::info(&format!("notify-send unavailable: {}", e));
             }
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// IMAP reply polling
-// ---------------------------------------------------------------------------
 
 /// Run an IMAP polling loop checking for replies to ambient emails.
 /// Should be spawned as a tokio task alongside the ambient runner.
@@ -916,7 +893,6 @@ pub async fn imap_reply_loop(config: SafetyConfig) {
     ));
 
     loop {
-        // Run synchronous IMAP in a blocking task
         let h = host.clone();
         let u = user.clone();
         let p = pass.clone();
@@ -973,14 +949,9 @@ pub async fn imap_reply_loop(config: SafetyConfig) {
             }
         }
 
-        // Poll every 60 seconds
         tokio::time::sleep(std::time::Duration::from_secs(60)).await;
     }
 }
-
-// ---------------------------------------------------------------------------
-// Formatting helpers
-// ---------------------------------------------------------------------------
 
 fn cycle_failure_notification(transcript: &AmbientTranscript) -> (String, String) {
     let reason = transcript
@@ -1047,7 +1018,6 @@ fn format_cycle_body_detailed(transcript: &AmbientTranscript) -> String {
         ));
     }
 
-    // Include full conversation transcript if available
     if let Some(ref conversation) = transcript.conversation {
         lines.push(String::new());
         lines.push("---".to_string());

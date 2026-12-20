@@ -76,8 +76,6 @@ pub(super) fn classify(
     {
         return None;
     }
-    // Bound the shortfall by the current input count. Counts alone do not tell
-    // us how much of the earlier request is a common cacheable prefix.
     let mut shrink_note = None;
     let (expected, missed) = if low_read
         && let Some(prefix_tokens) = prefix_tokens

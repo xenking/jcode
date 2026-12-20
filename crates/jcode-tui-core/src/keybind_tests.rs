@@ -69,7 +69,6 @@ fn ctrl_shift_letter_matches_uppercase_and_lowercase_encodings() {
     let mods = KeyModifiers::CONTROL | KeyModifiers::SHIFT;
     assert!(binding.matches(KeyCode::Char('e'), mods));
     assert!(binding.matches(KeyCode::Char('E'), mods));
-    // Plain Ctrl+E (no Shift) must not trigger the shifted binding.
     assert!(!binding.matches(KeyCode::Char('e'), KeyModifiers::CONTROL));
 }
 
@@ -221,8 +220,6 @@ fn test_scroll_amount_cmd_shift_jk_line_scroll() {
 
 #[test]
 fn test_scroll_amount_ctrl_shift_jk_line_scroll() {
-    // Ctrl+Shift+K / Ctrl+Shift+J line-scroll up / down. This is the shifted
-    // counterpart to the un-shifted Ctrl+J/K prompt navigation.
     let mut keys = test_scroll_keys();
     keys.up_fallback = None;
     keys.down_fallback = None;
@@ -243,8 +240,6 @@ fn test_scroll_amount_ctrl_shift_jk_line_scroll() {
 
 #[test]
 fn test_prompt_jump_ctrl_jk() {
-    // Ctrl+K / Ctrl+J (un-shifted) move up / down by prompt: the primary
-    // default that survives a stock Ghostty + tiling-WM setup.
     let keys = test_scroll_keys();
     assert_eq!(
         keys.prompt_jump(KeyCode::Char('k'), KeyModifiers::CONTROL),

@@ -48,8 +48,6 @@ pub fn char_index_to_byte_offset(s: &str, char_index: usize) -> usize {
         .unwrap_or(s.len())
 }
 
-// ========== DisplayMessage Helpers ==========
-
 pub(crate) trait DisplayMessageRoleExt {
     /// Return the role that should be used for rendering.
     ///
@@ -166,12 +164,10 @@ mod tests {
         assert_eq!(byte_offset_to_char_index("hello", 3), 3);
         assert_eq!(byte_offset_to_char_index("hello", 5), 5);
 
-        // Korean: each char is 3 bytes
         assert_eq!(byte_offset_to_char_index("한글", 0), 0);
         assert_eq!(byte_offset_to_char_index("한글", 3), 1);
         assert_eq!(byte_offset_to_char_index("한글", 6), 2);
 
-        // Mixed
         assert_eq!(byte_offset_to_char_index("a한b", 0), 0);
         assert_eq!(byte_offset_to_char_index("a한b", 1), 1);
         assert_eq!(byte_offset_to_char_index("a한b", 4), 2);
@@ -181,7 +177,6 @@ mod tests {
     #[test]
     fn test_char_boundary_helpers() {
         let s = "한글test";
-        // "한" is bytes 0..3, "글" is bytes 3..6, "test" is bytes 6..10
         assert_eq!(prev_char_boundary(s, 3), 0);
         assert_eq!(prev_char_boundary(s, 6), 3);
         assert_eq!(prev_char_boundary(s, 7), 6);

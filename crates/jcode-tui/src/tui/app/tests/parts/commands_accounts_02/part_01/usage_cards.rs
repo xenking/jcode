@@ -208,7 +208,6 @@ fn test_usage_card_reset_balances() {
             ..Default::default()
         }]);
         let content = &app.display_messages().last().unwrap().content;
-        // Held resets lead the card; none held draws nothing.
         assert_eq!(content.contains("✦ 3 resets"), count == 3, "{content}");
         assert!(!content.contains("Banked resets"), "{content}");
         assert!(!content.contains("no data"));

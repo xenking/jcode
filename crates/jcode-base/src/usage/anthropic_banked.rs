@@ -142,7 +142,6 @@ pub(super) fn banked_from_status(
             expires_at = Some(ends);
         }
     }
-    // Soonest expiry first, grants without an expiry last.
     grants.sort_by_key(|(ends, _)| (ends.is_none(), *ends));
     Some(AnthropicBankedResets {
         account_label: account_label.map(str::to_owned),
@@ -269,11 +268,8 @@ mod tests {
     #[test]
     fn grant_status_matrix_counts_unexpired_resets_and_spends_only_the_next_grant() {
         let banked = banked_from_status(&matrix(serde_json::json!({})), None, now()).unwrap();
-        // 2 + 1 + 1 + 1 left on grants that have not expired or run out.
         assert_eq!(banked.available_count, 5);
-        // Only the server-selected grant is spendable, and its two resets count.
         assert_eq!(banked.usable_count, 2);
-        // The paused grant still holds a live reset and expires first.
         assert_eq!(banked.expires_at.as_deref(), Some("2026-12-01T00:00:00Z"));
         assert_eq!(
             statuses(&banked),

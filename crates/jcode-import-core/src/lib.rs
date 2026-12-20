@@ -1035,8 +1035,6 @@ pub fn load_cursor_external_session(
     path: &Path,
     include_tools: bool,
 ) -> ImportCoreResult<Option<ExternalSessionRecord>> {
-    // Skip Cursor subagent transcripts: they are nested runs of a parent session,
-    // not independently resumable/searchable top-level sessions.
     if is_cursor_subagent_transcript(path) {
         return Ok(None);
     }
@@ -1213,9 +1211,6 @@ pub fn claude_title_candidate(text: &str) -> Option<String> {
     {
         return None;
     }
-    // Caveat blocks sometimes lead with stray whitespace/newlines before the
-    // tag; catch those too without being so broad we drop legitimate prompts
-    // that merely mention a command.
     if cleaned.contains("<local-command-caveat>")
         && cleaned.starts_with("Caveat: The messages below were generated")
     {

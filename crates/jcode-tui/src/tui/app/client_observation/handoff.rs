@@ -40,7 +40,6 @@ impl Pending {
     }
 
     fn stage(&self, events: &[Event]) -> anyhow::Result<File> {
-        // Unlike normal config writes, do not retain a .bak of this one-shot log.
         let parent = self
             .0
             .parent()

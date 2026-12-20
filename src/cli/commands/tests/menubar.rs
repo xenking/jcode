@@ -209,7 +209,6 @@ fn menubar_sandbox_detection() {
     // Real user, no override: not a sandbox -> owns the menu bar.
     assert!(!is_menubar_sandbox(false, false, None, home, Some(real)));
     assert!(!is_menubar_sandbox(false, false, None, None, Some(real)));
-    // Override equal to the real home is still the real user.
     assert!(!is_menubar_sandbox(
         false,
         false,

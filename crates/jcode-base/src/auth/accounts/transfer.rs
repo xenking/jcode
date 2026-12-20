@@ -1027,8 +1027,6 @@ fn import_cloud_inner(
             .find(|entry| entry["label"].as_str() == Some(label))
         {
             let old = cloud_account(provider, existing)?;
-            // Explicit handoff: a destination copy with no identity hints at all
-            // (older stores) is stale data for this label, not a different account.
             let old_identityless = !identity_hints_present(provider, &old);
             if !(authoritative && old_identityless
                 || identity_hints_match(provider, &old, &envelope.credential))

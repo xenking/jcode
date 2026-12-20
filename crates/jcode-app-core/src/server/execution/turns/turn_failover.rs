@@ -135,7 +135,6 @@ fn pick_fresh_failover_target(
     if is_policy_rejection(error) || !error_wants_failover(error) {
         return None;
     }
-    // With routing in auto the service is the one decider of account moves.
     if super::routing_turn::owns_failover(agent) {
         return None;
     }
@@ -413,8 +412,6 @@ pub(super) async fn process_reserved_message_with_server_failover(
         .attempt(&mut guard, lease, event_tx.clone())
         .await;
     let fallbacks = effective_worker_fallbacks(&guard);
-    // The routing policy handles account failures for every client, not just
-    // the ones that asked for server-side failover.
     let enabled = enabled || (result.is_err() && super::routing_turn::owns_failover(&guard));
     if !enabled && result.is_err() && fallbacks.is_empty() {
         let result = seal_failed_turn(&mut guard, result);
@@ -468,8 +465,6 @@ pub(super) async fn process_reserved_resume_with_server_failover(
     boundary: Option<&[String]>,
 ) -> anyhow::Result<crate::agent::ResumeOutcome> {
     let mut guard = agent.lock().await;
-    // The interrupted assistant text already ends the transcript; only output
-    // produced by this attempt rules out a retry on another route.
     let attempt_start = guard.message_count();
     let attempt_events = event_tx.clone();
     let attempt = super::route_pins::run_effective(&mut guard, async move |agent| {
@@ -483,8 +478,6 @@ pub(super) async fn process_reserved_resume_with_server_failover(
     if outcome == crate::agent::ResumeOutcome::NothingToResume {
         return Ok(outcome);
     }
-    // A failed attempt is retried on another route with the same continuation,
-    // never with a new prompt.
     let allowed = effective_worker_allowed_models(&guard);
     let (result, model) = retry_turn_with_server_failover(
         &mut guard,
@@ -1125,8 +1118,6 @@ pub(super) async fn run_reserved_followups(
             return Ok(());
         }
         clear_todo(&session_id);
-        // Publish continuation as progress, never a terminal event. Every
-        // observer sees the same harness decision without dispatching a poke.
         let _ = event_tx.send(ServerEvent::Notification {
             from_session: "runtime".into(),
             from_name: Some("daemon continuation".into()),
@@ -1141,8 +1132,6 @@ pub(super) async fn run_reserved_followups(
             "AUTO_POKE_DECISION owner=daemon session={session_id} action=continue kind={:?}",
             followup.kind
         ));
-        // Persisted budgets are committed before the request. A daemon restart
-        // cannot turn a failing continuation into an unlimited retry loop.
         agent.start_auto_poke_tracking(true);
         let messages_before = agent.message_count();
         let (result, _) =
@@ -1169,8 +1158,6 @@ pub(super) async fn run_reserved_followups(
         .await;
         agent.finish_transcript_turn_observed(result.as_ref().err(), model);
         if result.is_ok() {
-            // A poke that made no tool calls changed nothing. Block repeats of
-            // the same open state instead of looping on "nothing to do".
             let had_tool_calls = turn_had_tool_calls(agent.iter_messages_since(messages_before));
             record_followup(&session_id, had_tool_calls)?;
         }
@@ -1217,8 +1204,6 @@ pub(super) async fn retry_turn_with_server_failover(
         if is_policy_rejection(&message) {
             break;
         }
-        // Only retry a turn whose failed attempt produced no assistant output.
-        // Never re-ask after the model already produced a partial reply.
         if attempt_produced_reply(agent, attempt_start) {
             break;
         }

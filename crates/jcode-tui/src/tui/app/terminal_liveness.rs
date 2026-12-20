@@ -38,7 +38,6 @@ pub(crate) fn terminal_abandoned() -> bool {
     capture_initial_tty();
     let initial = INITIAL_TTY_NR.get().copied().unwrap_or(0);
     if initial == 0 {
-        // Never had a controlling terminal: nothing to lose.
         return false;
     }
     match current_tty_nr() {
@@ -78,7 +77,6 @@ fn current_tty_nr() -> Option<u64> {
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn parse_tty_nr(stat: &str) -> Option<u64> {
     let after_comm = &stat[stat.rfind(')')? + 1..];
-    // after_comm fields: state(3) ppid(4) pgrp(5) session(6) tty_nr(7) ...
     after_comm
         .split_whitespace()
         .nth(4)

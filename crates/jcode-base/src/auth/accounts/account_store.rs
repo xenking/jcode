@@ -216,14 +216,11 @@ pub fn canonical_account_label(prefix: &str, index: usize) -> String {
         .and_then(|index| ACCOUNT_ANIMALS.get(index).copied());
     match animal {
         Some(animal) => format!("{prefix}-{animal}"),
-        // Extremely large account sets remain unique without making the common
-        // case less friendly.
         None => format!("{prefix}-animal-{index}"),
     }
 }
 
 fn legacy_account_ordinal(prefix: &str, label: &str) -> Option<usize> {
-    // Primary-account sentinels from before numbered/animal labels.
     if matches!(label, "default" | "main") {
         return Some(1);
     }
@@ -244,7 +241,6 @@ fn account_ordinal(prefix: &str, label: &str) -> Option<usize> {
         .or_else(|| legacy_account_ordinal(prefix, label))
 }
 
-// User-chosen labels and out-of-range suffixes are not numbered accounts.
 pub use crate::usage::mask_email;
 
 /// Render OAuth identity without ever falling back to a storage key.
@@ -550,8 +546,6 @@ mod tests {
             drop(owner);
             let first = done_rx.recv_timeout(limit);
             let second = done_rx.recv_timeout(limit);
-            // Rescue a stranded waiter so the regression fails instead of
-            // hanging the whole test process on a scoped thread join.
             let owner = lock.owner.lock().unwrap();
             lock.available.notify_all();
             drop(owner);

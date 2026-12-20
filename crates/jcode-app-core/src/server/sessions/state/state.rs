@@ -624,7 +624,6 @@ impl TurnEventChannel {
             let members = Arc::clone(&members);
             let session_id = session_id.clone();
             move || {
-                // A busy roster is unknown, not an idle swarm. Retry at the next boundary.
                 let Ok(members) = members.try_read() else {
                     return None;
                 };
@@ -722,8 +721,6 @@ impl TurnEventChannel {
 
 impl Drop for TurnEventChannel {
     fn drop(&mut self) {
-        // Dropping JoinHandle detaches the drain task. It must not be aborted:
-        // already queued events still own the runtime publication reservation.
         self.close.take();
     }
 }

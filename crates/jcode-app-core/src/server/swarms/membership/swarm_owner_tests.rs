@@ -173,8 +173,6 @@ async fn unrestored_notice_retries_model_delivery_despite_available_ui() {
         &state.members.read().await["recovery-worker"]
     ));
 
-    // Reconnect registers the model queue. The earlier failed delivery
-    // must not have consumed the durable recovery marker.
     let queue: jcode_agent_runtime::SoftInterruptQueue = Default::default();
     queues
         .write()
@@ -506,7 +504,6 @@ async fn wait_monitor_publishes_entry_age_and_cleanup_without_tool_events() {
     })
     .await
     .unwrap();
-    // Age refreshes are coalesced to a 5s tick.
     tokio::time::timeout(Duration::from_secs(8), async {
         loop {
             if let Some(ServerEvent::SwarmStatus { members }) = rx.recv().await

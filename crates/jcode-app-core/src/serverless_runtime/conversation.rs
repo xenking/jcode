@@ -46,8 +46,6 @@ fn text_message(role: Role, text: String) -> Message {
 }
 
 fn load_history(ctx: &TenantContext, session_id: &str) -> Result<Conversation> {
-    // Older prompt-only clients still get previous turns. Never consult the
-    // process-global Session directory to discover another tenant's history.
     #[derive(serde::Deserialize)]
     struct Transcript {
         turns: Vec<Turn>,
@@ -110,7 +108,6 @@ fn starts_with(messages: &[Message], prefix: &[Message]) -> Result<bool> {
 // calls into one assistant/user pair per receipt. Only the first gets the text.
 fn split_receipts_len(reply: &[Message], rounds: &[Message]) -> Result<Option<usize>> {
     let mut native = rounds.iter();
-    // An odd trailing message is not a receipt pair and stays in the new input.
     let (pairs, _) = reply.as_chunks::<2>();
     let mut echoed = pairs.iter();
     let mut consumed = 0;
@@ -154,14 +151,12 @@ fn relay_prefix_len(
     let Some((answer, input)) = baseline.split_last() else {
         return Ok(None);
     };
-    // Always verify the entire prior request, including the part that the
-    // gateway summarized. A matching prompt alone is not continuity evidence.
     if submitted.len() < baseline.len() || !starts_with(submitted, input)? {
         return Ok(None);
     }
     let reply = &submitted[input.len()..];
     if same_message(answer, &reply[0])? {
-        return Ok(Some(baseline.len())); // Text-only relay.
+        return Ok(Some(baseline.len()));
     }
 
     // Streaming relays also record the tool rounds before the final text.
@@ -224,7 +219,6 @@ pub(super) fn restore(
             .map(serde_json::from_value)
             .collect::<std::result::Result<Vec<Message>, _>>()
             .context("decode native conversation history")?;
-        // Direct phone history is already the exact durable native history.
         if !messages.is_empty() && ctx.mobile_workspace(session_id).is_none() {
             let durable = load_history(ctx, session_id)?;
             if let Some(baseline) = &durable.relay_history
@@ -343,8 +337,6 @@ pub(super) async fn execute(
             .watch(move || root.active_workers_for_root());
     }
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    // Relay display events (text, reasoning, tools) to the live progress so the
-    // submitting client renders the remote loop like a local turn.
     let report = jcode_serverless::gateway::live_event_reporter();
     let preview = jcode_serverless::gateway::live_video_preview_reporter();
     let report_workers = jcode_serverless::gateway::live_worker_reporter();
@@ -356,7 +348,6 @@ pub(super) async fn execute(
             while rx.recv().await.is_some() {}
             return;
         };
-        // Worker lane mirrors also publish here, even without a parent tool call.
         let mut last = None;
         let sample_workers = || {
             let workers = endpoint
@@ -378,8 +369,6 @@ pub(super) async fn execute(
             }
             sample_workers()
         };
-        // The submitting device is not necessarily the selected executor.
-        // Follow env switches/reconnections, including during long tools.
         let sample_execution = || async {
             if let Some(report) = &report_execution {
                 report(
@@ -427,10 +416,6 @@ pub(super) async fn execute(
         refresh();
         sample_execution().await;
     }));
-    // Move interleaves the client posts mid-turn into the agent's soft
-    // interrupt queue so they land at the next safe point, as in a local turn.
-    // A cancelled gateway future drops its join handles without stopping
-    // their tasks. Keep the pump scoped to the turn instead of detaching it.
     let mut pumps = tokio::task::JoinSet::new();
     if let Some(mut inbox) = jcode_serverless::gateway::live_interleave_receiver() {
         let queue = agent.soft_interrupt_queue();
@@ -444,9 +429,6 @@ pub(super) async fn execute(
     let result = agent.continue_turn_after_failover(&lease, None, tx).await;
     if !pumps.is_empty() {
         pumps.shutdown().await;
-        // Interleaves that arrived after the last safe point were not
-        // injected. The client restores and resends those as its next turn,
-        // so drop them here rather than replay them twice.
         agent
             .soft_interrupt_queue()
             .lock()
@@ -468,8 +450,6 @@ pub(super) async fn execute(
         drain.abort();
     }
     result?;
-    // A fresh agent restores this context next turn. Don't resurrect the
-    // entire transcript that just triggered compaction.
     let messages = agent.gateway_continuation_history().await;
     let session = agent.session_for_history();
     let response = session
@@ -876,7 +856,6 @@ mod tests {
             }
             assert_eq!(requests[3].1, "tenant A custom system");
         }
-        // Identical public session ids never select another tenant's transcript.
         let response = client
             .post(&url)
             .header(GRANT_HEADER, grant_b.expose())
@@ -999,7 +978,6 @@ mod tests {
         );
         assert_eq!(session.system_prompt(), Some("current system"));
 
-        // New relay-side reminders extend native history, not the lossy view.
         req.context
             .as_mut()
             .unwrap()

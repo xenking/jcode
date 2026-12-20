@@ -235,7 +235,6 @@ pub(in super::super) fn draw_status(
                 let anim_color = ai_color();
                 let batch_prog = app.batch_progress();
                 let is_batch = name == "batch";
-                // For batch: compute initial total from the streaming tool call input
                 let batch_total_initial = if is_batch {
                     app.streaming_tool_calls()
                         .last()
@@ -262,7 +261,6 @@ pub(in super::super) fn draw_status(
                 snapshot.tool_intent = tool_detail;
                 let mut spans = live_processing_status_line(&snapshot, stale_secs, spinner).spans;
 
-                // For batch tool: show "completed/total · last_tool" progress
                 if is_batch {
                     append_batch_progress_spans(
                         &mut spans,
@@ -371,7 +369,6 @@ pub(in super::super) fn draw_status(
                 .saturating_add(unicode_width::UnicodeWidthStr::width(label))
                 <= usize::from(area.width)
         };
-        // The mode's current state rides along when there is room for it.
         let with_state = label.clone() + &super::skill_suggestion_row::mode_state_suffix(app);
         let label = if fits(&with_state) { with_state } else { label };
         if fits(&label) {
@@ -532,7 +529,6 @@ pub(in super::super) fn draw_input(
     let visible_height = area.height as usize;
 
     let scroll_offset = if let Some(scroll) = app.input_drag_scroll_offset() {
-        // Selection scrolling is independent of the editing caret.
         let available = visible_height.saturating_sub(suggestions_offset).max(1);
         scroll.min(total_input_lines.saturating_sub(available))
     } else if total_input_lines + suggestions_offset <= visible_height {
@@ -789,8 +785,6 @@ pub(in super::super) fn build_notification_spans(app: &dyn TuiState) -> Vec<Span
         ));
     }
 
-    // Learned-keybinding nudge: distinct bright color + bold so the user reads
-    // it as "the system noticed I'm not using a shortcut", not a normal status.
     if let Some(hint) = app.learn_hint() {
         push_sep(&mut spans);
         spans.push(Span::styled(
@@ -799,8 +793,6 @@ pub(in super::super) fn build_notification_spans(app: &dyn TuiState) -> Vec<Span
         ));
     }
 
-    // Inline hotkey feedback: what a rarely-used chord just did, or the nearest
-    // binding for an unbound chord. Cool cyan so it reads as informational.
     if let Some(feedback) = app.hotkey_feedback() {
         push_sep(&mut spans);
         spans.push(Span::styled(
@@ -859,8 +851,6 @@ pub(in super::super) fn build_notification_spans(app: &dyn TuiState) -> Vec<Span
                         format!(" {}", t)
                     }
                 });
-                // Above a minute, a raw seconds count is hard to read at a
-                // glance; show minutes granularity instead.
                 let remaining = cache_info.remaining_secs;
                 let time_str = if remaining > 60 {
                     format!("{}m", remaining.div_ceil(60))

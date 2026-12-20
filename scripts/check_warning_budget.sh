@@ -47,7 +47,6 @@ if (( cargo_status != 0 )); then
   echo "error: cargo check failed (exit $cargo_status); warning budget not evaluated" >&2
   exit "$cargo_status"
 fi
-# grep -c exits 1 on zero matches; only that case means "0 warnings".
 grep_status=0
 current=$(printf '%s\n' "$cargo_output" | grep -c '^warning:') || grep_status=$?
 if (( grep_status > 1 )); then

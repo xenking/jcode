@@ -6,8 +6,6 @@ use std::sync::{Arc, Mutex};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::AbortOnDropHandle;
 
-// Bound even rapid rotations with long-running calls on every socket. Refuse a
-// saturated turn before submission rather than drop an outstanding receipt.
 const MAX_DRAINING_WORKERS: usize = 32;
 
 struct Worker {
@@ -211,7 +209,6 @@ impl ExecutionWorker {
             state.draining.retain(|task| !task.is_finished());
             state.worker.take_if(|worker| worker.task.is_finished());
             if !same_attachment {
-                // A renewed grant or endpoint revokes every prior generation.
                 state.abort_workers();
             } else if !new_turn && state.worker.is_some() {
                 return Ok(state.session_id.clone());
@@ -224,8 +221,6 @@ impl ExecutionWorker {
                     worker.retire.cancel();
                     state.draining.push(worker.task);
                 }
-                // Keep the binding even if the next upgrade fails. A later
-                // change of grant/URL must still revoke these retiring tasks.
             }
             (
                 state.session_id.clone(),
@@ -570,7 +565,6 @@ mod tests {
             execution.ensure_ready(&gateway, "grant").await.unwrap(),
             "actual_mobile_session"
         );
-        // Wait on task completion, not an arbitrary reconnect delay.
         let worker = execution.state.lock().unwrap().worker.take().unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
             while !worker.task.is_finished() {
@@ -710,8 +704,6 @@ mod tests {
         let mut first = pending_callback(&execution, &mut old, 1).await;
         let cancelled = pending_callback(&execution, &mut old, 2).await;
         let mut new = turn_socket(&execution, &listener, "grant").await;
-        // The same IDs can be active on both sockets. No late work is allowed
-        // on the old connection, even with a previously unused ID.
         let mut current = pending_callback(&execution, &mut new, 2).await;
         worker_write_frame(
             &mut old,

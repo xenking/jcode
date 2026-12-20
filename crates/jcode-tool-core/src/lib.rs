@@ -104,10 +104,6 @@ impl ToolContext {
         Self {
             session_id: self.session_id.clone(),
             message_id: self.message_id.clone(),
-            // Child labels such as `batch-1-compile_remote` repeat across
-            // batches. Preserve the parent invocation identity so idempotent
-            // services distinguish new jobs while retries keep the same key.
-            // Length-prefix the parent to make the composition unambiguous.
             tool_call_id: format!(
                 "{}:{}:{}",
                 self.tool_call_id.len(),
@@ -354,7 +350,6 @@ mod tests {
             graceful_shutdown_signal: None,
             execution_mode: ToolExecutionMode::AgentTurn,
         };
-        // A direct call is its own root.
         assert_eq!(context.root_invocation_id(), "model-call");
 
         // Siblings of one invocation share a root even though their ids differ.
@@ -364,7 +359,6 @@ mod tests {
         assert_eq!(first.root_invocation_id(), "model-call");
         assert_eq!(second.root_invocation_id(), "model-call");
 
-        // Nested sub-calls still resolve to the model's call.
         let nested = first.for_subcall("codemode-1-tool".into());
         assert_eq!(nested.root_invocation_id(), "model-call");
 

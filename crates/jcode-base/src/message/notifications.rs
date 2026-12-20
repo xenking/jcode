@@ -176,8 +176,6 @@ pub fn format_background_task_notification_markdown(task: &BackgroundTaskComplet
     );
 
     if matches!(task.status, BackgroundTaskStatus::Failed) {
-        // Completion events are formatted on delivery. Preserve the inferred call
-        // time so the UI can show age rather than confusing runtime with age.
         if let Ok(elapsed) = std::time::Duration::try_from_secs_f64(task.duration_secs)
             && let Ok(elapsed) = chrono::Duration::from_std(elapsed)
             && let Some(called_at) = chrono::Utc::now().checked_sub_signed(elapsed)
@@ -428,8 +426,6 @@ pub fn parse_background_task_notification_markdown(
         .as_ref()?;
 
     let normalized = normalize_line_endings(content);
-    // Blank lines and even apparent metadata inside the fence are just
-    // output. Only the surrounding sections belong to the notification.
     let (metadata, preview, footer) = match normalized.split_once("\n\n```text\n") {
         Some((head, body)) => {
             let (preview, footer) = body.split_once("\n```")?;

@@ -240,10 +240,6 @@ pub fn decode_google_protobuf_value(bytes: &[u8], depth: usize) -> Result<Value>
     }
 }
 
-// --------------------------------------------------------------------------
-// McpToolDefinition & McpTools
-// --------------------------------------------------------------------------
-
 /// Derive the `cc_` namespaced wire name used by Cursor's AgentService.
 pub fn mcp_wire_name(tool_name: &str) -> String {
     let bare = tool_name
@@ -415,8 +411,6 @@ pub fn encode_mcp_state_result(
             .iter()
             .any(|id| id == JCODE_TOOL_PROVIDER);
     if wants_bridge {
-        // McpStateServer: server_name=1, server_identifier=2, tools=5 (repeated
-        // McpToolDefinition), status=7
         let mut server = field_str(1, JCODE_TOOL_PROVIDER);
         server.extend(field_str(2, JCODE_TOOL_PROVIDER));
         let aliases = mcp_wire_aliases(tools);
@@ -429,10 +423,8 @@ pub fn encode_mcp_state_result(
             server.extend(field_ld(5, &def));
         }
         server.extend(field_str(7, "ready"));
-        // McpStateSuccess: servers=1 (repeated)
         success.extend(field_ld(1, &server));
     }
-    // McpStateExecResult: success = 1
     let result = field_ld(1, &success);
     Ok(encode_exec_client_message(id, exec_id, 36, &result))
 }
@@ -458,10 +450,6 @@ pub fn encode_allowlist_precheck_result(
     let result = field_bool(1, allowlisted);
     encode_exec_client_message(id, exec_id, response_field, &result)
 }
-
-// --------------------------------------------------------------------------
-// McpArgs & Args Map Decoding
-// --------------------------------------------------------------------------
 
 /// Both the top-level bytes map and nested Struct map require exactly one
 /// key and value. Never silently drop a malformed option before execution.
@@ -524,10 +512,6 @@ pub fn decode_cursor_args_map(args_data: &[u8]) -> Result<Value> {
     }
     Ok(Value::Object(map))
 }
-
-// --------------------------------------------------------------------------
-// Inbound ExecServerMessage Types & Decoder
-// --------------------------------------------------------------------------
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ShellArgs {
@@ -683,11 +667,8 @@ pub fn decode_exec_server_message(bytes: &[u8]) -> Result<ExecServerMessage> {
                 exec_id = Some(std::str::from_utf8(field.data)?.to_string());
             }
             1 | 15 => bail!("Invalid or duplicate Cursor execution ID"),
-            19 => {
-                // span_context: tracing metadata, ignored
-            }
+            19 => {}
             2 => {
-                // ShellArgs (command=1, working_directory=2)
                 let mut cmd = String::new();
                 let mut cwd = String::new();
                 for f in iter_fields(field.data) {
@@ -707,7 +688,6 @@ pub fn decode_exec_server_message(bytes: &[u8]) -> Result<ExecServerMessage> {
                 }));
             }
             3 => {
-                // WriteArgs (path=1, file_text=2, file_bytes=3)
                 let mut path = String::new();
                 let mut file_text = String::new();
                 let mut file_bytes = Vec::new();
@@ -731,7 +711,6 @@ pub fn decode_exec_server_message(bytes: &[u8]) -> Result<ExecServerMessage> {
                 }));
             }
             4 => {
-                // DeleteArgs (path=1)
                 let mut path = String::new();
                 for f in iter_fields(field.data) {
                     if f.field == 1
@@ -743,7 +722,6 @@ pub fn decode_exec_server_message(bytes: &[u8]) -> Result<ExecServerMessage> {
                 variant = Some(ExecServerMessageVariant::Delete(DeleteArgs { path }));
             }
             5 => {
-                // GrepArgs (pattern=1, path=2, case_insensitive=3, glob=4)
                 let mut pattern = String::new();
                 let mut path = String::new();
                 let mut case_insensitive = false;
@@ -773,7 +751,6 @@ pub fn decode_exec_server_message(bytes: &[u8]) -> Result<ExecServerMessage> {
                 }));
             }
             7 => {
-                // ReadArgs (path=1)
                 let mut path = String::new();
                 for f in iter_fields(field.data) {
                     if f.field == 1
@@ -785,7 +762,6 @@ pub fn decode_exec_server_message(bytes: &[u8]) -> Result<ExecServerMessage> {
                 variant = Some(ExecServerMessageVariant::Read(ReadArgs { path }));
             }
             8 => {
-                // LsArgs (path=1)
                 let mut path = String::new();
                 for f in iter_fields(field.data) {
                     if f.field == 1
@@ -797,7 +773,6 @@ pub fn decode_exec_server_message(bytes: &[u8]) -> Result<ExecServerMessage> {
                 variant = Some(ExecServerMessageVariant::Ls(LsArgs { path }));
             }
             9 => {
-                // DiagnosticsArgs (path=1)
                 let mut path = String::new();
                 for f in iter_fields(field.data) {
                     if f.field == 1
@@ -816,7 +791,6 @@ pub fn decode_exec_server_message(bytes: &[u8]) -> Result<ExecServerMessage> {
                 ));
             }
             11 => {
-                // McpArgs (name=1, args=2 map, tool_call_id=3, provider_identifier=4, tool_name=5)
                 anyhow::ensure!(field.wire == 2, "Invalid Cursor MCP request");
                 let args = decode_cursor_args_map(field.data)?;
                 let string = |number| -> Result<String> {
@@ -939,7 +913,6 @@ pub fn decode_exec_server_message(bytes: &[u8]) -> Result<ExecServerMessage> {
                 ));
             }
             36 => {
-                // McpStateExecArgs (server_identifiers=1 repeated, kick_only=2)
                 let mut args = McpStateExecArgs::default();
                 for f in iter_fields(field.data) {
                     if f.field == 1
@@ -997,10 +970,6 @@ pub fn decode_exec_server_message(bytes: &[u8]) -> Result<ExecServerMessage> {
     })
 }
 
-// --------------------------------------------------------------------------
-// Outbound ExecClientMessage Codecs
-// --------------------------------------------------------------------------
-
 /// Wrap a raw response oneof into an `ExecClientMessage`:
 /// - field 1: id (uint32)
 /// - field 15: exec_id (string, if non-empty)
@@ -1026,7 +995,6 @@ pub fn encode_agent_client_exec_message(exec_client_bytes: &[u8]) -> Vec<u8> {
 
 /// Wrap a stream close control message into an `AgentClientMessage` (field 5).
 pub fn encode_agent_client_stream_close(id: u32) -> Vec<u8> {
-    // ExecClientControlMessage: field 1 = stream_close (ExecClientStreamClose: id=1)
     let close_bytes = field_varint(1, id as u64);
     let control_bytes = field_ld(1, &close_bytes);
     field_ld(5, &control_bytes)
@@ -1068,9 +1036,6 @@ pub fn encode_request_context(system_prompt: &str, cwd: &str) -> Result<Vec<u8>>
         jcode_env::var("SHELL").ok().as_deref().unwrap_or("bash"),
     ));
     env.extend(field_str(10, "UTC"));
-    // These fields are emitted by the official cursor-agent client. They are
-    // proto defaults for local execution, but omitting them makes some Agent
-    // Service deployments keep the stream alive with heartbeats after the ack.
     env.extend(field_varint(14, 0));
     env.extend(field_varint(16, 1));
     env.extend(field_varint(19, 0));
@@ -1146,10 +1111,6 @@ pub fn encode_kv_get_blob_result(kv_id: u32, data: &[u8]) -> Vec<u8> {
     field_ld(3, &client)
 }
 
-// --------------------------------------------------------------------------
-// Policy Guidance Messages
-// --------------------------------------------------------------------------
-
 pub fn native_local_exec_disabled_message(code_mode: bool) -> &'static str {
     if code_mode {
         r#"Cursor-native local tools are policy-redirected to the jcode bridge for this request; this is not a permissions denial. Use the top-level `exec` tool and call nested helpers inside its JavaScript body as `await tools.<name>(args)` (for example `await tools.exec_command({cmd: "ls"})`, `await tools.apply_patch(input)`, or another helper listed in `ALL_TOOLS`). Do not call `shell_command` or `exec_command` at the top level in code mode."#
@@ -1174,10 +1135,6 @@ pub fn native_fetch_disabled_message(code_mode: bool) -> &'static str {
     }
 }
 
-// --------------------------------------------------------------------------
-// Rejection Encoders for Server-Native Exec Variants (CURS-03)
-// --------------------------------------------------------------------------
-
 /// Reject `shellArgs` -> returns `shell_result` (field 2) containing `ShellFailure` (case 2).
 /// NON-MCP VARIANT: Never returns mcp_result!
 pub fn reject_shell_exec(
@@ -1196,7 +1153,6 @@ pub fn reject_shell_exec(
     failure.extend(field_varint(7, 0));
     failure.extend(field_bool(11, true));
 
-    // ShellResult: failure = 2
     let shell_result = field_ld(2, &failure);
     encode_exec_client_message(id, exec_id, 2, &shell_result)
 }
@@ -1204,11 +1160,9 @@ pub fn reject_shell_exec(
 /// Reject `writeArgs` -> returns `write_result` (field 3) containing `WriteRejected` (case 6).
 /// NON-MCP VARIANT: Never returns mcp_result!
 pub fn reject_write_exec(id: u32, exec_id: &str, path: &str, reason: &str) -> Vec<u8> {
-    // WriteRejected: path=1, reason=2
     let mut rejected = field_str(1, path);
     rejected.extend(field_str(2, reason));
 
-    // WriteResult: rejected = 6
     let write_result = field_ld(6, &rejected);
     encode_exec_client_message(id, exec_id, 3, &write_result)
 }
@@ -1216,11 +1170,9 @@ pub fn reject_write_exec(id: u32, exec_id: &str, path: &str, reason: &str) -> Ve
 /// Reject `deleteArgs` -> returns `delete_result` (field 4) containing `DeleteRejected` (case 6).
 /// NON-MCP VARIANT: Never returns mcp_result!
 pub fn reject_delete_exec(id: u32, exec_id: &str, path: &str, reason: &str) -> Vec<u8> {
-    // DeleteRejected: path=1, reason=2
     let mut rejected = field_str(1, path);
     rejected.extend(field_str(2, reason));
 
-    // DeleteResult: rejected = 6
     let delete_result = field_ld(6, &rejected);
     encode_exec_client_message(id, exec_id, 4, &delete_result)
 }
@@ -1228,9 +1180,7 @@ pub fn reject_delete_exec(id: u32, exec_id: &str, path: &str, reason: &str) -> V
 /// Reject `grepArgs` -> returns `grep_result` (field 5) containing `GrepError` (case 2).
 /// NON-MCP VARIANT: Never returns mcp_result!
 pub fn reject_grep_exec(id: u32, exec_id: &str, error: &str) -> Vec<u8> {
-    // GrepError: error=1
     let grep_err = field_str(1, error);
-    // GrepResult: error = 2
     let grep_result = field_ld(2, &grep_err);
     encode_exec_client_message(id, exec_id, 5, &grep_result)
 }
@@ -1238,10 +1188,8 @@ pub fn reject_grep_exec(id: u32, exec_id: &str, error: &str) -> Vec<u8> {
 /// Reject `readArgs` -> returns `read_result` (field 7) containing `ReadError` (case 2).
 /// NON-MCP VARIANT: Never returns mcp_result!
 pub fn reject_read_exec(id: u32, exec_id: &str, path: &str, error: &str) -> Vec<u8> {
-    // ReadError: path=1, error=2
     let mut read_err = field_str(1, path);
     read_err.extend(field_str(2, error));
-    // ReadResult: error = 2
     let read_result = field_ld(2, &read_err);
     encode_exec_client_message(id, exec_id, 7, &read_result)
 }
@@ -1249,10 +1197,8 @@ pub fn reject_read_exec(id: u32, exec_id: &str, path: &str, error: &str) -> Vec<
 /// Reject `lsArgs` -> returns `ls_result` (field 8) containing `LsError` (case 2).
 /// NON-MCP VARIANT: Never returns mcp_result!
 pub fn reject_ls_exec(id: u32, exec_id: &str, path: &str, error: &str) -> Vec<u8> {
-    // LsError: path=1, error=2
     let mut ls_err = field_str(1, path);
     ls_err.extend(field_str(2, error));
-    // LsResult: error = 2
     let ls_result = field_ld(2, &ls_err);
     encode_exec_client_message(id, exec_id, 8, &ls_result)
 }
@@ -1260,10 +1206,8 @@ pub fn reject_ls_exec(id: u32, exec_id: &str, path: &str, error: &str) -> Vec<u8
 /// Reject `diagnosticsArgs` -> returns `diagnostics_result` (field 9) containing `DiagnosticsError` (case 2).
 /// NON-MCP VARIANT: Never returns mcp_result!
 pub fn reject_diagnostics_exec(id: u32, exec_id: &str, path: &str, error: &str) -> Vec<u8> {
-    // DiagnosticsError: path=1, error=2
     let mut diag_err = field_str(1, path);
     diag_err.extend(field_str(2, error));
-    // DiagnosticsResult: error = 2
     let diag_result = field_ld(2, &diag_err);
     encode_exec_client_message(id, exec_id, 9, &diag_result)
 }
@@ -1271,9 +1215,7 @@ pub fn reject_diagnostics_exec(id: u32, exec_id: &str, path: &str, error: &str) 
 /// Reject `shellStreamArgs` -> returns `shell_stream` (field 14) containing `ShellStreamStderr` (case 2).
 /// NON-MCP VARIANT: Never returns mcp_result!
 pub fn reject_shell_stream_exec(id: u32, exec_id: &str, stderr: &str) -> Vec<u8> {
-    // ShellStreamStderr: data=1
     let stderr_item = field_str(1, stderr);
-    // ShellStream: stderr = 2
     let stream_result = field_ld(2, &stderr_item);
     encode_exec_client_message(id, exec_id, 14, &stream_result)
 }
@@ -1287,11 +1229,9 @@ pub fn reject_background_shell_spawn_exec(
     cwd: &str,
     error: &str,
 ) -> Vec<u8> {
-    // BackgroundShellSpawnError: command=1, working_directory=2, error=3
     let mut err = field_str(1, command);
     err.extend(field_str(2, cwd));
     err.extend(field_str(3, error));
-    // BackgroundShellSpawnResult: error = 2
     let bg_result = field_ld(2, &err);
     encode_exec_client_message(id, exec_id, 16, &bg_result)
 }
@@ -1299,9 +1239,7 @@ pub fn reject_background_shell_spawn_exec(
 /// Reject `listMcpResourcesExecArgs` -> returns `list_mcp_resources_exec_result` (field 17) containing `ListMcpResourcesError` (case 2).
 /// NON-MCP VARIANT: Never returns mcp_result!
 pub fn reject_list_mcp_resources_exec(id: u32, exec_id: &str, error: &str) -> Vec<u8> {
-    // ListMcpResourcesError: error=1
     let err = field_str(1, error);
-    // ListMcpResourcesExecResult: error = 2
     let res = field_ld(2, &err);
     encode_exec_client_message(id, exec_id, 17, &res)
 }
@@ -1309,10 +1247,8 @@ pub fn reject_list_mcp_resources_exec(id: u32, exec_id: &str, error: &str) -> Ve
 /// Reject `readMcpResourceExecArgs` -> returns `read_mcp_resource_exec_result` (field 18) containing `ReadMcpResourceError` (case 2).
 /// NON-MCP VARIANT: Never returns mcp_result!
 pub fn reject_read_mcp_resource_exec(id: u32, exec_id: &str, uri: &str, error: &str) -> Vec<u8> {
-    // ReadMcpResourceError: uri=1, error=2
     let mut err = field_str(1, uri);
     err.extend(field_str(2, error));
-    // ReadMcpResourceExecResult: error = 2
     let res = field_ld(2, &err);
     encode_exec_client_message(id, exec_id, 18, &res)
 }
@@ -1320,10 +1256,8 @@ pub fn reject_read_mcp_resource_exec(id: u32, exec_id: &str, uri: &str, error: &
 /// Reject `fetchArgs` -> returns `fetch_result` (field 20) containing `FetchError` (case 2).
 /// NON-MCP VARIANT: Never returns mcp_result!
 pub fn reject_fetch_exec(id: u32, exec_id: &str, url: &str, error: &str) -> Vec<u8> {
-    // FetchError: url=1, error=2
     let mut err = field_str(1, url);
     err.extend(field_str(2, error));
-    // FetchResult: error = 2
     let res = field_ld(2, &err);
     encode_exec_client_message(id, exec_id, 20, &res)
 }
@@ -1331,9 +1265,7 @@ pub fn reject_fetch_exec(id: u32, exec_id: &str, url: &str, error: &str) -> Vec<
 /// Reject `recordScreenArgs` -> returns `record_screen_result` (field 21) containing `RecordScreenFailure` (case 4).
 /// NON-MCP VARIANT: Never returns mcp_result!
 pub fn reject_record_screen_exec(id: u32, exec_id: &str, error: &str) -> Vec<u8> {
-    // RecordScreenFailure: error=1
     let err = field_str(1, error);
-    // RecordScreenResult: failure = 4
     let res = field_ld(4, &err);
     encode_exec_client_message(id, exec_id, 21, &res)
 }
@@ -1341,11 +1273,9 @@ pub fn reject_record_screen_exec(id: u32, exec_id: &str, error: &str) -> Vec<u8>
 /// Reject `computerUseArgs` -> returns `computer_use_result` (field 22) containing `ComputerUseError` (case 2).
 /// NON-MCP VARIANT: Never returns mcp_result!
 pub fn reject_computer_use_exec(id: u32, exec_id: &str, error: &str) -> Vec<u8> {
-    // ComputerUseError: error=1, action_count=2, duration_ms=3
     let mut err = field_str(1, error);
     err.extend(field_varint(2, 0));
     err.extend(field_varint(3, 0));
-    // ComputerUseResult: error = 2
     let res = field_ld(2, &err);
     encode_exec_client_message(id, exec_id, 22, &res)
 }
@@ -1353,32 +1283,22 @@ pub fn reject_computer_use_exec(id: u32, exec_id: &str, error: &str) -> Vec<u8> 
 /// Reject `writeShellStdinArgs` -> returns `write_shell_stdin_result` (field 23) containing `WriteShellStdinError` (case 2).
 /// NON-MCP VARIANT: Never returns mcp_result!
 pub fn reject_write_shell_stdin_exec(id: u32, exec_id: &str, error: &str) -> Vec<u8> {
-    // WriteShellStdinError: error=1
     let err = field_str(1, error);
-    // WriteShellStdinResult: error = 2
     let res = field_ld(2, &err);
     encode_exec_client_message(id, exec_id, 23, &res)
 }
-
-// --------------------------------------------------------------------------
-// McpResult Encoders (Field 11)
-// --------------------------------------------------------------------------
 
 /// Encode a successful McpResult with text output:
 /// McpResult -> success (case 1) -> McpSuccess:
 /// - content (repeated field 1): McpToolResultContentItem: text (case 1) -> McpTextContent: text=1
 /// - is_error (field 2): bool
 pub fn encode_mcp_success_result(id: u32, exec_id: &str, text: &str, is_error: bool) -> Vec<u8> {
-    // McpTextContent: text = 1
     let text_content = field_str(1, text);
-    // McpToolResultContentItem: text = 1
     let content_item = field_ld(1, &text_content);
 
-    // McpSuccess: content = 1 (repeated), is_error = 2
     let mut success = field_ld(1, &content_item);
     success.extend(field_bool(2, is_error));
 
-    // McpResult: success = 1
     let mcp_result = field_ld(1, &success);
     encode_exec_client_message(id, exec_id, 11, &mcp_result)
 }
@@ -1386,9 +1306,7 @@ pub fn encode_mcp_success_result(id: u32, exec_id: &str, text: &str, is_error: b
 /// Encode an error McpResult:
 /// McpResult -> error (case 2) -> McpError: error=1
 pub fn encode_mcp_error_result(id: u32, exec_id: &str, error: &str) -> Vec<u8> {
-    // McpError: error = 1
     let mcp_err = field_str(1, error);
-    // McpResult: error = 2
     let mcp_result = field_ld(2, &mcp_err);
     encode_exec_client_message(id, exec_id, 11, &mcp_result)
 }
@@ -1405,7 +1323,6 @@ pub fn encode_mcp_not_found_result(
     for t in available_tools {
         not_found.extend(field_str(2, t));
     }
-    // McpResult: tool_not_found = 5
     let mcp_result = field_ld(5, &not_found);
     encode_exec_client_message(id, exec_id, 11, &mcp_result)
 }

@@ -50,7 +50,6 @@ pub(crate) fn tee(mut pcm: Pcm, dir: &Path) -> Result<(Pcm, Spill), Pcm> {
             if spilling {
                 let bytes: Vec<u8> = chunk.iter().flat_map(|s| s.to_le_bytes()).collect();
                 let total = written.load(Ordering::Relaxed) + bytes.len() as u64;
-                // A full disk stops the copy, never the dictation.
                 spilling = file.write_all(&bytes).is_ok() && patch_header(&mut file, total).is_ok();
                 if spilling {
                     written.store(total, Ordering::Relaxed);
@@ -86,7 +85,6 @@ impl Spill {
     /// Stop writing. A successful dictation deletes its recording.
     pub(crate) async fn finish(mut self, keep: bool) {
         if let Some(writer) = self.writer.take() {
-            // The microphone is already stopped, so this ends within a chunk.
             if tokio::time::timeout(Duration::from_secs(2), writer)
                 .await
                 .is_err()
@@ -155,8 +153,8 @@ fn patch_header(file: &mut std::fs::File, data: u64) -> std::io::Result<()> {
     header.extend_from_slice(&data.saturating_add(36).to_le_bytes());
     header.extend_from_slice(b"WAVEfmt ");
     header.extend_from_slice(&16u32.to_le_bytes());
-    header.extend_from_slice(&1u16.to_le_bytes()); // PCM
-    header.extend_from_slice(&1u16.to_le_bytes()); // mono
+    header.extend_from_slice(&1u16.to_le_bytes());
+    header.extend_from_slice(&1u16.to_le_bytes());
     header.extend_from_slice(&SAMPLE_RATE.to_le_bytes());
     header.extend_from_slice(&(SAMPLE_RATE * 2).to_le_bytes());
     header.extend_from_slice(&2u16.to_le_bytes());

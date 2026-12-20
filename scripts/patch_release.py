@@ -62,7 +62,6 @@ def pending(root):
 
 
 def fetch(root):
-    # Never run a release in the developer's checkout, or push its local commits.
     repo = root / 'source.git'
     if not repo.exists():
         git(root, 'init', '--bare', '-q', '-b', 'master', repo.name)
@@ -83,7 +82,6 @@ def checkout(repo, commit):
         try:
             yield path
         finally:
-            # Only this private, disposable checkout is owned by the worker.
             git(repo, 'worktree', 'remove', '--force', path)
 
 
@@ -115,7 +113,6 @@ def prepare(tree, event, source, last, tag):
     lock = tree / 'Cargo.lock'
     before = tomllib.loads(lock.read_text())
     for path, prefix in ((manifest, r'\[package\]\n'), (lock, r'\[\[package\]\]\n')):
-        # Limit the edit to the root package, not one of its dependencies.
         pattern = rf'(?m)^({prefix}name = "jcode"\nversion = "){re.escape(last[1:])}"$'
         text, count = re.subn(pattern, rf'\g<1>{tag[1:]}"', path.read_text())
         require(count == 1, f'Unexpected jcode version in {path.name}')
@@ -151,7 +148,6 @@ def driver(tree, *args):
 
 
 def resolve(repo, revision, head):
-    # Short gateway IDs can become ambiguous. Never substitute the moving tip.
     matches = git(repo, 'rev-parse', '--disambiguate=' + revision).splitlines()
     if len(matches) == 1 and git(repo, 'cat-file', '-t', matches[0]) == 'commit':
         if contains(repo, matches[0], head):
@@ -187,8 +183,6 @@ def process(root, repo, head, event, status, source):
         with checkout(repo, head) as tree:
             metadata = prepare(tree, event, source, last, tag)
             preflight(tree)
-            # Journal before the network write. A lost push response resumes the
-            # same commit instead of allocating another patch for this receipt.
             status.update(tag=tag, metadata=metadata, sha=metadata, base=head, source=source)
             update('prepared', f'{tag} at {metadata}')
     tag = status['tag']
@@ -200,7 +194,6 @@ def process(root, repo, head, event, status, source):
     if not contains(repo, metadata, head):
         require(not status.get('pushed'), 'Published metadata missing from master. Refusing to rewrite it')
         if head != status['base']:
-            # A simultaneous maintainer push won. This commit was never accepted.
             status.clear()
             update('retry', 'Master advanced before push. Recalculate against the next fetched head')
             return
@@ -214,10 +207,6 @@ def process(root, repo, head, event, status, source):
         require(git(repo, 'rev-parse', f'refs/tags/{tag}^{{commit}}') == sha,
                 f'{tag} already exists at a different SHA. Never retag')
     elif sha != head:
-        # Until tagged, always advance to the newest master commit that still
-        # carries this release's metadata. The tag's own release.yml is used,
-        # so an older pin could run outdated (blocking) release policy.
-        # If master moved on to another version, keep the existing pin.
         if (contains(repo, sha, head) and package(repo, head) == tag
                 and not git(repo, 'diff', '--name-only', metadata, head, '--',
                             f'changelog/{tag}.json', 'changelog/index.json')):
@@ -232,8 +221,6 @@ def process(root, repo, head, event, status, source):
         try:
             driver(tree, 'publish', tag, '--auto-patch', '--sha', sha)
         except subprocess.CalledProcessError as exc:
-            # A green summary with missing mandatory job evidence (e.g. a partial
-            # rerun) blocks every later event. Say exactly how to unblock it.
             raise ci.Rejected(
                 f'{tag} at {sha} was not published. If its CI run shows success, rerun ALL jobs '
                 f'(not only failed ones) on that commit, or push a fix to master so the next '
@@ -256,8 +243,6 @@ def tick(root):
         newest = max(tags, key=version, default=None)
         for event, status in events:
             source = resolve(repo, event['revision'], head)
-            # Collapse the backlog: a release already containing this commit
-            # satisfies the event. One release per burst, never a queue of them.
             if (source and newest and not status.get('metadata')
                     and contains(repo, source, f'refs/tags/{newest}^{{commit}}')):
                 record(root, event, status, 'verified', f'Included in {newest}')

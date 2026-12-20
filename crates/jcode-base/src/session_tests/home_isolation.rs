@@ -16,7 +16,6 @@ fn unset_home_never_persists_a_session_into_the_real_home() {
         .expect("home directory")
         .join(".jcode")
         .join("sessions");
-    // Unique per run so an earlier failing run cannot leave a collision behind.
     let session_id = format!("session_real_home_leak_probe_{}", std::process::id());
     let leaked = real_sessions.join(format!("{session_id}.json"));
     assert!(

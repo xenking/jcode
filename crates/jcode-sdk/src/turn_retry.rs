@@ -123,7 +123,6 @@ const PERMANENT_MARKERS: &[&str] = &[
     "re-authenticate",
     "please log in again",
     "run /login",
-    // Billing and plan limits.
     "insufficient_quota",
     "payment required",
     "billing",
@@ -166,12 +165,10 @@ const PERMANENT_MARKERS: &[&str] = &[
     "coding plan feature",
     "invalid image",
     "image too large",
-    // Policy.
     "cyber_policy",
     "content_policy_violation",
     "safety_violation",
     "guardrail",
-    // Cancellation.
     "interrupted by user",
     "cancelled",
     "canceled",
@@ -194,7 +191,6 @@ fn contains_code(text: &str, code: &str) -> bool {
 }
 
 const TRANSIENT_MARKERS: &[&str] = &[
-    // Network.
     "connection reset",
     "connection closed",
     "connection refused",
@@ -225,7 +221,6 @@ const TRANSIENT_MARKERS: &[&str] = &[
     "stream closed",
     "stream stalled",
     "no data received",
-    // Timeouts.
     "timed out",
     "timeout",
     // Provider side.
@@ -243,7 +238,6 @@ const TRANSIENT_MARKERS: &[&str] = &[
 ];
 
 fn parse_retry_after(lower: &str) -> Option<Duration> {
-    // Match the exact JSON field, never a sibling such as max_rpm.
     if lower.contains("\"retry_after_seconds\"") {
         return lower.match_indices('{').take(8).find_map(|(idx, _)| {
             // Text before the JSON body can contain a stray brace. A candidate
@@ -420,7 +414,6 @@ impl TurnRetry {
     /// then send [`CONTINUATION_REMINDER`] as a system reminder.
     pub fn take_due(&mut self, now: Instant) -> bool {
         match self.due {
-            // Never hold a retry forever on a close event that was lost.
             Some(at) if now >= at && (!self.awaiting_close || now >= at + CLOSE_GRACE) => {
                 self.due = None;
                 self.stop = None;
@@ -483,7 +476,6 @@ impl TurnRetry {
             {
                 self.user_cancelled()
             }
-            // A peer starts a new request without acknowledging a local send.
             ApiEvent::PeerUserMessage { .. } => self.user_sent(),
             // Local acceptance can also be for our own retry. Keep its budget.
             ApiEvent::MessageAccepted { .. } => {
@@ -510,9 +502,6 @@ impl TurnRetry {
                 exhausted: false,
             };
         }
-        // Only failed model turns are retried. Request-level errors (unknown
-        // session, invalid request) are answered to the caller, not streamed
-        // as turn failures, and a busy rejection is handled by steering.
         if code != ErrorCode::Internal || message.contains("Already processing") {
             return RetryDecision::None;
         }

@@ -66,11 +66,7 @@ fn display_message_from_stored_message(
                 if crate::session::is_scheduled_task_message(message) {
                     return Some(DisplayMessage::system(text));
                 }
-                // Synthetic auto-poke continuations are persisted as user
-                // turns for the model but must not display as user prompts.
                 if crate::todo::is_auto_poke_message(&text) {
-                    // Gate continuations are written for the model; the user
-                    // only needs to know the check happened.
                     match crate::todo::auto_poke_display_summary(&text) {
                         Some(summary) => Some(DisplayMessage::system(summary.to_string())),
                         None => Some(DisplayMessage::system(text)),
@@ -141,8 +137,6 @@ impl App {
     /// remain transient. Check the current turn to deduplicate replayed notices
     /// even after another detail has replaced the status label.
     pub(super) fn apply_status_detail(&mut self, detail: String) {
-        // This is an authoritative daemon result, not the pre-request cached
-        // baseline. Retain the measured reduction after transport status moves on.
         if detail.starts_with("🧊 Cache cold · reduced ")
             && !self
                 .display_messages
@@ -209,10 +203,6 @@ impl App {
         } else {
             self.attempt_committed_assistant_messages = 0;
         }
-        // Maintain the cached display-message counters incrementally for this
-        // single append, then bump the version without a full O(M) rescan.
-        // Appending is the hot path; rescanning every append was O(M^2) over a
-        // long session.
         self.adjust_display_message_stats(&message, true);
         self.display_messages.push(message);
         self.bump_display_messages_version_no_stats();
@@ -300,11 +290,6 @@ impl App {
             return false;
         };
 
-        // A tool moved to the background finishes its foreground card with the
-        // background lifecycle notification returned by the tool. The same
-        // notification also drives the retained row in the pinned status band,
-        // so remove the transient tool card instead of turning it into a second
-        // transcript representation.
         if is_background_task_lifecycle_message(&content) {
             self.remove_display_message(idx);
             return true;
@@ -335,7 +320,6 @@ impl App {
             }
         };
         crate::todo::todo_requires_user_auth(todo)
-            // Handed to a swarm worker: the owner works it and reports back.
             || crate::todo::todo_assigned_elsewhere(todo, session_id)
             // Spawned workers still running will wake this session when done.
             || self.has_working_swarm_members(session_id)
@@ -400,7 +384,6 @@ impl App {
                 return None;
             }
         };
-        // UI rows are history, not proof that an owner survived a crash.
         let owner = if status.detached {
             status.pid
         } else {
@@ -712,7 +695,6 @@ impl App {
             return true;
         }
         if last_rank == 1 {
-            // Plain UI-only notice: swap it for the resume directive.
             self.display_messages.pop();
             self.bump_display_messages_version();
         }
@@ -793,9 +775,6 @@ impl App {
     /// actually wipes the rendered transcript.
     pub(super) fn clear_view_terminal_style(&mut self) {
         let rows = super::super::ui::last_chat_viewport_height();
-        // Pressing Ctrl+L repeatedly (or on an already-empty screen) should
-        // not stack blank pages: with a trailing spacer and nothing after it,
-        // the viewport is already visually clear, so just re-snap.
         let already_clear = self
             .display_messages
             .last()
@@ -848,8 +827,6 @@ impl App {
         let viewport = crate::tui::ui::last_layout_snapshot()
             .map(|layout| layout.messages_area.height as usize)
             .unwrap_or(0);
-        // Trigger when within ~one viewport of the top, with a small floor so the
-        // behavior is sensible even before the first layout snapshot exists.
         viewport.max(COMPACTED_HISTORY_LOAD_SCROLL_THRESHOLD)
     }
 
@@ -860,8 +837,6 @@ impl App {
     /// (prepended) history resolves this back into an absolute `scroll_offset`,
     /// keeping the content under the reader stable across the load.
     pub(super) fn capture_history_anchor(&mut self, overshoot: usize) {
-        // Don't clobber an anchor that is still waiting to be resolved; the
-        // original distance-from-bottom remains correct across further prepends.
         if self.pending_history_anchor.is_some() {
             return;
         }
@@ -1009,7 +984,6 @@ impl App {
             return;
         }
 
-        // Anchor the viewport before mutating so the prepend stays seamless.
         self.capture_history_anchor(overshoot);
 
         if self.is_remote {
@@ -1041,7 +1015,6 @@ impl App {
         {
             return false;
         }
-        // Wait for a frame that includes the previous load before asking again.
         let total = crate::tui::ui::last_total_wrapped_lines();
         if self.prompt_history_backfill.0 == Some(total) {
             return false;

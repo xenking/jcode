@@ -518,8 +518,6 @@ async fn persistent_terminal_public_case(
             serde_json::json!({"type":error_kind,"error":error})
         };
         ws.send(WsMessage::Text(frame.to_string())).await.unwrap();
-        // Keep the failed socket open, just like the incident. A correct client
-        // drops it rather than waiting for another frame or sending a new delta.
         while let Some(frame) = ws.next().await {
             match frame {
                 Ok(WsMessage::Ping(p)) => {

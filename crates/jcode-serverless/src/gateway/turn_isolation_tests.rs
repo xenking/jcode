@@ -60,7 +60,6 @@ impl Run {
 
 #[test]
 fn hosted_turn_matches_solo_execution() {
-    // All shorter traces occur as prefixes. Include drop and re-registration.
     for trace in 0..100_000 {
         let (mut solo, mut shared) = (Run::default(), Run::default());
         let mut digits = trace;

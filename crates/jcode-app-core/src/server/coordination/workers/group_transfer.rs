@@ -283,8 +283,6 @@ async fn handle_with_gate_and_events(
     let Some(rest) = cmd.strip_prefix("group_transfer:") else {
         return Ok(None);
     };
-    // In particular, abort queues behind a prepare that timed out at its
-    // caller. The cancellation tombstone also covers reverse arrival order.
     let _operation = TRANSFER_OPERATION.lock().await;
     let (action, json) = rest
         .split_once(':')
@@ -415,7 +413,6 @@ async fn handle_with_gate_and_events(
                 );
             }
             if action == "prepare" {
-                // No fence is written until all reservations and validation pass.
                 let mut installed = Vec::new();
                 for (index, session) in bundle.sessions.iter().enumerate() {
                     let lease = SessionLease {
@@ -460,8 +457,6 @@ async fn handle_with_gate_and_events(
                     if let Err(error) = swarm_persistence::write_transfer_snapshot(
                         &swarm_persistence::transfer_snapshot(&state.load_runtime(id).await),
                     ) {
-                        // The ownership fence, not this advisory stopped status,
-                        // is authoritative. Still return the recovery bundle.
                         crate::logging::warn(&format!(
                             "Could not persist migrated swarm status {id}: {error}"
                         ));
@@ -500,8 +495,6 @@ async fn handle_with_gate_and_events(
         "reserve" => {
             let bundle: GroupTransferBundle = serde_json::from_str(json)?;
             validate_destination(&bundle, sessions, state).await?;
-            // Validate the whole group before touching any lease. A retry of
-            // the same reservation is harmless, but never fence a local owner.
             for session in &bundle.sessions {
                 match read_transfer_lease(&session.session_id)? {
                     Some(lease)
@@ -559,9 +552,6 @@ async fn admit_transfer(
 ) -> Option<crate::runtime_activity::SessionIdleReservation> {
     let deadline = tokio::time::Instant::now() + drain_timeout;
     loop {
-        // Register for release notifications before checking, so a release
-        // between the check and the wait is never lost. The short poll is a
-        // backstop for runtime-lock releases, which do not notify.
         let changed = gate.changed();
         tokio::pin!(changed);
         if let Some(idle) = gate.try_idle_sessions(sessions) {
@@ -678,7 +668,6 @@ async fn validate_destination(
         .iter()
         .map(|s| s.session_id.as_str())
         .collect();
-    // Refuse to replace a live destination copy, including an idle one.
     ensure!(
         sessions
             .snapshot()
@@ -756,8 +745,6 @@ async fn import_bundle_with_events(
     let mut swarms = bundle.swarms.clone();
     for swarm in &mut swarms {
         for member in &mut swarm.members {
-            // Session installation owns repository path remapping. Never
-            // retain the source machine's checkout path in runtime metadata.
             if let Some(directory) = destination_dirs.get(&member.record.session_id) {
                 member.record.working_dir = directory.clone();
             }
@@ -798,8 +785,6 @@ async fn import_bundle_with_events(
                 .collect::<Result<Vec<_>>>()
         })
         .collect::<Result<Vec<_>>>()?;
-    // Durable writes happen before installation. No unrelated snapshot is read,
-    // rewritten or pruned via the startup loader.
     for swarm in &swarms {
         swarm_persistence::write_transfer_snapshot(swarm)?;
     }

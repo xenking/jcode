@@ -149,7 +149,6 @@ fn repeated_update_hints_cannot_strand_a_prompt_before_history() {
         handle_server_event(&mut app, history, &mut remote);
         assert!(remote.has_loaded_history());
         assert_eq!(remote.session_id(), Some("session_held_prompt"));
-        // No further server event is guaranteed after a notice-only reload.
         rt.block_on(process_remote_followups(&mut app, &mut remote));
         assert_eq!(app.server_auto_reload_attempts, expected);
         assert!(app.pending_prompt_before_history.is_none());

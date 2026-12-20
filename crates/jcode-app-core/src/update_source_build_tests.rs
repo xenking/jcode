@@ -83,7 +83,6 @@ fn checkout_is_the_announced_commit_not_the_branch_tip_and_is_clean() {
     let clone = home.clone_dir();
     let remote = remote.path().to_string_lossy().to_string();
 
-    // A previous update left the clone on the tip with local leftovers.
     checkout_exact_commit(&clone, &remote, &tip).expect("first checkout");
     std::fs::write(clone.join("marker.txt"), "edited").unwrap();
     std::fs::write(clone.join("stray.rs"), "leftover").unwrap();
@@ -157,7 +156,6 @@ fn update_does_not_build_or_move_channels_past_a_newer_selfdev_build() {
     let (remote, target, _) = upstream();
     let remote = remote.path().to_string_lossy().to_string();
 
-    // A self-dev build made after the target commit owns the channels.
     let selfdev = "262206c61";
     let selfdev_binary = home.dir.path().join("selfdev-jcode");
     std::fs::write(&selfdev_binary, "selfdev").unwrap();

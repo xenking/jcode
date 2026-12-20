@@ -35,7 +35,6 @@ from diagnose_idle_render_cost import (  # noqa: E402
     Client, client_cmd, dbg, launch, settle, wait_for_socket,
 )
 
-# Debug commands that reveal overlay state, tried in order.
 PROBES = ("picker", "state", "overlays", "screen-text", "screen", "help")
 
 

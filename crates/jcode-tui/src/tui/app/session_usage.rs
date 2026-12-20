@@ -51,7 +51,6 @@ impl RemoteCallCost {
     fn add(&mut self, sum: &mut u64, n: u64) {
         *sum = sum.checked_add(n).unwrap_or_else(|| {
             self.invalid_tokens = true;
-            // Retain the previously observed subtotal, not a synthetic maximum.
             *sum
         });
     }
@@ -141,8 +140,6 @@ impl App {
     }
 
     fn restore_remote_prompt(&mut self, retry: bool) {
-        // A rolled-back silent MessageEnd was not an accepted response. Its
-        // missing report is provisional even if compaction fenced the prompt.
         let call = &mut self.cost.remote_call;
         if retry && call.message_ended && call.prior_tokens.is_none() && !self.is_replay {
             call.missing = false;
@@ -369,9 +366,6 @@ impl App {
         let input = stream.streaming_input_tokens;
         let read = stream.streaming_cache_read_tokens;
         let write = stream.streaming_cache_creation_tokens;
-        // A cache-only report is useful evidence but not a measured prompt.
-        // With contradictory buckets keep native input, never a heuristic
-        // sum or a saturated value. Unknown denominators stay unknown.
         let observed = prompt.unwrap_or_else(|| {
             live.cache_prompt_incomplete = true;
             if input > 0 {

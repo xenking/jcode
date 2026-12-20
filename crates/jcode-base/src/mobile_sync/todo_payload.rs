@@ -50,7 +50,6 @@ fn prefix(text: &str, mut units: usize) -> String {
 }
 
 fn compact_plan(plan: TodoPlan) -> TodoPlan {
-    // Reserve 128 units for field names, delimiters and the intent enum.
     TodoPlan {
         title: plan.title.map(|s| prefix(&s, 512)),
         user_intention: plan
@@ -93,7 +92,6 @@ fn encode(todos: &[TodoItem]) -> Option<Box<RawValue>> {
 fn window<'a>(todos: &'a [TodoItem], progress: &Progress) -> Vec<&'a TodoItem> {
     let mut selected = Vec::new();
     if progress.done == progress.total {
-        // No completion timestamps are stored. Show the tail in plan order.
         selected.extend(
             todos
                 .iter()
@@ -159,8 +157,6 @@ fn project(todos: &[TodoItem], source_bytes: usize) -> (Option<Box<RawValue>>, O
 }
 
 fn encode_window(selected: &[&TodoItem]) -> serde_json::Result<Box<RawValue>> {
-    // Prefer preserving every open task to lengthy titles. If even short
-    // titles don't fit, stop at the last whole task within the array budget.
     let mut rows = Vec::new();
     for scale in [1, 4, 12] {
         rows.clear();
@@ -236,13 +232,10 @@ impl Watch {
         if let Some((_, sent)) = self.0.iter().find(|(key, _)| key == id) {
             return *sent != current;
         }
-        // On takeover, catch recent edits even if the transcript was written
-        // later. Never migrate every historical plan on upgrade or restart.
         if [current.todos, current.plan]
             .into_iter()
             .flatten()
             .any(|r| {
-                // Treat timestamps ahead of the local clock as recent edits.
                 retry
                     || r.modified
                         .elapsed()
@@ -251,7 +244,6 @@ impl Watch {
         {
             return true;
         }
-        // Establish a baseline so a later deletion also propagates a clear.
         self.remember(id, current);
         false
     }
@@ -266,7 +258,6 @@ impl Watch {
 type CacheKey = (PathBuf, Sidecars);
 static CACHE: Mutex<VecDeque<(CacheKey, Arc<Snapshot>)>> = Mutex::new(VecDeque::new());
 
-// Unlike UI readers, never turn a corrupt or unreadable file into a clear.
 fn read<T: serde::de::DeserializeOwned + Default>(path: &Path) -> Option<(T, usize)> {
     match std::fs::read(path) {
         Ok(bytes) => match serde_json::from_slice(&bytes) {

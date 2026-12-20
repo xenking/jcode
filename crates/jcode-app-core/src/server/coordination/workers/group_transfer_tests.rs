@@ -407,8 +407,6 @@ async fn reserve_fences_before_install_and_import_keeps_members_blocked() {
         ..session.workspace()
     });
     assert!(session.migration_lease_block().is_some());
-    // The transport installs the already-validated full snapshot, not a save
-    // by a running agent (which the pending lease intentionally prohibits).
     storage::write_json_fast(&crate::session::session_path("worker").unwrap(), &session).unwrap();
     handle_with_gate(
         &format!("group_transfer:import:{payload}"),
@@ -623,7 +621,6 @@ async fn scoped_admission_allows_unrelated_turn_but_rejects_any_selected_swarm_c
     // The originating turn has finished. Its detached callback alone must
     // exclude both inspection and prepare of the entire selected swarm.
     let callback_gate = gate.clone();
-    // The yielded JoinHandle is the point: the detached callback outlives the turn.
     #[allow(clippy::async_yields_async)]
     let callback = gate
         .spawn_session("leader", async move {
@@ -696,8 +693,6 @@ async fn scoped_bus_callback_reserves_until_dispatch_and_rechecks_ownership_afte
     drop(unrelated);
     drop(delivery);
     let fence = gate.try_idle_sessions(&selected).unwrap();
-    // A late publisher is queued, never blocks the synchronous producer, and
-    // cannot dispatch while the selected session's transfer fence is held.
     bus.publish(event);
     let delivery = receiver.recv().await.unwrap();
     let mut admission = Box::pin(super::super::background_tasks::admit_runtime_delivery(

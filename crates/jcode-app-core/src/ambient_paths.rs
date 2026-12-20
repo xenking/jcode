@@ -3,10 +3,6 @@ use std::path::PathBuf;
 
 use crate::storage;
 
-// ---------------------------------------------------------------------------
-// Storage paths
-// ---------------------------------------------------------------------------
-
 pub(crate) fn ambient_dir() -> Result<PathBuf> {
     let dir = storage::jcode_dir()?.join("ambient");
     storage::ensure_dir(&dir)?;

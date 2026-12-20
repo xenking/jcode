@@ -541,7 +541,6 @@ fn custom_config_profile_model_is_routed_and_not_offered_a_copilot_route() {
         "a custom profile's model must never be offered a Copilot route"
     );
 
-    // The full fallback builder (what the picker renders) agrees.
     let routes = remote_model_routes_fallback(Some("omlx"), &[model.to_string()]);
     assert!(
         routes
@@ -575,7 +574,6 @@ fn custom_config_profile_model_never_gets_a_copilot_route_from_either_source() {
 
     let model = "KAT-Coder-V2.5-Dev-OptiQ-4bit";
 
-    // Source 1: the named-profile routes the server contributes.
     let named = named_provider_profile_routes(
         "omlx",
         crate::config::config()
@@ -590,8 +588,6 @@ fn custom_config_profile_model_never_gets_a_copilot_route_from_either_source() {
         "server catalog must offer the profile route: {named:?}"
     );
 
-    // Source 2: the client-side fallback, including the lightweight
-    // variant used while route details are still refreshing.
     for routes in [
         remote_model_routes_fallback(Some("omlx"), &[model.to_string()]),
         remote_model_routes_lightweight_fallback(Some("omlx"), &[model.to_string()], model),
@@ -706,7 +702,6 @@ fn save_openrouter_catalog_cache(model_ids: &[&str]) {
 fn openrouter_alternative_routes_skip_models_absent_from_catalog() {
     let _guard = EnvGuard::new();
 
-    // No catalog cache: optimistic, spark gets a fallback route.
     let mut routes = Vec::new();
     let mut stats = OpenRouterRouteStats::default();
     append_openrouter_alternative_routes(&mut routes, &mut stats);

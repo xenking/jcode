@@ -176,8 +176,6 @@ impl VarEnv {
                 env.set(name, vec![value.to_owned()]);
             }
         }
-        // The path layer expands `~` against the real home itself, which keeps
-        // the refusal text in the user's spelling until HOME is rebound.
         env.runtime_home = env.values.get("HOME").cloned();
         env
     }
@@ -225,7 +223,6 @@ impl VarEnv {
         if definite || first == Some("for") {
             self.collect_loops(segment);
         }
-        // `local` outside a function is an error: it sets nothing.
         let declares =
             |name: &str| ASSIGNMENT_PREFIXES.contains(&name) && (name != "local" || local_declares);
         if matches!(
@@ -418,9 +415,6 @@ impl VarEnv {
                 .iter()
                 .take_while(|t| !t.is_operator && t.text != "do")
                 .collect();
-            // `for w in $(ls)`, `for w in ~/wt/*`: the iteration set is decided
-            // at runtime, so the variable stays unknown. A known variable that
-            // splits into several words contributes each of them.
             let mut values = Vec::new();
             for word in &words {
                 let Some(resolved) = (!word.literal_dollar)
@@ -591,8 +585,6 @@ impl VarEnv {
     fn expand_words(&self, segment: &[Token]) -> Vec<Vec<Token>> {
         let mut variants: Vec<Vec<Token>> = vec![Vec::with_capacity(segment.len())];
         for token in segment {
-            // Too many combinations keep the word unresolved, so the path layer
-            // escalates rather than guessing.
             let options = (!token.literal_dollar)
                 .then(|| self.resolve_word(&token.text))
                 .flatten()
@@ -610,8 +602,6 @@ impl VarEnv {
             }
             variants = next;
             if variants.len() > MAX_SEGMENT_VARIANTS {
-                // Too many combinations to be worth enumerating; assess the raw
-                // segment so unresolved variables stay guarded.
                 return vec![segment.to_vec()];
             }
         }
@@ -646,8 +636,6 @@ impl VarEnv {
                     rest = &tail[end..];
                 }
                 None => {
-                    // Unknown variable: copy the `$` and keep scanning, so
-                    // `$KNOWN/$UNKNOWN` still resolves the known half.
                     for result in &mut results {
                         result.push('$');
                     }
@@ -699,7 +687,6 @@ impl VarEnv {
             .values
             .get(name)
             .filter(|values| values.iter().all(|value| !value.is_empty()));
-        // `${NAME:?message}` aborts instead of expanding an empty value.
         if operator.starts_with(":?") || operator.starts_with('?') {
             return Some((known?.clone(), used));
         }
@@ -711,7 +698,6 @@ impl VarEnv {
         match (known, self.values.get(name)) {
             (Some(values), _) => Some((values.clone(), used)),
             (None, Some(_)) => None,
-            // Only the guard's own variables are known to be unset here.
             (None, None) if TRUSTED_VARS.contains(&name) && !fallback.contains(['$', '`', '{']) => {
                 Some((vec![fallback.to_string()], used))
             }
@@ -772,7 +758,6 @@ fn parse_var(text: &str) -> Option<(&str, usize)> {
         let positional = !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit());
         return (assign::is_identifier(name) || positional).then_some((name, end + 3));
     }
-    // `$1x` is the first positional parameter followed by `x`.
     if rest.starts_with(|c: char| c.is_ascii_digit()) {
         return Some((&rest[..1], 2));
     }

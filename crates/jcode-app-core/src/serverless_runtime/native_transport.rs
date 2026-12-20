@@ -47,8 +47,6 @@ pub(super) async fn complete(
             return Err(error);
         }
         if attempt == MAX_ATTEMPTS {
-            // A persistent 429 goes back to the account router, not the
-            // transport circuit breaker. Preserve its last reset deadline.
             return Err(if transient {
                 error.context(crate::network_retry::HOSTED_RETRIES_EXHAUSTED)
             } else {

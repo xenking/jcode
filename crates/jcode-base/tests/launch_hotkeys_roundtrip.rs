@@ -30,7 +30,6 @@ fn launch_hotkeys_config_round_trips_toml() {
     let back: W = toml::from_str(&toml).unwrap();
     assert_eq!(back.launch_hotkeys.entries.len(), 2);
     assert_eq!(back.launch_hotkeys.enabled, Some(true));
-    // Empty config (no section) -> defaults: no entries, enabled None.
     let empty: W = toml::from_str("").unwrap();
     assert!(empty.launch_hotkeys.entries.is_empty());
     assert_eq!(empty.launch_hotkeys.enabled, None);

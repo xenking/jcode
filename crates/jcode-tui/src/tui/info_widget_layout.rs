@@ -26,7 +26,6 @@ pub(crate) fn calculate_widget_height(
         }
         WidgetKind::Overview => {
             let mut overview = data.clone();
-            // Keep memory in its own widget so graph rendering stays focused.
             overview.memory_info = None;
             let inner_h = max_height.saturating_sub(border_height);
             let layout = compute_page_layout(&overview, inner_width, inner_h);
@@ -53,7 +52,6 @@ pub(crate) fn calculate_widget_height(
             if data.diagrams.is_empty() {
                 return 0;
             }
-            // Use the full available height so the image fills the panel
             max_height.saturating_sub(border_height)
         }
         // Text widgets: the height is whatever the body actually renders at
@@ -250,7 +248,6 @@ pub(crate) fn calculate_placements_anchored(
         });
     }
 
-    // Format: (side, top, height, width, x_offset, margin_index)
     let mut all_rects: Vec<(Side, u16, u16, u16, u16, usize)> = Vec::new();
     for (margin_idx, margin) in margin_spaces.iter().enumerate() {
         let rects = find_all_empty_rects(&margin.widths, MIN_WIDGET_WIDTH, MIN_WIDGET_HEIGHT);
@@ -268,7 +265,6 @@ pub(crate) fn calculate_placements_anchored(
     }
 
     let mut placements: Vec<WidgetPlacement> = Vec::new();
-    // Anchors to carry into the next frame, keyed by widget kind.
     let mut next_anchors: Vec<WidgetAnchor> = Vec::new();
     let mut kept: HashSet<WidgetKind> = HashSet::new();
     // Widgets whose anchor is still alive (visible or hidden-in-place) and which
@@ -284,7 +280,6 @@ pub(crate) fn calculate_placements_anchored(
     // widgets are considered.
     let mut overview_active = false;
 
-    // Order anchors so Overview is resolved before any mergeable widget.
     let mut ordered_anchors: Vec<&WidgetAnchor> = prev_anchors.iter().collect();
     ordered_anchors.sort_by_key(|a| match a.placement.kind {
         WidgetKind::Overview => 0,
@@ -310,7 +305,6 @@ pub(crate) fn calculate_placements_anchored(
             continue;
         }
         if kept.contains(&prev.kind) || anchored.contains(&prev.kind) {
-            // Already handled (duplicate anchor for the same kind).
             continue;
         }
 
@@ -491,13 +485,6 @@ pub(crate) fn calculate_placements_anchored(
         reserve_rows(&mut all_rects, prev.side, row_start, row_end);
     }
 
-    // Phase 2: greedily place remaining widgets.
-    //
-    // `overview_active` already covers the case where Overview is shown OR only
-    // hidden-in-place; in both cases its mergeable widgets (model/context/...) are
-    // suppressed so they don't pop in at a *different* location while Overview is
-    // momentarily covered. `overview_placed` additionally covers a brand-new
-    // Overview placed within this very Phase 2 pass.
     let mut overview_placed = overview_active;
     for kind in available {
         if kept.contains(&kind)
@@ -552,8 +539,6 @@ pub(crate) fn calculate_placements_anchored(
         next_anchors.push(WidgetAnchor {
             placement,
             hidden_frames: 0,
-            // Bind this fresh widget to the transcript line currently under its top
-            // row, so the moment the user keeps scrolling it rides with the content.
             content_top: margins.scroll_top + placed_top as usize,
         });
         if kind == WidgetKind::Overview {
@@ -629,10 +614,8 @@ fn reserve_rows(
         }
 
         if row_start <= rect_start && row_end >= rect_end {
-            // Fully covered: remove the rect.
             rect.2 = 0;
         } else if row_start <= rect_start {
-            // Covered from the top: push the top down past the reserved rows.
             let trim = (row_end - rect_start) as u16;
             rect.1 += trim;
             rect.2 = rect.2.saturating_sub(trim);

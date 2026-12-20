@@ -123,7 +123,6 @@ pub(super) fn inspect_user_data(
             continue;
         };
         let state = classify_record(profile, &record, expected);
-        // A healthy install anywhere wins; otherwise report the first problem.
         if matches!(state, ChromiumExtensionState::Installed { .. }) {
             return Some(state);
         }
@@ -235,7 +234,6 @@ mod tests {
             })
         );
 
-        // A healthy install in another profile wins over a problem elsewhere.
         local_state(user_data, &["Default", "Profile 1"]);
         write_profile(
             user_data,

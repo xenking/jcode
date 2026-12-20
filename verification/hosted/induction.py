@@ -54,10 +54,7 @@ a, b, x, y = z.Strings('a b x y')
 for sep in ('::', '/', ':'):
     left, right = z.Concat(a, sep, x), z.Concat(b, sep, y)
     i = z.Length(a)
-    # At every position in a valid prefix the byte differs from the delimiter.
-    # Instantiate just the position i inside b, using the namespace lemma.
     safe = b.at(i) != sep[0]
-    # Shorter on the right is symmetric under renaming a,x <-> b,y.
     check(f'{sep} delimiter position', left.at(i) != sep[0])
     check(f'{sep} longer prefix position', i < z.Length(b), right.at(i) != b.at(i))
     check(f'{sep} shorter prefix', safe, left.at(i) == sep[0],

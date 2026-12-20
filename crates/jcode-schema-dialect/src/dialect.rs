@@ -231,8 +231,6 @@ fn walk(schema: &Value, spec: &DialectSpec, quirks: &LearnedQuirks) -> Value {
                     KeywordRole::Data => value.clone(),
                 };
                 match out.get_mut(out_key) {
-                    // `oneOf` renamed onto an existing `anyOf`: merge branches
-                    // rather than clobbering one of them.
                     Some(Value::Array(existing)) => {
                         if let Value::Array(incoming) = normalized {
                             existing.extend(incoming);
@@ -500,8 +498,6 @@ fn merge_all_of_branches(out: &mut Map<String, Value>) {
         return;
     };
 
-    // Only object-valued property declarations contribute to the union.
-    // An absent (or structurally invalid) declaration contributes no names.
     let mut properties = match out.get("properties") {
         Some(Value::Object(properties)) => properties.clone(),
         _ => Map::new(),

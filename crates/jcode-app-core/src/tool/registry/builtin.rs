@@ -81,8 +81,6 @@ impl Registry {
                 user_response::UserResponseTool
             });
             Self::insert_tool_timed(&mut m, &mut timings, "edit", edit::EditTool::new);
-            // `multiedit` merged into `edit`, and `patch` into `apply_patch`.
-            // Both old names still resolve through `resolve_tool_name`.
             Self::insert_tool_timed(
                 &mut m,
                 &mut timings,
@@ -141,8 +139,6 @@ impl Registry {
                 session_search::SessionSearchTool::new,
             );
             Self::insert_tool_timed(&mut m, &mut timings, "memory", memory::MemoryTool::new);
-            // Initiative is temporarily unavailable. Keep its implementation and
-            // saved data intact so it can be restored without a migration.
             Self::insert_tool_timed(&mut m, &mut timings, "gmail", gmail::GmailTool::new);
             Self::insert_tool_timed(
                 &mut m,
@@ -176,7 +172,6 @@ impl Registry {
             ));
             m
         });
-        // Clone the Arc entries (cheap refcount bumps, not deep copies)
         let mut tools = base.clone();
         // SkillTool needs the skills registry reference (shared across sessions)
         insert_tool(
@@ -263,7 +258,6 @@ impl Registry {
     pub async fn enable_memory_test_mode(&self) {
         let mut tools = self.tools.write().await;
 
-        // Replace memory tool with test version
         tools.insert(
             "memory".to_string(),
             Arc::new(memory::MemoryTool::new_test()) as Arc<dyn Tool>,
@@ -343,8 +337,6 @@ impl Registry {
         if enabled_count > 0 {
             crate::logging::info(&format!("MCP: Found {} server(s) in config", enabled_count));
 
-            // Send immediate "connecting" status so the TUI shows loading state
-            // Server names with count 0 means "connecting..."
             if let Some(ref tx) = event_tx {
                 let server_names: Vec<String> = {
                     let manager = mcp_manager.read().await;
@@ -407,8 +399,6 @@ impl Registry {
                         advertised_tool_count,
                         advertised_servers.len()
                     ));
-                    // Reflect the advertised tools in the status indicator
-                    // immediately so the UI shows them before connections settle.
                     if let Some(ref tx) = event_tx {
                         let mut counts: std::collections::BTreeMap<String, usize> =
                             std::collections::BTreeMap::new();
@@ -426,11 +416,7 @@ impl Registry {
                 }
             }
 
-            // Publish each completed connection independently. A slow handshake
-            // must not hide an already-connected peer until an entire batch ends.
             let registry = self.clone();
-            // Scripts that run before a never-listed server finishes its first
-            // connection wait for it (bounded) instead of finding no tools.
             let pending: Vec<String> = mcp_manager
                 .read()
                 .await
@@ -462,7 +448,6 @@ impl Registry {
                     });
                 }
 
-                // Prune cache entries for servers no longer configured, once.
                 {
                     let configured: Vec<String> = mcp_manager
                         .read()
@@ -513,8 +498,6 @@ impl Registry {
                         &defs,
                         Arc::clone(&mcp_manager),
                     );
-                    // Servers with no tools are not listed, matching the
-                    // previous count-by-tool-identity status.
                     if tools.is_empty() {
                         server_counts.remove(&name);
                     } else {
@@ -590,7 +573,6 @@ impl Registry {
 
     /// Register self-dev tools (only for canary/self-dev sessions)
     pub async fn register_selfdev_tools(&self) {
-        // Self-dev management tool
         let selfdev_tool = selfdev::SelfDevTool::new();
         self.register(
             "selfdev".to_string(),
@@ -598,7 +580,6 @@ impl Registry {
         )
         .await;
 
-        // Debug socket tool for direct debug socket access
         let debug_socket_tool = debug_socket::DebugSocketTool::new();
         self.register(
             "debug_socket".to_string(),

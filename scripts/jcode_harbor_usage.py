@@ -45,12 +45,10 @@ def load_final_payload(output_dir: Path) -> dict[str, Any] | None:
 
 
 def _count(value: Any) -> int | None:
-    # JSON booleans are not counters, despite bool being a subclass of int.
     return value if type(value) is int and value >= 0 else None
 
 
 def usage_counts(payload: dict[str, Any]) -> tuple[int | None, int | None, int | None]:
-    # Only older CLIs omit run_usage. An explicit null means no reliable total.
     usage = payload.get("run_usage", payload.get("usage"))
     if not isinstance(usage, dict) or usage.get("partial"):
         return None, None, None

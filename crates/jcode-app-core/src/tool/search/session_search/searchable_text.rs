@@ -12,8 +12,6 @@ pub(super) fn searchable_message_text<'a>(
     include_tools: bool,
     ask_ids: &std::collections::HashSet<&str>,
 ) -> Cow<'a, str> {
-    // Plain single-block messages already have their exact searchable text.
-    // Do not allocate a parts vector or copy their payload.
     if let [block] = msg.content.as_slice() {
         match block {
             ContentBlock::Text { text, .. } => return Cow::Borrowed(text),
@@ -43,8 +41,6 @@ pub(super) fn searchable_message_text<'a>(
                 Some(Cow::Borrowed(content.as_str()))
             }
             ContentBlock::ToolUse { name, input, .. } if include_tools => {
-                // Serialize into the final buffer, rather than first allocating JSON
-                // and then copying it into a second formatted allocation.
                 let capacity = if input.is_null() {
                     name.len() + 13
                 } else {

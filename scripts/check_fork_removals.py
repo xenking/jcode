@@ -38,8 +38,6 @@ FORK_CONTENT = {
         "media_files": {"changelog/discord": "*.png"},
     },
 }
-# Evidence commits supply the exact deleted paths, including renames out of an
-# old owner. Exceptions are present at the audit baseline, not blanket waivers.
 DELETIONS = {
     "jcode": (
         ("ci-prune", "c7614da09", {
@@ -194,7 +192,6 @@ def inspect(checkout, repo, tree, retired):
         reject("sponsored-discovery", "crates/jcode-app-core/src/tool/mod.rs", r'"integration_tools"')
         reject("sponsored-discovery", "crates/jcode-config-types/src/lib.rs", r"\bstruct SponsorsConfig\b")
 
-        # The telemetry crate is a facade: no filesystem, threads, network or persistence.
         reject("telemetry-facade", "crates/jcode-telemetry-core/src/lib.rs",
                r"\b(?:std::(?:fs|thread|net|env)|tokio|reqwest|ureq|jcode_storage|jcode_provider_core::blocking)\b|\bfn is_enabled\(\) -> bool \{\s*(?!\s|false\b)")
         reject("telemetry-facade", "crates/jcode-telemetry-core/Cargo.toml",

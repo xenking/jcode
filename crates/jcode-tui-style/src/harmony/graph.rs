@@ -261,7 +261,6 @@ mod tests {
     #[test]
     fn hue_concentration_sees_area_weighted_collapse() {
         let mut palette = Palette::default();
-        // Three big roles all olive, one tiny role far away in hue.
         palette.set(Role::User, (110, 120, 40));
         palette.set(Role::Ai, (120, 130, 45));
         palette.set(Role::Warning, (115, 125, 42));
@@ -358,9 +357,9 @@ mod tests {
     fn adjacent_separation_weights_frequent_contacts_more() {
         let mut palette = Palette::default();
         palette.set(Role::User, (100, 140, 200));
-        palette.set(Role::Ai, (104, 143, 203)); // clashing pair
+        palette.set(Role::Ai, (104, 143, 203));
         palette.set(Role::Success, (60, 200, 90));
-        palette.set(Role::Error, (220, 70, 70)); // well separated pair
+        palette.set(Role::Error, (220, 70, 70));
 
         let rare_clash = Topology::from_counts(
             [

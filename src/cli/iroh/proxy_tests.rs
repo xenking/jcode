@@ -240,7 +240,6 @@ async fn split_remote_frame_survives_local_ws_traffic() {
         .await
         .unwrap();
     remote_write.flush().await.unwrap();
-    // Local traffic wins the select while the remote frame is incomplete.
     client
         .send(Message::Text(r#"{"v":1,"id":2,"req":"ping"}"#.into()))
         .await

@@ -11,7 +11,6 @@ trap 'rm -f -- "$stage" "$desktop_stage"' EXIT
 install -m 755 -- "${CARGO_TARGET_DIR:-target}/selfdev/jcode-serverless-tui" "$stage"
 mv -fT -- "$stage" "$bin_dir/jcode-serverless-tui"
 printf 'Updated %s/jcode-serverless-tui\n' "$bin_dir"
-# Sibling dashboards select their mode by launch name.
 ln -sfnT -- jcode-serverless-tui "$bin_dir/jcode-onboarding-tui"
 ln -sfnT -- jcode-serverless-tui "$bin_dir/jcode-sandbox-tui"
 printf 'Updated %s/jcode-sandbox-tui\n' "$bin_dir"
@@ -24,7 +23,6 @@ if [[ "$bin_dir" == "$HOME/.local/bin" || -n ${JCODE_DASHBOARD_APPLICATIONS_DIR:
     desktop_stage=$(mktemp "$apps/.$desktop.XXXXXXXX")
     # Resolve only the directory: the symlink name selects the sandbox view.
     launcher="$(realpath -- "$bin_dir")/jcode-sandbox-tui"
-    # Exec also parses quoted arguments and % field codes after desktop escapes.
     desktop_string() {
         sed -z 's/\\/\\\\/g; s/\n/\\n/g; s/\r/\\r/g; s/\t/\\t/g'
     }

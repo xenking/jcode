@@ -145,7 +145,6 @@ impl Agent {
                 let (messages, compaction_event) = self.messages_for_provider(None).await?;
                 if let Some(event) = compaction_event {
                     let route_switch_notice = self.route_switch_compaction_notice(&event);
-                    // Reset cache tracker and tool lock on compaction since the message history changes
                     self.cache_tracker.reset();
                     self.kv_cache_monitor.reset();
                     self.tool_lock.unlock();
@@ -180,13 +179,11 @@ impl Agent {
             let messages =
                 crate::message::video::request_snapshot(messages, self.provider.as_ref())?;
             let messages: std::sync::Arc<[Message]> = messages.into();
-            // Non-blocking memory: uses pending result from last turn, spawns check for next turn
             let memory_pending = if self.provider.owns_agent_loop() {
                 None
             } else {
                 self.build_memory_prompt_nonblocking_shared(std::sync::Arc::clone(&messages), None)
             };
-            // Use split prompt for better caching - static content cached, dynamic not
             self.log_prompt_prefix_accounting(&split_prompt, &tools);
 
             // The request snapshot now owns everything the provider needs. Drop
@@ -281,7 +278,6 @@ impl Agent {
                 status.request();
             }
 
-            // Publish status for TUI to show during Task execution
             Bus::global().publish(BusEvent::SubagentStatus(SubagentStatus {
                 session_id: self.session.id().to_owned(),
                 status: "calling API".to_string(),
@@ -537,7 +533,6 @@ impl Agent {
                 };
                 match event {
                     StreamEvent::ThinkingStart => {
-                        // Track start but don't print - wait for ThinkingDone
                         _thinking_start = Some(Instant::now());
                     }
                     StreamEvent::ThinkingDelta(thinking_text) => {
@@ -558,7 +553,6 @@ impl Agent {
                         _thinking_start = None;
                     }
                     StreamEvent::ThinkingDone { duration_secs } => {
-                        // Bridge provides accurate wall-clock timing
                         if print_output {
                             println!("Thought for {:.1}s\n", duration_secs);
                         }
@@ -633,7 +627,6 @@ impl Agent {
                             .as_ref()
                             .and_then(|id| streaming_tools.remove(id))
                         {
-                            // Parse the accumulated JSON
                             let tool_input =
                                 ToolCall::parse_streamed_input_to_object(&current_tool_input);
                             tool.input = tool_input.clone();
@@ -655,7 +648,6 @@ impl Agent {
                             }
 
                             if print_output {
-                                // Show brief tool info
                                 print_tool_summary(&tool);
                             }
 
@@ -851,8 +843,6 @@ impl Agent {
                     }
                     StreamEvent::ResolvedModel { model } => usage_recorder.resolve_model(model),
                     StreamEvent::RetryRollback { attempt, max } => {
-                        // Preserve reported usage from the failed attempt, but
-                        // never let its model or counters bleed into the retry.
                         self.rollback_attempt(&mut usage_recorder, &mut worker_budget)
                             .await?;
                         usage.rollback();
@@ -1002,7 +992,6 @@ impl Agent {
                             .await?;
                         attempt.resume();
                     }
-                    // prepare_stream_item normalizes both error representations.
                     StreamEvent::Error {
                         message,
                         retry_after_secs,
@@ -1292,7 +1281,6 @@ impl Agent {
                 continue;
             }
 
-            // If no tool calls, we're done
             if tool_calls.is_empty() {
                 if let Some(prompt) = self.fable_guardrail_retry_prompt(
                     stop_reason.as_deref(),
@@ -1315,8 +1303,6 @@ impl Agent {
                 )? {
                     continue;
                 }
-                // Surface silent guardrail/refusal stops instead of returning
-                // an empty final answer with no explanation.
                 if let Some(notice) = Self::provider_guardrail_notice(
                     stop_reason.as_deref(),
                     visible_text_is_empty,
@@ -1388,7 +1374,6 @@ impl Agent {
                 batch_nudge_pending = true;
             }
 
-            // Execute tools and add results
             let mut malformed_calls: Vec<MalformedToolCallInfo> = Vec::new();
             let mut executed_valid_call = false;
             let mut tool_results_dirty = false;
@@ -1456,9 +1441,6 @@ impl Agent {
                     continue;
                 }
 
-                // A call that passed validation is genuinely valid even if
-                // the tool itself later fails: it resets the malformed-round
-                // bound in handle_malformed_tool_round below.
                 executed_valid_call = true;
                 self.validate_tool_allowed(&tc.name)?;
 
@@ -1494,7 +1476,6 @@ impl Agent {
                 logging::debug_lazy(|| format!("Tool starting: {}", tc.name));
                 let tool_start = Instant::now();
 
-                // Publish status for TUI to show during Task execution
                 Bus::global().publish(BusEvent::SubagentStatus(SubagentStatus {
                     session_id: self.session.id().to_owned(),
                     status: format!("running {}", tc.name),
@@ -1672,7 +1653,6 @@ impl Agent {
                 println!();
             }
 
-            // Check for soft interrupts (e.g. Telegram messages) and inject them for the next turn
             self.maybe_queue_swarm_nudge(&lease.swarm_nudge, &tools);
             let injected = self.inject_soft_interrupts();
             if print_output {

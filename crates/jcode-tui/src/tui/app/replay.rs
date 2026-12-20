@@ -437,8 +437,6 @@ impl SwarmReplayPane {
         let backend = TestBackend::new(width.max(1), height.max(1));
         let mut terminal = Terminal::new(backend)?;
         let completed = terminal.draw(|frame| crate::tui::render_frame(frame, &self.app))?;
-        // Preserve deferred image markers and skip flags until the outer frame
-        // has blitted every pane. TestBackend's post-diff buffer loses them.
         Ok(completed.buffer.clone())
     }
 }
@@ -631,10 +629,6 @@ pub(super) fn apply_replay_event(
                     app.last_stream_activity = Some(Instant::now());
                 }
             } else if let crate::protocol::ServerEvent::Done { .. } = server_event {
-                // The timeline numbers Done per finished reply, while
-                // StartProcessing advances per assistant message (tool rounds
-                // included). Settle the turn replay actually started, or the
-                // terminal is ignored as unrelated and the final reply is lost.
                 let done = crate::protocol::ServerEvent::Done {
                     id: app.current_message_id.unwrap_or(*replay_turn_id),
                 };
@@ -882,7 +876,6 @@ mod tests {
         assert_eq!(app.token_accounting.total_input_tokens, 1005);
         assert_eq!(app.token_accounting.total_output_tokens, 52);
         assert_eq!(app.token_accounting.total_cache_read_tokens, 80);
-        // This first request's input was inclusive, unlike the final model.
         assert_eq!(app.observed_session_tokens(), (1005, 52));
         assert!(!app.cost.tokens_partial());
         assert_eq!(app.streaming.streaming_cache_read_tokens, None);

@@ -69,7 +69,6 @@ pub(crate) async fn foreground_limit(
 }
 
 pub(super) fn auto_background_allowed(name: &str, input: &serde_json::Value) -> bool {
-    // Human decisions belong to the live turn that owns the response channel.
     !(crate::tool::applet::awaits_owner_input(name, input)
         || name == "macos_computer_use"
         || matches!(
@@ -392,7 +391,6 @@ pub(super) fn reload_interrupted_tool_result(tc: &ToolCall, elapsed_secs: f64) -
         ("swarm", Some("await_members")) => Some("The awaited agents may still be running."),
         _ => None,
     };
-    // Replay-safe waits return to the recovery path before reaching this fallback.
     if let Some(fate) = fate {
         return (
             format!(

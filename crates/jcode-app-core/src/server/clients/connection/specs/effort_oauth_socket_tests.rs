@@ -169,7 +169,6 @@ fn claude_oauth_socket_effort_change_keeps_cached_prefix_and_sends_control() {
         let mut reader = BufReader::new(reader);
         send(&mut writer, json!({"type":"subscribe","id":1,"working_dir":home._home.path()})).await;
         until(&mut reader, |event| matches!(event, ServerEvent::Done { id: 1 })).await;
-        // A user title prevents unrelated cheap-model title generation calls.
         send(&mut writer, json!({"type":"rename_session","id":6,"title":"OAuth effort fixture"})).await;
         until(&mut reader, |event| matches!(event, ServerEvent::Done { id: 6 })).await;
         for (effort_id, message_id, effort) in [(2, 3, "high"), (4, 5, "medium")] {
@@ -201,8 +200,6 @@ fn claude_oauth_socket_effort_change_keeps_cached_prefix_and_sends_control() {
     let after = &requests[medium_request];
     assert_eq!(after["output_config"], requests[0]["output_config"]);
     assert_eq!(after["thinking"], requests[0]["thinking"]);
-    // The change is replayed as a mid-conversation control just before the
-    // user turn of the request that made it.
     let messages = after["messages"].as_array().unwrap();
     let controls: Vec<(usize, &Value)> = messages
         .iter()
@@ -215,7 +212,6 @@ fn claude_oauth_socket_effort_change_keeps_cached_prefix_and_sends_control() {
     assert_eq!(control["output_config"], json!({"effort": "medium"}));
     assert_eq!(messages[index + 1]["role"], "user");
     assert_eq!(messages.last().unwrap()["role"], "user");
-    // Everything before the control is the previous request's prefix.
     let before = requests[medium_request - 1]["messages"].as_array().unwrap();
     for (sent, replayed) in before.iter().zip(messages) {
         let strip = |value: &Value| {

@@ -11,7 +11,6 @@ fn resolved_search_scope(
     file: Option<&str>,
     glob: Option<&str>,
 ) -> ResolvedSearchScope {
-    // `file` scopes grep/find to one exact file when `path` is absent.
     let path = path.or(file);
     let Some(path) = path else {
         return ResolvedSearchScope {
@@ -107,10 +106,6 @@ pub(super) fn build_outline_args(
     ctx: &ToolContext,
     context_json_path: Option<&Path>,
 ) -> Result<OutlineArgs> {
-    // Agents sometimes point `path` at the file itself, either instead of or
-    // in addition to `file`. Treat a file-valued `path` as the outline target
-    // so the file argument is not joined onto it (for example,
-    // ".../todo.rs/.../todo.rs").
     if let Some(path) = params.path.as_deref() {
         let resolved = resolve_path_arg(ctx, path);
         if resolved.is_file() {

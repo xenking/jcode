@@ -164,7 +164,6 @@ async fn gateway_isolates_tenant_sessions_and_rejects_unauthenticated() {
         "{health}"
     );
 
-    // Self-dev / custom client missing a required capability gets 426 with exact missing list.
     let grant_cap = signer.issue(&TenantId::remote("tenant-cap").unwrap(), "anthropic", 60);
     let mut sock = TcpStream::connect(gw.addr()).await.unwrap();
     let req = format!(
@@ -242,7 +241,6 @@ async fn gateway_isolates_tenant_sessions_and_rejects_unauthenticated() {
     .await;
     assert!(put_a.contains("200 OK"), "{put_a}");
 
-    // Tenant A sees its own session; Tenant B gets 404 for the same session ID.
     let get_a = http_call(
         gw.addr(),
         "GET",
@@ -420,7 +418,6 @@ async fn gateway_executes_live_turns_through_auth_proxy_with_zero_cross_tenant_l
     let grant_a = signer.issue(&tenant_a, "anthropic", 60);
     let grant_b = signer.issue(&tenant_b, "anthropic", 60);
 
-    // 3. Fire concurrent live turns for Tenant A and Tenant B on the same session ID.
     let (turn_a, turn_b) = tokio::join!(
         http_call(
             gw.addr(),
@@ -456,7 +453,6 @@ async fn gateway_executes_live_turns_through_auth_proxy_with_zero_cross_tenant_l
         "{turn_b}"
     );
 
-    // 4. Verify persisted transcripts in TenantStore are strictly isolated.
     let public = http_call(gw.addr(), "GET", "/v1/admin/status", None, "").await;
     assert!(public.contains("200 OK") && public.contains("session_usage"));
     assert!(!public.contains("last_prompt") && !public.contains("hello from"));
@@ -529,7 +525,6 @@ async fn gateway_enforces_admin_token_body_limit_and_rate_limit() {
     .await
     .unwrap();
 
-    // 1. /v1/admin/status rejects missing or wrong token, accepts valid token.
     let no_tok = http_call(gw.addr(), "GET", "/v1/admin/status", None, "").await;
     assert!(no_tok.contains("401 Unauthorized"), "{no_tok}");
 
@@ -554,7 +549,6 @@ async fn gateway_enforces_admin_token_body_limit_and_rate_limit() {
         "{ok_resp}"
     );
 
-    // 2. Oversized Content-Length rejected with 413 before allocation.
     let mut sock = TcpStream::connect(gw.addr()).await.unwrap();
     let big_req = format!(
         "POST /v1/sessions/s1/turn HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -565,7 +559,6 @@ async fn gateway_enforces_admin_token_body_limit_and_rate_limit() {
     sock.read_to_string(&mut big_resp).await.unwrap();
     assert!(big_resp.contains("413 Payload Too Large"), "{big_resp}");
 
-    // 3. Per-tenant rate limit (2/min) blocks 3rd turn with 429.
     let grant = signer.issue(&TenantId::remote("rate-tenant").unwrap(), "anthropic", 60);
     let r1 = http_call(
         gw.addr(),
@@ -720,7 +713,6 @@ async fn jcode_account_exchange_imports_byok_credentials_into_auth_proxy_and_run
     .await
     .unwrap();
 
-    // Invalid Jcode account token rejected with 401.
     let bad = http_call(
         gw.addr(),
         "POST",
@@ -737,7 +729,6 @@ async fn jcode_account_exchange_imports_byok_credentials_into_auth_proxy_and_run
     assert!(!dir.path().join("account.json").exists());
     assert!(!dir.path().join("tenants/local").exists());
 
-    // Valid Jcode account token exchanges for a grant AND imports Alice's BYOK key into AuthProxy.
     let exch = http_call(
         gw.addr(),
         "POST",
@@ -842,7 +833,6 @@ async fn gateway_recovers_inflight_checkpoints_on_boot_and_handles_event_driven_
     let signer = TenantGrantSigner::new(SecretString::new("reload-test-key"));
     let tenant = TenantId::remote("alice-resume").unwrap();
 
-    // 1. Seed an interrupted in-flight checkpoint left by a previous binary before reload.
     let grant = signer.issue(&tenant, "anthropic", 60);
     let ctx = TenantContext::remote(
         tenant.clone(),
@@ -869,7 +859,6 @@ async fn gateway_recovers_inflight_checkpoints_on_boot_and_handles_event_driven_
         )
         .unwrap();
 
-    // 2. Boot the new gateway generation; it should detect & resume the checkpoint automatically.
     let exec: TurnExecutor = Arc::new(|_ctx, sid, req| {
         Box::pin(async move {
             Ok(TurnResult {
@@ -903,7 +892,6 @@ async fn gateway_recovers_inflight_checkpoints_on_boot_and_handles_event_driven_
     .await
     .unwrap();
 
-    // Wait briefly for the background boot-resume task to finish.
     for _ in 0..40 {
         if let Ok(raw) = ctx.store().read_scoped("sessions/s-interrupted.json")
             && String::from_utf8_lossy(&raw).contains("resumed:s-interrupted:finish refactor")
@@ -923,7 +911,6 @@ async fn gateway_recovers_inflight_checkpoints_on_boot_and_handles_event_driven_
         "{saved}"
     );
 
-    // Checkpoint should now be cleared (in_flight == false).
     let cleared: TurnCheckpoint = serde_json::from_slice(
         &ctx.store()
             .read_scoped("sessions/s-interrupted.checkpoint.json")
@@ -932,7 +919,6 @@ async fn gateway_recovers_inflight_checkpoints_on_boot_and_handles_event_driven_
     .unwrap();
     assert!(!cleared.in_flight);
 
-    // 3. Event-driven POST /v1/admin/reload rejects unauth (401) and accepts valid admin token (202).
     let unauth = http_call(
         gw.addr(),
         "POST",
@@ -1208,7 +1194,6 @@ fn admin_transcript_view_reports_only_scoped_durable_admission() {
     assert_eq!(local["awaiting_admission"], true);
     assert_eq!(local["live_progress"]["seq"], 0);
 
-    // Worker-bound context precludes crash replay, not a live admission wait.
     let mut bound = queued.clone();
     bound["pending_turn_id"] = Value::Null;
     bound["context"]["worker_handles_tools"] = json!(true);

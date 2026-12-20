@@ -249,7 +249,6 @@ impl App {
         {
             for (index, entry) in picker.entries.iter_mut().enumerate() {
                 entry.is_current = key.is_some() && entry.account_pool_key() == key;
-                // Once open, the user's cursor, filter and pending choice win.
                 if opening && entry.is_current {
                     picker.selected = index;
                 }

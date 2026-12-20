@@ -20,7 +20,6 @@ const WAIT: Duration = Duration::from_secs(20);
 mod file_references;
 
 struct Machine {
-    // Held for its drop: removes the private home.
     root: tempfile::TempDir,
     socket: PathBuf,
     api_socket: PathBuf,
@@ -264,7 +263,6 @@ fn two_clients_on_the_local_bridge_read_write_conflict_and_push() {
     assert_eq!(pushed_rev, 1);
     assert_eq!(pushed[0].value, Some(draft("hello")));
 
-    // B writes the same key from a stale revision: refused with the head.
     let stale = b
         .put("main", "desk", 0, vec![set("draft/p1", draft("late"))])
         .unwrap();
@@ -274,7 +272,6 @@ fn two_clients_on_the_local_bridge_read_write_conflict_and_push() {
     assert_eq!((rev, full), (1, false));
     assert_eq!(entries[0].value, Some(draft("hello")));
 
-    // A key nobody else touched applies even from a stale revision.
     applied(
         b.put("main", "desk", 0, vec![set("draft/p2", draft("mine"))])
             .unwrap(),
@@ -384,7 +381,6 @@ fn sync_resubscribes_after_a_daemon_restart_and_the_state_survives() {
         unreachable!()
     };
     assert_eq!(first.entries[0].value, Some(draft("kept")));
-    // A writer handle works from another thread while this one waits for events.
     let writer = sync.writer();
     let first_rev = first.rev;
     let (rev, _) = applied(
@@ -418,7 +414,6 @@ fn sync_resubscribes_after_a_daemon_restart_and_the_state_survives() {
     keys.sort_unstable();
     assert_eq!(keys, ["draft/p1", "draft/p2"]);
 
-    // Pushes flow again on the new connection.
     let other = machine.state();
     applied(
         other
@@ -468,8 +463,6 @@ fn the_paired_gateway_serves_the_same_state_as_the_local_bridge() {
     assert_eq!(pushed[0].value, Some(draft("over the gateway")));
     assert_eq!(remote.get("main").unwrap().rev, 1);
 }
-
-// ---- session discovery over the paired gateway ----
 
 fn paired_client(machine: &Machine) -> JcodeClient {
     let (origin, token) = machine.pair();
@@ -613,11 +606,8 @@ fn a_paired_device_lists_and_searches_sessions_through_the_gateway() {
     let mut machine = Machine::new();
     machine.start();
     let paired = paired_client(&machine);
-    // An empty store answers with an empty list rather than dropping the stream.
     assert!(paired.list_sessions().unwrap().is_empty());
 
-    // A session is listed once it has a record on disk; naming it writes one.
-    // A connection attaches one session, so each is made on its own.
     let mut made: Vec<String> = (0..3)
         .map(|n| {
             let local = machine.connect().unwrap();

@@ -124,7 +124,6 @@ fn test_tool_side_panel_uses_shared_right_pane_keyboard_focus() {
     assert!(app.handle_diagram_ctrl_key(KeyCode::Char('l'), false));
     assert!(app.diff_pane_focus);
 
-    // Cycle the diff display mode via /diff (Alt+G now opens the commit log).
     assert!(super::commands::handle_diff_command(&mut app, "/diff"));
     assert!(
         app.diff_pane_focus,

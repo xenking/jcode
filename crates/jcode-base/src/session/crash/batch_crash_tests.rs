@@ -95,8 +95,6 @@ fn idle_dead_pid_without_streaming_marker_is_not_a_crash() {
 
 #[test]
 fn leftover_streaming_marker_means_interrupted() {
-    // A marker file left behind (StreamingGuard clears it on every
-    // orderly exit) proves the owner died mid-turn — genuine crash.
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().expect("tempdir");
     crate::env::set_var("JCODE_HOME", temp.path());
@@ -250,7 +248,6 @@ fn short_resume_selects_latest_update_not_latest_filename() -> anyhow::Result<()
         session.save()?;
         assert!(session_path(&session.id)?.is_file());
     }
-    // Saving the older-created session makes it the most recently updated.
     older.custom_title = Some("Most recently used".into());
     older.save()?;
     assert_eq!(find_session_by_name_or_id("resumeprobe")?, older_id);
@@ -366,7 +363,6 @@ fn title_resume_backfills_old_files_and_checks_partial_indexes() -> anyhow::Resu
         "DELETE FROM recent_sessions WHERE session_id = ?1",
         [&newest.id],
     )?;
-    // A matching indexed row cannot hide a newer unindexed match.
     assert_eq!(find_session_by_name_or_id("Shared legacy")?, newest.id);
     assert!(crate::recent_session_index::resume_entries()?.contains_key(&newest.id));
     index.execute("UPDATE recent_sessions SET resume_fingerprint = NULL", [])?;

@@ -295,8 +295,6 @@ fn try_local_command(app: &mut App, trimmed: &str) -> bool {
         || super::commands::handle_help_command(app, trimmed)
         || super::commands::handle_keys_command(app, trimmed)
         || super::commands::handle_ssh_command(app, trimmed)
-        // `/test`, `/mission`, `/goal`, and `/goals` are dispatched inside
-        // `handle_session_command`, so they need no separate entries here.
         || super::commands::handle_session_command(app, trimmed)
         || super::commands_desktop::handle_desktop_command(app, trimmed)
         || super::commands::handle_dictation_command(app, trimmed)
@@ -419,7 +417,6 @@ mod tests {
         assert!(app.session_picker_overlay.is_none());
         assert!(app.pending_session_picker_load.is_none());
         assert!(app.inline_interactive_state.is_none());
-        // The fork hotkey is served by the remote daemon, so it stays usable.
         app.toggle_next_prompt_new_session_routing();
         assert!(app.route_next_prompt_to_new_session);
         app.toggle_next_prompt_new_session_routing();
@@ -531,8 +528,6 @@ mod tests {
                 source.contains("commands_dispatch::dispatch_local_command"),
                 "{path} should dispatch slash commands through the shared table"
             );
-            // A local `||`-chain of `handle_*_command` calls is how the two
-            // copies drifted before; catching it here keeps the table single.
             let chained = source
                 .lines()
                 .filter(|line| line.trim_start().starts_with("|| ") && line.contains("_command("))

@@ -492,7 +492,6 @@ pub fn is_retryable_empty_turn(response: &CodeAssistGenerateResponse) -> bool {
         .and_then(|r| r.candidates.as_ref())
         .and_then(|c| c.first())
     else {
-        // No candidate at all is handled separately (hard error), not retried here.
         return false;
     };
     let produced_output = candidate
@@ -648,8 +647,6 @@ pub fn flatten_schema_combiners(schema: &Value) -> Value {
                 if let Some(Value::Array(branches)) = map.get(combiner)
                     && let Some(first) = branches.first()
                 {
-                    // Merge sibling keys (e.g. `description`) onto the chosen
-                    // branch so we don't lose prompt-visible metadata.
                     let mut flattened = match flatten_schema_combiners(first) {
                         Value::Object(branch_map) => branch_map,
                         other => return other,
@@ -795,7 +792,6 @@ mod endpoint_tests {
     fn catalog_stamped_with_stale_endpoint_does_not_match_after_override() {
         let _guard = ENV_LOCK.lock().unwrap();
         jcode_env::set_var(ENDPOINT_ENV, "https://example.googleapis.com");
-        // Cached from the old default before the override was set.
         assert!(!catalog_matches_current_endpoint(&sample_catalog(Some(
             DEFAULT_ENDPOINT
         ))));

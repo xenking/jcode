@@ -530,8 +530,6 @@ pub(super) async fn update_member_status_with_report_tldr(
             return false;
         }
         if let Some(member) = members.get_mut(session_id) {
-            // The live gallery buffer mixes tool activity and partial prose.
-            // Never promote it to the worker's final response on interruption.
             let previous_status = member.status.clone();
             if let Some(terminal) = terminal
                 && member.report_back_to_session_id.is_some()

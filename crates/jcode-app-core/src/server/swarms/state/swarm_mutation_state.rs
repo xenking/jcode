@@ -125,8 +125,6 @@ pub(crate) struct SwarmMutationRuntime {
     sync: Arc<RwLock<SwarmMutationSync>>,
 }
 
-// Terminal status of a member that left the live registry without an explicit
-// stop (crash or client close), so awaits resolve instead of reporting unknown.
 const DEPARTED_DIR: &str = "jcode-swarm-departed";
 
 fn departed_key(swarm: &str, target: &str) -> String {
@@ -298,8 +296,6 @@ async fn begin_with_mode(
     if replay_final {
         Some(ensure_pending_state(key, action, session_id))
     } else {
-        // A control-driven mutation is a fresh attempt: never resurrect a
-        // stale persisted final response as this attempt's state.
         let state = PersistedSwarmMutationState {
             key: key.to_string(),
             action: action.to_string(),

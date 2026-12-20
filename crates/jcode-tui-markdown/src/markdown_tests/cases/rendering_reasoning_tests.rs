@@ -36,14 +36,12 @@ fn test_reasoning_emphasis_does_not_leak_into_following_text() {
 fn test_reasoning_summary_line_markup_folds_to_single_dim_italic_trace() {
     let sentinel = crate::REASONING_SENTINEL;
 
-    // Pluralized count for multi-line blocks.
     let many = crate::reasoning_summary_line_markup(3);
     assert!(
         many.contains(&format!("*{0}▸ thought (3 lines){0}*", sentinel)),
         "expected pluralized summary markup, got: {many:?}"
     );
 
-    // Single/zero-line blocks omit the count.
     let one = crate::reasoning_summary_line_markup(1);
     assert!(
         one.contains(&format!("*{0}▸ thought{0}*", sentinel)) && !one.contains("lines"),
@@ -55,7 +53,6 @@ fn test_reasoning_summary_line_markup_folds_to_single_dim_italic_trace() {
         "{none:?}"
     );
 
-    // The summary line renders dim + italic with no sentinel leaking into text.
     let lines = render_markdown(&many);
     let dim = md_dim_color();
     let mut saw_marker = false;

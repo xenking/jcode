@@ -340,7 +340,6 @@ async fn unsafe_sockets_are_rejected_before_connecting() {
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666)).unwrap();
     assert!(connect_host(root.path(), &path).await.is_err());
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-    // Even a private socket is insufficient: this test process is not the Desktop host.
     assert!(connect_host(root.path(), &path).await.is_err());
 }
 
@@ -425,7 +424,6 @@ async fn before_after_composes_into_release_attachment() {
     std::fs::write(target.join("b.png"), "b").unwrap();
     std::fs::write(target.join("a.png"), "a").unwrap();
     std::fs::create_dir_all(root.path().join("scripts")).unwrap();
-    // Fake composer records its arguments and writes the output file.
     std::fs::write(
         root.path().join("scripts/compose_before_after.py"),
         "import sys,pathlib\nargs=sys.argv[1:]\np=pathlib.Path(args[args.index('--output')+1])\np.write_text(' '.join(args))\n",

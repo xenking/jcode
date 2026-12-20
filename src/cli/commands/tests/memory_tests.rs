@@ -110,7 +110,6 @@ async fn memory_cli_semantic_requires_jev_but_keyword_search_remains_local() {
     assert!(error.to_string().contains("Jev memory search failed"));
     assert!(!format!("{error:#}").contains("cli-jev-probe"));
 
-    // Scope still comes from the explicit directory, never the process cwd.
     run_memory_command_for_dir(command(true), Some(temp.path().join("empty-project")))
         .await
         .expect("an empty project must not leak another project's candidates");

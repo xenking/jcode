@@ -117,7 +117,7 @@ fn replays_original_results_after_later_mutations_and_new_access() {
     let later = f.merge("guidance-2", merged["sha256"].clone(), "two\n");
     assert_eq!(call(&access, &later)["ev"], guidance::EVENT);
 
-    let access = f.access(); // a fresh transport, with no in-memory results
+    let access = f.access();
     let mut retry = old.clone();
     retry["id"] = 99.into();
     retry["skill"]["files"].as_array_mut().unwrap().reverse();

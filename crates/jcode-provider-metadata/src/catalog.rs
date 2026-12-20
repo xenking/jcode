@@ -474,7 +474,6 @@ pub const VENICE_PROFILE: OpenAiCompatibleProfile = OpenAiCompatibleProfile {
     api_key_env: "VENICE_API_KEY",
     env_file: "venice.env",
     setup_url: "https://venice.ai/settings/api",
-    // Venice's catalog changes often; pick from the live /models list.
     default_model: None,
     requires_api_key: true,
 };

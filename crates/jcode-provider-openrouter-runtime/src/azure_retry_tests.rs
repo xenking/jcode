@@ -197,8 +197,6 @@ fn azure_clean_eof_retries_with_rollback_before_replayed_output() {
 
 #[test]
 fn azure_saved_image_then_lost_end_never_reposts_or_rolls_back() {
-    // The real Responses parser writes image bytes under cwd. Isolate both cwd
-    // and the runtime home instead of racing other tests with set_current_dir.
     const CHILD: &str = "JCODE_TEST_RECEIPT_IMAGE_CHILD";
     if jcode_env::var_os(CHILD).is_none() {
         let root = tempfile::tempdir().unwrap();

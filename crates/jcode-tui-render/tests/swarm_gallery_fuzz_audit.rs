@@ -113,7 +113,6 @@ fn gallery_never_panics_and_stays_width_bounded() {
                 }
             }
         }
-        // A couple of large widths too.
         for width in [80usize, 200, 500] {
             let _ = render_gallery(&members, width, 16);
         }

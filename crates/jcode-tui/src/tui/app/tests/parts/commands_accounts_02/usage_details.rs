@@ -35,7 +35,6 @@ fn test_openai_account_usage_details_are_discoverable_and_keep_switching() {
         assert!(settings.contains("local midnight"));
         assert!(settings.contains("not your subscription bill"));
         for label in &labels {
-            // Account controls show the masked email, never the storage label.
             assert!(!settings.contains(&format!("(`{label}`)")));
             assert!(settings.contains(&crate::auth::account_store::mask_email(&format!(
                 "{label}@example.org"

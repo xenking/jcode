@@ -221,7 +221,6 @@ def packages(only=None, metadata=None):
     entries = {p["name"]: p for p in meta["packages"] if p["id"] in members}
     roots = {name: Path(p["manifest_path"]).parent for name, p in entries.items()}
     paths = defaultdict(list)
-    # Follow crate_graph_report's LOC convention, including tests and build.rs.
     for parent, dirs, files in os.walk(ROOT):
         dirs.sort()
         dirs[:] = [d for d in dirs if d not in {"target", ".git", "node_modules"}]

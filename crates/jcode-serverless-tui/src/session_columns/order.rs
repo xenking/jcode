@@ -31,7 +31,6 @@ pub(crate) fn rows(
     snap: &GatewayStatusSnapshot,
     background: &std::collections::BTreeSet<(&str, &str)>,
 ) -> Vec<Row> {
-    // The ordered map preserves the tenant/session tie-breaker on equal states.
     let mut states: BTreeMap<(&str, &str), Row> = BTreeMap::new();
     let mut record = |key, state: State| {
         let row = states.entry(key).or_insert_with(|| Row {
@@ -79,7 +78,6 @@ pub(crate) fn rows(
             }
         }
     }
-    // Metadata annotates existing rows, but never creates a session.
     for (i, u) in snap.session_usage.iter().enumerate() {
         if let Some(row) = states.get_mut(&(u.tenant_id.as_str(), u.session_id.as_str())) {
             row.usage.get_or_insert(i);

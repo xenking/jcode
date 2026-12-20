@@ -324,8 +324,6 @@ fn rebuilding_session_index_preserves_old_pins_and_labels_on_refresh() {
         ],
     );
 
-    // Populate the index, then read it via a new connection whose recent page
-    // would ordinarily omit the saved record.
     for limit in [3, 2] {
         let sessions = listed_rows(json!({"req":"list_sessions", "id":1, "limit":limit}));
         assert_eq!(sessions.len(), limit);
@@ -436,8 +434,6 @@ fn session_catalog_rows_do_not_depend_on_the_page_limit() {
                 for row in sessions {
                     let mut wire = serde_json::to_value(&row).unwrap();
                     if row.session_id == "expired_parent" && row.archived {
-                        // The timestamp is set to this request's clock. Verify
-                        // it is persisted, then compare the rest of the row.
                         let archive: Value =
                             serde_json::from_slice(&std::fs::read(&archive_path).unwrap()).unwrap();
                         assert_eq!(
@@ -513,8 +509,6 @@ fn session_catalog_keeps_archived_ancestors_out_unless_asked() {
         json!({"sessions": {"archived_lead": 1}}).to_string(),
     )
     .unwrap();
-    // The worker keeps its true owner. With the owner archived, clients show
-    // it at the top level, as for any worker whose owner is not listed.
     for (request, expected) in [
         (
             json!({"req": "list_sessions", "id": 1, "limit": 1}),
@@ -554,8 +548,6 @@ fn session_catalog_keeps_archived_ancestors_out_unless_asked() {
 #[test]
 fn appended_worker_ancestors_take_ownership_from_the_swarm_snapshot() {
     let home = ScopedJcodeHome::new("catalog-ancestor-snapshot");
-    // The transcript still names the first coordinator. The newer swarm
-    // snapshot reassigned `mid` to report to `lead_new`.
     write_records_newest_first(
         &home,
         &[

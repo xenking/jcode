@@ -59,7 +59,6 @@ fn classify_phase_surface(phase: &OnboardingPhase) -> ScreenSurface {
         OnboardingPhase::Serverless { .. } => ScreenSurface::WelcomeBody,
         OnboardingPhase::Suggestions => ScreenSurface::WelcomeBody,
         OnboardingPhase::StartChoice { .. } => ScreenSurface::PickerOverlay,
-        // ModelSelect immediately auto-advances; it never rests on screen.
         OnboardingPhase::ModelSelect => ScreenSurface::Transient,
         OnboardingPhase::Done => ScreenSurface::Terminal,
     }
@@ -214,8 +213,6 @@ fn entry_paths() -> Vec<Path> {
             weight: 0.10,
             reaches_ready: true,
             steps: vec![
-                // Single-screen checkbox list, all pre-checked: one Enter imports
-                // every detected login at once (no per-candidate page).
                 Step {
                     phase: "Login{import}",
                     keystrokes: 1,
@@ -302,10 +299,6 @@ fn tier1_path_score_w(m: &PathMetrics, w: &Tier1Weights) -> f64 {
     score.clamp(0.0, 100.0)
 }
 
-// ---------------------------------------------------------------------------
-// Tier 3: per-screen quality, scored from the REAL rendered copy.
-// ---------------------------------------------------------------------------
-
 /// The canonical Yes/No selector affordance. The real screens render the
 /// choice as a pair of rounded lozenge pills (`◖ Yes ◗   ◖ No ◗`); the selected
 /// option is a filled capsule and the other a hollow outline, so the selection
@@ -342,11 +335,6 @@ fn render_phase_screen(label: &'static str, phase: OnboardingPhase) -> ScreenMet
         .iter()
         .map(|l| l.split_whitespace().count())
         .sum::<usize>() as u32;
-    // A yes/no screen is consistent when it renders one of the two canonical
-    // affordances:
-    //   * the single-prompt pill row: `◖ Yes ◗` / `◖ No ◗` lozenge capsules, or
-    //   * the per-login import list: a "Yes"/"No" header above filled/hollow
-    //     circle columns, with a `> ` cursor gutter for movability.
     let canonical_pill = text.contains(CANONICAL_YESNO_PILL)
         && text.contains("No \u{25D7}")
         && text.contains(YESNO_PILL_CHEVRON);
@@ -396,9 +384,6 @@ impl Default for Tier3Weights {
 
 fn tier3_screen_score_w(m: &ScreenMetrics, w: &Tier3Weights) -> f64 {
     let mut score = 100.0;
-    // Reading load: the telemetry header (~3 lines) is fixed overhead, so a
-    // lean screen sits around 8-12 lines. Penalize words past a comfortable
-    // budget (telemetry + title + one prompt + options + hint).
     if m.word_count > w.word_budget {
         score -= (m.word_count - w.word_budget) as f64 * w.per_excess_word;
     }
@@ -495,7 +480,6 @@ struct Tier4Metrics {
 fn terminology_is_consistent(screens: &[(&'static str, String)]) -> bool {
     for (_, text) in screens {
         let lower = text.to_ascii_lowercase();
-        // A competing synonym for the same action is a hard inconsistency.
         if lower.contains("sign in") || lower.contains("sign-in") || lower.contains("log on") {
             return false;
         }
@@ -512,8 +496,6 @@ fn terminology_is_consistent(screens: &[(&'static str, String)]) -> bool {
                 continue;
             }
             if w == "login" {
-                // Allowed: the `/login` command token and the "Login N of M"
-                // progress header. Both are recognizable by their surroundings.
                 let is_command = raw.contains('/');
                 let is_progress_header =
                     lower.contains("login 1 of") || lower.contains("login 2 of");
@@ -545,7 +527,6 @@ fn tier4_metrics() -> Tier4Metrics {
     use crate::external_auth::ExternalAuthReviewCandidate;
     use crate::tui::app::onboarding_flow::ImportReview;
 
-    // ---- terminology_consistency: scan every welcome screen's prose ----
     let terminology_consistent = terminology_is_consistent(&all_welcome_screen_texts());
 
     // ---- progress_visibility: the multi-login import is a multi-step context
@@ -586,7 +567,6 @@ fn tier4_metrics() -> Tier4Metrics {
                 shown_at: past,
             };
         }
-        // Tick the flow: the timeout fires and auto-commits the highlighted Yes.
         app.onboarding_tick();
         // A SAFE default lands on a recoverable phase the user can still act on
         // (the resume picker, or the suggestion cards when no transcript exists)
@@ -739,7 +719,6 @@ fn node_props(n: GraphNode) -> NodeProps {
             is_ready: false,
             is_terminal: false,
         },
-        // Import review auto-commits the highlighted choice on DECISION_TIMEOUT.
         LoginImport => NodeProps {
             is_decision: true,
             has_default: true,
@@ -767,14 +746,12 @@ fn node_props(n: GraphNode) -> NodeProps {
             is_ready: false,
             is_terminal: false,
         },
-        // Continue prompt auto-opens the resume menu on timeout (default Yes).
         ContinuePrompt => NodeProps {
             is_decision: true,
             has_default: true,
             is_ready: false,
             is_terminal: false,
         },
-        // Choosing either action reaches a ready session.
         StartChoice => NodeProps {
             is_decision: true,
             has_default: false,
@@ -810,8 +787,6 @@ struct Edge {
 fn flow_edges() -> Vec<Edge> {
     use GraphNode::*;
     vec![
-        // Entry routing from the virtual Start (zero-cost: chosen by detected
-        // environment, not by a keystroke).
         Edge {
             from: Start,
             to: LoginOpenAi,
@@ -877,14 +852,11 @@ fn flow_edges() -> Vec<Edge> {
             to: ModelSelect,
             keystrokes: 2,
         },
-        // Transient model-select auto-advances with no keystroke.
         Edge {
             from: ModelSelect,
             to: StartChoice,
             keystrokes: 0,
         },
-        // The two actions either enter the normal blank-session suggestions or
-        // finish onboarding while launching the suggested review.
         Edge {
             from: StartChoice,
             to: Suggestions,
@@ -895,7 +867,6 @@ fn flow_edges() -> Vec<Edge> {
             to: Done,
             keystrokes: 1,
         },
-        // Continue prompt: Yes -> resume picker; No -> suggestions.
         Edge {
             from: ContinuePrompt,
             to: StartChoice,
@@ -919,7 +890,6 @@ fn min_keystrokes_to<F: Fn(GraphNode) -> bool>(
     use std::collections::HashMap;
     let mut best: HashMap<GraphNode, u32> = HashMap::new();
     best.insert(start, 0);
-    // Small graph: relax to a fixed point (Bellman-Ford style) instead of a heap.
     let mut changed = true;
     while changed {
         changed = false;
@@ -949,7 +919,6 @@ fn graph_is_acyclic(edges: &[Edge]) -> bool {
         nodes.insert(e.from);
         nodes.insert(e.to);
     }
-    // 0 = unvisited, 1 = on stack, 2 = done.
     let mut state: HashMap<GraphNode, u8> = HashMap::new();
     fn dfs(
         n: GraphNode,
@@ -960,7 +929,7 @@ fn graph_is_acyclic(edges: &[Edge]) -> bool {
         if let Some(succ) = adj.get(&n) {
             for &m in succ {
                 match state.get(&m).copied().unwrap_or(0) {
-                    1 => return false, // back-edge -> cycle
+                    1 => return false,
                     0 => {
                         if !dfs(m, adj, state) {
                             return false;
@@ -1016,7 +985,6 @@ fn tier5_metrics() -> Tier5Metrics {
     let edges = flow_edges();
     let paths = entry_paths();
 
-    // ---- min_vs_actual_path: excess keystrokes per ready-reaching path ----
     let mut excess = 0.0;
     let mut latency = 0u32;
     for p in &paths {
@@ -1029,8 +997,6 @@ fn tier5_metrics() -> Tier5Metrics {
             min_keystrokes_to(entry, &edges, |n| node_props(n).is_ready).unwrap_or(m.keystrokes);
         excess += (m.keystrokes.saturating_sub(min) as f64) * p.weight;
 
-        // first_input_latency: keystrokes spent on steps before the first
-        // decision step (a pure intro screen with keystrokes>0 would count).
         let mut pre = 0u32;
         for s in &p.steps {
             if s.is_decision {
@@ -1056,7 +1022,6 @@ fn tier5_metrics() -> Tier5Metrics {
     })
     .count() as u32;
 
-    // ---- dead_end_screens: non-terminal nodes with no outgoing edge ----
     let all_nodes = [
         GraphNode::Start,
         GraphNode::LoginOpenAi,
@@ -1102,8 +1067,6 @@ impl Default for Tier5Weights {
         Self {
             per_excess_keystroke: 12.0,
             per_latency_keystroke: 10.0,
-            // Some forced decisions are legitimate (you must choose to log in),
-            // so this is a gentle nudge, not a heavy penalty.
             per_irreducible_decision: 4.0,
             per_dead_end: 25.0,
             has_cycle: 30.0,
@@ -1152,20 +1115,15 @@ fn body_prose_lines(text: &str) -> Vec<String> {
             continue;
         }
         let lower = t.to_ascii_lowercase();
-        // Telemetry consent boilerplate (fixed 3-line header).
         if lower.contains("anonymous usage")
             || lower.contains("no code, prompts")
             || lower.contains("opt out anytime")
         {
             continue;
         }
-        // The Yes/No pill row is an interactive widget, not prose to "read".
         if t.contains(CANONICAL_YESNO_PILL) {
             continue;
         }
-        // The Continue pill is likewise an interactive widget (a rounded button
-        // drawn with half-circle end caps ◖ ◗), not prose. Strip it so its
-        // glyphs aren't counted as load-bearing reading text.
         if t.contains('\u{25D6}') || t.contains('\u{25D7}') {
             continue;
         }
@@ -1180,7 +1138,6 @@ fn body_prose_lines(text: &str) -> Vec<String> {
         // reading-load still counts it while the glyph is not treated as a
         // Unicode dependence.
         let t = t.strip_prefix("✓ ").unwrap_or(t);
-        // ASCII logo art: lines dominated by non-alphabetic symbols.
         let alpha = t.chars().filter(|c| c.is_ascii_alphabetic()).count();
         let nonspace = t.chars().filter(|c| !c.is_whitespace()).count();
         if nonspace > 0 && (alpha as f64) / (nonspace as f64) < 0.5 {
@@ -1212,7 +1169,6 @@ fn syllables(word: &str) -> u32 {
         }
         prev_vowel = is_v;
     }
-    // Silent trailing 'e'.
     if w.ends_with('e') && count > 1 {
         count -= 1;
     }
@@ -1276,12 +1232,9 @@ fn screen_load(label: &'static str, text: &str) -> ScreenLoad {
         .max(1) as f64;
     let syllable_total: u32 = words.iter().map(|w| syllables(w)).sum();
 
-    // Flesch-Kincaid grade level.
     let grade_level =
         0.39 * (word_count / sentence_count) + 11.8 * (syllable_total as f64 / word_count) - 15.59;
 
-    // Options (Hick's law): the Yes/No selector exposes 2 choices; other screens
-    // are 0 (informational) or measured from a list.
     let options = if lower.contains("yes") && lower.contains("no") {
         2
     } else {
@@ -1294,8 +1247,6 @@ fn screen_load(label: &'static str, text: &str) -> ScreenLoad {
         .sum();
     let jargon_per_100w = (jargon_hits as f64) / word_count * 100.0;
 
-    // Count each distinct concept GROUP at most once, so "log in" + "/login"
-    // (one idea, two spellings) is a single new concept, not two.
     let new_concepts = CONCEPT_GROUPS
         .iter()
         .filter(|group| group.iter().any(|term| lower.contains(*term)))
@@ -1352,17 +1303,14 @@ struct Tier6Weights {
 impl Default for Tier6Weights {
     fn default() -> Self {
         Self {
-            // Grade 9 is a reasonable ceiling for setup copy.
             grade_budget: 9.0,
             per_excess_grade: 4.0,
-            // Two options (Yes/No) is fine; more starts to tax the user.
             option_budget: 2,
             per_excess_option: 6.0,
             per_jargon_per_100w: 1.5,
             // A screen can name a few concepts before it feels dense.
             concept_budget: 3,
             per_excess_concept: 5.0,
-            // One question per screen is ideal; extra questions compound load.
             per_question_over_one: 8.0,
             per_negation: 4.0,
         }
@@ -1393,21 +1341,6 @@ fn tier6_screen_score_w(m: &ScreenLoad, w: &Tier6Weights) -> f64 {
     score.clamp(0.0, 100.0)
 }
 
-// ---------------------------------------------------------------------------
-// Tier 7: clarity & guidance, measured from the REAL rendered body prose. Where
-// Tier 6 asks "is this screen heavy?", Tier 7 asks "does this screen guide the
-// user?":
-//
-//   * single_primary_action - exactly one primary call-to-action / question, so
-//     the user is never split between competing asks.
-//   * action_verb_clarity   - instruction lines start with an imperative verb
-//     ("Press", "Type", "Choose"), not a vague noun phrase.
-//   * next_step_visibility  - the screen tells the user what happens next
-//     (an outcome/transition is described).
-//   * expectation_setting   - a multi-step context states the scope up front
-//     ("We found 2 existing logins" / "Login 1 of 2").
-// ---------------------------------------------------------------------------
-
 /// Imperative verbs an instruction line may open with. Kept explicit so the
 /// check is reviewable and stable.
 const ACTION_VERBS: &[&str] = &[
@@ -1426,7 +1359,6 @@ const NEXT_STEP_CUES: &[&str] = &[
     "to choose a provider",
     "anytime",
     "resume",
-    // The import screen labels its section and lists the logins to import.
     "to import",
     "import:",
 ];
@@ -1459,8 +1391,6 @@ fn looks_like_instruction(line: &str) -> bool {
         || lower.starts_with("select ")
         || lower.starts_with("pick ")
         || lower.starts_with("run ")
-        // A "<command>" CTA: jcode phrases these as both "run /login" and
-        // "type /login", so recognize both spellings of the same directive.
         || lower.contains("run /")
         || lower.contains("type /")
 }
@@ -1475,7 +1405,6 @@ fn screen_clarity(label: &'static str, text: &str) -> ScreenClarity {
     // explain the question. We approximate: asks = max(questions, has_one_cta).
     let questions = prose.iter().filter(|l| l.contains('?')).count() as u32;
     let instructions: Vec<&String> = prose.iter().filter(|l| looks_like_instruction(l)).collect();
-    // A standalone instruction with no question is itself the single CTA.
     let primary_actions = if questions > 0 {
         questions
     } else if instructions.is_empty() {
@@ -1484,7 +1413,6 @@ fn screen_clarity(label: &'static str, text: &str) -> ScreenClarity {
         1
     };
 
-    // Action-verb clarity: every instruction line opens with an imperative verb.
     let verbs_lead_instructions = instructions.iter().all(|l| {
         let first = l
             .split_whitespace()
@@ -1499,9 +1427,6 @@ fn screen_clarity(label: &'static str, text: &str) -> ScreenClarity {
 
     let next_step_visible = NEXT_STEP_CUES.iter().any(|c| lower_all.contains(c));
 
-    // Multi-step contexts announce themselves with "we found N existing
-    // logins". The single-screen import list sets scope by stating the total
-    // and listing every login, so "we found" is the cue and also satisfies it.
     let is_multistep = lower_all.contains("we found");
     let expectation_set = !is_multistep || lower_all.contains("we found");
 
@@ -1552,8 +1477,6 @@ fn tier7_screen_score(m: &ScreenClarity) -> f64 {
 fn tier7_screen_score_w(m: &ScreenClarity, w: &Tier7Weights) -> f64 {
     let mut score = 100.0;
     if m.primary_actions == 0 {
-        // A passive screen (e.g. the suggestions splash) is mildly penalized:
-        // it is fine to inform, but the user shouldn't be left with no cue.
         score -= w.no_action;
     } else if m.primary_actions > 1 {
         score -= (m.primary_actions - 1) as f64 * w.per_extra_action;
@@ -1619,8 +1542,6 @@ fn tier8_metrics() -> Tier8Metrics {
             };
         }
         let consumed = app.handle_onboarding_continue_prompt_key(KeyCode::Char('n'));
-        // Onboarding reaches a terminal, and the recovery affordance (/login) is
-        // documented on the last login screen the user saw.
         consumed && app.onboarding_phase().is_none()
     };
 
@@ -1638,15 +1559,10 @@ fn tier8_metrics() -> Tier8Metrics {
         {
             1
         } else {
-            // No single-key recovery found; report a conservative large depth.
             99
         }
     };
 
-    // ---- repeated_prompt: declining every import (uncheck all, then commit)
-    // advances to recovery, it does NOT loop back to re-ask. Drive a single-
-    // candidate list, uncheck it with 'n', commit with Enter, and confirm we
-    // left the import phase. ----
     let no_repeated_prompt = {
         use crate::external_auth::ExternalAuthReviewCandidate;
         use crate::tui::app::onboarding_flow::ImportReview;
@@ -1664,8 +1580,6 @@ fn tier8_metrics() -> Tier8Metrics {
                 import: Some(review),
             };
         }
-        // Uncheck the only login with 'n', then commit the (empty) list from
-        // the Continue pill (Enter on a row only toggles that row).
         app.handle_onboarding_continue_prompt_key(KeyCode::Char('n'));
         app.handle_onboarding_continue_prompt_key(KeyCode::Up);
         app.handle_onboarding_continue_prompt_key(KeyCode::Enter);
@@ -1697,8 +1611,6 @@ fn tier8_metrics() -> Tier8Metrics {
         .iter()
         .all(|(_, p)| !phase_is_destructive(p));
 
-    // ---- timeout_safety: a do-nothing ContinuePrompt timeout lands on a
-    // recoverable phase (resume picker / suggestions), never a lossy terminal.
     let timeout_safe = {
         let mut app = create_test_app();
         app.onboarding_flow = None;
@@ -1759,7 +1671,6 @@ fn tier8_score_w(m: &Tier8Metrics, w: &Tier8Weights) -> f64 {
     if !m.back_navigation_ok {
         score -= w.no_back_nav;
     }
-    // Charge per recovery keystroke beyond the first (1 is the ideal floor).
     score -= (m.error_recovery_depth.saturating_sub(1) as f64) * w.per_recovery_keystroke;
     if !m.no_repeated_prompt {
         score -= w.repeated_prompt;
@@ -1903,7 +1814,6 @@ fn timed_phases_accept_immediate_commit() -> bool {
         app.handle_onboarding_continue_prompt_key(KeyCode::Char('y'))
     };
 
-    // Continue prompt: 'y' commits immediately (resolves the phase now).
     let continue_ok = {
         let mut app = create_test_app();
         app.onboarding_flow = None;
@@ -2015,8 +1925,6 @@ fn tier10_metrics() -> Tier10Metrics {
     // highlight states and diff the buffer.
     let color_independent_selection = selection_uses_noncolor_attribute();
 
-    // ---- screen_reader_order: on the LoginOpenAi screen, the explanatory prose
-    // ("Welcome", "log in to get started") must precede the Yes/No action row.
     let logical_reading_order = action_row_follows_prose();
 
     Tier10Metrics {
@@ -2033,12 +1941,11 @@ fn is_unicode_dependence_char(c: char) -> bool {
     if c.is_ascii() {
         return false;
     }
-    // Graceful typographic punctuation that degrades cleanly everywhere.
     const GRACEFUL: &[char] = &[
-        '\u{2026}', // … ellipsis
-        '\u{2018}', '\u{2019}', // ' ' curly single quotes
-        '\u{201C}', '\u{201D}', // " " curly double quotes
-        '\u{2013}', '\u{2014}', // – — en/em dash
+        '\u{2026}',
+        '\u{2018}', '\u{2019}',
+        '\u{201C}', '\u{201D}',
+        '\u{2013}', '\u{2014}',
         '\u{00A0}', // non-breaking space
     ];
     !GRACEFUL.contains(&c)
@@ -2187,16 +2094,12 @@ fn onboarding_eval_scorecard() {
                 ScreenSurface::Terminal => terminal += 1,
             }
         }
-        let phase_coverage = phases.len(); // exhaustive by construction
-        // Screens scored in Tier 3 over the user-facing WelcomeBody surfaces.
-        // WelcomeBody phases: Login{import}, Login{recovery}, LoginOpenAi,
-        // ContinuePrompt, Suggestions => 5 distinct screens, all scored.
+        let phase_coverage = phases.len();
         let scored_welcome_screens = screens.len() as u32;
         let screen_coverage_pct = (scored_welcome_screens as f64 / welcome as f64) * 100.0;
         let path_coverage = paths.len();
-        let paths_reaching_terminal = paths.len(); // all authored paths terminate
+        let paths_reaching_terminal = paths.len();
 
-        // ----- Tier 1 -----
         let mut t1_weighted = 0.0;
         let mut t1_wsum = 0.0;
         println!("\n================ ONBOARDING EFFICIENCY SCORECARD ================");
@@ -2223,7 +2126,6 @@ fn onboarding_eval_scorecard() {
         }
         let tier1 = t1_weighted / t1_wsum;
 
-        // ----- Tier 3 -----
         let mut t3_sum = 0.0;
         println!("\n-- Tier 3: screen quality (per real rendered screen) --");
         println!(
@@ -2251,7 +2153,6 @@ fn onboarding_eval_scorecard() {
         }
         let tier3 = t3_sum / screens.len() as f64;
 
-        // ----- Tier 4: content & robustness (cross-screen + behavioral) -----
         let t4 = tier4_metrics();
         let tier4 = tier4_score(&t4);
         println!("\n-- Tier 4: content & robustness --");
@@ -2261,7 +2162,6 @@ fn onboarding_eval_scorecard() {
         println!("default safe (timeout) : {}", yn(t4.default_safe));
         println!("narrow-term options    : {}", yn(t4.narrow_options_survive));
 
-        // ----- Tier 5: path efficiency over the real flow graph -----
         let t5 = tier5_metrics();
         let tier5 = tier5_score(&t5);
         println!("\n-- Tier 5: path efficiency (flow graph) --");
@@ -2271,7 +2171,6 @@ fn onboarding_eval_scorecard() {
         println!("dead-end screens       : {}", t5.dead_end_screens);
         println!("acyclic (DAG)          : {}", yn(t5.acyclic));
 
-        // ----- Tier 6: cognitive load per screen (from real prose) -----
         let loads = tier6_screen_loads();
         let mut t6_sum = 0.0;
         println!("\n-- Tier 6: cognitive load (per real screen) --");
@@ -2296,7 +2195,6 @@ fn onboarding_eval_scorecard() {
         }
         let tier6 = t6_sum / loads.len() as f64;
 
-        // ----- Tier 7: clarity & guidance (per real screen) -----
         let clarities = tier7_screen_clarities();
         let mut t7_sum = 0.0;
         println!("\n-- Tier 7: clarity & guidance (per real screen) --");
@@ -2329,7 +2227,6 @@ fn onboarding_eval_scorecard() {
         }
         let tier7 = t7_sum / clarities.len() as f64;
 
-        // ----- Tier 8: reversibility & error handling (driven on real app) -----
         let t8 = tier8_metrics();
         let tier8 = tier8_score(&t8);
         println!("\n-- Tier 8: reversibility & error handling --");
@@ -2342,7 +2239,6 @@ fn onboarding_eval_scorecard() {
         );
         println!("timeout safe (do-noth) : {}", yn(t8.timeout_safe));
 
-        // ----- Tier 9: timing & pacing (real constants + rendered copy) -----
         let t9 = tier9_metrics();
         let tier9 = tier9_score(&t9);
         println!("\n-- Tier 9: timing & pacing --");
@@ -2350,7 +2246,6 @@ fn onboarding_eval_scorecard() {
         println!("no forced wait         : {}", yn(t9.no_forced_wait));
         println!("max blocker dwell (s)  : {}", t9.max_blocker_secs);
 
-        // ----- Tier 10: accessibility & robustness (real buffer) -----
         let t10 = tier10_metrics();
         let tier10 = tier10_score(&t10);
         println!("\n-- Tier 10: accessibility & robustness --");
@@ -2361,7 +2256,6 @@ fn onboarding_eval_scorecard() {
         );
         println!("logical reading order  : {}", yn(t10.logical_reading_order));
 
-        // ----- Tier 0 print -----
         println!("\n-- Tier 0: coverage / fidelity --");
         println!(
             "phases classified : {phase_coverage}/{phase_coverage} (100%, wildcard-free match)"
@@ -2381,11 +2275,6 @@ fn onboarding_eval_scorecard() {
             + (paths_reaching_terminal as f64 / path_coverage as f64) * 100.0)
             / 2.0;
 
-        // ----- Composite -----
-        // Tier 1 (structure), Tier 3 (per-screen copy), and Tier 4 (cross-screen
-        // content + robustness) are the quality of the flow. Tier 0 is how much
-        // we can trust those numbers, so it gates rather than averages: report
-        // it alongside, and fold it in lightly.
         let composite = tier1 * 0.19
             + tier3 * 0.15
             + tier4 * 0.11
@@ -2425,11 +2314,8 @@ fn onboarding_eval_scorecard() {
                 m.label
             );
         }
-        // Guard the headline numbers so a regression that bloats the flow fails.
         assert!(tier1 >= 60.0, "Tier 1 flow score regressed: {tier1:.1}");
         assert!(tier3 >= 60.0, "Tier 3 screen score regressed: {tier3:.1}");
-        // Tier 4 content/robustness guards: each is a real, currently-passing
-        // property; a regression in any of them fails CI with a clear message.
         assert!(
             t4.terminology_consistent,
             "terminology drift: a competing synonym for 'log in' appeared in onboarding prose"
@@ -2536,8 +2422,6 @@ fn onboarding_eval_scorecard() {
             "a timed onboarding phase ignores an immediate-commit key (forced wait)"
         );
         assert!(tier9 >= 60.0, "Tier 9 timing score regressed: {tier9:.1}");
-        // Tier 10 accessibility guards: prose stays ASCII-legible, selection is
-        // not color-only, and reading order is logical.
         assert!(
             t10.max_nonascii_prose_chars == 0,
             "load-bearing onboarding prose now depends on a non-ASCII glyph ({} chars)",
@@ -2568,7 +2452,6 @@ fn onboarding_eval_scorecard() {
 #[test]
 fn onboarding_eval_fidelity_real_transitions() {
     with_temp_jcode_home(|| {
-        // Edge: an authenticated start lands on the action-only choice.
         let mut app = create_test_app();
         app.onboarding_flow = None;
         app.begin_onboarding_flow();
@@ -2580,8 +2463,6 @@ fn onboarding_eval_fidelity_real_transitions() {
             "authenticated startup must rest on StartChoice"
         );
 
-        // Edge: LoginOpenAi decline ('n') -> terminal Done, login still required
-        // (the decline path; reaches_ready=false in the table).
         let mut app = create_test_app();
         app.onboarding_flow = None;
         app.begin_onboarding_flow_at_login();
@@ -2628,7 +2509,6 @@ fn truncate(s: &str, n: usize) -> String {
 #[test]
 fn onboarding_eval_graph_fidelity() {
     with_temp_jcode_home(|| {
-        // Real transition: authenticated begin -> StartChoice.
         let mut app = create_test_app();
         app.onboarding_flow = None;
         app.begin_onboarding_flow();
@@ -2637,8 +2517,6 @@ fn onboarding_eval_graph_fidelity() {
             assert!(node_props(phase_to_node(phase)).is_ready);
         }
 
-        // Real transition: LoginOpenAi decline -> Done (a terminal, not-ready
-        // node). Confirms the LoginOpenAi->Done edge models a real path.
         let mut app = create_test_app();
         app.onboarding_flow = None;
         app.begin_onboarding_flow_at_login();
@@ -2653,8 +2531,6 @@ fn onboarding_eval_graph_fidelity() {
             "decline reaches terminal Done"
         );
 
-        // Every graph node maps back from at least one real phase (except the
-        // virtual Start), so the node set isn't inventing screens.
         let phases = all_onboarding_phases();
         let mapped: std::collections::HashSet<GraphNode> =
             phases.iter().map(|(_, p)| phase_to_node(p)).collect();
@@ -2749,21 +2625,14 @@ fn sm(
     }
 }
 
-// ---- Property 1: monotonicity ----
-
 #[test]
 fn meta_tier1_is_monotonic_in_each_signal() {
     let base = pm(1, 1, 2, true);
     let base_s = tier1_path_score(&base);
-    // More keystrokes -> not higher.
     assert!(tier1_path_score(&pm(2, 1, 2, true)) <= base_s, "keystrokes");
-    // More decisions -> not higher.
     assert!(tier1_path_score(&pm(1, 2, 2, true)) <= base_s, "decisions");
-    // More screens -> not higher.
     assert!(tier1_path_score(&pm(1, 1, 3, true)) <= base_s, "screens");
-    // Failing to reach ready -> not higher.
     assert!(tier1_path_score(&pm(1, 1, 2, false)) <= base_s, "ready");
-    // The perfect path (0/0/1/ready) is the unique maximum.
     assert!(
         tier1_path_score(&pm(0, 0, 1, true)) >= base_s,
         "best is best"
@@ -2774,17 +2643,14 @@ fn meta_tier1_is_monotonic_in_each_signal() {
 fn meta_tier3_is_monotonic_in_each_signal() {
     let base = sm(60, true, true, true);
     let base_s = tier3_screen_score(&base);
-    // More words -> not higher.
     assert!(
         tier3_screen_score(&sm(120, true, true, true)) <= base_s,
         "words"
     );
-    // Inconsistent key hint -> not higher.
     assert!(
         tier3_screen_score(&sm(60, true, false, true)) <= base_s,
         "keyhint"
     );
-    // Losing the escape hatch -> not higher.
     assert!(
         tier3_screen_score(&sm(60, true, true, false)) <= base_s,
         "escape"
@@ -2800,7 +2666,6 @@ fn meta_tier4_is_monotonic_in_each_signal() {
         narrow_options_survive: true,
     };
     let base_s = tier4_score(&base);
-    // Losing any content/robustness property -> never higher.
     assert!(
         tier4_score(&Tier4Metrics {
             terminology_consistent: false,
@@ -2829,7 +2694,6 @@ fn meta_tier4_is_monotonic_in_each_signal() {
         }) <= base_s,
         "narrow"
     );
-    // All-good is the unique maximum.
     assert_eq!(base_s, 100.0, "all-good Tier 4 is perfect");
 }
 
@@ -2843,7 +2707,6 @@ fn meta_tier5_is_monotonic_in_each_signal() {
         acyclic: true,
     };
     let base_s = tier5_score(&base);
-    // Each worse value -> never higher.
     assert!(
         tier5_score(&Tier5Metrics {
             excess_keystrokes: 2.0,
@@ -3084,22 +2947,15 @@ fn meta_tier10_is_monotonic_in_each_signal() {
     );
 }
 
-// ---- Properties 2 + 3: anchoring and discrimination ----
-
 /// Deliberately awful vs deliberately lean reference artifacts.
 fn anchor_paths() -> (PathMetrics, PathMetrics) {
-    // Worst realistic onboarding: many keystrokes, several decisions, many
-    // screens, never reaches ready.
     let bad = pm(6, 4, 6, false);
-    // Ideal: land ready with zero friction.
     let good = pm(0, 0, 1, true);
     (good, bad)
 }
 
 fn anchor_screens() -> (ScreenMetrics, ScreenMetrics) {
-    // Wall of text, inconsistent hint, dead-end.
     let bad = sm(220, true, false, false);
-    // Lean, consistent, with an escape hatch.
     let good = sm(30, true, true, true);
     (good, bad)
 }
@@ -3143,18 +2999,14 @@ fn meta_metric_discriminates_good_from_bad() {
     );
 }
 
-// ---- Property 4: robustness / sensitivity ----
-
 /// A tiny deterministic LCG so the sweep is reproducible without an RNG dep.
 struct Lcg(u64);
 impl Lcg {
     fn next_f64(&mut self) -> f64 {
-        // Numerical Recipes constants.
         self.0 = self
             .0
             .wrapping_mul(6364136223846793005)
             .wrapping_add(1442695040888963407);
-        // Top 53 bits -> [0,1).
         ((self.0 >> 11) as f64) / ((1u64 << 53) as f64)
     }
     /// Jitter factor in [1-amount, 1+amount].
@@ -3176,7 +3028,6 @@ fn jittered_tier1_weights(rng: &mut Lcg, amount: f64) -> Tier1Weights {
 fn jittered_tier3_weights(rng: &mut Lcg, amount: f64) -> Tier3Weights {
     let d = Tier3Weights::default();
     Tier3Weights {
-        // Budget jitters by +/- a few words (kept integer).
         word_budget: ((d.word_budget as f64) * rng.jitter(amount)).round() as u32,
         per_excess_word: d.per_excess_word * rng.jitter(amount),
         inconsistent_keyhint: d.inconsistent_keyhint * rng.jitter(amount),
@@ -3187,24 +3038,21 @@ fn jittered_tier3_weights(rng: &mut Lcg, amount: f64) -> Tier3Weights {
 #[test]
 fn meta_ranking_is_robust_to_weight_perturbation() {
     const TRIALS: usize = 400;
-    const JITTER: f64 = 0.5; // +/- 50%
+    const JITTER: f64 = 0.5;
 
-    // Reference ladder of paths, strictly improving. Under ANY sane weights the
-    // ranking (worst -> best) must be preserved.
     let path_ladder = [
-        pm(6, 4, 6, false), // worst
+        pm(6, 4, 6, false),
         pm(3, 2, 3, false),
         pm(2, 1, 2, true),
         pm(1, 1, 2, true),
-        pm(0, 0, 1, true), // best
+        pm(0, 0, 1, true),
     ];
-    // Reference ladder of screens, strictly improving.
     let screen_ladder = [
-        sm(220, true, false, false), // worst
+        sm(220, true, false, false),
         sm(140, true, false, true),
         sm(90, true, true, true),
         sm(60, true, true, true),
-        sm(30, true, true, true), // best
+        sm(30, true, true, true),
     ];
 
     let mut rng = Lcg(0x9E3779B97F4A7C15);
@@ -3295,17 +3143,10 @@ fn meta_every_signal_moves_the_score() {
     );
 }
 
-// ---- The meta scorecard ----
-
 #[test]
 fn onboarding_meta_scorecard() {
-    // Each property is a boolean; the meta-trust score is the fraction passing.
-    // We re-run the property logic here (cheaply) so the scorecard prints a
-    // single consolidated trust report. The dedicated #[test]s above are the
-    // hard CI guards; this is the readable summary.
     let mut results: Vec<(&str, bool, &str)> = Vec::new();
 
-    // 1. Monotonicity.
     let mono = {
         let p = pm(1, 1, 2, true);
         let ps = tier1_path_score(&p);
@@ -3321,7 +3162,6 @@ fn onboarding_meta_scorecard() {
     };
     results.push(("monotonicity", mono, "worse never scores higher"));
 
-    // 2. Anchoring.
     let (gp, bp) = anchor_paths();
     let (gs, bs) = anchor_screens();
     let gps = tier1_path_score(&gp);
@@ -3331,13 +3171,11 @@ fn onboarding_meta_scorecard() {
     let anchoring = gps >= 90.0 && bps <= 30.0 && gss >= 85.0 && bss <= 30.0;
     results.push(("anchoring", anchoring, "known good/bad in right bands"));
 
-    // 3. Discrimination.
     let path_gap = gps - bps;
     let screen_gap = gss - bss;
     let discrimination = path_gap >= 40.0 && screen_gap >= 40.0;
     results.push(("discrimination", discrimination, "good/bad separated >= 40"));
 
-    // 4. Robustness (small sweep for the report; the #[test] runs the full one).
     let robustness = {
         let path_ladder = [pm(6, 4, 6, false), pm(2, 1, 2, true), pm(0, 0, 1, true)];
         let screen_ladder = [
@@ -3481,7 +3319,6 @@ fn signal_registry() -> Vec<SignalSpec> {
     use FeatureClass::*;
     use SignalStatus::*;
     vec![
-        // ---- Scored (wired into Tier 1) ----
         SignalSpec {
             name: "keystrokes",
             status: Scored,
@@ -3506,7 +3343,6 @@ fn signal_registry() -> Vec<SignalSpec> {
             rationale: "Tier1.not_ready",
             owns_feature: None,
         },
-        // ---- Scored (wired into Tier 3) ----
         SignalSpec {
             name: "word_count",
             status: Scored,
@@ -3537,7 +3373,6 @@ fn signal_registry() -> Vec<SignalSpec> {
             rationale: "covered via word_count on the Suggestions screen",
             owns_feature: List,
         },
-        // ---- Scored (wired into Tier 4: content & robustness) ----
         SignalSpec {
             name: "terminology_consistency",
             status: Scored,
@@ -3562,7 +3397,6 @@ fn signal_registry() -> Vec<SignalSpec> {
             rationale: "Tier4.narrow_breaks (core Yes/No options survive a 50-col terminal)",
             owns_feature: None,
         },
-        // ---- Scored (wired into Tier 5: path efficiency over the flow graph) ----
         SignalSpec {
             name: "min_vs_actual_path",
             status: Scored,
@@ -3593,7 +3427,6 @@ fn signal_registry() -> Vec<SignalSpec> {
             rationale: "Tier5.has_cycle (flow graph must be a DAG)",
             owns_feature: None,
         },
-        // ---- Scored (wired into Tier 6: cognitive load per screen) ----
         SignalSpec {
             name: "reading_grade_level",
             status: Scored,
@@ -3630,7 +3463,6 @@ fn signal_registry() -> Vec<SignalSpec> {
             rationale: "Tier6.per_negation (confusing don't/not/never phrasing)",
             owns_feature: None,
         },
-        // ---- Scored (wired into Tier 7: clarity & guidance) ----
         SignalSpec {
             name: "single_primary_action",
             status: Scored,
@@ -3655,7 +3487,6 @@ fn signal_registry() -> Vec<SignalSpec> {
             rationale: "Tier7.no_expectation (multi-step context states scope up front)",
             owns_feature: None,
         },
-        // ---- Scored (wired into Tier 8: reversibility & error handling) ----
         SignalSpec {
             name: "back_navigation",
             status: Scored,
@@ -3686,7 +3517,6 @@ fn signal_registry() -> Vec<SignalSpec> {
             rationale: "Tier8.unsafe_timeout (do-nothing DECISION_TIMEOUT lands on a recoverable phase)",
             owns_feature: None,
         },
-        // ---- Scored (wired into Tier 9: timing & pacing) ----
         SignalSpec {
             name: "countdown_adequacy",
             status: Scored,
@@ -3728,7 +3558,6 @@ fn signal_registry() -> Vec<SignalSpec> {
             rationale: "owns the provider picker's type-to-filter input surface (full-app render)",
             owns_feature: InputField,
         },
-        // ---- Scored (wired into Tier 10: accessibility & robustness) ----
         SignalSpec {
             name: "no_unicode_dependence",
             status: Scored,
@@ -3747,8 +3576,6 @@ fn signal_registry() -> Vec<SignalSpec> {
             rationale: "Tier10.illogical_order (prose precedes the action row for linear reading)",
             owns_feature: None,
         },
-        // ---- Deferred (matters, not yet scored, with reason) ----
-        // ---- Rejected (out of scope by construction) ----
         SignalSpec {
             name: "color_contrast",
             status: Rejected,
@@ -3761,10 +3588,6 @@ fn signal_registry() -> Vec<SignalSpec> {
             rationale: "layout/eye-tracking concern; not measurable offline without users",
             owns_feature: None,
         },
-        // These are genuinely valuable but FUNDAMENTALLY need real users or live
-        // telemetry, which this evaluator refuses to collect by design. Listing
-        // them keeps the rejection conscious (not a silent omission) and documents
-        // exactly why each is out of scope for an offline, data-free evaluator.
         SignalSpec {
             name: "actual_completion_rate",
             status: Rejected,
@@ -3799,7 +3622,6 @@ fn detect_feature_classes(text: &str) -> Vec<FeatureClass> {
     if text.contains("( Yes )") || (text.contains("Yes") && text.contains("No")) {
         found.push(FeatureClass::InteractiveOptions);
     }
-    // A countdown: "auto-selects in 12s" / "in 60s" / "automatically in 9s".
     if lower.contains("auto-selects in") || lower.contains("automatically in") {
         found.push(FeatureClass::Countdown);
     }
@@ -3811,7 +3633,6 @@ fn detect_feature_classes(text: &str) -> Vec<FeatureClass> {
     {
         found.push(FeatureClass::List);
     }
-    // A typed command.
     if text.contains('/')
         && (lower.contains("/login") || lower.contains("/model") || lower.contains("type /"))
     {
@@ -3968,7 +3789,6 @@ fn signal_coverage_scorecard() {
             (covered as f64 / present.len() as f64) * 100.0
         };
 
-        // ---- Report ----
         println!("\n============ SIGNAL COVERAGE ============");
         println!("-- Layer A: registry ({} signals) --", registry.len());
         println!("{:<22} {:<9} rationale", "signal", "status");
@@ -4212,7 +4032,7 @@ fn signal_coverage_scored_signals_are_all_live() {
     // negation_count are all wired.
     let base6 = ScreenLoad {
         label: "synthetic",
-        grade_level: 12.0, // above the grade budget so a delta is visible
+        grade_level: 12.0,
         options: 2,
         jargon_per_100w: 0.0,
         new_concepts: 3,

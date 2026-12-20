@@ -154,7 +154,6 @@ fn model_suggestions_measure_only_visible_filtered_rows() {
     let baseline = model_suggestion_lines(&picker, 1);
     picker.filtered.push(1);
     let lines = model_suggestion_lines(&picker, 1);
-    // The only difference is the remaining-results indicator.
     assert_eq!(
         lines[0].spans[..lines[0].spans.len() - 1],
         baseline[0].spans
@@ -541,7 +540,6 @@ fn agents_pickers_name_their_scope_and_the_toggle() {
     assert!(hint.contains("GLOBAL DEFAULT"), "{hint}");
     assert!(hint.contains("Ctrl+G this session"), "{hint}");
 
-    // The role list carries the scope in its row names.
     let mut roles = sample_picker();
     for entry in &mut roles.entries {
         entry.name = "Swarm [global]".to_string();
@@ -550,7 +548,6 @@ fn agents_pickers_name_their_scope_and_the_toggle() {
     let hint = model_picker_top_hint(&roles).expect("role list hint");
     assert!(hint.contains("GLOBAL DEFAULT"), "{hint}");
 
-    // The plain /model picker keeps its own key hint.
     let hint = model_picker_top_hint(&sample_picker()).expect("model hint");
     assert!(hint.contains("Ctrl+O set default"), "{hint}");
 }

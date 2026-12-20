@@ -1148,10 +1148,6 @@ fn input_accepts_legacy_grep_param_aliases() {
 
 #[test]
 fn grep_defaults_to_a_bounded_match_count() {
-    // grep was the only mode with no default cap: find defaults to 5 files and
-    // outline to 6 regions, but grep passed `None` through and rendered every
-    // match. One unscoped query over a repo with large data files produced 923k
-    // chars in a single call.
     let unbounded = grep_input("x", None);
     assert_eq!(
         unbounded.max_regions.or(Some(DEFAULT_GREP_MAX_REGIONS)),

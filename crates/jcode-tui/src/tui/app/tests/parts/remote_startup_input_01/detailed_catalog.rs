@@ -13,7 +13,6 @@ fn test_detailed_catalog_replaces_placeholder_routes_after_names_only_update() {
         app.is_remote = true;
         app.remote_provider_name = Some("Copilot".to_string());
 
-        // Names-only frame: same model list, no route expansion.
         app.handle_server_event(
             crate::protocol::ServerEvent::AvailableModelsUpdated {
                 provider_name: Some("Copilot".to_string()),
@@ -24,7 +23,6 @@ fn test_detailed_catalog_replaces_placeholder_routes_after_names_only_update() {
             &mut remote,
         );
 
-        // Detailed frame with identical model names but real routes.
         let detailed_redraw = app.handle_server_event(
             crate::protocol::ServerEvent::AvailableModelsUpdated {
                 provider_name: Some("Copilot".to_string()),

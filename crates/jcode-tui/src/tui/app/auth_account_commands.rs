@@ -817,8 +817,6 @@ fn execute_account_add_local(app: &mut App, provider_id: &str, label: Option<&st
             if let Some(label) = labelled
                 && crate::auth::api_key_provider_takes_labels(other)
             {
-                // The key is pasted in a terminal so it never enters the chat
-                // transcript.
                 app.push_display_message(DisplayMessage::system(format!(
                     "Add the key from a terminal so it never enters this chat:\n\n`jcode login {other} --account {label}`\n\nThen switch with `/account {other} switch {label}`."
                 )));

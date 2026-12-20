@@ -47,8 +47,6 @@ def measure(binary, timeout, cancel_loading=False):
                 if not chunk:
                     break
                 output += chunk
-                # Reply to the optional terminal background query. Leaving it
-                # unanswered adds a timeout unrelated to session scanning.
                 for query, reply in (
                     (b"\x1b]11;?\x07", b"\x1b]11;rgb:0000/0000/0000\x07"),
                     (b"\x1b]11;?\x1b\\", b"\x1b]11;rgb:0000/0000/0000\x1b\\"),

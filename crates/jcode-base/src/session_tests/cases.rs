@@ -532,7 +532,6 @@ fn omitted_response_copy_preserves_only_surviving_gaps() -> Result<()> {
         );
     }
 
-    // A discarded recovery row must not shift its gap onto a retained one.
     let mut filtered = Session::create(Some(parent.id.clone()), None);
     filtered.add_recovered_message(&parent, parent.messages[1].clone());
     assert_eq!(filtered.token_usage_totals().complete_cost_nanos(), Some(7));
@@ -749,7 +748,6 @@ fn test_startup_stub_save_preserves_compaction_state() -> Result<()> {
         );
     }
     owner.save()?;
-    // Compaction lands in the journal, as it does for a live large session.
     owner.compaction = Some(
         StoredCompactionState {
             summary_text: "owner summary".to_string(),
@@ -853,7 +851,6 @@ fn context_cap_survives_snapshot_journal_and_startup_loaders() -> Result<()> {
     let id = "session_context_cap_persist_test";
     let mut session = Session::create_with_id(id.into(), None, Some("cap test".into()));
     session.context_cap = Some(40_000);
-    // Large metadata changes use the journal rather than rewriting a snapshot.
     session.add_message(
         Role::User,
         vec![ContentBlock::Text {
@@ -876,7 +873,6 @@ fn context_cap_survives_snapshot_journal_and_startup_loaders() -> Result<()> {
     session.context_cap = None;
     session.save()?;
     assert_loaders(None)?;
-    // Force a full snapshot after clearing the override.
     session.replace_messages(session.messages.clone());
     session.save()?;
     assert_loaders(None)?;
@@ -1061,7 +1057,6 @@ fn test_journal_replay_skips_corrupt_line_and_keeps_tail() -> Result<()> {
     );
     session.save()?;
 
-    // Two good journal entries.
     session.add_message(
         Role::Assistant,
         vec![ContentBlock::Text {
@@ -1079,7 +1074,6 @@ fn test_journal_replay_skips_corrupt_line_and_keeps_tail() -> Result<()> {
     );
     session.save()?;
 
-    // Corrupt the middle line (torn write) but keep the final line intact.
     let journal_path = session_journal_path(session_id)?;
     let journal = std::fs::read_to_string(&journal_path)?;
     let lines: Vec<&str> = journal.lines().collect();
@@ -1087,8 +1081,6 @@ fn test_journal_replay_skips_corrupt_line_and_keeps_tail() -> Result<()> {
     let torn = &lines[0][..lines[0].len() / 2];
     std::fs::write(&journal_path, format!("{}\n{}\n", torn, lines[1]))?;
 
-    // The last prompt ("third") must survive even though an earlier journal
-    // line is unparseable.
     let loaded = Session::load(session_id)?;
     assert_eq!(loaded.messages.len(), 2);
     assert_eq!(loaded.messages[0].content_preview(), "first");
@@ -1163,7 +1155,6 @@ fn test_interrupted_checkpoint_does_not_duplicate_journal_messages() -> Result<(
     let remote = Session::load_for_remote_startup(session_id)?;
     assert_eq!(remote.messages.len(), 3);
 
-    // A genuinely new entry after the stale prefix still replays.
     let mut resumed = loaded;
     resumed.add_message(Role::Assistant, vec![text_block("after restart")]);
     resumed.save()?;
@@ -1245,8 +1236,6 @@ fn test_journal_replay_salvages_glued_entries_on_torn_line() -> Result<()> {
     );
     session.save()?;
 
-    // Simulate a torn append glued to the next complete entry: half of entry 1
-    // followed (no newline) by all of entry 2 on the same line.
     let journal_path = session_journal_path(session_id)?;
     let journal = std::fs::read_to_string(&journal_path)?;
     let lines: Vec<&str> = journal.lines().collect();
@@ -1254,7 +1243,6 @@ fn test_journal_replay_salvages_glued_entries_on_torn_line() -> Result<()> {
     let torn = &lines[0][..lines[0].len() / 2];
     std::fs::write(&journal_path, format!("{}{}\n", torn, lines[1]))?;
 
-    // The glued complete entry ("third") must be salvaged from the corrupt line.
     let loaded = Session::load(session_id)?;
     assert_eq!(loaded.messages.len(), 2);
     assert_eq!(loaded.messages[0].content_preview(), "first");
@@ -1294,7 +1282,6 @@ fn test_corrupt_journal_heals_via_checkpoint_on_next_save() -> Result<()> {
     );
     session.save()?;
 
-    // Corrupt the only journal line.
     let journal_path = session_journal_path(session_id)?;
     let journal = std::fs::read_to_string(&journal_path)?;
     let line = journal.lines().next().unwrap_or_default();
@@ -1303,12 +1290,9 @@ fn test_corrupt_journal_heals_via_checkpoint_on_next_save() -> Result<()> {
     let mut loaded = Session::load(session_id)?;
     assert_eq!(loaded.messages.len(), 1);
 
-    // A forensic backup of the corrupt journal is kept.
     let backup_path = journal_path.with_extension("corrupt.jsonl");
     assert!(backup_path.exists());
 
-    // The next save checkpoints a full snapshot and removes the corrupt journal,
-    // so the bad line is never replayed again.
     loaded.add_message(
         Role::User,
         vec![ContentBlock::Text {
@@ -1594,7 +1578,6 @@ fn test_render_messages_shows_auto_poke_continuations_as_system_not_user() {
             .any(|content| content.contains("Double-checking confidence")),
         "quality continuation should render as a short system notice: {rendered:?}"
     );
-    // The model-facing instruction text stays out of the transcript.
     assert!(
         !system_contents
             .iter()
@@ -1784,8 +1767,6 @@ fn test_compacted_history_truncates_only_when_long_and_many_turns() {
         Some("render compacted history truncate test".to_string()),
     );
 
-    // Build a large compacted prefix: many turns, each with several visible
-    // messages, well past both guardrails (>80 renderable, >5 turns).
     let prefix_turns = 20usize;
     for t in 0..prefix_turns {
         session.add_message(
@@ -1795,7 +1776,6 @@ fn test_compacted_history_truncates_only_when_long_and_many_turns() {
                 cache_control: None,
             }],
         );
-        // 4 assistant messages per turn -> 5 renderable per turn.
         for r in 0..4 {
             session.add_message(
                 Role::Assistant,
@@ -1806,7 +1786,6 @@ fn test_compacted_history_truncates_only_when_long_and_many_turns() {
             );
         }
     }
-    // Current (uncompacted) prompt after the compacted prefix.
     session.add_message(
         Role::User,
         vec![ContentBlock::Text {
@@ -1815,7 +1794,7 @@ fn test_compacted_history_truncates_only_when_long_and_many_turns() {
         }],
     );
 
-    let compacted_count = prefix_turns * 5; // every prefix message is compacted
+    let compacted_count = prefix_turns * 5;
     session.compaction = Some(
         StoredCompactionState {
             summary_text: "older compacted context".to_string(),
@@ -1829,7 +1808,7 @@ fn test_compacted_history_truncates_only_when_long_and_many_turns() {
         .into(),
     );
 
-    let total_renderable = prefix_turns * 5; // 100
+    let total_renderable = prefix_turns * 5;
 
     // Request a small window: truncation kicks in because the prefix is long
     // and has many turns.
@@ -1847,7 +1826,6 @@ fn test_compacted_history_truncates_only_when_long_and_many_turns() {
     // because we snap the window to a turn boundary.
     assert_eq!(rendered[1].role, "user");
 
-    // Requesting everything shows the whole prefix with no hidden prompts.
     let (_rendered_all, _images, info_all) =
         render_messages_and_images_with_compacted_history(&session, usize::MAX);
     let info_all = info_all.expect("compacted info");
@@ -1864,7 +1842,6 @@ fn test_compacted_history_never_truncates_single_long_turn() {
         Some("render compacted history single turn test".to_string()),
     );
 
-    // A single turn with a huge number of visible messages (well over 80).
     session.add_message(
         Role::User,
         vec![ContentBlock::Text {
@@ -1889,7 +1866,7 @@ fn test_compacted_history_never_truncates_single_long_turn() {
         }],
     );
 
-    let compacted_count = 151; // prompt + 150 responses
+    let compacted_count = 151;
     session.compaction = Some(
         StoredCompactionState {
             summary_text: "older compacted context".to_string(),
@@ -1971,8 +1948,6 @@ fn test_compacted_history_window_counts_renderable_messages_not_hidden_reminders
     let (rendered, _images, info) = render_messages_and_images_with_compacted_history(&session, 1);
     let info = info.expect("compacted info");
 
-    // Hidden system reminders are never counted as renderable messages, so the
-    // small prefix (2 renderable, 1 turn) is shown in full rather than truncated.
     assert_eq!(info.total_messages, 2);
     assert_eq!(info.visible_messages, 2);
     assert_eq!(info.remaining_messages, 0);
@@ -2026,10 +2001,6 @@ fn test_render_messages_and_images_share_tool_resolution_and_labels() {
     );
 
     let (rendered, images) = render_messages_and_images(&session);
-    // The `[Attached image associated with the preceding tool result: ...]`
-    // text block is synthetic image metadata, not a visible message. It must be
-    // folded into the image label and never rendered as a (user) message,
-    // otherwise it leaks out as a bogus "last prompt".
     assert_eq!(rendered.len(), 1);
     assert_eq!(rendered[0].role, "tool");
     let image_id = &session.session_images()[0].image_id;
@@ -2132,7 +2103,6 @@ fn test_render_images_anchors_tool_and_user_images() {
         Some("image anchor test".to_string()),
     );
 
-    // Prompt 0 with a pasted image.
     session.add_message(
         Role::User,
         vec![
@@ -2146,7 +2116,6 @@ fn test_render_images_anchors_tool_and_user_images() {
             },
         ],
     );
-    // Assistant calls a tool.
     session.add_message(
         Role::Assistant,
         vec![ContentBlock::ToolUse {
@@ -2156,7 +2125,6 @@ fn test_render_images_anchors_tool_and_user_images() {
             thought_signature: None,
         }],
     );
-    // Tool result with an attached image.
     session.add_message(
         Role::User,
         vec![
@@ -2196,8 +2164,6 @@ fn test_render_images_attached_label_message_does_not_shift_prompt_ordinals() {
         Some("image label ordinal test".to_string()),
     );
 
-    // Tool flow that produces a labeled image: the synthetic label text message
-    // must not count as a user prompt for anchoring.
     session.add_message(
         Role::Assistant,
         vec![ContentBlock::ToolUse {
@@ -2226,7 +2192,6 @@ fn test_render_images_attached_label_message_does_not_shift_prompt_ordinals() {
             },
         ],
     );
-    // A real follow-up prompt with an image: must be ordinal 0 (first prompt).
     session.add_message(
         Role::User,
         vec![
@@ -2287,7 +2252,6 @@ fn fork_notice_is_model_visible_but_hidden_from_transcript() {
         "fork notice must reach the model"
     );
 
-    // Transcript-hidden: not rendered as a visible user message.
     let (rendered, _) = render_messages_and_images(&session);
     assert!(
         !rendered
@@ -2352,7 +2316,6 @@ fn test_rewind_targets_match_rendered_transcript_numbering() {
         Some("rewind numbering".to_string()),
     );
 
-    // Turn 1: prompt, assistant tool call, tool result, assistant answer.
     session.add_message(
         Role::User,
         vec![ContentBlock::Text {
@@ -2369,8 +2332,6 @@ fn test_rewind_targets_match_rendered_transcript_numbering() {
             thought_signature: None,
         }],
     );
-    // Tool results are stored as user-role messages; the old index mapping
-    // counted them as rewind targets even though the UI never numbers them.
     session.add_message(
         Role::User,
         vec![ContentBlock::ToolResult {
@@ -2387,7 +2348,6 @@ fn test_rewind_targets_match_rendered_transcript_numbering() {
         }],
     );
 
-    // Turn 2: prompt + answer.
     session.add_message(
         Role::User,
         vec![ContentBlock::Text {
@@ -2419,8 +2379,6 @@ fn test_rewind_targets_match_rendered_transcript_numbering() {
     assert_eq!(session.rewind_target_count(), 4);
     assert_eq!(targets.len(), 4);
 
-    // Rewinding to entry 3 ("prompt-2") must keep everything through the
-    // stored prompt-2 message (stored index 4 → len 5) and drop answer-2.
     assert_eq!(targets[2], 4);
     let mut rewound = session.clone();
     rewound.truncate_messages(targets[2] + 1);
@@ -2484,7 +2442,6 @@ fn test_rewind_after_undo_uses_the_new_target_not_the_previous_one() {
     assert_eq!(full.len(), 12);
     let before_rewind = session.messages.clone();
 
-    // First rewind: to entry 4 ("answer-2").
     let targets = session.rewind_target_stored_indices();
     session.truncate_messages(targets[4 - 1] + 1);
     assert_eq!(numbered(&session).len(), 4);
@@ -2581,8 +2538,6 @@ fn restored_tool_image_boundaries_follow_returned_history_rows() {
         })
     );
 
-    // Compaction adds a synthetic notice. Boundaries count returned rows, not
-    // stored message indices or user-prompt ordinals.
     session.compaction = Some(
         StoredCompactionState {
             summary_text: "summary".into(),
@@ -2719,7 +2674,6 @@ fn system_prompt_persists_before_first_message_and_across_metadata_updates() -> 
                 .as_deref(),
             Some(prompt)
         );
-        // Unchanged prompt survives metadata-only journal persistence too.
         session.model = Some("test-model".into());
         session.save()?;
         assert_eq!(
@@ -3028,7 +2982,6 @@ fn route_journal_roundtrip(large: bool) -> Result<()> {
             assert_eq!(std::fs::read(&path)?, before);
             assert!(session_journal_path(session_id)?.exists());
         } else {
-            // Small metadata updates keep the snapshot self-contained.
             let snapshot: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
             assert_eq!(snapshot["route_api_method"].as_str(), route);
         }
@@ -3056,7 +3009,6 @@ fn route_journal_legacy_entries_preserve_snapshot_and_prior_journal_route() -> R
     session.route_api_method = Some("account:snapshot".into());
     session.title = Some("legacy route test".into());
     session.save()?;
-    // Metadata-only entries at or before the checkpoint timestamp are stale.
     session.updated_at += chrono::Duration::seconds(1);
     let mut legacy = serde_json::to_value(session.journal_meta())?;
     legacy.as_object_mut().unwrap().remove("route_api_method");
@@ -3132,7 +3084,7 @@ fn journal_entries_elide_unchanged_compaction_but_loads_keep_it() -> Result<()> 
     };
     session.append_stored_message(msg(0));
     session.compaction = Some(big_compaction("A"));
-    session.save()?; // first save: snapshot carries compaction
+    session.save()?;
 
     let snapshot_path = storage_paths::session_path(session_id)?;
     let journal_path = session_journal_path_from_snapshot(&snapshot_path);
@@ -3156,7 +3108,6 @@ fn journal_entries_elide_unchanged_compaction_but_loads_keep_it() -> Result<()> 
     let remote = Session::load_for_remote_startup(session_id)?;
     assert_eq!(remote.compaction, Some(big_compaction("A")));
 
-    // A changed compaction is written and wins on reload.
     session.compaction = Some(big_compaction("B"));
     session.append_stored_message(msg(6));
     session.save()?;
@@ -3166,7 +3117,6 @@ fn journal_entries_elide_unchanged_compaction_but_loads_keep_it() -> Result<()> 
     assert_eq!(reloaded.compaction, Some(big_compaction("B")));
     assert_eq!(reloaded.messages.len(), 8);
 
-    // Clearing compaction is persisted too (not mistaken for "unchanged").
     let mut cleared = reloaded;
     cleared.compaction = None;
     cleared.append_stored_message(msg(8));
@@ -3212,7 +3162,6 @@ fn legacy_journal_entries_with_inline_compaction_still_load() -> Result<()> {
     let mut meta = serde_json::to_value(session.journal_meta())?;
     meta["compaction"] = serde_json::to_value(big_compaction("L"))?;
     meta.as_object_mut().unwrap().remove("compaction_unchanged");
-    // Replay ignores entries not newer than the snapshot.
     meta["updated_at"] = serde_json::to_value(Utc::now() + chrono::Duration::seconds(5))?;
     let line = serde_json::json!({ "meta": meta });
     std::fs::write(&journal_path, format!("{line}\n"))?;
@@ -3328,7 +3277,6 @@ fn hosted_handoff_rebuilds_provider_history_before_first_append() -> Result<()> 
         }],
     );
 
-    // Gateway handoff resumes directly from JSON, without a disk load or new user message.
     let mut resumed: Session = serde_json::from_str(&serde_json::to_string(&session)?)?;
     assert_eq!(resumed.provider_messages().len(), 3);
     assert_eq!(

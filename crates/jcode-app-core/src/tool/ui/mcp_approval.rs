@@ -303,7 +303,6 @@ fn process_reply(
         every_time,
         ..
     } = request;
-    // Outside a turn there is no wait clock to charge; that is not an error.
     if HUMAN_WAIT
         .try_with(|clock| clock.add(started.elapsed()))
         .is_err()

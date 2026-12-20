@@ -234,8 +234,6 @@ pub fn launch_instance(options: &LaunchOptions) -> Result<LaunchedInstance> {
             .env_remove(generation::GENERATION_ENV);
     }
     command
-        // `--no-update` turns off the bridge's own background update check, which
-        // also runs for source builds.
         .args([
             OsStr::new("--no-update"),
             OsStr::new("api-bridge"),
@@ -1038,7 +1036,6 @@ mod executable_tests {
                 (standalone.as_path(), &[][..])
             );
         }
-        // With no standalone packaged there is nothing better to try.
         fs::remove_file(&standalone).unwrap();
         assert_eq!(
             shared_bridge_launch(&runtime, &standalone, true, false),
@@ -1272,7 +1269,6 @@ mod tests {
                             std::thread::sleep(Duration::from_millis(25));
                         }
                         Ok(Some(_)) => break,
-                        // Never leak the stand-in, even when nothing stopped it.
                         _ => {
                             let _ = child.kill();
                             let _ = child.wait();

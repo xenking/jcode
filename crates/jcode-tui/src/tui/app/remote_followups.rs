@@ -7,7 +7,6 @@ use super::*;
 /// debuggable without spamming a log line on every event-loop tick.
 fn note_startup_submit_deferred(app: &mut App, reason: &'static str) {
     if !app.submit_input_on_startup {
-        // Nothing pending; clear any stale reason so the next deferral logs.
         app.startup_submit_deferred_reason = None;
         return;
     }
@@ -99,11 +98,6 @@ pub(in super::super) async fn process_remote_followups(
         && !app.is_processing
         && let Some(payload) = app.pending_fallback_resend.take()
     {
-        // A fallback offer was accepted and the server confirmed the route
-        // switch: resend the failed turn's payload on the new route. The
-        // original user message is already in the transcript from the failed
-        // attempt, so do not echo it again; just clear the input box if the
-        // error path restored the prompt there.
         if let Some(raw_input) = payload.raw_input.as_deref()
             && app.input == raw_input
         {

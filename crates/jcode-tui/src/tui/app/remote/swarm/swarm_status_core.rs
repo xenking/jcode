@@ -51,9 +51,6 @@ fn classify(prev_status: &str, next_status: &str) -> Option<Transition> {
     }
     match next_status {
         "completed" | "done" => Some(Transition::Done),
-        // `ready` is the default completion-report status, but it is also the
-        // idle state a fresh agent enters on startup. Only count it as "done"
-        // when the agent was actually working (or stuck) before.
         "ready" if is_active_status(prev_status) || prev_status == "blocked" => {
             Some(Transition::Done)
         }
@@ -94,7 +91,6 @@ pub(in crate::tui::app) fn swarm_status_transition_notice(
     let mut buckets: Vec<(Transition, Vec<String>)> = Vec::new();
     for member in next {
         let Some(prev_status) = prev_status.get(member.session_id.as_str()) else {
-            // New member: spawning is user/agent initiated and already visible.
             continue;
         };
         if let Some(transition) = classify(prev_status, &member.status) {
@@ -114,8 +110,6 @@ pub(in crate::tui::app) fn swarm_status_transition_notice(
         .map(|(transition, names)| format!("{} {}", format_names(names), transition.verb()))
         .collect();
 
-    // Tail: the same "M/N active" tally the strip shows, or a wrap-up line
-    // when nothing is working anymore.
     let active = next.iter().filter(|m| is_active_status(&m.status)).count();
     segments.push(if active > 0 {
         format!("{active}/{} active", next.len())

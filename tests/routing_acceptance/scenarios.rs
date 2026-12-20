@@ -445,7 +445,6 @@ fn a_short_rate_limit_is_retried_on_the_same_key() {
 
     assert!(done(&client.turn(2, "hello")));
 
-    // Nothing goes to the other account and the prompt cache survives.
     assert_eq!(rig.fx.seen(), ["key-main", "key-main"]);
     assert!(!routed_to(&client, "opencode-go:second"));
 }
@@ -457,7 +456,6 @@ fn a_spent_window_reaches_routing_on_the_first_request() {
 
     assert!(done(&client.turn(2, "hello")));
 
-    // It used to be retried on the same key about eight times with backoff.
     assert_eq!(rig.fx.seen(), ["key-main", "key-second"]);
     assert!(routed_to(&client, "opencode-go:second"));
 }
@@ -573,7 +571,6 @@ fn multiplier_override_roundtrips_over_the_socket_and_the_paired_bridge() {
     let config = std::fs::read_to_string(rig.daemon.jcode_home().join("config.toml")).unwrap();
     assert!(config.contains("multiplier = 20.0"), "{config}");
 
-    // The CLI subcommand reads and writes the same persisted override.
     let status = rig.daemon.cli(&["routing", "status", "--json"]);
     assert!(
         status.status.success(),

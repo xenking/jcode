@@ -154,8 +154,6 @@ async fn tool_transformer_fails_open_for_invalid_output_and_timeout() {
 async fn tool_transformer_timeout_includes_stdin_delivery() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().expect("temp dir");
-    // Keep stdin open but never consume it, causing an oversized write to
-    // block once the pipe fills.
     let hang = write_executable_script(temp.path(), "hang.sh", "#!/bin/sh\nsleep 5\n");
     let _env = transform_test_config(&hang.to_string_lossy(), 100);
     let input = serde_json::json!({"command": "x".repeat(1024 * 1024)});
@@ -178,7 +176,6 @@ async fn pre_tool_gate_allows_on_exit_zero_and_blocks_on_exit_two() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().expect("temp dir");
 
-    // Blocking hook: reads stdin, writes a reason to stderr, exits 2.
     let block = write_executable_script(
         temp.path(),
         "block.sh",
@@ -197,7 +194,6 @@ async fn pre_tool_gate_allows_on_exit_zero_and_blocks_on_exit_two() {
         );
     }
 
-    // Allowing hook: exit 0.
     let allow = write_executable_script(temp.path(), "allow.sh", "#!/bin/sh\nexit 0\n");
     {
         let _env = gate_test_config(&allow.to_string_lossy(), 5000);
@@ -349,7 +345,6 @@ async fn pre_tool_gate_fails_open_on_timeout_and_odd_exits() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().expect("temp dir");
 
-    // Hook that hangs: must fail open after the timeout.
     let hang = write_executable_script(temp.path(), "hang.sh", "#!/bin/sh\nsleep 30\n");
     {
         let _env = gate_test_config(&hang.to_string_lossy(), 200);
@@ -359,7 +354,6 @@ async fn pre_tool_gate_fails_open_on_timeout_and_odd_exits() {
         assert_eq!(decision, GateDecision::Allow);
     }
 
-    // Hook with an unexpected exit code: fail open.
     let odd = write_executable_script(temp.path(), "odd.sh", "#!/bin/sh\nexit 7\n");
     {
         let _env = gate_test_config(&odd.to_string_lossy(), 5000);
@@ -369,7 +363,6 @@ async fn pre_tool_gate_fails_open_on_timeout_and_odd_exits() {
         assert_eq!(decision, GateDecision::Allow);
     }
 
-    // Missing hook binary: fail open.
     {
         let _env = gate_test_config("/nonexistent/hook-binary", 5000);
         let decision = run_pre_tool_gate("ses_g", None, "bash", "{}")
@@ -416,7 +409,6 @@ fn gate_stdout_json_decisions_parse_codex_shapes() {
     );
     assert_eq!(rewrite.context.as_deref(), Some("rewrote\nnote"));
 
-    // Non-object updatedInput is ignored.
     let bad = parse_gate_stdout(r#"{"hookSpecificOutput":{"updatedInput":"ls"}}"#);
     assert_eq!(bad.updated_input, None);
 }

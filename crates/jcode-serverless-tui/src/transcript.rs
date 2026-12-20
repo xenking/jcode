@@ -157,14 +157,11 @@ impl ReplaySource {
             "live_progress": saved["live_progress"],
             "turn_started_at": saved["turn_started_at"],
         });
-        // Older gateways have no active registry marker. Only trust their pending
-        // checkpoint when the dashboard also reports this exact session working.
         if saved.get("live_progress").is_none() && saved["in_flight"] == true {
             out["replay_facts"]["pending"] = json!(true);
         }
         apply_live_metadata(&mut out, info);
         if background {
-            // A sidecar's own stream is not a reply in the recovered chat.
             out["replay_facts"]["live_progress"] = Value::Null;
         } else {
             self.apply_startup(&mut out, saved, info);
@@ -253,7 +250,6 @@ fn apply_live_metadata(file: &mut Value, info: &SessionInfo) {
         usage.and_then(|u| u.provider.as_deref()),
     );
     set(file, "working_dir", info.workdir.as_deref());
-    // Facts `jcode replay` shows on the overscroll line (see ReplayFacts).
     let machine = usage
         .and_then(|u| u.execution_env.clone())
         .unwrap_or_else(|| "serverless".to_owned());

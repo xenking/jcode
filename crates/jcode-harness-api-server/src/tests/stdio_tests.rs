@@ -319,7 +319,6 @@ async fn session_tool_capabilities_are_negotiated_before_forwarding() {
             hello["supports_applets"] = json!(true);
         }
         write_json_line(&mut write, &hello).await.unwrap();
-        // Session transport is untouched by the disposable capability probe.
         let (daemon, _) = listener.accept().await.unwrap();
         let (probe, _) = listener.accept().await.unwrap();
         let mut probe = BufReader::new(probe);

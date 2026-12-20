@@ -76,8 +76,6 @@ mod platform {
                 let route = metadata
                     .objectForKey(&key)
                     .map(|value| value.to_string())
-                    // Read the v1 target identifier too, so notifications posted
-                    // by a broker upgraded in place remain clickable.
                     .or_else(|| {
                         content
                             .targetContentIdentifier()
@@ -122,7 +120,6 @@ mod platform {
         recover_interrupted_submissions();
 
         spawn_inbox_timer(center.clone(), authorization);
-        // Keep both weakly-held delegates alive for the complete application run.
         app.run();
         drop(delegate);
         Ok(())
@@ -218,8 +215,6 @@ mod platform {
                 })
                 .and_then(|envelope| submit(center, &envelope, &path));
             match result {
-                // The Notification Center completion handler owns removal or
-                // retry after this point.
                 Ok(()) => {}
                 Err(error) => {
                     crate::logging::warn(&format!(

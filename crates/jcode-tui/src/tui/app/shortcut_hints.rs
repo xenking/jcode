@@ -211,7 +211,6 @@ fn next_learn_hint() -> Option<String> {
     let mut state = load_state();
     let now = now_unix();
 
-    // Resolve which actions are currently bound (have a shortcut label).
     let labels: HashMap<&'static str, String> = LearnableAction::ALL
         .into_iter()
         .filter_map(|a| a.shortcut_label().map(|l| (a.id(), l)))
@@ -239,7 +238,6 @@ fn next_learn_hint() -> Option<String> {
     let action = LearnableAction::from_id(chosen_id)?;
     let label = labels.get(chosen_id)?.clone();
 
-    // Record the show.
     let stat = state.actions.entry(chosen_id.to_string()).or_default();
     stat.hints_shown = stat.hints_shown.saturating_add(1);
     stat.last_hint_unix = now;

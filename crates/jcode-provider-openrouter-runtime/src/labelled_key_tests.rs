@@ -77,7 +77,6 @@ fn named_provider_sends_its_headers_and_the_active_labelled_key() {
     let profile = jcode_base::config::config().providers["gateway"].clone();
     let provider = OpenRouterProvider::new_named_openai_compatible("gateway", &profile).unwrap();
 
-    // The unlabelled key serves until a labelled one is chosen.
     ask(&provider);
     let first = requests.recv().unwrap();
     assert!(
@@ -201,7 +200,6 @@ fn runtimes_bound_to_different_keys_serve_concurrently_without_moving_the_global
         Some("opencode-go:third")
     );
 
-    // Binding is per runtime: the global key and an unbound runtime are untouched.
     assert_eq!(
         jcode_base::auth::active_api_key_account("opencode-go")
             .unwrap()
@@ -214,13 +212,11 @@ fn runtimes_bound_to_different_keys_serve_concurrently_without_moving_the_global
         Some("opencode-go")
     );
 
-    // A bound runtime keeps its key through the global switch and through forks.
     set_active_api_key_account("opencode-go", Some("third")).unwrap();
     assert!(sent(&*one).contains("authorization: bearer sk-second"));
     assert!(sent(&*one.fork()).contains("authorization: bearer sk-second"));
     assert!(sent(&*follower).contains("authorization: bearer sk-third"));
 
-    // `None` binds the unlabelled key explicitly, even while a label is active.
     one.set_api_key_account(None).unwrap();
     assert!(sent(&*one).contains("authorization: bearer sk-default"));
     assert!(one.set_api_key_account(Some("missing")).is_err());

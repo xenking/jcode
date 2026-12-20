@@ -130,7 +130,6 @@ struct Lock(File);
 impl Lock {
     fn take(path: &Path) -> io::Result<Self> {
         let f = private_file(path)?;
-        // Never block the UI thread.
         jcode_sys::flock(&f, libc::LOCK_EX | libc::LOCK_NB)?;
         Ok(Self(f))
     }
@@ -193,8 +192,6 @@ impl Registration {
     fn write_registration(&mut self, stamp: u64, eligible: bool) -> io::Result<()> {
         let _guard = match Lock::take(&self.dir.join("routing.lock")) {
             Ok(guard) => guard,
-            // Another host is routing a press. Preserve a live hold and retry
-            // the heartbeat next poll rather than releasing on contention.
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(()),
             Err(e) => return Err(e),
         };
@@ -410,7 +407,6 @@ impl Decoder {
             return None;
         }
         let edge = match key {
-            // Bare Assistant, or its Super+Shift form, is the normal hold.
             ASSISTANT if shift == meta => Edge::Press,
             F23 if shift && meta && self.user_shift() => Edge::Spawn,
             F23 if shift && meta => Edge::Press,
@@ -460,7 +456,7 @@ impl Device {
             ));
         }
         let mut keys = [0u8; KEY_BYTES];
-        jcode_sys::evdev::get_bits(&file, 1, &mut keys)?; // EVIOCGBIT(EV_KEY)
+        jcode_sys::evdev::get_bits(&file, 1, &mut keys)?;
         if !bit(&keys, F23)
             && !bit(&keys, ASSISTANT)
             && !fn_trigger.is_some_and(|key| bit(&keys, key))
@@ -476,15 +472,11 @@ impl Device {
                 selected[key / 8] |= 1 << (key % 8);
             }
         }
-        // Set all per-type masks, including the event-type mask (type zero).
-        // EV_SYN is special in evdev. Only SYN_DROPPED is acted upon.
         mask(&file, 1, &selected)?;
         for kind in 2..=0x1f {
             mask(&file, kind, &[0; KEY_BYTES])?;
         }
         mask(&file, 0, &[0b10, 0, 0, 0, 0, 0, 0, 0])?;
-        // evdev starts on REALTIME. Changing clocks discards any events queued
-        // between open and mask installation, before our first read.
         jcode_sys::evdev::set_clock(&file, libc::CLOCK_REALTIME)?;
         jcode_sys::evdev::set_clock(&file, libc::CLOCK_MONOTONIC)?;
         let mut held = [0u8; KEY_BYTES];
@@ -722,8 +714,6 @@ impl Listener {
             // Right Shift+Copilot still opens a window.
             return !KEYS.contains(&key);
         }
-        // Any other selected key pressed during the hold makes it a chord.
-        // Only that fact is kept, never which key.
         if value == 1 && on_path {
             self.spoil_fn(edges);
         }
@@ -732,7 +722,6 @@ impl Listener {
     fn spoil_fn(&mut self, edges: &mut Vec<Edge>) {
         if let Some(hold) = self.fn_hold.take() {
             if let FnHold::Held(_, start) = &hold {
-                // Never log which key: only that the hold became a chord.
                 eprintln!(
                     "global voice: Fn hold cancel after {:.1}s: another key was pressed",
                     start.elapsed().as_secs_f32()
@@ -744,7 +733,6 @@ impl Listener {
     }
     fn fn_tick(&mut self, edges: &mut Vec<Edge>) {
         match &self.fn_hold {
-            // Repeats stopped before arming with no key-up seen: a short tap.
             Some(FnHold::Armed(..))
                 if self.fn_repeating
                     && self
@@ -768,7 +756,6 @@ impl Listener {
                         .fn_last
                         .is_some_and(|at| at.elapsed() >= FN_REPEAT_LOST)
                 {
-                    // Repeats stopped without a key-up event: released.
                     self.fn_hold = None;
                     edges.push(Edge::FnRelease);
                 }
@@ -850,8 +837,6 @@ impl Listener {
                     "allowlisted keyboard resolves outside evdev",
                 ));
             }
-            // Only explicitly opted-in event nodes are inspected. Capability
-            // discovery still occurs before opening the allowed evdev device.
             let name = path
                 .file_name()
                 .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing event name"))?;
@@ -922,7 +907,6 @@ impl Listener {
         }
         let paths: Vec<_> = self.devices.keys().cloned().collect();
         for path in paths {
-            // Bound UI work even under an endlessly repeating device.
             for _ in 0..256 {
                 let Some(device) = self.devices.get_mut(&path) else {
                     self.cancel("hotkey device disappeared", &mut edges);
@@ -945,7 +929,6 @@ impl Listener {
                                             edges.push(Edge::FnRelease);
                                         }
                                     } else if matches!(self.fn_hold, Some(FnHold::Armed(..))) {
-                                        // A chord key may be among the dropped events.
                                         self.fn_hold = Some(FnHold::Spoiled(path.clone()));
                                     }
                                 }
@@ -1048,7 +1031,6 @@ impl Listener {
                 Ok(None) => {}
             }
         }
-        // After draining, so a key-up during startup is already applied.
         self.adopt(&mut edges);
         self.fn_tick(&mut edges);
         edges

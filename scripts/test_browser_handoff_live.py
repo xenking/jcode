@@ -120,8 +120,6 @@ def main():
                            timeout=300, check=True)
         print('JCODE_CHECKPOINT {"message":"All live browser handoff acceptance cases passed"}', flush=True)
     finally:
-        # Leave no dead localhost fixture behind. This is only the explicitly
-        # designated disposable test tab, never an arbitrary user browsing tab.
         try:
             if probe()["url"].startswith(origin + "/"):
                 call("navigate", url="about:blank", wait=True)

@@ -29,9 +29,6 @@ fn test_ctrl_c_with_active_copy_selection_copies_instead_of_quitting() {
         app.quit_pending.is_none(),
         "Ctrl+C over a selection must not arm quit"
     );
-    // The copy path ran (not the quit path): it always sets a copy status.
-    // Clipboard success depends on the environment (headless CI has none),
-    // so accept either outcome of the copy itself.
     let notice = app.status_notice();
     assert!(
         notice.as_deref() == Some("Copied selection")
@@ -55,15 +52,12 @@ fn test_ctrl_c_in_copy_mode_without_selection_still_falls_through() {
     app.handle_key(KeyCode::Char('c'), KeyModifiers::CONTROL)
         .unwrap();
 
-    // No selection: preserve the existing interrupt/quit semantics.
     assert!(
         app.quit_pending.is_some() || app.cancel_requested,
         "Ctrl+C without a selection keeps interrupt/quit behavior"
     );
 }
 
-// Client (remote) mode used to skip copy-selection routing entirely, so Enter/Y
-// over a chat selection typed into or submitted the composer instead of copying.
 #[test]
 fn test_remote_copy_mode_enter_and_y_copy_selection() {
     let _render_lock = scroll_render_test_lock();

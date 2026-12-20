@@ -51,7 +51,6 @@ pub(super) async fn wait_many(
     mode: &str,
 ) -> Result<(String, Vec<background::TaskStatusFile>)> {
     let deadline = Instant::now() + max_wait;
-    // Subscribe before reading any status so changes during the scan queue up.
     let mut events = Bus::global().subscribe();
     let mut initial_progress = None;
     let mut wait_guard = None;

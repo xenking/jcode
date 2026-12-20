@@ -74,7 +74,6 @@ impl IncompleteTodoBudget {
             *self = Self::default();
             return true;
         }
-        // Compare the actual policy inputs instead of fallible JSON serialization.
         let mut fingerprint: Vec<TodoItem> = incomplete.into_iter().cloned().collect();
         fingerprint.sort_by(|a, b| a.id.cmp(&b.id));
         if self.fingerprint.as_ref() != Some(&fingerprint) {
@@ -444,8 +443,6 @@ impl FollowUpPolicy {
     ) -> Decision {
         let todos = &snapshot.todos;
         let goals = &snapshot.goals;
-        // A circuit breaker clears `armed` while every todo is complete. Re-arm
-        // for new open work, or one trip silences poking for the session.
         if self.default_on && todos.iter().any(is_incomplete_todo) {
             self.armed = true;
         }
@@ -495,7 +492,6 @@ impl FollowUpPolicy {
             } else if let Some(reason) = todo_cannot_complete_reason(todo, goals) {
                 format!("goal cannot be completed: {reason}")
             } else {
-                // Waiting on a running task or await is already shown in the todo list.
                 continue;
             };
             blockers.push(format!("{}: {reason}", todo.content));
@@ -533,13 +529,11 @@ impl FollowUpPolicy {
         }
 
         if !actionable.is_empty() {
-            // Balance is judged on the whole plan, not just the actionable subset.
             let balance = crate::throughput::imbalance_nudge(&snapshot.todos);
             let notes: Vec<String> = balance.into_iter().collect();
             return self.poke_incomplete(&actionable, &notes, awaiting_delivery);
         }
 
-        // Completing or removing the list ends the prior poke cycle.
         if incomplete.is_empty() {
             self.incomplete_budget = IncompleteTodoBudget::default();
         }
@@ -554,8 +548,6 @@ impl FollowUpPolicy {
             return Decision::default();
         }
 
-        // Observations are diagnostic by default. Explicit opt-in allows one
-        // aggregate reminder before the existing completion gates.
         let effects = TodoEffects {
             clear_gate_observations: !snapshot.gate_observations.is_empty(),
             ..TodoEffects::default()
@@ -583,8 +575,6 @@ impl FollowUpPolicy {
             .as_ref()
             .is_some_and(|previous| previous != &ownership_work);
         if ownership_needs_followup && todo_work_progressed {
-            // New todo work was completed since the last ownership poke; treat
-            // this as forward progress rather than a stall on the same gap.
             self.last_ownership_fingerprint = None;
             self.gate_attempts = 0;
         }
@@ -593,8 +583,6 @@ impl FollowUpPolicy {
             .unwrap_or_else(|| build_todo_ownership_continuation_message(todos, goals));
         let ownership_fingerprint = Some(ownership_message.clone());
         if ownership_needs_followup && self.last_ownership_fingerprint == ownership_fingerprint {
-            // Already asked about this exact gap: keep the honest assessment
-            // and stop rather than buy a turn that repeats the final answer.
             return if incomplete.is_empty() {
                 Decision::default()
             } else {
@@ -657,7 +645,6 @@ impl FollowUpPolicy {
             .with_effects(effects);
         }
 
-        // Cycle finished cleanly.
         self.armed = self.default_on;
         self.gate_attempts = 0;
         if !self.final_response_requested {
@@ -686,7 +673,6 @@ impl FollowUpPolicy {
         awaiting_delivery: impl FnOnce() -> bool,
     ) -> Decision {
         self.final_response_requested = false;
-        // Open work begins a new completion cycle.
         self.gate_digest_delivered = false;
         self.spike_challenged = false;
         self.last_ownership_fingerprint = None;

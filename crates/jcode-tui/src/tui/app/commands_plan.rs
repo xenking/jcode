@@ -10,7 +10,6 @@ pub(super) struct PlanCommand {
 
 pub(super) fn parse_plan_command(trimmed: &str) -> Option<PlanCommand> {
     let rest = trimmed.strip_prefix("/plan")?;
-    // Only treat `/plan` and `/plan <goal>` as a plan command, not `/planfoo`.
     if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
         return None;
     }

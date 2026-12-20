@@ -47,9 +47,6 @@ fn issue(out: &mut Vec<String>, label: &str, passes: bool) {
 
 fn goal_issues(goal: &TodoGoal) -> Vec<String> {
     let mut issues = Vec::new();
-    // A permissive policy threshold is not proof of an accepted outcome.
-    // Blockers and non-outcome stopping reasons stay visible in the report
-    // even when they are an honest reason to stop automated follow-ups.
     if goal.feedback_loop_relevance == Some(FeedbackLoopRelevance::AcceptanceBlocked) {
         issues.push("acceptance path blocked".into());
     }

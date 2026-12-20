@@ -227,8 +227,6 @@ impl Agent {
         is_canary: bool,
         is_desktop: bool,
     ) {
-        // Desktop development is a separate product mode, not a CLI canary.
-        // Never advertise CLI build/reload or TUI debug sockets in that mode.
         if is_desktop {
             tools.retain(|tool| {
                 !matches!(
@@ -564,10 +562,6 @@ impl Agent {
                      miss; we accept it so the agent is reachable immediately at spawn \
                      instead of blocking on MCP connection (#206).",
                 );
-                // Latch the one-shot guard and drop the stale snapshot directly.
-                // We intentionally do NOT call `unlock_tools()` here, because that
-                // re-arms the guard (it is the explicit-reload path) and would let
-                // the recheck fire again on every later turn.
                 self.tool_lock.resolve_late_register();
                 self.tool_lock.unlock();
                 self.cache_tracker.reset();
@@ -582,8 +576,6 @@ impl Agent {
 
         let tools = self.build_filtered_tool_definitions().await;
 
-        // Lock the tool list to prevent cache invalidation when more tools
-        // arrive asynchronously mid-session.
         logging::info(&format!(
             "Locking tool list at {} tools for cache stability",
             tools.len()

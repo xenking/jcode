@@ -60,8 +60,6 @@ fn display_replay_rows(
             }
             let mut timestamp = event.timestamp;
             if role == "setting_change" {
-                // A move made while the first turn starts lands after that
-                // prompt; a fresh session shows no settings before it.
                 if is_user_setting_change(content) {
                     return None;
                 }
@@ -107,9 +105,6 @@ fn format_reasoning_markup(text: &str) -> String {
     }
     let mode = crate::config::config().display.reasoning_display();
     match mode {
-        // In both `Off` and `Current` modes persisted reasoning is not re-rendered:
-        // `Current` only ever shows the live block, which is discarded once the
-        // model answers, so reloaded history shows no past reasoning.
         ReasoningDisplayMode::Off | ReasoningDisplayMode::Current => return String::new(),
         ReasoningDisplayMode::Full => {}
     }
@@ -257,9 +252,6 @@ fn compacted_history_render_window(
         .map(|msg| stored_user_turn_count(msg, &ask_ids))
         .sum::<usize>();
 
-    // Guardrails: only truncate when the prefix is BOTH very long AND has more
-    // than a handful of turns. Otherwise show everything. This avoids cutting a
-    // single long turn or a short multi-turn history.
     let must_show_all = total_renderable < COMPACTED_HISTORY_MIN_RENDERABLE_TO_TRUNCATE
         || total_turns <= COMPACTED_HISTORY_MIN_TURNS_TO_TRUNCATE;
 
@@ -302,8 +294,6 @@ fn compacted_history_render_window(
         }
     }
 
-    // Recompute visible/remaining/hidden after snapping so the reported counts
-    // match what is actually rendered.
     let visible_renderable = compacted_prefix[render_start_idx..]
         .iter()
         .filter(|msg| stored_message_renders_visible_message(msg))
@@ -525,8 +515,6 @@ fn render_messages_and_images_internal(
     let mut tool_map: HashMap<String, ToolCall> = HashMap::new();
     let mut open_ask_history = None;
     let mut settled_opens = owner_prompts::SettledOpens::default();
-    // 0-based ordinal of the next rendered user prompt, used to anchor pasted
-    // user images to their prompt in the transcript.
     let mut user_prompt_count = 0usize;
     let compacted_count = session
         .compaction
@@ -726,14 +714,9 @@ fn render_messages_and_images_internal(
         // *after* the answer on resume/re-render.
         let mut reasoning = String::new();
         let mut tool_calls: Vec<String> = Vec::new();
-        // Keep the owning row, not a second copy of its potentially large input.
-        // Native result rows intentionally do not replace this association.
         let mut current_tool: Option<usize> = None;
         let mut skip_attachment = false;
         let mut last_image_idx: Option<usize> = None;
-        // Images from blocks with no owning tool result (e.g. a pasted user
-        // screenshot). Their user-prompt ordinal is only known once we know the
-        // message actually renders a user prompt, so patch them afterwards.
         let mut pending_prompt_image_indices: Vec<usize> = Vec::new();
         let mut image_ordinal = 0usize;
 
@@ -916,9 +899,6 @@ fn render_messages_and_images_internal(
                             thought_signature: None,
                         });
 
-                    // This is a durable recovery marker, not an answer. The
-                    // original ask is re-presented after reconnect and its
-                    // result replaces the marker in the stored conversation.
                     if is_error.unwrap_or(false)
                         && jcode_session_types::is_ask_tool(&tool.name)
                         && content.starts_with("[Tool 'ask' interrupted by server reload after ")
@@ -1017,8 +997,6 @@ fn render_messages_and_images_internal(
                 }
                 ContentBlock::AnthropicThinking { .. } | ContentBlock::OpenAIReasoning { .. } => {}
                 ContentBlock::Video { .. } => {
-                    // Do not send video bytes to image renderers. Keep attachment-only
-                    // turns visible even when the submitting client had no marker.
                     if !skip_attachment && current_tool.is_none() && !msg.content.iter().any(|b| matches!(b, ContentBlock::Text {text, ..} if text.contains("[video "))) {
                         text.push_str("[Video] ");
                     }
@@ -1072,7 +1050,6 @@ fn render_messages_and_images_internal(
                         continue;
                     };
                     let Some(output) = display.output else {
-                        // Call start: remember the input for the result row.
                         let input = display.input.unwrap_or(serde_json::Value::Null);
                         tool_map.insert(
                             display.id.clone(),
@@ -1086,7 +1063,6 @@ fn render_messages_and_images_internal(
                         );
                         continue;
                     };
-                    // Flush text streamed before the search so order matches live.
                     let combined = format!("{}{}", reasoning, text);
                     if !combined.is_empty() {
                         let reasoning_len = reasoning.len();
@@ -1135,8 +1111,6 @@ fn render_messages_and_images_internal(
             if matches!(role, "user" | "jarvis_user") && !is_attached_image_label_text(&text) {
                 user_prompt_count += 1;
             }
-            // At EOF the buffers are no longer reused. Move the sole nonempty
-            // buffer rather than copying it into a new allocation.
             let reasoning_len = reasoning.len();
             let combined = if let Some(metadata) = &msg.attachment_data {
                 text_boundaries.clear();
@@ -1153,7 +1127,6 @@ fn render_messages_and_images_internal(
                 &mut text_boundaries,
                 reasoning_len,
                 RenderedMessage {
-                    // A client-opened ask's record rides on its own decision row.
                     ask: msg.ask.clone().filter(|record| record.opened_by.is_some()),
                     attachments: msg
                         .attachment_data
@@ -1170,9 +1143,6 @@ fn render_messages_and_images_internal(
                 },
             );
         } else if !pending_prompt_image_indices.is_empty() {
-            // The message carried images but produced no rendered user prompt;
-            // drop the anchor so these images fall back to the transcript tail
-            // instead of pointing at the wrong prompt.
             for idx in pending_prompt_image_indices {
                 if let Some(image) = images.get_mut(idx) {
                     image.anchor = None;
@@ -1181,8 +1151,6 @@ fn render_messages_and_images_internal(
         }
     }
 
-    // Injections recorded after the last stored message (and those whose
-    // position was never recorded) close the transcript.
     for injection in memory_rows {
         rendered.push(memory_injection_row(injection));
     }

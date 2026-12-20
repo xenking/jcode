@@ -219,7 +219,6 @@ async fn await_dependencies_validate_before_delivery_and_accept_terminal_race() 
         session
     ));
     std::fs::remove_file(path).unwrap();
-    // Historical IDs can remain on the same todo after state cleanup.
     prepare_background_dependencies(
         &manager,
         session,
@@ -355,7 +354,6 @@ async fn patch_mode_accepts_phase_and_lane_and_counts_write_modes() {
     let session = "todo-phase-lane";
     let tool = TodoTool::new();
 
-    // Full write using the card's words.
     tool.execute(
         json!({"todos": [{"content": "a", "status": "pending", "priority": "high",
                           "id": "a", "confidence": "plausible",
@@ -368,7 +366,6 @@ async fn patch_mode_accepts_phase_and_lane_and_counts_write_modes() {
     assert_eq!(todos[0].stage, Some(2));
     assert_eq!(todos[0].group.as_deref(), Some("parser"));
 
-    // Patch moving it with the same words.
     tool.execute(
         json!({"update": [{"id": "a", "phase": 3, "lane": "ui"}]}),
         test_ctx(session),
@@ -418,7 +415,6 @@ async fn patch_mode_updates_adds_and_removes_without_resending_the_list() {
     .await
     .expect("initial write");
 
-    // Status change by id: every other field and todo is untouched.
     tool.execute(
         json!({"update": [{"id": "a", "status": "completed",
                            "completion_confidence": "validated"}]}),
@@ -433,7 +429,6 @@ async fn patch_mode_updates_adds_and_removes_without_resending_the_list() {
     assert_eq!(todos[0].details.as_deref(), Some("keep me"));
     assert_eq!(todos[1].status, "pending");
 
-    // Insert after a given id, then remove one.
     tool.execute(
         json!({"add": [{"content": "between", "status": "pending", "priority": "high",
                         "id": "m", "confidence": "plausible", "after": "a"}],
@@ -449,7 +444,6 @@ async fn patch_mode_updates_adds_and_removes_without_resending_the_list() {
         .collect();
     assert_eq!(ids, ["a", "m"]);
 
-    // Mistakes are rejected instead of silently doing something else.
     for bad in [
         json!({"update": [{"id": "nope", "status": "completed"}]}),
         json!({"add": [{"content": "dup", "status": "pending", "priority": "high",
@@ -484,7 +478,6 @@ async fn an_ungrouped_goal_does_not_survive_into_a_grouped_next_task() {
     let session = "issue-695-ungrouped";
     let tool = TodoTool::new();
 
-    // Task one: a flat (ungrouped) list, so its goal is the ungrouped one.
     tool.execute(
         json!({
             "todos": [{
@@ -505,7 +498,6 @@ async fn an_ungrouped_goal_does_not_survive_into_a_grouped_next_task() {
         "task one goal is the ungrouped one"
     );
 
-    // Task two: a grouped list. The ungrouped goal now describes nothing.
     tool.execute(
         json!({
             "todos": [{
@@ -547,8 +539,6 @@ async fn moving_to_a_new_task_replaces_what_the_todos_panel_shows() {
     let session = "issue-695-new-task";
     let tool = TodoTool::new();
 
-    // Task one, completed. `end_to_end_ownership` clears the completion
-    // gate so the write is actually stored.
     tool.execute(
         json!({
             "todos": [{
@@ -575,7 +565,6 @@ async fn moving_to_a_new_task_replaces_what_the_todos_panel_shows() {
     .expect("first task write should succeed");
     assert_eq!(load_goals(session).expect("goals").len(), 1);
 
-    // Task two: a fresh todo list in a new group.
     tool.execute(
         json!({
             "todos": [{
@@ -673,7 +662,6 @@ async fn a_moderate_first_write_returns_no_continuation_and_records_instead() {
         output.output
     );
 
-    // The points were recorded for the turn-end digest instead.
     let observations = crate::todo::load_gate_observations(session).expect("observations");
     assert_eq!(observations.len(), 5);
     assert!(
@@ -692,7 +680,6 @@ async fn a_moderate_first_write_returns_no_continuation_and_records_instead() {
         })
     );
 
-    // Histories are accumulating, which is what the digest reasons over.
     let plan = load_plan(session).expect("plan");
     assert_eq!(
         plan.understands_user_intent_history,
@@ -712,8 +699,6 @@ async fn a_moderate_first_write_returns_no_continuation_and_records_instead() {
         vec![crate::todo::FeedbackLoopCoverage::Narrow]
     );
 
-    // Second write at a higher score: still silent, history grows, and the
-    // digest now has the trajectory available.
     let output = TodoTool::new()
         .execute(
             json!({"plan": {"understands_user_intent": "clear"}}),

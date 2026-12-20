@@ -214,7 +214,6 @@ def main(binary, out, open_wait=False):
             if open_wait:
                 check_open_wait(sock, root, say)
                 return
-            # The root session attaches, spawns a headless worker, then detaches.
             first = Client(sock)
             first.send(type="subscribe", id=1, working_dir=str(root), continue_on_disconnect=True)
             rootid = first.until(lambda e: e.get("type") == "session")["session_id"]
@@ -239,9 +238,6 @@ def main(binary, out, open_wait=False):
             say(f"2. root client attached: card appeared: {card['questions'][0]['question']!r}")
             second.close()
             say("3. client detached again; forcing a daemon exec reload while the ask is pending")
-            # The CLI gives up waiting for the handoff before a daemon that drains a
-            # parked worker is ready, so only the request matters; readiness is
-            # proven by a client getting the card from the new process.
             reload = subprocess.run(base + ["server", "reload", "--force", "--json"], env=env, cwd=root, capture_output=True, text=True, timeout=240)
             say(f"   reload exit={reload.returncode}")
             deadline = time.time() + 180

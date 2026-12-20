@@ -39,7 +39,6 @@ class Retirement(unittest.TestCase):
         source = Path(__file__).with_name('jcode-serverless-retire').read_text()
         for prefix in ('/etc/systemd', '/opt/jcode-serverless', '/usr/local', '/proc', '/run/'):
             source = source.replace(prefix, str(self.root) + prefix)
-        # Stub host commands and only the authenticated drain probe.
         stubs = '''
 iptables() { echo '-A OUTPUT -p tcp --dport 8788 -j REDIRECT --to-ports 9901'; }
 ss() { :; }
@@ -154,7 +153,7 @@ systemctl() {
 }
 '''
         self.retire(overrides=stub + 'load_state() { echo not-found; }')
-        self.assertTrue(switch.exists() and script.exists())  # Not yet reloaded.
+        self.assertTrue(switch.exists() and script.exists())
         self.unit.unlink()
         for state in ('echo loaded', 'echo not-found; return 1'):
             self.retire(overrides=stub + f'load_state() {{ {state}; }}')

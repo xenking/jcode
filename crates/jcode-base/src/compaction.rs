@@ -986,8 +986,6 @@ impl CompactionManager {
         true
     }
 
-    // ── Token snapshot (proactive mode) ────────────────────────────────────
-
     /// Record the observed token count after a completed turn.
     ///
     /// Called by the agent after validating the observed token count.
@@ -1026,12 +1024,10 @@ impl CompactionManager {
     fn anti_signals_block(&self, all_messages: &[Message]) -> bool {
         let cfg = &self.compaction_config;
 
-        // 1. Already compacting — never double-trigger.
         if self.pending_task.is_some() {
             return true;
         }
 
-        // 2. Either the percentage or absolute token floor permits prediction.
         let usage = self.context_usage_with(all_messages);
         let proactive_floor = cfg.proactive_floor;
         let proactive_floor_tokens = cfg.proactive_floor_tokens;
@@ -1041,7 +1037,6 @@ impl CompactionManager {
             return true;
         }
 
-        // 3. Not enough token history to project from.
         if self.token_history.len() < cfg.min_samples {
             return true;
         }
@@ -1063,11 +1058,8 @@ impl CompactionManager {
             }
         }
 
-        // 5. Cooldown: too soon after the last compaction.
         self.turns_since_last_compact < cfg.min_turns_between_compactions
     }
-
-    // ── Proactive mode trigger ──────────────────────────────────────────────
 
     /// Returns `true` if the proactive strategy thinks we should compact now.
     ///
@@ -1083,8 +1075,6 @@ impl CompactionManager {
         let budget = self.token_budget as f64;
         let threshold = COMPACTION_THRESHOLD as f64 * budget;
 
-        // Compute EWMA of per-turn token deltas.
-        // We need at least 2 snapshots to get a delta.
         let snapshots: Vec<u64> = self.token_history.iter().cloned().collect();
         if snapshots.len() < 2 {
             return false;
@@ -1110,8 +1100,6 @@ impl CompactionManager {
         projected >= threshold
     }
 
-    // ── Semantic mode trigger ───────────────────────────────────────────────
-
     /// Returns `true` if the semantic strategy detects a topic shift or
     /// predicts we should compact now.
     ///
@@ -1126,10 +1114,8 @@ impl CompactionManager {
             return false;
         }
 
-        // Need enough embedding history to split into two halves.
         let history_len = self.embedding_history.len();
         if history_len < 4 {
-            // Fall back to proactive trigger.
             return self.should_compact_proactively(all_messages);
         }
 
@@ -1141,7 +1127,6 @@ impl CompactionManager {
 
         let dim = old_embeddings[0].len();
 
-        // Compute mean embedding for each half.
         let mean_old = mean_embedding(&old_embeddings, dim);
         let mean_new = mean_embedding(&new_embeddings, dim);
 
@@ -1159,7 +1144,6 @@ impl CompactionManager {
             return true;
         }
 
-        // No topic shift — still fall back to proactive growth check.
         self.should_compact_proactively(all_messages)
     }
 
@@ -1181,7 +1165,6 @@ impl CompactionManager {
             return 0;
         }
 
-        // Build goal text from recent turns.
         let goal_turns = goal_window_turns.min(active.len());
         let goal_text = semantic_goal_text(&active[active.len() - goal_turns..]);
 
@@ -1218,13 +1201,8 @@ impl CompactionManager {
             return standard_cutoff;
         }
 
-        // Find the latest high-relevance message before standard_cutoff.
-        // We can't have gaps in the summarized range (tool call integrity),
-        // so we move the cutoff up to just before the earliest high-relevance
-        // message in the tail of the compaction range.
         let adjusted_cutoff = earliest_high_relevance;
 
-        // Ensure we actually compact something meaningful.
         if adjusted_cutoff < 2 {
             return standard_cutoff;
         }
@@ -1240,11 +1218,6 @@ impl CompactionManager {
     /// Get the active (uncompacted) messages from a full message list.
     /// Skips the first `compacted_count` messages.
     fn active_messages<'a>(&self, all_messages: &'a [Message]) -> &'a [Message] {
-        // If session restore/replay leaves the manager with bookkeeping from a
-        // longer message vector, never fall back to the full transcript. That
-        // makes already-compacted messages active again and can drive repeated
-        // emergency compaction loops. Clamp to the end instead: all available
-        // messages are covered by the summary until new turns arrive.
         let start = self.compacted_count.min(all_messages.len());
         &all_messages[start..]
     }
@@ -1331,11 +1304,6 @@ impl CompactionManager {
     }
 
     fn active_message_tokens_with(&self, all_messages: &[Message]) -> usize {
-        // Recompute from history when the cache is stale, or when the
-        // display-side turn estimate disagrees with the real active slice
-        // length (the two can diverge across restore/clamp/compaction paths,
-        // and trusting a mismatched cache is exactly what corrupts token
-        // accounting).
         if self.active_tokens.is_dirty(self.family)
             || self.active_messages_count() != self.active_messages(all_messages).len()
         {
@@ -1441,7 +1409,6 @@ impl CompactionManager {
         snapcompact_preferred: bool,
     ) -> Option<(ShakeReason, ShakeConfig)> {
         let cfg = self.shake_config()?;
-        // Prefer the cheap cold-cache pass over ordinary pre-compaction.
         if self.compaction_config.shake_cache_expiry
             && self.expired_cache_response(now, cache_ttl_secs).is_some()
         {
@@ -2030,13 +1997,11 @@ impl CompactionManager {
             return;
         }
 
-        // Adjust cutoff to not split tool call/result pairs
         cutoff = safe_compaction_cutoff(active, cutoff);
         if cutoff == 0 {
             return;
         }
 
-        // Snapshot messages to summarize (must clone for the async task)
         let messages_to_summarize: Vec<Message> = active[..cutoff].to_vec();
         let archive_history =
             all_messages[..self.compacted_count.min(all_messages.len()) + cutoff].to_vec();
@@ -2084,7 +2049,6 @@ impl CompactionManager {
             pre_tokens: estimated_tokens as u64,
         });
 
-        // Spawn background task that notifies via Bus when done
         let decisions_model = self.compaction_config.snapcompact_decisions_model.clone();
         let decisions_count = self.compacted_count.saturating_add(cutoff);
         self.pending_task = crate::runtime_activity::spawn(async move {
@@ -2196,7 +2160,6 @@ impl CompactionManager {
                     post_wait_usage * 100.0,
                 ));
                 if post_wait_usage < CRITICAL_THRESHOLD {
-                    // Let the normal soft-threshold path decide whether to start again.
                     needs_hard_compact = false;
                 } else {
                     crate::logging::warn(&format!(
@@ -2482,14 +2445,11 @@ impl CompactionManager {
             None => return,
         };
 
-        // Check if done without blocking
         if !task.is_finished() {
-            // Not done yet, put it back
             self.pending_task = Some(task);
             return;
         }
 
-        // Get result
         match futures::executor::block_on(task) {
             Ok(Ok(result)) => {
                 crate::logging::info(&format!(
@@ -2530,8 +2490,6 @@ impl CompactionManager {
                     return;
                 }
 
-                // Manual action results compare the same estimator on both sides
-                // of the rewrite. Other dividers retain their usage anchor.
                 let pre_tokens = if trigger == "manual" {
                     self.measure_token_estimate_with(all_messages) as u64
                 } else {
@@ -2556,7 +2514,6 @@ impl CompactionManager {
                     "summary"
                 };
 
-                // Advance the compacted count — these messages are now summarized
                 self.compacted_count = self.compacted_count.saturating_add(self.pending_cutoff);
                 if !all_messages.is_empty() {
                     self.compacted_count = self.compacted_count.min(all_messages.len());
@@ -2570,7 +2527,6 @@ impl CompactionManager {
                 self.plan_context = None;
                 self.warned_missing_native_summary = false;
 
-                // Store summary
                 carry_deferred_decisions(self.active_summary.as_ref(), &mut summary);
                 self.active_summary = Some(summary);
                 if let Some(pending) = result.pending_decisions {
@@ -2627,8 +2583,6 @@ impl CompactionManager {
                     all_messages,
                 });
 
-                // Reset cooldown counter so proactive/semantic modes don't
-                // fire again immediately after a successful compaction.
                 self.turns_since_last_compact = 0;
 
                 self.pending_cutoff = 0;
@@ -2920,7 +2874,7 @@ impl CompactionManager {
     pub fn stats(&self) -> CompactionStats {
         CompactionStats {
             total_turns: self.total_turns,
-            active_messages: 0, // unknown without messages
+            active_messages: 0,
             has_summary: self.active_summary.is_some(),
             is_compacting: self.is_compacting(),
             token_estimate: self.token_estimate(),
@@ -3228,7 +3182,6 @@ impl CompactionManager {
             }
         }
 
-        // Mechanical elision first: cheaper than dropping turns.
         let shaken = if let Some(cfg) = self.shake_config() {
             self.shake_with(all_messages, ShakeReason::Emergency, &cfg, &mut store)?
                 .tokens_saved()
@@ -3254,12 +3207,9 @@ impl CompactionManager {
             }
         };
 
-        // Only escalate to truncation when dropping turns did not get us under
-        // budget (or could not run at all).
         let still_over_budget = self.context_usage_with(all_messages) > 1.0 || dropped.is_none();
         let truncated = if still_over_budget {
             self.emergency_truncate_with(all_messages, |original| {
-                // Any surviving oversized payload was preflighted above.
                 Ok::<_, E>(originals[original].clone())
             })?
         } else {

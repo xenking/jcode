@@ -197,8 +197,6 @@ pub(super) fn record_link_lines(pane: crate::tui::CopySelectionPane, lines: &[Li
     if secondary_render_active() {
         return;
     }
-    // Only retain styled lines when they contain links. The common plain-text
-    // pane path should not duplicate an entire rendered document every frame.
     let lines = lines
         .iter()
         .any(|line| {
@@ -446,7 +444,6 @@ mod edge_autoscroll_zone_tests {
 
     #[test]
     fn zone_is_at_least_one_row_for_tiny_panes() {
-        // Even a 1-2 row pane should keep a usable hot zone so the edge still triggers.
         assert_eq!(edge_autoscroll_zone_rows(0), 1);
         assert_eq!(edge_autoscroll_zone_rows(1), 1);
         assert_eq!(edge_autoscroll_zone_rows(3), 1);
@@ -624,8 +621,6 @@ pub(crate) fn copy_selection_metrics(
 
 pub(crate) fn link_target_from_screen(column: u16, row: u16) -> Option<String> {
     let point = copy_point_from_screen(column, row)?;
-    // Clicking a URL you are still composing should reposition the caret, not
-    // open the link; only transcript/side-pane links are click-to-open.
     if point.pane == crate::tui::CopySelectionPane::Input {
         return None;
     }
@@ -759,15 +754,11 @@ pub(crate) fn inline_image_body_target_from_screen(
     })?;
     let area = snapshot.content_area;
     let rel_col = column.saturating_sub(area.x);
-    // `width == 0` means unknown; treat the rows as fully occupied then.
     let width = if region.width == 0 {
         area.width
     } else {
         region.width.min(area.width)
     };
-    // Centered mode draws the border at the left edge but centers the image
-    // pixels; accept the full band from the border through the image's right
-    // edge so both the border and the picture are clickable.
     let right_edge = if centered {
         let offset = area.width.saturating_sub(width) / 2;
         offset.saturating_add(width)
@@ -799,8 +790,6 @@ pub(crate) fn debug_chat_image_regions_json() -> String {
             let label_line = region.abs_line_idx.saturating_sub(1);
             let label_text = snapshot.wrapped_plain_line(label_line).unwrap_or("");
             let label_visible = label_line >= snapshot.scroll && label_line < snapshot.visible_end;
-            // The whole label line is clickable now; report its first cell as
-            // the badge coordinate so existing drivers keep working.
             let badge_screen = label_visible.then(|| {
                 let rel_row = label_line - snapshot.scroll;
                 let left_margin = snapshot.left_margins.get(rel_row).copied().unwrap_or(0);

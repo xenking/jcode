@@ -169,8 +169,6 @@ impl ClientConnection {
                     }
                 };
                 dispatch_if_idle = true;
-                // After a Stop, acting on a held prompt is an explicit
-                // send of it, like "send now", whatever mode it picks.
                 explicit_send = crate::turn_activity::session_is_stopped(&self.client_session_id);
                 let (mode, prioritize) = if explicit_send {
                     (jcode_agent_runtime::QueuedMessageMode::AfterYield, true)
@@ -337,8 +335,6 @@ impl ClientConnection {
                     )
                     .await;
                 }
-                // An explicit send lifts a Stop, at once or when the
-                // stopped turn exits.
                 if explicit_send
                     && let Err(error) =
                         crate::turn_activity::global().resume_after_exit(&self.client_session_id)

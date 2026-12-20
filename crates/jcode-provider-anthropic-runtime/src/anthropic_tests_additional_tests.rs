@@ -43,8 +43,6 @@ async fn cache_breakpoints_advance_past_historical_repaired_tool_results_on_wire
         .into();
         message
     };
-    // The interrupted call is never answered in durable history. The second
-    // result is persisted after an interleaved turn and must be hoisted.
     let mut history = vec![
         Message::user("start"),
         call("interrupted"),

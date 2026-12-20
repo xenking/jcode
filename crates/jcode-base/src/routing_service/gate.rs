@@ -226,7 +226,6 @@ impl RoutingService {
                 }) else {
                     return Applied::Ignored;
                 };
-                // Later turns stay on the chosen account, like a switch.
                 match self.write_intent(now, |state| state.set_switch(session, Some(&account), now))
                 {
                     Applied::Decided => Applied::CompactSwitch { account },

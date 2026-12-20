@@ -38,8 +38,6 @@ impl MultiProvider {
         tools: &[ToolDefinition],
         mode: CompletionMode<'_>,
     ) -> (usize, usize) {
-        // Count model context, not transport JSON. In particular, base64 images
-        // and opaque native compaction payloads are not tokenized as text.
         let (mut chars, mut tokens) = (0usize, 0usize);
         for message in messages {
             let estimator = jcode_compaction_core::content_estimator(family, &message.content);

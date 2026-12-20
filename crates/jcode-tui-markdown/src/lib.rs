@@ -181,7 +181,6 @@ fn should_render_mermaid_block(lang: Option<&str>) -> bool {
 }
 pub use render_support::{highlight_file_lines, highlight_line, render_table_with_width};
 
-// Syntax highlighting resources (loaded once)
 static SYNTAX_SET: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
 static THEME_SET: LazyLock<ThemeSet> = LazyLock::new(ThemeSet::load_defaults);
 
@@ -437,8 +436,6 @@ fn normalize_block_separators(lines: &mut Vec<Line<'static>>) {
                 if let Some((_, rows, _)) = mermaid::parse_inline_image_placeholder(&line) {
                     rows.saturating_sub(1) as usize
                 } else if mermaid::parse_image_placeholder(&line).is_some() {
-                    // Crop-style markers (video export) do not encode their
-                    // height; keep every directly following blank fill line.
                     usize::MAX
                 } else {
                     0
@@ -476,7 +473,6 @@ impl HighlightCache {
     }
 
     fn insert(&mut self, hash: u64, lines: Vec<Line<'static>>) {
-        // Evict if cache is too large
         if self.entries.len() >= HIGHLIGHT_CACHE_LIMIT {
             self.entries.clear();
         }
@@ -528,7 +524,6 @@ fn rendered_rule_width(max_width: Option<usize>) -> usize {
     }
 }
 
-// Colors matching ui.rs palette
 use jcode_tui_workspace::color_support::rgb;
 const MATH_FOREGROUND: (u8, u8, u8) = (255, 255, 255);
 const MATH_INLINE_FOREGROUND: (u8, u8, u8) = (255, 255, 255);

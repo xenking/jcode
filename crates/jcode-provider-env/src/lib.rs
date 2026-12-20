@@ -42,11 +42,7 @@ fn is_invisible_boundary_char(c: char) -> bool {
     c.is_whitespace()
         || matches!(
             c,
-            '\u{200B}' // zero-width space
-                | '\u{200C}' // zero-width non-joiner
-                | '\u{200D}' // zero-width joiner
-                | '\u{2060}' // word joiner
-                | '\u{FEFF}' // BOM / zero-width no-break space
+            '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{2060}' | '\u{FEFF}' // BOM / zero-width no-break space
         )
 }
 
@@ -421,17 +417,14 @@ mod tests {
             "sk-key123"
         );
         assert_eq!(sanitize_secret_value("\u{00A0}sk-key\u{2002}"), "sk-key");
-        // Quotes plus invisible padding both stripped.
         assert_eq!(
             sanitize_secret_value("\u{FEFF}\"sk-quoted\"\u{200B}"),
             "sk-quoted"
         );
-        // Interior characters are preserved.
         assert_eq!(
             sanitize_secret_value("sk-mid\u{200B}dle"),
             "sk-mid\u{200B}dle"
         );
-        // Empty after sanitize.
         assert_eq!(sanitize_secret_value("\u{200B}\u{FEFF}"), "");
     }
 

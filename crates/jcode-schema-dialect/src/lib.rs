@@ -493,9 +493,6 @@ mod tests {
             "type": "object",
             "properties": { "ids": { "type": "array", "vendorThing": true } }
         });
-        // `vendorThing` is unknown to the dialect, so prevention already drops
-        // it; use a keyword the dialect explicitly supports to prove the
-        // learned layer adds power beyond the allow-list.
         assert!(rejection::schema_contains_keyword(
             &json!({ "minItems": 1 }),
             "minItems"
@@ -563,20 +560,16 @@ mod tests {
 
         let out = dialect::apply(&schema, &registry::ANTIGRAVITY_CLAUDE);
 
-        // Every parameter the tool actually accepts is still advertised.
         for name in ["action", "target", "limit"] {
             assert!(
                 out["properties"].get(name).is_some(),
                 "property `{name}` was dropped: {out}"
             );
         }
-        // The branch's narrowing survives alongside the parent's description.
         assert_eq!(out["properties"]["action"]["enum"], json!(["spawn"]));
         assert_eq!(out["properties"]["action"]["description"], "what to do");
         assert_eq!(out["properties"]["target"]["description"], "on what");
-        // No combiner survives for a route that rejects them at any depth.
         assert!(out.get("anyOf").is_none());
-        // And the branch's `required` cannot name a property that is now absent.
         assert_eq!(out["required"], json!(["action"]));
     }
 

@@ -961,9 +961,6 @@ pub(crate) async fn claude_native_tool_smoke(
         tool_call.input_json
     );
 
-    // Second turn: replay the assistant's tool_use and answer it with a
-    // synthetic tool_result, then assert the model produces a final answer that
-    // consumes the result. This is the `tool_result_followup` evidence.
     let mut followup = first_turn.clone();
     followup.push(Message {
         role: Role::Assistant,
@@ -1675,7 +1672,6 @@ pub(crate) async fn native_provider_tool_smoke(
         }
 
         let Some(call) = turn.tool_calls.first().cloned() else {
-            // Model produced a final (text) answer; the loop is done.
             break;
         };
         signatures_present.push(call.thought_signature.is_some());

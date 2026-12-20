@@ -80,7 +80,6 @@ async fn invalidate_anthropic_usage_acknowledges_after_clearing_only_pinned_clau
     );
 
     let (tx, mut rx) = mpsc::unbounded_channel();
-    // Repeating the request is harmless: it only touches local state.
     for id in [61, 62] {
         handle_invalidate_anthropic_usage(id, Some(target.to_string()), &tx).await;
         let mut saw_done = false;
@@ -92,7 +91,6 @@ async fn invalidate_anthropic_usage_acknowledges_after_clearing_only_pinned_clau
             }
         }
         assert!(saw_done, "expected Done acknowledgement for id {id}");
-        // The other login keeps its cooldown and stays the active account.
         assert!(
             crate::routing_availability::provider_unavailability_detail_for_account("claude")
                 .is_some()

@@ -201,8 +201,6 @@ pub fn track_attempt_output(
                 }
             }
             if outer.send(item).await.is_err() {
-                // Consumer hung up; closing the attempt channel lets the
-                // in-flight attempt observe `tx.closed()` / send errors.
                 break;
             }
         }

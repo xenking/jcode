@@ -34,7 +34,6 @@ def send_cmd(sock, cmd, session_id=None, timeout=60):
             if not chunk:
                 break
             data += chunk
-            # Try to parse as complete JSON
             try:
                 return json.loads(data.decode())
             except json.JSONDecodeError:
@@ -58,7 +57,6 @@ def test_injection_during_tools():
         return False
 
     try:
-        # Create a test session
         print("\n1. Creating test session...")
         result = send_cmd(sock, "create_session:/tmp/injection-test")
         if not result or not result.get('ok'):
@@ -83,7 +81,6 @@ def test_injection_during_tools():
         else:
             print(f"   Response received (length: {len(result.get('output', ''))})")
 
-        # Check history to verify message order
         print("\n3. Checking history for correct message order...")
         result = send_cmd(sock, "history", session_id)
         if not result or not result.get('ok'):
@@ -93,17 +90,14 @@ def test_injection_during_tools():
         history = json.loads(result['output'])
         print(f"   Found {len(history)} messages")
 
-        # Verify no user text message appears between tool_use and tool_result
         found_tool_use = False
         for i, msg in enumerate(history):
             role = msg.get('role', '')
             content = msg.get('content', '')
 
-            # Check for tool_use
             if role == 'assistant' and '[tool:' in content:
                 found_tool_use = True
                 print(f"   [{i}] Assistant with tool_use")
-                # Next message should be tool result, not user text
                 if i + 1 < len(history):
                     next_msg = history[i + 1]
                     next_role = next_msg.get('role', '')
@@ -116,7 +110,6 @@ def test_injection_during_tools():
         if not found_tool_use:
             print("   (No tool calls found in this response)")
 
-        # Cleanup
         print("\n4. Cleaning up...")
         send_cmd(sock, f"destroy_session:{session_id}")
 
@@ -147,7 +140,6 @@ def test_injection_api_error():
         return False
 
     try:
-        # Create session
         result = send_cmd(sock, "create_session:/tmp/api-error-test")
         if not result or not result.get('ok'):
             print(f"Failed to create session: {result}")
@@ -155,12 +147,10 @@ def test_injection_api_error():
         session_id = json.loads(result['output'])['session_id']
         print(f"   Session ID: {session_id}")
 
-        # Queue a soft interrupt
         print("\n1. Queueing soft interrupt...")
         result = send_cmd(sock, "queue_interrupt:This is an interrupt message", session_id)
         print(f"   Result: {result.get('output', 'OK') if result else 'no response'}")
 
-        # Send a message that triggers multiple tool calls
         print("\n2. Sending message with tool calls...")
         result = send_cmd(sock,
             "message:Please run these three bash commands in sequence: echo one, echo two, echo three",
@@ -176,12 +166,10 @@ def test_injection_api_error():
                 print(f"\n   FAIL: Got the original bug error!")
                 print(f"   Error: {error}")
                 return False
-            # Other errors might be OK (like tool not available, etc.)
             print(f"   Response error (may be expected): {error[:100]}...")
         else:
             print("   Response received successfully")
 
-        # Cleanup
         send_cmd(sock, f"destroy_session:{session_id}")
 
         print("\n" + "=" * 60)
@@ -199,7 +187,6 @@ def main():
 
     all_passed = True
 
-    # Test 1: Check injection happens at correct point
     if not test_injection_during_tools():
         all_passed = False
 

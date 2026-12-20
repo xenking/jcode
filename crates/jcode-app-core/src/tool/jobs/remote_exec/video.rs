@@ -11,7 +11,6 @@ pub(super) const METHOD: &str = "__video_sample";
 const UPGRADE: &str = "Hosted video requires a compatible submitting worker. Upgrade your Jcode client and reconnect.";
 const INVALID: &str = "Invalid video sample from the submitting client.";
 const MAX_SAMPLE_BYTES: usize = 10 * 1024 * 1024;
-// Allow for both directions of the transport and the client's decoder limit.
 const DEADLINE: Duration = Duration::from_secs(95);
 
 pub(crate) struct RemoteVideoReader {
@@ -98,8 +97,6 @@ pub(super) async fn sample_on_worker(bound: bool, input: Value) -> Result<ToolOu
     Ok(ToolOutput::new("").with_metadata(sample))
 }
 
-// Only allow native read options, not alternate sources. Local validates
-// interval, frame options and the actual attachment before invoking FFmpeg.
 fn check_call(call: Option<&Value>) -> Result<()> {
     const OPTIONS: &[&str] = &[
         "type",
@@ -169,7 +166,6 @@ fn inline_reply(value: &Value, call: Option<&Value>) -> bool {
         return frames(value, 12);
     };
     if let Some(message) = value.as_str() {
-        // Recoverable decoder errors are short plain-text native receipts.
         return (1..=256).contains(&message.len())
             && message
                 .bytes()

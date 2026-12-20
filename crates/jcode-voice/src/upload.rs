@@ -73,7 +73,6 @@ async fn run_route(
     wav: Vec<u8>,
     language: Option<&str>,
 ) -> Result<String, VoiceError> {
-    // Everything cheap fails here, before any key is read or socket opened.
     let (rate, data) = validate_wav(&wav)?;
     if language.is_some_and(|l| l.len() != 2 || !l.bytes().all(|b| b.is_ascii_lowercase())) {
         return Err(VoiceError::InvalidLanguage);

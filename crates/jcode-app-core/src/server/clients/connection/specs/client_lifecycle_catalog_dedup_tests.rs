@@ -44,7 +44,6 @@ fn catalog_dedup_key_ignores_age_drift_but_keeps_real_changes() {
         available_model_routes: vec![route(detail)],
     };
 
-    // Only the cosmetic age moved: same catalog, must dedup.
     assert_eq!(
         available_models_dedup_key(&event("cached 12m ago")),
         available_models_dedup_key(&event("cached 41m ago")),
@@ -165,7 +164,6 @@ fn production_route_details_normalize_ages_but_preserve_endpoint_stats() {
         strip_relative_age_text(changed_stats),
         "endpoint stat changes are real and must still propagate"
     );
-    // `143tps` has no " ago" suffix, so it must be left intact.
     assert!(
         strip_relative_age_text(with_age).contains("143tps"),
         "bare unit-suffixed numbers must not be mistaken for ages"

@@ -1,4 +1,3 @@
-// Integration tests for the first-run onboarding flow control logic.
 
 use super::onboarding_flow::{ExternalCli, OnboardingFlow, OnboardingPhase};
 
@@ -93,7 +92,6 @@ fn quality_first_openai_test_app() -> App {
 
 fn onboarding_test_app() -> App {
     let mut app = create_test_app();
-    // Force the flow on regardless of the on-disk new-user heuristic.
     app.onboarding_flow = Some(OnboardingFlow::begin());
     app
 }
@@ -240,7 +238,6 @@ fn login_welcome_kind_shows_import_checkbox_list() {
             assert_eq!(prompt.rows.len(), 2);
             assert_eq!(prompt.rows[0].provider_summary, "OpenAI/Codex");
             assert_eq!(prompt.rows[0].source_name, "Codex auth.json");
-            // Every login is pre-checked by default.
             assert!(prompt.rows.iter().all(|r| r.checked));
             assert_eq!(prompt.checked_count, 2);
             assert_eq!(prompt.cursor, 0);
@@ -260,7 +257,6 @@ fn import_review_collects_checked_logins() {
         ExternalAuthReviewCandidate::fixture("Gemini", "Gemini CLI"),
     ])
     .unwrap();
-    // The default is the summary screen with Import preselected.
     assert!(!review.choosing);
     assert!(review.continue_focused);
     assert_eq!(
@@ -268,11 +264,9 @@ fn import_review_collects_checked_logins() {
         crate::tui::app::onboarding_flow::SummaryPill::Continue
     );
     assert_eq!(review.total(), 3);
-    // All candidates remain pre-checked when the user chooses an import action.
     assert_eq!(review.approved_indices(), vec![0, 1, 2]);
     assert_eq!(review.checked_count(), 3);
 
-    // Switch to the checkbox list and uncheck the middle login (cursor on row 1).
     review.enter_choose_mode();
     assert!(review.choosing);
     assert_eq!(review.position(), 1);
@@ -298,26 +292,20 @@ fn import_review_cursor_navigation_wraps() {
     review.cursor_down();
     assert_eq!(review.position(), 2);
     assert!(!review.continue_focused);
-    // Down past the last row lands on the navigable Continue pill.
     review.cursor_down();
     assert!(review.continue_focused);
-    // Down again wraps from Continue to the first row.
     review.cursor_down();
     assert!(!review.continue_focused);
     assert_eq!(review.position(), 1);
-    // Up from the first row lands on the Continue pill.
     review.cursor_up();
     assert!(review.continue_focused);
-    // Up from Continue lands on the last row.
     review.cursor_up();
     assert!(!review.continue_focused);
     assert_eq!(review.position(), 2);
-    // Toggling the current row flips just that row.
     assert!(review.current_checked());
     review.toggle_current();
     assert!(!review.current_checked());
-    // Toggling while Continue is focused is a no-op (no row changes).
-    review.cursor_down(); // back onto Continue
+    review.cursor_down();
     assert!(review.continue_focused);
     let before = review.approved_indices();
     review.toggle_current();
@@ -330,8 +318,6 @@ fn login_phase_advances_to_model_select_without_telemetry_prompt() {
         mark_serverless_offer_answered();
         let mut app = create_test_app();
         app.onboarding_flow = None;
-        // Force the bare Login phase (the recovery/import path) so we exercise
-        // onboarding_after_login directly regardless of host logins.
         app.begin_onboarding_flow_at_login();
         if let Some(flow) = app.onboarding_flow.as_mut() {
             flow.phase = OnboardingPhase::Login { import: None };
@@ -392,8 +378,6 @@ fn login_openai_no_finishes_onboarding_with_login_hint() {
         }
         assert!(app.inline_interactive_state.is_none());
         let before = app.display_messages().len();
-        // 'n' (or 's' / Skip) exits onboarding straight to the normal screen
-        // and tells the user to run /login when ready.
         assert!(app.handle_onboarding_continue_prompt_key(KeyCode::Char('n')));
         assert!(app.inline_interactive_state.is_none());
         assert!(app.onboarding_phase().is_none());
@@ -472,11 +456,8 @@ fn import_review_decision_timer_counts_down_and_times_out() {
         "Cursor", "Cursor",
     )])
     .unwrap();
-    // Fresh review: a full timeout's worth of seconds remain and it hasn't
-    // timed out yet.
     assert!(review.seconds_remaining() <= DECISION_TIMEOUT.as_secs());
     assert!(!review.timed_out());
-    // Force the clock past the timeout.
     review.shown_at =
         std::time::Instant::now() - (DECISION_TIMEOUT + std::time::Duration::from_secs(1));
     assert_eq!(review.seconds_remaining(), 0);
@@ -496,7 +477,6 @@ fn login_phase_enter_opens_login_picker() {
             flow.phase = OnboardingPhase::Login { import: None };
         }
         assert!(app.inline_interactive_state.is_none());
-        // Enter from the welcome screen opens the interactive login picker.
         assert!(app.handle_onboarding_continue_prompt_key(KeyCode::Enter));
         assert!(app.inline_interactive_state.is_some());
         // The picker owns Enter and Esc while open. Closing it leaves onboarding active.
@@ -575,9 +555,6 @@ fn openrouter_key_typed_through_full_key_path_does_not_reopen_picker() {
         assert!(app.pending_login.is_some());
         assert!(app.inline_interactive_state.is_none());
 
-        // Type a fake key. It deliberately contains characters that doubled as
-        // Yes/No navigation in the buggy code path (k, n, l, y) to prove they
-        // are no longer swallowed.
         let key = "sk-or-key-no-loop";
         for ch in key.chars() {
             app.handle_key(KeyCode::Char(ch), KeyModifiers::NONE)
@@ -648,8 +625,6 @@ fn import_failure_resets_login_to_manual_prompt() {
         let mut app = create_test_app();
         app.onboarding_flow = None;
         app.begin_onboarding_flow_at_login();
-        // Simulate the walkthrough having approved a candidate and kicked off an
-        // import (the per-candidate sub-state is cleared once the import spawns).
         let review = ImportReview::new(vec![ExternalAuthReviewCandidate::fixture(
             "Cursor", "Cursor",
         )])
@@ -688,23 +663,18 @@ fn import_review_decline_all_falls_back_to_manual_login() {
             "Codex auth.json",
         )])
         .unwrap();
-        // Start in choose mode: this test exercises the per-login decline path.
         review.enter_choose_mode();
         if let Some(flow) = app.onboarding_flow.as_mut() {
             flow.phase = OnboardingPhase::Login {
                 import: Some(review),
             };
         }
-        // Uncheck the only login ("n"), then commit with Enter. With nothing
-        // checked we don't spawn an import, the list clears, and the card falls
-        // back to the manual-login prompt.
         assert!(app.handle_onboarding_continue_prompt_key(KeyCode::Char('n')));
         assert!(app.handle_onboarding_continue_prompt_key(KeyCode::Char('c')));
         assert!(matches!(
             app.onboarding_phase(),
             Some(OnboardingPhase::Login { import: None })
         ));
-        // Still in Login: Enter now opens the manual login picker.
         assert!(app.handle_onboarding_continue_prompt_key(KeyCode::Enter));
         assert!(app.inline_interactive_state.is_some());
     });
@@ -733,7 +703,6 @@ fn answering_no_on_continue_prompt_lands_on_regular_session() {
             "{:?}",
             app.suggestion_prompts()
         );
-        // No session picker overlay opened on the "No" path.
         assert!(app.session_picker_overlay.is_none());
     });
 }
@@ -749,11 +718,7 @@ fn continue_prompt_key_y_consumes_and_advances() {
                 shown_at: std::time::Instant::now(),
             };
         }
-        // 'Y' is consumed by the onboarding handler.
         assert!(app.handle_onboarding_continue_prompt_key(KeyCode::Char('Y')));
-        // It either opened the picker (StartChoice) or fell back depending on
-        // whether transcripts exist in the temp home; either way it leaves
-        // ContinuePrompt.
         assert!(!matches!(
             app.onboarding_phase(),
             Some(OnboardingPhase::ContinuePrompt { .. })
@@ -803,12 +768,10 @@ fn startup_check_skips_when_session_already_has_activity() {
         let mut app = create_test_app();
         app.onboarding_flow = None;
         app.onboarding_startup_checked = false;
-        // Simulate a resumed session with a real user message.
         app.push_display_message(DisplayMessage::user("what does this repo do?".to_string()));
 
         app.maybe_begin_onboarding_flow_on_startup();
 
-        // Settled, non-empty state: guard is committed and no flow starts.
         assert!(app.onboarding_startup_checked);
         assert!(app.onboarding_flow.is_none());
     });
@@ -872,7 +835,6 @@ fn startup_check_is_noop_once_committed() {
 
         app.maybe_begin_onboarding_flow_on_startup();
 
-        // Already committed: never touches the flow.
         assert!(app.onboarding_flow.is_none());
     });
 }
@@ -1022,8 +984,6 @@ fn remote_post_login_validation_waits_for_catalog_refresh() {
     with_temp_jcode_home(|| {
         let mut app = create_test_app();
         app.is_remote = true;
-        // Simulate the state right after a remote login: a pending validation
-        // armed to wait for the catalog generation to advance past 3.
         app.remote_model_catalog_generation = 3;
         app.onboarding_pending_model_validation = Some(
             OnboardingPendingValidation::awaiting_catalog_refresh(app.session.id().to_owned(), 3),
@@ -1032,8 +992,6 @@ fn remote_post_login_validation_waits_for_catalog_refresh() {
         // Catalog hasn't refreshed yet (generation unchanged): not ready to fire.
         assert!(!app.onboarding_pending_validation_ready_to_fire());
 
-        // The server pushes the post-login catalog (generation advances): now
-        // the validation is ready to fire with the freshly-selected model.
         app.remote_model_catalog_generation = 4;
         assert!(app.onboarding_pending_validation_ready_to_fire());
     });
@@ -1144,7 +1102,7 @@ fn onboarding_state_is_escapable(app: &App) -> bool {
         return true;
     }
     match app.onboarding_phase() {
-        None => true, // flow finished / inactive
+        None => true,
         Some(OnboardingPhase::Suggestions) => true,
         Some(OnboardingPhase::StartChoice { .. }) => true,
         Some(OnboardingPhase::Done) => true,
@@ -1213,7 +1171,6 @@ fn liveness_import_review_decline_all_then_enter_escapes() {
             ExternalAuthReviewCandidate::fixture("Claude", "Claude Code"),
         ])
         .unwrap();
-        // Start in choose mode: this liveness path declines each login row.
         review.enter_choose_mode();
         if let Some(flow) = app.onboarding_flow.as_mut() {
             flow.phase = OnboardingPhase::Login {
@@ -1222,12 +1179,9 @@ fn liveness_import_review_decline_all_then_enter_escapes() {
         }
         assert!(app.handle_onboarding_continue_prompt_key(KeyCode::Char('n')));
         assert!(app.handle_onboarding_continue_prompt_key(KeyCode::Down));
-        // Down past the last row focuses Continue; Enter there commits.
         assert!(app.handle_onboarding_continue_prompt_key(KeyCode::Char('n')));
         assert!(app.handle_onboarding_continue_prompt_key(KeyCode::Down));
         assert!(app.handle_onboarding_continue_prompt_key(KeyCode::Enter));
-        // No async import was spawned (declined all), so we are not stuck on the
-        // progress screen; we are on the recovery screen.
         assert!(app.onboarding_import_in_progress.is_none());
         assert!(matches!(
             app.onboarding_phase(),
@@ -1258,19 +1212,14 @@ fn liveness_stuck_import_is_recovered_by_the_tick_watchdog() {
         if let Some(flow) = app.onboarding_flow.as_mut() {
             flow.phase = OnboardingPhase::Login { import: None };
         }
-        // Enter the "importing" wait, backdated so the watchdog fires immediately.
         app.onboarding_import_in_progress =
             Some(std::time::Instant::now() - std::time::Duration::from_secs(120));
         app.onboarding_import_error = None;
 
-        // Precondition: with the import flag set and no error yet, the screen
-        // shows progress and offers no keypress exit.
         assert!(app.onboarding_import_in_progress.is_some());
 
         let changed = app.onboarding_tick();
         assert!(changed, "watchdog tick should change state");
-        // Recovered: no longer "importing", and an error is set so the recovery
-        // screen explains what happened.
         assert!(
             app.onboarding_import_in_progress.is_none(),
             "watchdog must clear the stuck import progress flag"
@@ -1374,7 +1323,6 @@ fn import_failure_reason_is_cleaned_and_capitalized() {
         let mut app = create_test_app();
         app.onboarding_flow = None;
         app.begin_onboarding_flow_at_login();
-        // Must be in the Login phase for the failure handler to apply.
         let review = ImportReview::new(vec![ExternalAuthReviewCandidate::fixture(
             "Cursor", "Cursor",
         )])
@@ -1384,8 +1332,6 @@ fn import_failure_reason_is_cleaned_and_capitalized() {
                 import: Some(review),
             };
         }
-        // A multi-line markdown failure message with marker noise and a
-        // lowercase first word, mimicking the importer's render_markdown output.
         let raw =
             "**Logins imported**\n\nthe token has expired\n- \u{2715} Cursor (from Cursor): bad";
         app.onboarding_handle_login_failed(Some(raw.to_string()));
@@ -1393,8 +1339,6 @@ fn import_failure_reason_is_cleaned_and_capitalized() {
             .onboarding_import_error
             .as_deref()
             .expect("failure reason should be recorded");
-        // Markdown bold headers and the "Logins imported" line are stripped; the
-        // first meaningful line is kept, marker trimmed, first letter uppercased.
         assert!(!shown.contains("**"), "markdown bold stripped: {shown}");
         assert!(
             !shown.contains('\u{2715}'),
@@ -1417,16 +1361,12 @@ fn import_failure_h_key_prepares_agent_repair_brief() {
         if let Some(flow) = app.onboarding_flow.as_mut() {
             flow.phase = OnboardingPhase::Login { import: None };
         }
-        // Simulate a failed import that recorded a reason.
         app.onboarding_import_error = Some("the saved credential was rejected".to_string());
         app.onboarding_import_failed_provider = Some("openai".to_string());
         let before = app.display_messages.len();
 
-        // H on the failure screen prepares the agent repair brief.
         assert!(app.handle_onboarding_continue_prompt_key(KeyCode::Char('H')));
 
-        // A brief was pushed into the transcript with the agent-runnable
-        // commands and the failure reason, so it works even without a clipboard.
         assert!(app.display_messages.len() > before, "brief message pushed");
         let brief = app
             .display_messages
@@ -1553,8 +1493,6 @@ fn import_continue_reaches_ready_quality_first_openai_model() {
             .expect("seed importable Codex key");
         crate::auth::AuthStatus::invalidate_cache();
 
-        // App construction performs synchronous runtime-backed setup, so build
-        // it before entering the async test runtime to avoid nested `block_on`.
         mark_serverless_offer_answered();
         let mut app = quality_first_openai_test_app();
         let runtime = tokio::runtime::Runtime::new().expect("test runtime");
@@ -1647,11 +1585,8 @@ fn import_summary_choose_pill_opens_checkbox_list() {
                 import: Some(review),
             };
         }
-        // Arrow from Continue to Import less, then commit it.
         assert!(app.handle_onboarding_continue_prompt_key(KeyCode::Right));
         assert!(app.handle_onboarding_continue_prompt_key(KeyCode::Enter));
-        // Now in choose mode: the checkbox list with the cursor on row 1 and
-        // nothing imported yet.
         match app.onboarding_phase() {
             Some(OnboardingPhase::Login {
                 import: Some(review),
@@ -1745,7 +1680,6 @@ fn import_less_enter_on_row_toggles_instead_of_committing() {
                 import: Some(review),
             };
         }
-        // Summary -> Import less.
         assert!(app.handle_onboarding_continue_prompt_key(KeyCode::Right));
         assert!(app.handle_onboarding_continue_prompt_key(KeyCode::Enter));
         // Move to the second row and press Enter: it must only deselect it.
@@ -1757,7 +1691,6 @@ fn import_less_enter_on_row_toggles_instead_of_committing() {
             }) => {
                 assert!(review.choosing, "still on the Import less list");
                 assert_eq!(review.checked, vec![true, false, true]);
-                // The auto-commit countdown is paused while choosing.
                 let mut stale = review.clone();
                 stale.shown_at = std::time::Instant::now()
                     - crate::tui::app::onboarding_flow::DECISION_TIMEOUT

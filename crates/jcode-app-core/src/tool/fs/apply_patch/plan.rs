@@ -94,7 +94,6 @@ pub(super) async fn execute(
         );
     }
 
-    // Replay hunks in memory so repeated hunks and move chains see previous changes.
     let mut results = Vec::new();
     for hunk in &hunks {
         let (path, destination) = hunk_paths(hunk);
@@ -140,7 +139,6 @@ pub(super) async fn execute(
 
     let mut unified = String::new();
     let mut simple_moves = BTreeMap::new();
-    // Pair simple moves for the diff and line counts. Do not hide a destination preimage.
     for hunk in &hunks {
         let (path, destination) = hunk_paths(hunk);
         if let Some(dest) = destination
@@ -195,7 +193,6 @@ pub(super) async fn execute(
         }
     }
 
-    // A failed move should leave its source rather than delete it before writing the destination.
     writes.extend(deletes);
     file_commit::commit_all(
         locks,

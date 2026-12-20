@@ -935,7 +935,6 @@ async fn remote_handshake_deadline_is_independent_of_long_tool_timeout() {
     let server = tokio::spawn(async move {
         let (socket, _) = listener.accept().await.unwrap();
         let (request, mut socket) = parse_request(socket).await.unwrap();
-        // The handshake starts with the stateless-era probe.
         assert_eq!(request.body["method"], "server/discover");
         open_stream(&mut socket, "text/event-stream").await.unwrap();
         started_tx.send(()).unwrap();

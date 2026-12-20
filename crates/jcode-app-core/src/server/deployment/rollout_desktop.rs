@@ -292,13 +292,11 @@ pub(super) async fn launch(app: &Path, handoff: &Path) -> Result<()> {
     }
     let command = launch_command(app);
     if app == Path::new("/Applications/Jcode.app") {
-        // `open` returns once launch services accepted the app.
         let status = tokio::process::Command::from(command).status().await?;
         if !status.success() {
             bail!("Desktop launch failed: {status}");
         }
     } else {
-        // The Desktop binary itself runs until quit; do not wait for it.
         spawn_desktop(command)?;
     }
     Ok(())
@@ -433,8 +431,6 @@ impl BridgeProcess {
         self.is_live_with(
             || {
                 let Err(error) = jcode_sys::kill(self.pid as libc::pid_t, 0) else {
-                    // A zombie still answers kill(0), but cannot own sockets or
-                    // be retired. Never use this observation for a reused PID.
                     if let Ok(info) = bsd_process_info(self.pid, true)
                         && info.pbi_status == libc::SZOMB
                     {
@@ -1159,7 +1155,6 @@ fn default_runtime_dir(tmpdir: impl FnOnce() -> Option<PathBuf>) -> Option<PathB
 
 #[cfg(unix)]
 fn process_exists(pid: u32) -> bool {
-    // EPERM still means the pid exists (owned by someone else).
     match jcode_sys::kill(pid as libc::pid_t, 0) {
         Ok(()) => true,
         Err(error) => error.raw_os_error() != Some(libc::ESRCH),

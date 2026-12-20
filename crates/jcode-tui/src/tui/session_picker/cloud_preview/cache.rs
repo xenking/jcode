@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-// Remote projection is at most 2 MiB plus bounded optional telemetry.
 pub(super) const MAX_BYTES: usize = 3 * 1024 * 1024;
 const CACHE_BUDGET: u64 = 24 * 1024 * 1024;
 const TTL: Duration = Duration::from_secs(15);
@@ -119,9 +118,6 @@ pub(super) fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(parent, fs::Permissions::from_mode(0o700))?;
     }
-    // NamedTempFile creates an owner-only file and removes it on every failure.
-    // Persist renames within the same directory, leaving the old blob intact
-    // until the complete replacement is ready.
     let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
     temporary.write_all(bytes)?;
     temporary.as_file().sync_all()?;

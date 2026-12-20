@@ -67,7 +67,6 @@ pub(super) fn checkout_exact_commit(
     }
     git(repo_dir, &["fetch", "-q", "--depth", "1", remote, sha])?;
     git(repo_dir, &["checkout", "-q", "--force", "--detach", sha])?;
-    // Ignored files (the warm `target/` cache) stay; everything else goes.
     git(repo_dir, &["clean", "-q", "-fd"])?;
 
     let head = git(repo_dir, &["rev-parse", "HEAD"])?;
@@ -91,7 +90,6 @@ pub(super) fn cargo_build_release(repo_dir: &Path, sha: &str) -> Result<PathBuf>
         .args(["build", "--release", "--target-dir"])
         .arg(&target_dir)
         .current_dir(repo_dir)
-        // A user-level target dir would hand back another checkout's artifacts.
         .env_remove("CARGO_TARGET_DIR")
         .env_remove("CARGO_BUILD_TARGET_DIR")
         .env("JCODE_RELEASE_BUILD", "1")
@@ -133,14 +131,11 @@ pub(super) fn install_source_update(
         Err(TryLockError::Error(error)) => return Err(error.into()),
     }
 
-    // Fetching one commit is cheap, and its time decides the hold below.
     let committed_at = Some(checkout_exact_commit(repo_dir, remote, sha)?);
-    // Decided before the build so a held update costs seconds, not minutes.
     if let Some(reason) = build::selfdev_hold_reason(committed_at)? {
         return Ok(SourceUpdate::Held { reason });
     }
     let installed = build::version_binary_path(&version)?;
-    // An earlier run may have built this commit without activating it.
     if !installed.exists() || build::verify_binary_built_from(&installed, sha).is_err() {
         let binary = build_binary(repo_dir, sha)?;
         build::install_verified_binary_at_version(&binary, &version, sha)

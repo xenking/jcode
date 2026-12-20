@@ -211,7 +211,6 @@ fn controller_defers_attribution_until_min_spacing() {
 
 #[test]
 fn allocator_retained_resident_estimate_caps_by_anon_pss_minus_live() {
-    // Retained larger than resident anon minus live: cap wins.
     assert_eq!(
         allocator_retained_resident_estimate(
             Some(110 * 1024 * 1024),
@@ -220,22 +219,18 @@ fn allocator_retained_resident_estimate_caps_by_anon_pss_minus_live() {
         ),
         Some(105 * 1024 * 1024)
     );
-    // Retained smaller than the cap: retained wins.
     assert_eq!(
         allocator_retained_resident_estimate(Some(10), Some(5), Some(100)),
         Some(10)
     );
-    // No PSS info: fall back to raw retained.
     assert_eq!(
         allocator_retained_resident_estimate(Some(42), None, None),
         Some(42)
     );
-    // No retained stat: absent, not zero.
     assert_eq!(
         allocator_retained_resident_estimate(None, Some(5), Some(100)),
         None
     );
-    // Live exceeding anon PSS must not underflow.
     assert_eq!(
         allocator_retained_resident_estimate(Some(50), Some(200), Some(100)),
         Some(0)
@@ -245,22 +240,18 @@ fn allocator_retained_resident_estimate_caps_by_anon_pss_minus_live() {
 #[test]
 fn thread_stack_estimate_adds_fixed_cost_per_aux_thread() {
     let main_stack = 132 * 1024_u64;
-    // 10 threads: main stack + 9 aux stacks at 64KiB each.
     assert_eq!(
         thread_stack_estimate(Some(10), Some(main_stack)),
         Some(main_stack + 9 * 64 * 1024)
     );
-    // Single-threaded: just the main stack.
     assert_eq!(
         thread_stack_estimate(Some(1), Some(main_stack)),
         Some(main_stack)
     );
-    // Unknown thread count: assume single-threaded.
     assert_eq!(
         thread_stack_estimate(None, Some(main_stack)),
         Some(main_stack)
     );
-    // No stack info: absent.
     assert_eq!(thread_stack_estimate(Some(4), None), None);
 }
 

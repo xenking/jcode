@@ -71,7 +71,6 @@ def run_claude_cli(prompt: str) -> dict:
             print(f"stderr: {result.stderr}")
             return {"error": result.stderr, "time": elapsed}
 
-        # Parse JSON output
         try:
             output = json.loads(result.stdout)
             response_text = output.get('result', str(output))
@@ -135,16 +134,13 @@ def run_jcode_oauth(prompt: str) -> dict:
     print("Testing jcode direct OAuth API...")
     print(f"{'='*60}")
 
-    # Check if debug socket exists
     if not os.path.exists(DEBUG_SOCKET):
         return {"error": f"Debug socket not found: {DEBUG_SOCKET}"}
 
     try:
-        # Connect to debug socket
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         sock.connect(DEBUG_SOCKET)
 
-        # Create a test session
         ok, output, err = send_debug_cmd(sock, "create_session:/tmp/oauth-test")
         if not ok:
             return {"error": f"Failed to create session: {err}"}
@@ -160,7 +156,6 @@ def run_jcode_oauth(prompt: str) -> dict:
             print(f"Provider: {state.get('provider', 'unknown')}")
             print(f"Model: {state.get('model', 'unknown')}")
 
-        # Send the test message
         start = time.time()
         ok, output, err = send_debug_cmd(sock, f"message:{prompt}", session_id, timeout=120)
         elapsed = time.time() - start
@@ -175,7 +170,6 @@ def run_jcode_oauth(prompt: str) -> dict:
         # The message command returns the text response directly (not JSON)
         print(f"Response: {output[:200]}")
 
-        # Query usage via the "usage" command
         ok, usage_output, _ = send_debug_cmd(sock, "usage", session_id)
         usage = {}
         if ok:
@@ -195,7 +189,6 @@ def run_jcode_oauth(prompt: str) -> dict:
             "time": elapsed,
         }
 
-        # Cleanup
         send_debug_cmd(sock, f"destroy_session:{session_id}")
         sock.close()
 
@@ -223,7 +216,6 @@ def main():
     # Test Claude CLI
     cli_result = run_claude_cli(TEST_PROMPT)
 
-    # Check quota after CLI test
     time.sleep(1)  # Wait for API to update
     usage_after_cli = get_oauth_usage()
     five_hour_after_cli = usage_after_cli.get('five_hour', {}).get('utilization', 0)
@@ -233,14 +225,12 @@ def main():
     # Test jcode OAuth
     jcode_result = run_jcode_oauth(TEST_PROMPT)
 
-    # Check quota after jcode test
     time.sleep(1)  # Wait for API to update
     usage_after_jcode = get_oauth_usage()
     five_hour_after_jcode = usage_after_jcode.get('five_hour', {}).get('utilization', 0)
     jcode_quota_delta = five_hour_after_jcode - five_hour_after_cli
     print(f"\nQuota after jcode: {five_hour_after_jcode:.2f}% (delta: +{jcode_quota_delta:.4f}%)")
 
-    # Summary
     print(f"\n{'='*60}")
     print("SUMMARY")
     print(f"{'='*60}")
@@ -271,12 +261,10 @@ def main():
             print(f"  Cache read: {usage.get('cache_read_input_tokens', 0) or 0}")
             print(f"  Cache creation: {usage.get('cache_creation_input_tokens', 0) or 0}")
 
-    # Key insight
     print(f"\n{'='*60}")
     print("INSIGHT")
     print(f"{'='*60}")
 
-    # Calculate totals for comparison
     cli_usage = cli_result.get('usage', {})
     jcode_usage = jcode_result.get('usage', {})
 

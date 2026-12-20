@@ -663,7 +663,6 @@ async fn invalid_and_incomplete_packs_publish_no_objects() {
     );
     let oid = String::from_utf8(git(&pair.receiver, &["rev-parse", "HEAD:tracked"])).unwrap();
     let (prefix, suffix) = oid.trim().split_at(2);
-    // Keep the base commit and its tree but remove a blob indirectly reached by the new head.
     fs::remove_file(pair.receiver.join(".git/objects").join(prefix).join(suffix)).unwrap();
     let before = objects(&pair.receiver);
     let empty_pack = pack(&pair.sender, &[], false);

@@ -97,7 +97,6 @@ fn journal_lines_override_metadata_and_extend_the_totals() {
     assert_eq!(meta.output_tokens, Some(10));
     assert_eq!(meta.cache_read_tokens, Some(900));
     assert_eq!(meta.cache_creation_tokens, Some(50));
-    // The newest message is a tool result, so the model is about to see it.
     assert_eq!(meta.phase, Some(WorkerPhase::Thinking));
     assert_eq!(meta.tool, None);
     std::fs::remove_dir_all(home).ok();
@@ -178,7 +177,6 @@ fn a_corrupt_journal_is_negative_cached_until_its_stamp_changes() {
 fn missing_or_unreadable_records_are_absent() {
     let home = home("missing");
     assert!(worker_meta(&home, "session_nobody_5_e").is_none());
-    // Ids that are not plain session ids never reach the filesystem.
     assert!(worker_meta(&home, "../../.ssh/id_rsa").is_none());
     write(&home, "session_bad_6_f", "not json", "");
     assert!(worker_meta(&home, "session_bad_6_f").is_none());

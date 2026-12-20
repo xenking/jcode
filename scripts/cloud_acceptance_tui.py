@@ -339,8 +339,6 @@ LogLevel VERBOSE
         wait_for(lambda: self.lease() and not self.lease().get("away_host"), "local ownership")
         self.wait_attachment(cloud=False)
         self.wait_idle()
-        # A new prompt proves the reattached local runtime actually runs, not
-        # just that a success message was printed or the lease was changed.
         self.send("acceptance back on laptop")
         self.wait_request("acceptance back on laptop", start)
         self.wait_idle()

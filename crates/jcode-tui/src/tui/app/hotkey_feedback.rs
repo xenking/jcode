@@ -129,7 +129,6 @@ pub(super) fn build_registry(inputs: &RegistryInputs<'_>) -> Vec<KnownHotkey> {
         }
     };
 
-    // Configured pane/mode toggles (pre-control shortcuts).
     push(
         inputs.toggles.auto_poke.chord(),
         "auto_poke_toggle",
@@ -205,10 +204,6 @@ pub(super) fn build_registry(inputs: &RegistryInputs<'_>) -> Vec<KnownHotkey> {
         "voice_input",
         "start or stop voice input",
     );
-    // Context-armed accept key (fallback offer / update merge). Quiet: it only
-    // acts when an offer is on screen, which already explains itself.
-    // Pushed directly (not via `push`), so re-create the closure afterwards to
-    // keep the borrow checker happy about the interleaved direct `out` access.
     if let Some(binding) = inputs.fallback_switch.binding.clone() {
         out.push(KnownHotkey::quiet(
             binding,
@@ -288,7 +283,6 @@ pub(super) fn build_registry(inputs: &RegistryInputs<'_>) -> Vec<KnownHotkey> {
         }
     }
 
-    // Configured scroll / prompt navigation.
     push(
         Some(inputs.scroll.up.clone()),
         "scroll_up",
@@ -345,7 +339,6 @@ pub(super) fn build_registry(inputs: &RegistryInputs<'_>) -> Vec<KnownHotkey> {
         "clear the screen; history stays in scrollback",
     ));
 
-    // Built-in readline-style editing chords.
     out.push(KnownHotkey::new(
         ctrl('a'),
         "input_home",
@@ -444,8 +437,6 @@ pub(super) fn build_registry(inputs: &RegistryInputs<'_>) -> Vec<KnownHotkey> {
         "walk prompt history forward",
     ));
     out.push(KnownHotkey::new(
-        // Registered as Shift+Tab: `matches` normalizes BackTab to the same
-        // chord, and the label formats as "Shift+Tab" instead of "Key".
         key(KeyCode::Tab, KeyModifiers::SHIFT),
         "model_favorite_cycle",
         "cycle favorite models",
@@ -514,7 +505,6 @@ fn contextual_lookup(
             "kill_to_end",
             "delete to the end of the input",
         )),
-        // Ctrl+A / Alt+A copy the visible chat when the input is empty.
         KeyCode::Char('a') if only_ctrl && input_empty => Some(KnownHotkey::new(
             ctrl('a'),
             "copy_viewport",
@@ -568,7 +558,7 @@ pub(super) fn nearest_hotkey(
     for entry in registry {
         let score = if entry.binding.code == code {
             match modifier_distance(entry.binding.modifiers, modifiers) {
-                0 => continue, // would have matched exactly
+                0 => continue,
                 1 => 9,
                 2 => 7,
                 _ => continue,
@@ -677,8 +667,6 @@ pub(super) fn render_hotkeys_listing(
     usage: &HotkeyUsageState,
     now_unix: u64,
 ) -> String {
-    // Group rows by action so multi-chord actions (workspace nav aliases,
-    // scroll fallbacks) render one line with all chords.
     let mut rows: Vec<(String, &'static str, &'static str)> = Vec::new();
     let mut seen: std::collections::HashMap<&'static str, usize> = std::collections::HashMap::new();
     for entry in registry {
@@ -794,12 +782,9 @@ impl App {
         if modifiers.is_empty() && code != KeyCode::BackTab && !macos_option_char {
             return;
         }
-        // Shift alone on a character is just typing (uppercase letters, symbols).
         if modifiers == KeyModifiers::SHIFT && matches!(code, KeyCode::Char(_)) {
             return;
         }
-        // While the slash-command suggestion list is open, Ctrl+J/K etc. move
-        // the selection instead of their global meanings; stay silent.
         if !self.command_suggestions().is_empty() {
             return;
         }
@@ -815,9 +800,6 @@ impl App {
         let unfamiliar = is_unfamiliar(stat, now);
         stat.uses = stat.uses.saturating_add(1);
         stat.last_used_unix = now;
-        // Persist while the counters still matter, plus an occasional refresh so
-        // `last_used_unix` on disk tracks reality without rewriting the file on
-        // every rapid keypress (word-nav, scrolling).
         if stat.uses <= FAMILIAR_USES || unfamiliar || stat.uses.is_multiple_of(32) {
             save_state(state);
         }
@@ -848,19 +830,15 @@ impl App {
         if !interesting {
             return;
         }
-        // Modifier-only key events (e.g. pressing and releasing Ctrl) are not chords.
         if matches!(code, KeyCode::Modifier(_)) {
             return;
         }
 
         let registry = self.hotkey_registry(remote);
-        // A known-but-contextually-inert chord (e.g. the fallback-accept key
-        // with no offer armed) is not "unbound"; stay silent.
         if lookup(&registry, self.input.is_empty(), code, modifiers).is_some() {
             return;
         }
 
-        // Rate-limit: repeats of held keys and frantic mashing should not spam.
         let now = std::time::Instant::now();
         if let Some(last) = self.last_unknown_hotkey_notice
             && now.duration_since(last).as_millis() < UNKNOWN_NOTICE_MIN_GAP_MS
@@ -1034,7 +1012,6 @@ mod tests {
     #[test]
     fn nearest_suggests_same_letter_under_other_modifier() {
         let registry = test_inputs_registry(false);
-        // Ctrl+M is unbound; Alt+M toggles the side panel.
         let near = nearest_hotkey(&registry, KeyCode::Char('m'), KeyModifiers::CONTROL)
             .expect("suggestion for ctrl+m");
         assert_eq!(near.action, "side_panel_toggle");
@@ -1171,13 +1148,10 @@ mod tests {
         );
         let listing = render_hotkeys_listing(&registry, &usage, 10_000_000);
 
-        // Used action lands in the muscle-memory section with its count.
         assert!(listing.contains("jump to the previous prompt"), "{listing}");
         assert!(listing.contains("(7 uses)"), "{listing}");
-        // Unused actions land in the try-these section.
         assert!(listing.contains("Not yet used"), "{listing}");
         assert!(listing.contains("toggle the scroll bookmark"), "{listing}");
-        // Stale familiar actions get flagged.
         let mut stale_usage = HotkeyUsageState::default();
         stale_usage.actions.insert(
             "prompt_jump_up".to_string(),

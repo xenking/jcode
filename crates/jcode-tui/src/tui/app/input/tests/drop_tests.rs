@@ -90,7 +90,6 @@ fn issue_1206_key_stream_preserves_escaped_prefix_until_submission() {
     let second = dir.path().join("second notes.txt");
     std::fs::write(&second, b"second").unwrap();
     let stream = format!("{} {}", first.display(), second.display()).replace(' ', "\\ ");
-    // A literal separator, unlike each escaped space within the two paths.
     let stream = stream.replacen(".txt\\ ", ".txt ", 1);
     let mut app = create_test_app();
     for ch in stream.chars() {

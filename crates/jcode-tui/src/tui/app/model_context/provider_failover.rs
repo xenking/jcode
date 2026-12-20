@@ -309,15 +309,10 @@ impl App {
             });
             self.cursor_pos = self.input.len();
         } else if !restored.is_empty() && self.input != restored {
-            // Do not turn a partially typed command or prompt into a different
-            // request. Keep the held request recoverable in the transcript.
             self.push_display_message(DisplayMessage::system(format!(
                 "Failover request was not resent. Your draft text is preserved. Recover the previous request from here:\n\n{restored}"
             )));
         }
-        // Attachment synchronization intentionally drops payloads without a
-        // marker. Keep recovered media attached even for attachment-only prompts
-        // or when a newer draft was already present.
         for index in image_indices.into_iter().flatten() {
             let marker = crate::tui::attachment::marker(&self.pending_images[index - 1].0, index);
             if !self.input.contains(&marker) {
@@ -719,8 +714,6 @@ impl App {
     /// resend it after the server confirms the route switch; callers must arm the
     /// offer *before* clearing the pending retry state.
     pub(in super::super) fn offer_fallback_after_error(&mut self, error: &str) -> bool {
-        // Remote sessions resend through the server: capture the failed turn's
-        // payload from the pending retry slot while it is still populated.
         let remote_resend = if self.is_remote {
             self.rate_limit_pending_message.as_ref().map(|pending| {
                 super::super::FallbackResendPayload {
@@ -801,13 +794,10 @@ impl App {
     /// often handles the same legitimate request. Returns true when an offer
     /// was armed (the offer sets its own status notice).
     pub(in super::super) fn offer_guardrail_reroute(&mut self) -> bool {
-        // Never compete with the automatic countdown switcher or an offer
-        // already armed by the error path.
         if self.pending_provider_failover.is_some() || self.pending_fallback_offer.is_some() {
             return false;
         }
         let current_model = self.current_model_for_fallback();
-        // Already on the reroute target: nothing stronger to offer.
         if Self::is_guardrail_reroute_model(&current_model) {
             return false;
         }
@@ -884,7 +874,6 @@ impl App {
             // selection. A rejected switch must leave the active route intact.
             self.pending_route_selection = Some(offer.selection);
             self.pending_fallback_resend = offer.remote_resend.map(|mut payload| {
-                // An explicit user action starts a fresh retry budget.
                 payload.retry_attempts = 0;
                 payload
             });

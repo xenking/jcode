@@ -20,7 +20,6 @@ fn interrupted_ask(session: &Session) -> Option<InterruptedAsk> {
             && message.display_role.is_none()
             && message.content.iter().any(|block| matches!(block, ContentBlock::Text { text, .. }
                 if !text.trim().is_empty() && !text.starts_with("[auto] ") && !text.starts_with("<system-reminder>")
-                    // A worker's todo poke after the interruption is not the owner's reply.
                     && !crate::todo::is_auto_poke_message(text)))
     }) {
         return None;
@@ -127,8 +126,6 @@ impl Agent {
                 result = crate::tool::applet::RECOVERABLE_WAIT
                     .scope((), crate::tool::interactive::MCP_CHECKPOINTABLE
                         .scope((), self.registry.execute(&ask.name, ask.input.clone(), ctx))) => {
-                    // No attached user or another transient failure is not an answer.
-                    // Leave the durable marker intact for the next recovery attempt.
                     match result {
                         Err(error) if ask.mcp => {
                             (crate::tool::ToolOutput::new(crate::util::format_error_chain(&error)), true, false)

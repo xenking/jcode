@@ -37,7 +37,6 @@ pub(in crate::tui::app) async fn wait_for_held_network_with(
         if online || !changed || Instant::now() >= deadline {
             return online;
         }
-        // Link-up can precede DNS. Keep listening against the original deadline.
     }
 }
 

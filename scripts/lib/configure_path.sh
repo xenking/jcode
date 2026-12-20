@@ -74,7 +74,6 @@ jcode_configure_path() {
     _jcp_fish_rc yes
   fi
 
-  # Also patch other common startup files when they already exist.
   for _rc in "$HOME/.zshrc" "$HOME/.zprofile" "$HOME/.bash_profile"; do
     _jcp_posix_rc "$_rc" no
   done

@@ -99,7 +99,6 @@ fn windows(account: &AccountUsageSnapshot, now: i64) -> Vec<Window> {
                 "" => return None,
                 _ => "Other",
             };
-            // Same rounding as the desktop's remaining-limit bars.
             Some(Window {
                 label,
                 left_pct: 100 - (used * 100.0).round() as u8,
@@ -225,7 +224,7 @@ impl LiveAccountUsage {
         });
 
         let mut rows = Vec::new();
-        let mut bytes = 2; // JSON array delimiters
+        let mut bytes = 2;
         for row in oauth.chain(keys).chain(google).take(MAX_ROWS) {
             let Ok(encoded) = serde_json::to_vec(&row) else {
                 continue;

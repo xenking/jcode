@@ -1,4 +1,3 @@
-// Built-in voice input (Ctrl+Space / /voice), matching Jcode Desktop.
 
 #[test]
 fn voice_transcript_remote_honors_armed_new_session() {
@@ -178,8 +177,6 @@ fn voice_input_help_and_command_are_registered() {
 #[test]
 fn korean_jamo_voice_chord_is_normalized_before_voice_interception() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-    // Every terminal read site (local, remote, disconnected, turn loops) normalizes first,
-    // so a Korean-layout Ctrl+ㅠ reaches the voice and shortcut handlers as Ctrl+b.
     let key = jcode_tui_core::korean_input::normalize_key_event(KeyEvent::new(
         KeyCode::Char('ㅠ'),
         KeyModifiers::CONTROL,

@@ -364,11 +364,6 @@ fn query_font_size() -> (u16, u16) {
 }
 
 fn fast_picker() -> Picker {
-    // Use the real cell size from the terminal. Building the picker with the
-    // hardcoded halfblocks default (10x20) makes every cell<->pixel conversion
-    // wrong on HiDPI displays: images get scaled for 20px rows while Kitty
-    // renders them at the true row height, so placeholders/borders end up much
-    // taller than the picture.
     let font_size = query_font_size();
     // `from_fontsize` is deprecated upstream in favor of `from_query_stdio` /
     // `halfblocks`, but neither lets us inject an already-measured cell size:
@@ -667,7 +662,6 @@ pub fn register_markdown_image_with_dims(path: &Path) -> Option<(u64, u32, u32)>
             Some,
         )?;
         let size = tree.size().to_int_size();
-        // Bound allocations for malformed or unexpectedly large documents.
         if u64::from(size.width()) * u64::from(size.height()) > 32_000_000 {
             return None;
         }

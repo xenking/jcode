@@ -54,7 +54,6 @@ fn filter_message_content<'a>(
 pub(crate) fn hoist_late_tool_results(messages: &[Message]) -> Vec<Message> {
     use std::collections::{HashMap, HashSet};
 
-    // Assistant message index that made each call.
     let mut call_at: HashMap<&str, usize> = HashMap::new();
     for (mi, msg) in messages.iter().enumerate() {
         if matches!(msg.role, Role::Assistant) {
@@ -66,10 +65,6 @@ pub(crate) fn hoist_late_tool_results(messages: &[Message]) -> Vec<Message> {
         }
     }
 
-    // Results that are not in the message right after their call. Consecutive
-    // messages of one role are merged into one later, so compare "turn"
-    // positions: parallel calls stored as one user message per result, and
-    // back-to-back assistant messages, each collapse into a single turn.
     let turn: Vec<usize> = {
         let mut t = 0usize;
         let mut prev: Option<bool> = None;
@@ -93,12 +88,10 @@ pub(crate) fn hoist_late_tool_results(messages: &[Message]) -> Vec<Message> {
                 continue;
             };
             let Some(&call) = call_at.get(tool_use_id.as_str()) else {
-                continue; // no call anywhere: nothing to pair with
+                continue;
             };
             let in_place = turn[mi] == turn[call] + 1;
             if !in_place {
-                // Insert after the last message of the call's turn, so a run
-                // of assistant messages stays one turn.
                 let anchor = (call..messages.len())
                     .take_while(|&i| turn[i] == turn[call])
                     .last()
@@ -133,8 +126,6 @@ pub(crate) fn hoist_late_tool_results(messages: &[Message]) -> Vec<Message> {
             }
         }
         if let Some(results) = moved.remove(&mi) {
-            // Same-role merging later folds this into the next user message
-            // when there is one, keeping the results first.
             out.push(Message {
                 role: Role::User,
                 content: results.into(),
@@ -349,8 +340,6 @@ pub(crate) fn rewrite_orphaned_tool_results(messages: &mut [ApiMessage]) {
                                             cache_control: None,
                                         }
                                     }
-                                    // A tool_reference is only valid inside a
-                                    // paired tool_result, so keep just the name.
                                     ToolResultContentBlock::ToolReference { tool_name } => {
                                         ApiContentBlock::Text {
                                             text: format!("[tool reference: {tool_name}]"),
@@ -639,8 +628,6 @@ pub(crate) fn dedupe_tool_uses(messages: &[Message]) -> Vec<Message> {
 pub(crate) fn dedupe_tool_results(messages: &[Message]) -> Vec<Message> {
     use std::collections::HashMap;
 
-    // Winner position per tool_use_id: the first real result if one exists,
-    // otherwise the first occurrence at all.
     let mut winner: HashMap<&str, (usize, usize)> = HashMap::new();
     let mut winner_is_real: HashMap<&str, bool> = HashMap::new();
     let mut duplicate_seen = false;
@@ -662,7 +649,6 @@ pub(crate) fn dedupe_tool_results(messages: &[Message]) -> Vec<Message> {
                     winner_is_real.insert(tool_use_id, real);
                 }
                 Some(false) if real => {
-                    // Upgrade a placeholder winner to the real output.
                     winner.insert(tool_use_id, (mi, bi));
                     winner_is_real.insert(tool_use_id, true);
                     duplicate_seen = true;

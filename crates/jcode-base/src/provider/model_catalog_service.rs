@@ -268,7 +268,6 @@ impl ModelCatalogService {
             return false;
         };
         match in_flight.get(scope) {
-            // Another refresh is genuinely running; back off.
             Some(started_at) if started_at.elapsed() <= IN_FLIGHT_REFRESH_EXPIRY => return false,
             // Stale marker from a hung/abandoned refresh: reclaim the slot so
             // the catalog can self-heal instead of staying frozen.
@@ -409,16 +408,13 @@ mod tests {
         );
 
         assert!(service.begin_refresh("default"));
-        // A live in-flight refresh still blocks a duplicate.
         assert!(!service.begin_refresh("default"));
 
-        // Simulate the refresh task hanging/dying without finish_refresh.
         service.backdate_in_flight_for_tests("default", IN_FLIGHT_REFRESH_EXPIRY * 2);
 
         // The stale marker must not freeze the scope forever: refresh resumes.
         assert!(service.should_refresh("default"));
         assert!(service.begin_refresh("default"));
-        // And the reclaimed slot blocks duplicates again.
         assert!(!service.begin_refresh("default"));
     }
 
@@ -427,11 +423,9 @@ mod tests {
         let service = service();
         let models = HashSet::from(["gpt-5.5".to_string()]);
 
-        // Snapshot observed well past the 60s cache TTL.
         let observed_at = SystemTime::now() - Duration::from_secs(3600);
         assert!(service.hydrate_scope_models_from_snapshot("default", models, observed_at));
 
-        // Models are available immediately for display...
         assert_eq!(
             service.model_ids("default"),
             Some(vec!["gpt-5.5".to_string()])

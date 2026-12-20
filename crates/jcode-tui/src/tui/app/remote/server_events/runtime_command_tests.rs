@@ -72,7 +72,6 @@ fn stale_terminals_cannot_settle_or_touch_newer_work() {
         assert_eq!(app.streaming_text(), "partial response");
         assert_eq!(app.last_stream_activity, activity);
     }
-    // Positive control: current terminal still settles the active turn.
     handle_server_event(&mut app, ServerEvent::Done { id: 99 }, &mut remote);
     assert!(!app.is_processing);
     assert_eq!(app.current_message_id, None);
@@ -214,7 +213,6 @@ fn hook_approval_leaves_sending_on_its_ack_or_connection_loss() {
         if disconnect {
             crate::tui::app::remote::handle_disconnect(&mut app, &mut Default::default(), None);
             assert!(app.ask_picker.is_none(), "the old ack cannot arrive");
-            // A replayed request means the daemon still needs a decision.
             handle_server_event(&mut app, request, &mut remote);
             assert!(app.handle_ask_picker_key(KeyCode::Char('2')).is_some());
         } else {

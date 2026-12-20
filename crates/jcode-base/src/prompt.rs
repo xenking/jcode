@@ -690,7 +690,6 @@ pub fn build_system_prompt_full_with_capabilities(
         ..Default::default()
     };
 
-    // Desktop checkout identity takes precedence over the CLI self-dev flag.
     if is_desktop_working_dir(working_dir) {
         info.selfdev_chars = DESKTOP_SELFDEV_MODE_PROMPT.len();
         parts.push(DESKTOP_SELFDEV_MODE_PROMPT.to_string());
@@ -700,25 +699,21 @@ pub fn build_system_prompt_full_with_capabilities(
         parts.push(selfdev_prompt);
     }
 
-    // Add AGENTS.md instructions with tracking (from working_dir or cwd)
     let (md_content, md_info) = load_agents_md_files_from_dir(working_dir);
     if let Some(content) = md_content {
         parts.push(content);
     }
-    // Merge file info
     info.has_project_agents_md = md_info.has_project_agents_md;
     info.project_agents_md_chars = md_info.project_agents_md_chars;
     info.has_global_agents_md = md_info.has_global_agents_md;
     info.global_agents_md_chars = md_info.global_agents_md_chars;
 
-    // Add optional prompt overlays from ~/.jcode/ and ./.jcode/
     let (overlay_content, overlay_chars) = load_prompt_overlay_files_from_dir(working_dir);
     if let Some(content) = overlay_content {
         info.prompt_overlay_chars = overlay_chars;
         parts.push(content);
     }
 
-    // Add optional preferred-tool guidance from ~/.jcode/ and ./.jcode/
     let (preferred_tools_content, preferred_tools_chars) =
         load_preferred_tools_files_from_dir(working_dir);
     if let Some(content) = preferred_tools_content {
@@ -731,13 +726,11 @@ pub fn build_system_prompt_full_with_capabilities(
         parts.push(memory.to_string());
     }
 
-    // Add available skills list
     if let Some(skills_section) = build_available_skills_section(available_skills) {
         info.skills_chars = skills_section.len();
         parts.push(skills_section);
     }
 
-    // Add active skill prompt
     if let Some(skill) = skill_prompt {
         parts.push(format!("# Active Skill\n\n{}", skill));
     }
@@ -865,9 +858,6 @@ pub fn build_system_prompt_split_composed(
         ..Default::default()
     };
 
-    // === STATIC CONTENT (cacheable) ===
-
-    // Keep Desktop guidance cacheable and separate from CLI self-development.
     if is_desktop_working_dir(working_dir) {
         info.selfdev_chars = DESKTOP_SELFDEV_MODE_PROMPT.len();
         static_parts.push(DESKTOP_SELFDEV_MODE_PROMPT.to_string());
@@ -877,7 +867,6 @@ pub fn build_system_prompt_split_composed(
         static_parts.push(selfdev_prompt);
     }
 
-    // Add AGENTS.md instructions (static per project)
     let (md_content, md_info) = agents_md;
     if let Some(content) = md_content {
         static_parts.push(content);
@@ -887,21 +876,18 @@ pub fn build_system_prompt_split_composed(
     info.has_global_agents_md = md_info.has_global_agents_md;
     info.global_agents_md_chars = md_info.global_agents_md_chars;
 
-    // Add optional prompt overlays from ~/.jcode/ and ./.jcode/
     let (overlay_content, overlay_chars) = &sources.files.overlay;
     if let Some(content) = overlay_content {
         info.prompt_overlay_chars = *overlay_chars;
         static_parts.push(content.clone());
     }
 
-    // Add optional preferred-tool guidance (static per project/user)
     let (preferred_tools_content, preferred_tools_chars) = &sources.files.preferred_tools;
     if let Some(content) = preferred_tools_content {
         info.preferred_tools_chars = *preferred_tools_chars;
         static_parts.push(content.clone());
     }
 
-    // Add available skills list (fairly static)
     if composition.include_skills()
         && let Some(skills_section) = build_available_skills_section(available_skills)
     {
@@ -909,15 +895,11 @@ pub fn build_system_prompt_split_composed(
         static_parts.push(skills_section);
     }
 
-    // === TURN CONTEXT (not cached) ===
-
-    // Memory prompt (changes per conversation)
     if let Some(memory) = memory_prompt {
         info.memory_chars = memory.len();
         dynamic_parts.push(memory.to_string());
     }
 
-    // Active skill prompt (changes per skill invocation)
     if let Some(skill) = skill_prompt {
         dynamic_parts.push(format!("# Active Skill\n\n{}", skill));
     }
@@ -1065,8 +1047,6 @@ fn get_git_info(working_dir: Option<&Path>) -> Option<String> {
     let Some(slot) = slot else {
         return get_git_info_uncached(working_dir);
     };
-    // Holding the per-directory lock while probing makes concurrent callers
-    // for the same repo wait for one result instead of forking their own.
     let mut entry = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some((at, info)) = entry.as_ref()
         && at.elapsed() < TTL
@@ -1097,7 +1077,6 @@ fn get_git_info_uncached(working_dir: Option<&Path>) -> Option<String> {
 
     let mut info = vec!["Git:".to_string()];
 
-    // Current branch
     let mut branch_command = jcode_env::command("git");
     if let Some(dir) = working_dir {
         branch_command.current_dir(dir);
@@ -1111,7 +1090,6 @@ fn get_git_info_uncached(working_dir: Option<&Path>) -> Option<String> {
         }
     }
 
-    // Short status (modified files count)
     let mut status_command = jcode_env::command("git");
     if let Some(dir) = working_dir {
         status_command.current_dir(dir);
@@ -1260,7 +1238,6 @@ fn load_agents_md_files_from_dirs(
     let mut contents = vec![];
     let mut info = ContextInfo::default();
 
-    // Helper to load a file if it exists, returns (formatted_content, raw_size)
     let load_file = |path: &Path, label: &str| -> Option<(String, usize)> {
         if path.exists() {
             std::fs::read_to_string(path).ok().map(|content| {
@@ -1281,9 +1258,6 @@ fn load_agents_md_files_from_dirs(
         contents.push(content);
     }
 
-    // Canonical file identity handles cwd=$HOME as well as symlinked aliases.
-    // If either file is absent or cannot be resolved, loading below remains the
-    // source of truth and simply skips unreadable files.
     let global_duplicates_project = global_agents_md
         .is_some_and(|global_agents_md| same_canonical_path(&project_agents_md, global_agents_md));
 

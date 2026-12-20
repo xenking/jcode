@@ -113,7 +113,6 @@ fn isolated_preflight_and_parallel_preparation_regressions() {
             &root.path().join("transport"),
             "#!/bin/sh\nprintf 'transport\\n' >> \"$JCODE_CLOUD_LATENCY_TEST_ROOT/calls\"\nexec /bin/sh -c \"$1\"\n",
         );
-        // The remote binary path deliberately contains spaces and a quote.
         executable(
             &root.path().join("remote ' binary"),
             r#"#!/bin/sh

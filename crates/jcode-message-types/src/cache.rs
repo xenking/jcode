@@ -69,7 +69,6 @@ impl PromptUsage {
     }
 
     fn size(self) -> Option<u64> {
-        // Old transports without a declaration retain the context heuristic.
         if self
             .inclusive
             .unwrap_or(self.write == 0 && self.read <= self.input)

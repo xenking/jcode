@@ -1,4 +1,3 @@
-# Read-only remote projection. No sidecars or canonical session writes.
 import collections
 import json
 import mmap
@@ -30,7 +29,6 @@ def timed(stage):
         return run
     return decorate
 
-# Consume complete strings in C, including escaped quotes and backslashes.
 STRING = re.compile(br'"[^"\\]*(?:\\.[^"\\]*)*"', re.DOTALL)
 # Coalesce adjacent strings, keys, numbers and punctuation into one C match.
 # Only container delimiters and malformed quotes need a Python iteration.
@@ -117,8 +115,6 @@ def fields(data, pos=0, message_ranges=None):
 
 
 def journal_fields(data):
-    # fields already scans every value. Its return value is the object boundary,
-    # so journal entries need no redundant whole-container value_end scan.
     pos = 0
     while pos < len(data):
         pos = skip_space(data, pos)
@@ -128,8 +124,6 @@ def journal_fields(data):
 
 
 def recent_messages(data, start, end, messages, ranges=None):
-    # Locate the tail without deserializing old message bodies. The range deque
-    # is bounded even for snapshots with millions of messages.
     if ranges is None:
         ranges = collections.deque(maxlen=MAX_MESSAGES)
         pos = skip_space(data, start + 1)
@@ -140,8 +134,6 @@ def recent_messages(data, start, end, messages, ranges=None):
             if data[pos] == 44:
                 pos = skip_space(data, pos + 1)
     for pos, stop in ranges:
-        # Oversized individual messages are projected without decoding their
-        # potentially enormous tool payloads. Recent ordinary text is retained.
         if stop - pos <= 16 * 1024:
             messages.append(json.loads(data[pos:stop]))
             continue

@@ -230,7 +230,6 @@ fn test_remote_interrupted_does_not_schedule_client_poke() {
         let _needs_redraw =
             app.handle_server_event(crate::protocol::ServerEvent::Interrupted, &mut remote);
 
-        // No client continuation was created, so there need not be a redraw.
         assert!(!app.pending_queued_dispatch);
         assert!(app.queued_messages().is_empty());
     });

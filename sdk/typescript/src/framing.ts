@@ -14,7 +14,6 @@ export class NdjsonDecoder {
   private buffer = "";
 
   push(chunk: Buffer | string): unknown[] {
-    // A string is already decoded, so flush pending bytes before appending it.
     this.buffer += typeof chunk === "string" ? this.utf8.end() + chunk : this.utf8.write(chunk);
     const out: unknown[] = [];
     let index = this.buffer.indexOf("\n");

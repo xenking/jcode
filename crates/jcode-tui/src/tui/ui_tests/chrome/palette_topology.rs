@@ -29,7 +29,6 @@ fn measure() -> (RoleAreas, RoleAdjacency) {
     let mut area: BTreeMap<&'static str, u32> = BTreeMap::new();
     let mut touches: BTreeMap<(&'static str, &'static str), u32> = BTreeMap::new();
 
-    // A few sizes, so layout-dependent widgets (wrapping, panes) contribute.
     for (width, height) in [(80u16, 24u16), (120, 40), (60, 20)] {
         let message = |role: &str, content: &str| DisplayMessage {
             role: role.to_string(),
@@ -52,8 +51,6 @@ fn measure() -> (RoleAreas, RoleAdjacency) {
                 DisplayMessage::error("something failed"),
             ],
             input: "next question".to_string(),
-            // Measure intentional adjacent prompt colors rather than relying
-            // on incidental startup/flicker warnings to provide a fifth edge.
             queued_messages: vec![
                 "first queued question".into(),
                 "second queued question".into(),
@@ -84,9 +81,6 @@ fn measure() -> (RoleAreas, RoleAdjacency) {
             for x in area_rect.left()..area_rect.right() {
                 let Some(role) = role_at(x, y) else { continue };
                 *area.entry(role).or_default() += 1;
-                // Adjacency: the cell to the right and the cell below. Counting
-                // both directions once each keeps the graph undirected without
-                // double counting a pair.
                 for (nx, ny) in [(x + 1, y), (x, y + 1)] {
                     if nx >= area_rect.right() || ny >= area_rect.bottom() {
                         continue;

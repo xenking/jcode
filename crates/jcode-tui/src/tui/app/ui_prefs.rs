@@ -67,7 +67,6 @@ mod tests {
         let prev_home = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", temp.path());
 
-        // Default before any toggle: visible.
         assert!(inline_images_visible());
 
         save_inline_images_visible(false);

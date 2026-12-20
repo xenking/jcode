@@ -28,16 +28,11 @@ pub mod linux {
     }
 
     fn check_inner(pid: u32, strict: bool) -> StdinState {
-        // First try /proc/PID/syscall (most accurate - shows exact syscall + fd)
         if let Ok(contents) = std::fs::read_to_string(format!("/proc/{}/syscall", pid)) {
-            // Format: "syscall_nr fd ..."
-            // read = 0 on x86_64, 63 on aarch64
-            // We want: read(0, ...) i.e. syscall read on fd 0 (stdin)
             let parts: Vec<&str> = contents.split_whitespace().collect();
             if parts.len() >= 2 {
                 let syscall_nr = parts[0];
                 let fd = parts[1];
-                // read syscall: 0 on x86_64, 63 on aarch64
                 let is_read = syscall_nr == "0" || syscall_nr == "63";
                 let is_stdin = fd == "0x0";
                 if is_read && is_stdin {
@@ -121,14 +116,12 @@ pub mod linux {
         info.lines()
             .find_map(|l| l.strip_prefix("flags:"))
             .and_then(|f| u32::from_str_radix(f.trim(), 8).ok())
-            // O_ACCMODE: 0 = O_RDONLY, 1 = O_WRONLY, 2 = O_RDWR
             .map(|flags| flags & 0o3 != 1)
             .unwrap_or(true)
     }
 
     /// Check all threads in a process group (for cases where a child is the one reading)
     pub fn check_process_tree(pid: u32) -> StdinState {
-        // Check the process itself
         let result = check(pid);
         if result == StdinState::Reading {
             return result;
@@ -150,7 +143,6 @@ pub mod linux {
         const MAX_VISITED: usize = 512;
         let mut visited: std::collections::HashSet<u32> = std::collections::HashSet::new();
         visited.insert(pid);
-        // (pid, depth) work queue for a breadth-first descent.
         let mut queue: std::collections::VecDeque<(u32, usize)> = direct_children(pid)
             .into_iter()
             .map(|child| (child, 1usize))
@@ -195,8 +187,6 @@ pub mod linux {
     /// is unavailable we fall back to a `/proc` scan so behavior is preserved on
     /// older kernels.
     pub(crate) fn direct_children(pid: u32) -> Vec<u32> {
-        // A process's children are tracked per-thread, so union across all
-        // threads of `pid`.
         let mut children = Vec::new();
         // Distinguish "interface works and the process has no children" (the
         // common leaf-process case) from "interface unavailable". Falling back
@@ -226,8 +216,6 @@ pub mod linux {
             return children;
         }
 
-        // Fallback for kernels without CONFIG_PROC_CHILDREN: scan /proc once.
-        // This preserves the original behavior on those systems.
         children_via_proc_scan(pid)
     }
 
@@ -273,8 +261,6 @@ mod macos {
             return StdinState::NotReading;
         }
 
-        // Check thread states - if any thread is in WAITING state,
-        // the process might be blocked on I/O
         if is_thread_waiting(pid as i32) {
             return StdinState::Reading;
         }

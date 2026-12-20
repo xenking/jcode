@@ -99,7 +99,6 @@ pub fn format_messages_with_native(
     // results up to directly follow their call.
     let messages = &hoist_late_tool_results(messages);
 
-    // First pass: collect all tool_use IDs and tool_result IDs
     let mut tool_use_ids: HashSet<String> = HashSet::new();
     let mut tool_result_ids: HashSet<String> = HashSet::new();
 
@@ -117,7 +116,6 @@ pub fn format_messages_with_native(
         }
     }
 
-    // Find dangling tool_uses (no matching tool_result)
     let dangling: HashSet<_> = tool_use_ids.difference(&tool_result_ids).cloned().collect();
     if !dangling.is_empty() {
         jcode_logging::info(&format!(
@@ -126,8 +124,6 @@ pub fn format_messages_with_native(
         ));
     }
 
-    // Second pass: build messages, injecting synthetic tool_results after assistant messages
-    // that have dangling tool_uses
     let mut result: Vec<ApiMessage> = Vec::new();
 
     for msg in messages {
@@ -150,7 +146,6 @@ pub fn format_messages_with_native(
             });
         }
 
-        // If this is an assistant message with dangling tool_uses, inject synthetic results
         if matches!(msg.role, Role::Assistant) {
             let mut synthetic_results: Vec<ApiContentBlock> = Vec::new();
             for block in &msg.content {
@@ -225,12 +220,6 @@ pub fn format_messages_with_native(
     rewrite_orphaned_tool_results(&mut merged);
     answer_unpaired_tool_uses(&mut merged);
 
-    // A trailing assistant message is a prefill continuation: the model keeps
-    // generating from its own interrupted text with no user turn added. Models
-    // without prefill reject it with a 400, which the transport repairs with
-    // [`repair_trailing_assistant`] and retries. A turn that stopped with
-    // `pause_turn` mid server-tool use is resent exactly as-is.
-
     // Validate: check each assistant message with tool_use has matching tool_result in next user message
     for (i, msg) in merged.iter().enumerate() {
         if msg.role == "assistant" {
@@ -247,7 +236,6 @@ pub fn format_messages_with_native(
                 .collect();
 
             if !tool_uses.is_empty() {
-                // Check next message
                 if let Some(next) = merged.get(i + 1) {
                     if next.role != "user" {
                         jcode_logging::warn(&format!(

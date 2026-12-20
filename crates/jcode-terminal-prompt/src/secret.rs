@@ -75,7 +75,6 @@ pub fn read_secret_line() -> Result<String> {
                     anyhow::bail!("Cancelled.");
                 }
                 KeyCode::Backspace if input.pop().is_some() => {
-                    // Erase one masking glyph.
                     let _echoed = echo_secret_mask("\u{8} \u{8}");
                 }
                 KeyCode::Char(c) => {

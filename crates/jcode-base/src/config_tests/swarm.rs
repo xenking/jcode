@@ -15,8 +15,6 @@ fn swarm_stall_watchdog_defaults_and_parses() {
 
 #[test]
 fn swarm_max_concurrent_agents_defaults_to_safe_live_worker_budget() {
-    // Keep enough parallelism for deep fan-out without allowing recursive ad hoc
-    // spawns to grow until the 1000-member hard cap exhausts machine memory.
     assert_eq!(Config::default().agents.swarm_max_concurrent_agents, 32);
 }
 
@@ -103,7 +101,6 @@ fn test_env_override_swarm_model() {
 
     assert_eq!(cfg.agents.swarm_model.as_deref(), Some("claude-opus-4-6"));
 
-    // Empty value clears the override back to "inherit".
     crate::env::set_var("JCODE_SWARM_MODEL", "  ");
     let mut cfg = Config::default();
     cfg.agents.swarm_model = Some("preset".to_string());
@@ -132,7 +129,6 @@ fn spawn_allowed_models_is_a_hard_worker_allowlist() {
     .unwrap();
     let agents = cfg.agents;
     assert_eq!(agents.spawn_allowed_models.len(), 3);
-    // No model at all means "use agents.swarm_model", which is configured.
     assert!(agents.validate_spawn_allowed_model(None).is_ok());
     assert!(agents.validate_spawn_allowed_model(Some("   ")).is_ok());
     for allowed in [
@@ -284,13 +280,11 @@ fn migrate_legacy_swarm_spawn_mode_flips_visible_to_inline_once() {
         migrated.contains("swarm_spawn_mode = \"inline\""),
         "spawn mode should be flipped to inline: {migrated}"
     );
-    // The rest of the file is untouched.
     assert!(migrated.contains("centered = true"));
     assert!(migrated.contains("swarm_max_concurrent_agents = 32"));
     let parsed: Config = toml::from_str(&migrated).expect("migrated config parses");
     assert_eq!(parsed.agents.swarm_spawn_mode, SwarmSpawnMode::Inline);
 
-    // Marker written: a later explicit "visible" survives future launches.
     std::fs::write(&config_path, "[agents]\nswarm_spawn_mode = \"visible\"\n")
         .expect("write config");
     assert!(
@@ -310,7 +304,6 @@ fn migrate_legacy_swarm_spawn_mode_noops_without_visible_value() {
     let dir = tempfile::TempDir::new().expect("tempdir");
     crate::env::set_var("JCODE_HOME", dir.path());
 
-    // No config file at all: no migration, but the marker is written.
     assert!(!Config::migrate_legacy_swarm_spawn_mode_once());
     assert!(
         dir.path()
@@ -320,8 +313,6 @@ fn migrate_legacy_swarm_spawn_mode_noops_without_visible_value() {
         "marker should be written even when there is nothing to migrate"
     );
 
-    // Explicit non-visible values are never rewritten (marker already set,
-    // but check the matcher too with a fresh home).
     let dir2 = tempfile::TempDir::new().expect("tempdir");
     crate::env::set_var("JCODE_HOME", dir2.path());
     let config_path = dir2.path().join("config.toml");

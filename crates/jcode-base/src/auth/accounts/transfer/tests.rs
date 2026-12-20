@@ -80,7 +80,6 @@ fn cloud_handoff_replaces_stale_rotated_copy_but_not_other_identity() {
             refresh,
             json!("rotated-refresh"),
         );
-        // Expiry did not change, so an ordinary unproven merge is refused.
         assert_eq!(
             import_cloud_at(home.path(), provider, "chosen", &rotated),
             Err(TransferError::ConcurrentUpdate)
@@ -736,7 +735,6 @@ fn openai_jwt_expiry_fallback_is_checked_and_persisted_without_source_mutation()
             let exported = export_at(local.path(), provider).unwrap();
             let value: Value = serde_json::from_slice(exported.as_bytes()).unwrap();
             assert_eq!(value["credential"]["expires_at"].as_i64(), expected);
-            // Exercise incoming envelopes without the export-side normalization.
             import_at(remote.path(), provider, &incoming).unwrap();
             let installed: Value =
                 serde_json::from_slice(&fs::read(remote.path().join("openai-auth.json")).unwrap())

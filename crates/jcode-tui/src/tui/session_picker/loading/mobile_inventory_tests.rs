@@ -301,8 +301,6 @@ fn known_cloud_metadata_refreshes_without_changing_migration_or_snapshot() {
         }],
     );
     let path = home.path().join("sessions").join(format!("{id}.json"));
-    // Model the historical local copy left by migration, without attempting to
-    // save an active local session against its deliberately-away lease.
     storage::write_json(&path, &session).unwrap();
     let original = std::fs::read(&path).unwrap();
     assert!(

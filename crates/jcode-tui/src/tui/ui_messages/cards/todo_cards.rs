@@ -24,10 +24,6 @@ pub(super) enum TodoCardPayload {
     Legacy(Vec<crate::todo::TodoItem>),
 }
 
-// Todo cards sit directly on the terminal background, so the global
-// `dim_color()` (RGB 80) is too faint for meaningful metadata. Keep a compact
-// semantic palette here: cool colors describe structure/state, while amber is
-// reserved for priority and blocked work.
 pub(super) fn todo_group_color() -> Color {
     rgb(190, 165, 235)
 }
@@ -273,8 +269,6 @@ pub(super) fn render_todo_blocker_footer(
             }
         })
         .collect();
-    // A goal declared impossible stops its todos, so say so once per goal
-    // while any of that goal's work is still open.
     for goal in goals {
         let Some(reason) = crate::todo::goal_cannot_complete(goal) else {
             continue;
@@ -402,9 +396,6 @@ pub(super) fn render_todo_card(
     .max(1);
     let base_indent = if centered { "" } else { "  " };
     let inner_width = card_width.saturating_sub(base_indent.width()).max(1);
-    // Long assessment prose is useful in a wide transcript, but wrapping it
-    // with a hanging label quickly overwhelms the actual task list in a narrow
-    // terminal. Keep those details to one ellipsized line at small widths.
     let compact_details = inner_width < 72;
 
     let mut lines = Vec::new();
@@ -452,8 +443,6 @@ pub(super) fn render_todo_card(
             inner_width,
         ));
     } else {
-        // Partition into first-seen-order groups (ungrouped bucket last). When
-        // no todo declares a group, keep a flat list without headers.
         let group_of = |todo: &crate::todo::TodoItem| -> Option<String> {
             todo.group
                 .as_deref()
@@ -472,8 +461,6 @@ pub(super) fn render_todo_card(
             inner_width,
         ));
         if !stages.is_empty() {
-            // Stage grid: groups become lanes inside each stage, so they are
-            // drawn as column headers instead of goal sections.
             let goal = todo_card_goal_for_group(goals, None);
             push_todo_goal_details(&mut lines, goal, base_indent, inner_width, compact_details);
             todo_stages::push_ordered_stage_lines(
@@ -780,7 +767,6 @@ pub(super) fn push_todo_status_pips<'a>(
         })
         .count();
     let mut max_pips = max_pips;
-    // The two-cell hand takes priority over ordinary progress at narrow widths.
     for _ in todos
         .iter()
         .filter(|todo| crate::todo::todo_requires_user_auth(todo))

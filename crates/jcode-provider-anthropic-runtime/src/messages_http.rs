@@ -249,7 +249,7 @@ pub(super) async fn stream_response(
     loop {
         let chunk = match tokio::time::timeout(stream_idle_timeout, stream.next()).await {
             Ok(Some(chunk_result)) => chunk_result.context("Error reading stream chunk")?,
-            Ok(None) => break, // stream ended normally
+            Ok(None) => break,
             Err(_) => {
                 jcode_base::logging::warn(&format!(
                     "Anthropic SSE stream timed out (no data for {}s)",
@@ -282,8 +282,6 @@ pub(super) async fn stream_response(
                 {
                     return Ok(sse_state.served_speed);
                 }
-                // Record the effort this request ran at with its response, so
-                // later requests replay a change at this exact position.
                 if let Some(record) = request.effort_record.clone()
                     && tx
                         .send(Ok(StreamEvent::ProviderNative {

@@ -347,7 +347,6 @@ if [ -z "${JCODE_VERSION:-}" ] && [ "$INSTALL_CHANNEL" != "preview" ] && ! relea
     for tag in $FALLBACK_TAGS; do
       [ "$tag" = "$VERSION" ] && continue
       if [ -n "$EXISTING_SEMVER" ]; then
-        # Never downgrade an existing install via fallback.
         newest=$(printf '%s\n%s\n' "${tag#v}" "$EXISTING_SEMVER" | sort -t. -k1,1n -k2,2n -k3,3n | tail -1)
         if [ "$newest" = "$EXISTING_SEMVER" ]; then
           REACHED_EXISTING=true

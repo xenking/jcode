@@ -134,12 +134,10 @@ impl App {
             Some(CommittedWork) => {
                 "The turn made progress. Check completed tools before continuing. The original prompt was not resent."
             }
-            // The error already explains that the turn was never submitted.
             Some(RetryBudget) if cause.contains(SERVERLESS_RECONNECT_EXHAUSTED) => return,
             Some(RetryBudget) => {
                 "The runtime retried the provider. Check completed tools before resending the turn."
             }
-            // The compact error already includes the resend warning.
             Some(Unknown) if hosted_result_unconfirmed(cause) => return,
             Some(Unknown) => {
                 "The action may still be running or may have completed. Check the session and verify its effects before resending. Nothing was retried automatically."
@@ -231,7 +229,6 @@ impl App {
             return false;
         }
 
-        // Wait for compaction to finish (up to 60s), reacting to Bus event
         let deadline = std::time::Instant::now() + Duration::from_secs(60);
         self.status = ProcessingStatus::RunningTool("compacting context...".to_string());
         let mut bus_rx = Bus::global().subscribe();
@@ -244,7 +241,6 @@ impl App {
                 return false;
             }
 
-            // Redraw UI while we wait
             if let Err(error) = terminal.draw(|frame| crate::tui::ui::draw(frame, self)) {
                 crate::logging::warn(&format!("Cannot draw compaction progress: {error}"));
                 return false;
@@ -268,7 +264,6 @@ impl App {
                 break;
             }
 
-            // Wait for Bus notification or timeout (instead of sleep-polling)
             let timeout = tokio::time::sleep(Duration::from_secs(1));
             tokio::select! {
                 _ = bus_rx.recv() => {}
@@ -282,7 +277,6 @@ impl App {
 
         self.reset_state_for_compaction_retry();
 
-        // Retry the turn
         self.run_compaction_retry_turn(terminal, event_stream).await
     }
 }

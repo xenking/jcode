@@ -139,8 +139,6 @@ pub(super) fn record_stopped_member(
         }
     }
 
-    // Swarm-wide waits track live membership (including late joiners).
-    // Retain departures in the waiting generation, not the live registry.
     let _guard = STATE_WRITE.lock().unwrap_or_else(|e| e.into_inner());
     let now = now_unix_ms();
     for mut state in scan_pending_await_members_including_expired() {
@@ -417,7 +415,7 @@ pub fn set_dependency_delivery(
     let _guard = STATE_WRITE.lock().unwrap_or_else(|e| e.into_inner());
     let Some(dependency) = crate::todo::await_dependency::load(&crate::storage::runtime_dir(), id)
     else {
-        return Ok(()); // It completed and was replaced after validation.
+        return Ok(());
     };
     anyhow::ensure!(
         dependency.session_id == session_id,

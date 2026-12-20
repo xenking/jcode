@@ -137,7 +137,6 @@ pub(super) async fn record(
     use jcode_base::provider_activity::{ResponseUsage, UsageDestination};
     let destination = UsageDestination::anthropic(is_oauth, label)?;
     let model = state.served_model.as_deref().unwrap_or(requested_model);
-    // Priority queue access is not the same as paid fast inference.
     destination
         .record(
             model,
@@ -279,8 +278,6 @@ mod tests {
                     label,
                 )
                 .await;
-                // An attempt borrows the payload, leaving the owner's request
-                // intact for retry reshaping after either success or failure.
                 assert_eq!(serde_json::to_value(&request).unwrap(), original_request);
                 if limited {
                     assert!(result.unwrap_err().to_string().contains("429"));
@@ -350,7 +347,6 @@ mod tests {
                 .contains("No recorded usage")
         );
         let spend = jcode_base::provider_activity::spend_snapshot("claude:api-key").unwrap();
-        // 100 fresh, 40 reads, 10 short and 20 long writes, 20 output.
         assert!((spend.all_time_usd - 0.0007695).abs() < 1e-12, "{spend:?}");
         assert!(!home.path().join("openai_oauth_usage.json").exists());
         let limits: serde_json::Value = serde_json::from_slice(

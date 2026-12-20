@@ -88,7 +88,6 @@ fn limit_usd(key: &Value, key_id: &str, api_key: &str) -> Option<f64> {
     {
         return None;
     }
-    // Only the threshold is in cents. Enforcement is inactive until the cap blocks requests.
     let cents = cap["threshold_amount"].as_u64().filter(|&n| n > 0)?;
     match cap["enforcement"]["status"].as_str()? {
         "inactive" => Some(cents as f64 / 100.0),

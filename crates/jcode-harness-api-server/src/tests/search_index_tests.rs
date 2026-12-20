@@ -309,7 +309,6 @@ fn user_and_assistant_text_is_searchable_but_tool_traffic_is_not() {
         vec![SessionSearchRole::User, SessionSearchRole::Assistant],
         "prompt first, then the answer; tool input never indexed"
     );
-    // `grep` and `/tmp/capacitor` only exist in the tool input.
     assert!(index.search("grep", None).unwrap().messages.is_empty());
     assert!(index.search("tmp", None).unwrap().messages.is_empty());
 }
@@ -475,7 +474,6 @@ fn titles_are_their_own_section_and_unaffected_by_message_ranking() {
     assert_eq!(results.titles[0].role, SessionSearchRole::Title);
     assert!(results.titles[0].message_id.is_none());
     assert_eq!(results.titles[0].title, "Otters and dictation");
-    // Highlights mark exactly the matched word inside the snippet.
     let highlight = results.titles[0].highlights[0];
     let snippet: String = results.titles[0]
         .snippet
@@ -505,7 +503,6 @@ fn cyrillic_and_diacritics_tokenize_with_unicode61() {
     );
 
     let mut index = index_for(&dir);
-    // Cyrillic word, mid-sentence, in the nominative and the inflected form.
     assert_eq!(
         index
             .search("релиз", None)
@@ -520,10 +517,8 @@ fn cyrillic_and_diacritics_tokenize_with_unicode61() {
     // index folds it itself: either spelling finds the word, like typists use it.
     assert_eq!(index.search("еще", None).unwrap().messages.len(), 1);
     assert_eq!(index.search("ещё", None).unwrap().messages.len(), 1);
-    // Latin diacritics, same rule.
     assert_eq!(index.search("cafe", None).unwrap().messages.len(), 1);
     assert_eq!(index.search("café", None).unwrap().messages.len(), 1);
-    // Cyrillic titles are searchable in the title section.
     assert_eq!(index.search("совещание", None).unwrap().titles.len(), 1);
 }
 
@@ -596,7 +591,6 @@ fn sync_is_incremental_and_picks_up_appends_and_retitles() {
     assert_eq!(first.indexed, 0, "already synced by index_for");
     assert_eq!(first.unchanged, 1);
 
-    // A second sync with nothing changed parses nothing.
     let idle = index.sync();
     assert_eq!(idle.indexed, 0);
     assert_eq!(idle.scanned, 1);
@@ -613,7 +607,6 @@ fn sync_is_incremental_and_picks_up_appends_and_retitles() {
         ),
     )
     .expect("write journal");
-    // Make the mtime clearly newer than the snapshot on coarse filesystems.
     let snapshot = fs::read(&path).unwrap();
     fs::write(&path, snapshot).unwrap();
 
@@ -621,7 +614,6 @@ fn sync_is_incremental_and_picks_up_appends_and_retitles() {
     assert_eq!(after_append.indexed, 1);
     assert_eq!(index.search("walruses", None).unwrap().messages.len(), 1);
 
-    // A title change is reflected without touching the transcript.
     index.note_title("session_live", "Walrus plans");
     let retitled = index.search("walrus plans", None).unwrap();
     assert_eq!(retitled.titles.len(), 1);
@@ -742,8 +734,6 @@ fn limit_caps_each_section_and_reports_truncation() {
 
 #[test]
 fn full_text_index_backs_the_query_it_claims_to() {
-    // Guards the FTS5 build actually being linked: a plain `LIKE` fallback
-    // would pass the behavioural tests but not this one.
     let dir = test_dir("fts5");
     let index = SearchIndex::open_at(&dir.join("search.db"), &dir.join("sessions")).unwrap();
     let answer: String = index
@@ -835,8 +825,6 @@ fn backfill_and_query_latency() {
         worst.as_secs_f64() * 1_000.0,
     );
     assert!(cold.indexed > 0, "the corpus must contain sessions");
-    // Generous bounds: they catch an accidental full re-parse or a scan per
-    // query, not a slow machine.
     assert!(backfill.as_secs() < 60, "cold backfill took {backfill:?}");
     assert!(
         incremental.as_millis() < 500,

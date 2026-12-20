@@ -108,7 +108,6 @@ impl App {
     /// `write`/`write_file`).
     pub(super) fn note_tool_completed(&mut self, tool_call: &ToolCall, is_error: bool) {
         if is_error {
-            // A failed tool did not change the working tree or todos.
             return;
         }
 
@@ -137,7 +136,6 @@ impl App {
             super::helpers::invalidate_git_info_cache();
         }
 
-        // The todo tool rewrites the per-session todo list.
         if (name == "todo" || name == "todowrite" || name == "todo_write")
             && let Some(session_id) = self.active_client_session_id().map(str::to_string)
         {
@@ -147,13 +145,9 @@ impl App {
             // observe the completed tool call. Refresh here as well so both paths
             // adopt the same todo-derived title that /resume displays.
             self.update_terminal_title();
-            // Long-task subscribe nudge: arms while incomplete todos exist,
-            // fires once when a 1h+ batch completes with quality gates passed.
             self.note_todo_update_for_subscribe_nudge(&session_id);
         }
 
-        // The schedule tool queues/cancels ambient tasks, which the ambient panel
-        // surfaces (queue count, next wake).
         if name == "schedule" {
             super::helpers::invalidate_ambient_info_cache();
         }
@@ -266,9 +260,6 @@ fn build_observe_tool_result_markdown(
     let token_count = crate::message::estimate_text(crate::message::TokenFamily::default(), output);
     let token_label = crate::util::format_approx_token_count(token_count);
     let output_chars = crate::util::format_number(output.len());
-    // Keep these severity badges ASCII-only. Emoji/variation-selector glyphs
-    // like ⚠️ and 🔴 are prone to width mismatches in terminal emulators and can
-    // leave stale cells behind when the observe pane repaints.
     let size_note = match crate::util::approx_tool_output_token_severity(token_count) {
         crate::util::ApproxTokenSeverity::Normal => None,
         crate::util::ApproxTokenSeverity::Warning => Some(" [large]"),

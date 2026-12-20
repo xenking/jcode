@@ -27,7 +27,6 @@ SGR_FG_256 = re.compile(rb"\x1b\[38;5;(\d+)m")
 
 
 def reply_queries(master_fd: int, buffer: bytes, bg: str) -> bytes:
-    # bg is "ffff" (white) or "0000" (black) per channel
     fg = b"0000" if bg == "ffff" else b"ffff"
     bgb = bg.encode()
     replies = [
@@ -90,7 +89,7 @@ def run_capture(bg: str, seconds: float = 12.0) -> bytes:
             buf += chunk
             buf = reply_queries(master, buf, bg)
     try:
-        os.write(master, b"\x03\x03")  # ctrl-c twice to quit
+        os.write(master, b"\x03\x03")
         time.sleep(0.5)
     except OSError:
         pass

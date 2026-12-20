@@ -10,7 +10,6 @@ fn test_ambient_state_lifecycle() {
     assert_eq!(state.total_cycles, 0);
     assert!(state.last_run.is_none());
 
-    // Record a cycle
     let result = AmbientCycleResult {
         summary: "Gardened 3 memories".to_string(),
         memories_modified: 3,
@@ -29,7 +28,6 @@ fn test_ambient_state_lifecycle() {
     assert_eq!(state.last_summary.as_deref(), Some("Gardened 3 memories"));
     assert_eq!(state.last_memories_modified, Some(3));
     assert_eq!(state.last_compactions, Some(0));
-    // No next_schedule → should be Idle
     assert!(matches!(state.status, AmbientStatus::Idle));
 }
 
@@ -39,11 +37,10 @@ fn test_ambient_scheduled_queue() {
     use jcode::ambient::{Priority, ScheduledItem, ScheduledQueue};
 
     let tmp = std::env::temp_dir().join("jcode-test-queue.json");
-    let _ = std::fs::remove_file(&tmp); // Clean up from previous runs
+    let _ = std::fs::remove_file(&tmp);
     let mut queue = ScheduledQueue::load(tmp);
     assert!(queue.is_empty());
 
-    // Push items with different priorities
     let now = chrono::Utc::now();
     queue.push(ScheduledItem {
         id: "low_1".to_string(),
@@ -92,13 +89,11 @@ fn test_ambient_scheduled_queue() {
 
     assert_eq!(queue.len(), 3);
 
-    // Pop ready items: should get high priority first, then low (future not ready)
     let ready = queue.pop_ready();
     assert_eq!(ready.len(), 2);
-    assert_eq!(ready[0].id, "high_1"); // High priority first
-    assert_eq!(ready[1].id, "low_1"); // Low priority second
+    assert_eq!(ready[0].id, "high_1");
+    assert_eq!(ready[1].id, "low_1");
 
-    // Future item still in queue
     assert_eq!(queue.len(), 1);
     assert_eq!(queue.snapshot()[0].id, "future_1");
 }
@@ -116,9 +111,8 @@ fn test_adaptive_scheduler_intervals() {
 
     let scheduler = AdaptiveScheduler::new(config);
 
-    // With no rate limit info, should return max interval
     let interval = scheduler.calculate_interval(None);
-    assert!(interval.as_secs() >= 120 * 60 - 1); // Allow 1s tolerance
+    assert!(interval.as_secs() >= 120 * 60 - 1);
 }
 
 /// Test adaptive scheduler: backoff on rate limit
@@ -136,12 +130,10 @@ fn test_adaptive_scheduler_backoff() {
 
     let base_interval = scheduler.calculate_interval(None);
 
-    // Hit rate limit
     scheduler.on_rate_limit_hit();
     let backed_off = scheduler.calculate_interval(None);
     assert!(backed_off >= base_interval);
 
-    // Reset on success
     scheduler.on_successful_cycle();
     let after_reset = scheduler.calculate_interval(None);
     assert!(after_reset <= backed_off);
@@ -171,7 +163,6 @@ async fn test_ambient_end_cycle_tool() -> Result<()> {
     let _env = setup_test_env()?;
     let provider = MockProvider::new();
 
-    // Mock: agent calls end_ambient_cycle tool
     let tool_input = serde_json::json!({
         "summary": "Merged 2 duplicate memories, pruned 1 stale memory",
         "memories_modified": 3,
@@ -208,7 +199,6 @@ async fn test_ambient_end_cycle_tool() -> Result<()> {
     let response = agent.run_once_capture("Begin ambient cycle").await?;
     assert_eq!(response, "Cycle complete.");
 
-    // The tool should have stored a cycle result
     let result = jcode::ambient_tools::take_cycle_result();
     assert!(result.is_some());
     let result = result.unwrap();
@@ -249,7 +239,6 @@ async fn test_ambient_request_permission_tool() -> Result<()> {
         },
     ]);
 
-    // After tool execution, mock a final response
     provider.queue_response(vec![
         StreamEvent::TextDelta("Permission requested.".to_string()),
         StreamEvent::MessageEnd {
@@ -297,7 +286,6 @@ async fn test_ambient_schedule_tool() -> Result<()> {
         },
     ]);
 
-    // After tool execution, mock a final response
     provider.queue_response(vec![
         StreamEvent::TextDelta("Scheduled next cycle.".to_string()),
         StreamEvent::MessageEnd {
@@ -356,7 +344,6 @@ fn test_ambient_system_prompt_builder() {
         0,
     );
 
-    // Verify key sections exist
     assert!(
         prompt.contains("ambient agent"),
         "Prompt missing 'ambient agent'"
@@ -391,7 +378,6 @@ async fn test_ambient_runner_status() {
     let status_json = handle.status_json().await;
     let status: serde_json::Value = serde_json::from_str(&status_json).unwrap();
 
-    // Verify expected fields exist and have correct types
     assert!(status.get("status").is_some(), "Missing 'status' field");
     assert!(
         status.get("total_cycles").is_some(),
@@ -429,7 +415,6 @@ async fn test_ambient_runner_trigger_and_stop() {
     let safety = Arc::new(SafetySystem::new());
     let handle = AmbientRunnerHandle::new(safety);
 
-    // Stop (sets status to disabled)
     handle.stop().await;
     let state = handle.state().await;
     assert!(
@@ -438,7 +423,6 @@ async fn test_ambient_runner_trigger_and_stop() {
         state.status
     );
 
-    // Runner should not be running (no loop was started)
     assert!(!handle.is_running().await, "Runner should not be active");
 }
 
@@ -477,16 +461,14 @@ fn test_memory_reinforcement_provenance() {
 
     let mut entry = MemoryEntry::new(MemoryCategory::Preference, "User prefers dark mode");
     assert!(entry.reinforcements.is_empty());
-    assert_eq!(entry.strength, 1); // Initial strength
+    assert_eq!(entry.strength, 1);
 
-    // Reinforce with provenance
     entry.reinforce("session_abc123", 42);
     assert_eq!(entry.strength, 2);
     assert_eq!(entry.reinforcements.len(), 1);
     assert_eq!(entry.reinforcements[0].session_id, "session_abc123");
     assert_eq!(entry.reinforcements[0].message_index, 42);
 
-    // Reinforce again from different session
     entry.reinforce("session_def456", 10);
     assert_eq!(entry.strength, 3);
     assert_eq!(entry.reinforcements.len(), 2);
@@ -518,22 +500,18 @@ fn test_ambient_lock() {
     use jcode::ambient::AmbientLock;
     let _env = setup_test_env().expect("failed to setup isolated JCODE_HOME");
 
-    // First acquisition should succeed
     let lock1 = AmbientLock::try_acquire();
     assert!(lock1.is_ok());
     let lock1 = lock1.unwrap();
     assert!(lock1.is_some());
     let lock1 = lock1.unwrap();
 
-    // Second acquisition should fail (lock held)
     let lock2 = AmbientLock::try_acquire();
     assert!(lock2.is_ok());
     assert!(lock2.unwrap().is_none());
 
-    // Release
     let _ = lock1.release();
 
-    // Now should succeed again
     let lock3 = AmbientLock::try_acquire();
     assert!(lock3.is_ok());
     assert!(lock3.unwrap().is_some());
@@ -546,7 +524,6 @@ async fn test_full_ambient_cycle_simulation() -> Result<()> {
     let _env = setup_test_env()?;
     let provider = MockProvider::new();
 
-    // Turn 1: Agent calls end_ambient_cycle with full data
     let end_cycle_input = serde_json::json!({
         "summary": "Gardened memory graph: merged 2 duplicates about dark mode preference, pruned 1 stale memory with confidence 0.02, verified 5 facts against codebase.",
         "memories_modified": 6,
@@ -573,7 +550,6 @@ async fn test_full_ambient_cycle_simulation() -> Result<()> {
         },
     ]);
 
-    // Turn 2: After end_ambient_cycle tool result, agent responds
     provider.queue_response(vec![
         StreamEvent::TextDelta("Ambient cycle completed successfully.".to_string()),
         StreamEvent::MessageEnd {
@@ -592,7 +568,6 @@ async fn test_full_ambient_cycle_simulation() -> Result<()> {
 
     assert!(response.contains("Ambient cycle completed"));
 
-    // Verify end_ambient_cycle stored the result
     let result = jcode::ambient_tools::take_cycle_result();
     assert!(result.is_some());
     let result = result.unwrap();

@@ -56,8 +56,6 @@ impl BackgroundTaskManager {
             let new_is_less_determinate = progress.percent.is_none()
                 && !matches!((progress.current, progress.total), (_, Some(total)) if total > 0);
             if existing_is_more_determinate && new_is_less_determinate {
-                // Preserve the measurable high-water mark while still allowing
-                // a new checkpoint/phase message to reach status and clients.
                 progress.kind = existing.kind.clone();
                 progress.percent = existing.percent;
                 progress.current = existing.current;

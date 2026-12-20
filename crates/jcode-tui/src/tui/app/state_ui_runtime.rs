@@ -43,8 +43,6 @@ impl App {
                 *shared = reloaded;
             }
             self.invalidate_command_candidates_cache();
-            // The header lists loaded skills; refresh it now rather than
-            // waiting out the header cache TTL.
             crate::tui::ui::prepare::invalidate_header_prep_cache();
         }
     }
@@ -231,18 +229,15 @@ impl App {
         );
 
         if let Some(problem) = cache_problem {
-            // Collect context for debugging
             let session_id = self.session_id().to_string();
             let model = <Self as TuiState>::provider_model(self);
             let input_tokens = self.streaming.streaming_input_tokens;
             let output_tokens = self.streaming.streaming_output_tokens;
 
-            // Format as Option to distinguish None vs Some(0)
             let cache_creation_dbg =
                 format!("{:?}", self.streaming.streaming_cache_creation_tokens);
             let cache_read_dbg = format!("{:?}", self.streaming.streaming_cache_read_tokens);
 
-            // Count message types in conversation
             let mut user_msgs = 0;
             let mut assistant_msgs = 0;
             let mut tool_msgs = 0;
@@ -285,7 +280,6 @@ impl App {
     pub(super) fn check_context_warning(&mut self, input_tokens: u64) {
         let usage_percent = (input_tokens as f64 / self.context_limit as f64) * 100.0;
 
-        // Warn at 70%, 80%, 90%
         if !self.context_warning_shown && usage_percent >= 70.0 {
             let warning = format!(
                 "\n⚠️  Context usage: {:.0}% ({}/{}k tokens) - compaction approaching\n\n",
@@ -296,7 +290,6 @@ impl App {
             self.append_streaming_text(&warning);
             self.context_warning_shown = true;
         } else if self.context_warning_shown && usage_percent >= 80.0 {
-            // Reset to show 80% warning
             if usage_percent < 85.0 {
                 let warning = format!(
                     "\n⚠️  Context usage: {:.0}% - compaction imminent\n\n",
@@ -405,17 +398,12 @@ impl App {
         if positions.is_empty() {
             return;
         }
-        // An explicit jump should win over a still-settling anchor.
         self.pending_history_anchor = None;
         self.pending_resize_anchor = None;
 
         let current = self.scroll_offset;
 
-        // positions are in document order (top to bottom).
-        // Find the last position that is strictly less than current (i.e. earlier/above).
-        // If we're at the bottom (!auto_scroll_paused), treat current as past-the-end.
         if !self.auto_scroll_paused {
-            // Jump to the most recent (last) prompt
             if let Some(&pos) = positions.last() {
                 self.scroll_offset = pos;
                 self.auto_scroll_paused = true;
@@ -434,9 +422,6 @@ impl App {
         if let Some(pos) = target {
             self.scroll_offset = pos;
         } else {
-            // No earlier prompt is loaded. If older compacted history exists,
-            // pull it in (anchored) and jump to the very top so the next press
-            // continues into the freshly loaded prompts instead of stalling.
             if self.compacted_history_has_remaining() {
                 self.scroll_offset = 0;
                 self.auto_scroll_paused = true;
@@ -456,7 +441,6 @@ impl App {
 
         let current = self.scroll_offset;
 
-        // Find the first position strictly greater than current (i.e. later/below).
         for &pos in &positions {
             if pos > current {
                 self.scroll_offset = pos;
@@ -464,7 +448,6 @@ impl App {
             }
         }
 
-        // No more prompts below - go to bottom
         self.follow_chat_bottom();
     }
 
@@ -482,7 +465,6 @@ impl App {
         self.pending_history_anchor = None;
         self.pending_resize_anchor = None;
 
-        // positions are in document order (top to bottom), we want most-recent first
         let target_idx = positions.len().saturating_sub(rank);
         let target_line = positions[target_idx];
         self.set_status_notice(format!(

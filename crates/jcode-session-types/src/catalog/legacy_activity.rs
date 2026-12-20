@@ -117,7 +117,6 @@ pub fn read_legacy_catalog_activity(path: &Path) -> io::Result<SessionCatalogAct
     let journal = path.with_extension("journal.jsonl");
     if let Ok(file) = File::open(journal) {
         for line in BufReader::new(file).lines().map_while(Result::ok) {
-            // Ignore an incomplete final append while a writer is active.
             if let Ok(append) = serde_json::from_str::<Append>(&line) {
                 facts.reply = facts.reply.max(append.append_messages.reply);
                 facts.last_message = facts.last_message.max(append.append_messages.last_message);

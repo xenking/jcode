@@ -148,11 +148,9 @@ impl KeyChord {
         for part in raw.split('+').map(str::trim).filter(|s| !s.is_empty()) {
             match part.to_ascii_lowercase().as_str() {
                 "ctrl" | "control" => ctrl = true,
-                // jcode treats alt/option/meta as Alt.
                 "alt" | "option" | "meta" => alt = true,
                 "cmd" | "command" | "super" | "win" | "windows" => cmd = true,
                 "shift" => shift = true,
-                // "backtab" / "shift-tab" imply Shift+Tab.
                 "backtab" | "shift-tab" => {
                     shift = true;
                     key = Some("tab".to_string());
@@ -172,12 +170,10 @@ impl KeyChord {
     pub fn normalize_key(raw: &str) -> String {
         let k = raw.trim().to_ascii_lowercase();
         match k.as_str() {
-            // Arrows (ghostty/kitty style -> jcode style)
             "arrow_left" | "left" => "left",
             "arrow_right" | "right" => "right",
             "arrow_up" | "up" => "up",
             "arrow_down" | "down" => "down",
-            // Paging / navigation
             "page_up" | "pageup" | "prior" => "pageup",
             "page_down" | "pagedown" | "next" => "pagedown",
             "home" => "home",
@@ -189,7 +185,6 @@ impl KeyChord {
             "escape" | "esc" => "esc",
             "tab" => "tab",
             "space" => "space",
-            // Named punctuation used by various terminals
             "comma" => ",",
             "period" => ".",
             "slash" => "/",
@@ -202,15 +197,12 @@ impl KeyChord {
             "left_bracket" | "bracketleft" => "[",
             "right_bracket" | "bracketright" => "]",
             _ => {
-                // digit_N -> N
                 if let Some(d) = k.strip_prefix("digit_") {
                     return d.to_string();
                 }
-                // numpad_N -> N (best effort)
                 if let Some(d) = k.strip_prefix("numpad_") {
                     return d.to_string();
                 }
-                // Anything else (single chars, f1..f24, etc.) passes through.
                 return k;
             }
         }
@@ -315,10 +307,8 @@ mod tests {
             KeyChord::parse("ctrl+shift+tab").unwrap().canonical(),
             "ctrl+shift+tab"
         );
-        // Command/super alias both map to cmd.
         assert_eq!(KeyChord::parse("cmd+j").unwrap().canonical(), "cmd+j");
         assert_eq!(KeyChord::parse("super+j").unwrap().canonical(), "cmd+j");
-        // backtab implies shift+tab.
         assert_eq!(KeyChord::parse("backtab").unwrap().canonical(), "shift+tab");
     }
 

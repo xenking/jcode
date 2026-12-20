@@ -796,7 +796,6 @@ impl App {
             });
         }
 
-        // Pre-compute context info so it shows on startup
         let available_skills: Vec<crate::prompt::SkillInfo> = skills
             .list_for_model()
             .into_iter()
@@ -940,7 +939,7 @@ impl App {
             processing_interrupt_presses: 0,
             last_resize_redraw: None,
             resize_redraw_pending: false,
-            mcp_server_names: Vec::new(), // Vec<(name, tool_count)>
+            mcp_server_names: Vec::new(),
             connection_phase_started: None,
             stream_buffer: StreamBuffer::new(),
             thinking_start: None,
@@ -1391,8 +1390,6 @@ impl App {
             return None;
         }
         if advertised.prefix.is_none() && self.pending_startup_transcript.is_some() {
-            // The transcript thread already sent the base and renders the
-            // display list right after; wait for it rather than refetching.
             if let Some(rx) = self.pending_startup_transcript.take()
                 && let Ok(item) = rx.recv_timeout(std::time::Duration::from_secs(2))
             {

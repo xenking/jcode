@@ -15,7 +15,6 @@ fn wrap_to_width(text: &str, width: usize) -> Vec<String> {
     for ch in text.chars() {
         let w = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
         if used + w > width {
-            // Break after the last space of this row when there is one.
             match row.rfind(' ').filter(|_| ch != ' ') {
                 Some(at) => {
                     let rest = row.split_off(at + 1);
@@ -41,7 +40,6 @@ fn wrap_to_width(text: &str, width: usize) -> Vec<String> {
 fn inline_view_rows(view: &crate::tui::InlineViewState, width: usize) -> (usize, Vec<String>) {
     let mut content_width = inline_view_display_width(view.title.as_str());
     if let Some(status) = view.status.as_ref() {
-        // The header row carries the title and the status side by side.
         content_width += inline_view_display_width(status.as_str()) + 2;
     }
     for line in &view.lines {
@@ -62,22 +60,17 @@ fn inline_view_rows(view: &crate::tui::InlineViewState, width: usize) -> (usize,
 pub(crate) fn inline_ui_height(app: &dyn TuiState, width: u16) -> u16 {
     match app.inline_ui_state() {
         Some(crate::tui::InlineUiStateRef::Interactive(picker)) => {
-            // Model choices replace the command suggestions, without reflowing chat.
             if picker.kind == crate::tui::PickerKind::Model {
                 return 0;
             }
             let visible_rows = picker.filtered.len() as u16;
-            let rows_needed = visible_rows + 1 + 2; // header + rounded border
+            let rows_needed = visible_rows + 1 + 2;
             rows_needed.min(20)
         }
         Some(crate::tui::InlineUiStateRef::View(view)) => {
             let visible_rows = inline_view_rows(view, usize::from(width)).1.len().max(1) as u16;
-            let rows_needed = visible_rows + 1 + 2; // header + rounded border
-            // The `/btw` side-question card streams an answer and pays for its
-            // rows; every other inline view stays a compact notice.
+            let rows_needed = visible_rows + 1 + 2;
             if app.btw_card_open() {
-                // A streamed answer wraps, so a card with few logical lines
-                // still needs room; cap it so it never eats the transcript.
                 rows_needed.clamp(10, 18)
             } else if view.wrap_head {
                 // An approval's arguments can run to several rows; the options
@@ -171,9 +164,6 @@ fn draw_inline_view(
         ))));
     }
 
-    // A `/btw` answer is prose that streams into a fixed-width card: wrap it
-    // instead of clipping every line at the border. Every other inline view is
-    // a short notice that already fits.
     let paragraph = if btw {
         Paragraph::new(lines).wrap(Wrap { trim: false })
     } else {

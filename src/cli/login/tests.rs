@@ -553,8 +553,6 @@ async fn complete_saved_muse_subscription_login_uses_code_only_path() {
         expires_at_ms: current_time_ms() + 60_000,
         login: PendingScriptableLogin::MuseSubscription {
             device_code: "muse-device-code-test-123".to_string(),
-            // Empty user code and verification URI: previously caused
-            // "Muse device challenge carries an empty user code" before any network call.
             user_code: String::new(),
             verification_uri: String::new(),
             interval: 1,
@@ -832,9 +830,7 @@ async fn muse_device_login_slow_down_accumulates_delay_code_only() {
     let intervals = poll_intervals.lock().unwrap().clone();
     let delays = sleep_delays.lock().unwrap().clone();
 
-    // Intervals passed into poll increase on each slowdown: 1, 6, 11, 16.
     assert_eq!(intervals, vec![1, 6, 11, 16]);
-    // Delays slept between attempts strictly increase: 6, 11, 16.
     assert_eq!(delays, vec![6, 11, 16]);
     assert!(delays.windows(2).all(|w| w[0] < w[1]));
 
@@ -899,9 +895,7 @@ async fn muse_device_login_slow_down_accumulates_delay_challenge_loop() {
     let intervals = poll_intervals.lock().unwrap().clone();
     let delays = sleep_delays.lock().unwrap().clone();
 
-    // Challenge interval increases on each slowdown: 1, 6, 11, 16.
     assert_eq!(intervals, vec![1, 6, 11, 16]);
-    // Delays slept between attempts strictly increase: 6, 11, 16.
     assert_eq!(delays, vec![6, 11, 16]);
     assert!(delays.windows(2).all(|w| w[0] < w[1]));
 

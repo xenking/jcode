@@ -322,7 +322,6 @@ fn latest_main_sha_blocking() -> Result<String> {
         anyhow::bail!("GitHub API error checking main: {}", response.status());
     }
 
-    // The full id: the source build fetches and verifies this exact commit.
     let commit: serde_json::Value = response.json().context("Failed to parse commit info")?;
     Ok(commit["sha"].as_str().unwrap_or("").to_string())
 }
@@ -703,18 +702,15 @@ fn check_for_main_update_blocking() -> Result<Option<GitHubRelease>> {
         current_short, latest_sha
     ));
 
-    // Try to build from source
     if main_source_build_allowed() {
         crate::logging::info("Main channel: cargo found, attempting build from source");
         match install_main_source_update_blocking(&latest_sha) {
             Ok(SourceUpdate::Installed { .. }) => {
                 return Ok(Some(synthetic_main_release(&latest_sha)));
             }
-            // Self-dev owns the channels: there is nothing to update to.
             Ok(SourceUpdate::Held { .. }) => return Ok(None),
             Err(e) => {
                 crate::logging::error(&format!("Main channel: build failed: {}", e));
-                // Fall through to release fallback
             }
         }
     } else {
@@ -723,7 +719,6 @@ fn check_for_main_update_blocking() -> Result<Option<GitHubRelease>> {
         );
     }
 
-    // Fallback: newest installable stable release, if any.
     if let Ok(Some(release)) = update_stable::find_stable_update_blocking() {
         return Ok(Some(release));
     }
@@ -781,7 +776,6 @@ fn download_asset_with_resume(
         let resume_from = bytes.len() as u64;
         let mut request = client.get(download_url);
         if resume_from > 0 {
-            // Ask the server to continue where we left off.
             request = request.header(reqwest::header::RANGE, format!("bytes={}-", resume_from));
         }
 
@@ -797,8 +791,6 @@ fn download_asset_with_resume(
 
         let status = response.status();
         if resume_from > 0 && status == reqwest::StatusCode::OK {
-            // Server ignored the Range header and is resending from the start;
-            // discard the partial buffer so we don't corrupt the result.
             bytes.clear();
             next_progress_at = 0;
         } else if resume_from > 0 && status != reqwest::StatusCode::PARTIAL_CONTENT {
@@ -816,8 +808,6 @@ fn download_asset_with_resume(
             continue;
         }
 
-        // Establish the total size. For a 206 response, content-length is the
-        // remaining bytes, so prefer the original hint / Content-Range total.
         if total.is_none() {
             total = content_range_total(&response).or_else(|| {
                 if status == reqwest::StatusCode::PARTIAL_CONTENT {
@@ -843,7 +833,6 @@ fn download_asset_with_resume(
         match read_result {
             Ok(()) => {
                 let downloaded = bytes.len() as u64;
-                // If we know the total and fell short, treat as a stall and retry.
                 if let Some(total) = total
                     && downloaded < total
                 {
@@ -906,7 +895,6 @@ fn read_response_into(
 }
 
 fn content_range_total(response: &reqwest::blocking::Response) -> Option<u64> {
-    // Content-Range: bytes 200-1023/1024
     response
         .headers()
         .get(reqwest::header::CONTENT_RANGE)
@@ -1038,10 +1026,6 @@ pub fn download_and_install_blocking_with_progress(
             }
             installed_files.push(dest);
         }
-        // Give every installed file the same mtime. The wrapper script and the
-        // `.bin` payload otherwise land with whatever sub-second skew the copy
-        // loop produced, and any code comparing binary freshness by mtime then
-        // sees two "different age" files for one logical install.
         let install_stamp = SystemTime::now();
         for path in &installed_files {
             if let Ok(file) = fs::File::options().write(true).open(path) {
@@ -1165,9 +1149,6 @@ pub fn check_and_maybe_update(auto_install: bool) -> UpdateCheckResult {
         Err(e) => {
             let msg = short_update_error("update check failed", &e);
             if is_rate_limit_error(&msg) {
-                // Throttling is not an update failure and there is nothing the
-                // user needs to do, so keep it out of the UI. The backoff was
-                // already persisted, so we stop retrying too.
                 crate::logging::info(&msg);
                 Bus::global().publish(BusEvent::UpdateStatus(UpdateStatus::UpToDate));
                 return UpdateCheckResult::NoUpdate;

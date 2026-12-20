@@ -286,13 +286,11 @@ cp "$HOME/fixtures/${url##*/}" "$dest"
             "representative generated-shell fixture: cold={cold_elapsed:?} (18 capability executions), warm={warm_elapsed:?} (0 capability executions, 2 version checks)"
         );
 
-        // Adjacent library changes invalidate wrapper evidence as well.
         std::fs::write(f.dir.path().join("opt/libfixture.so"), "changed").unwrap();
         let changed = f.run(Some("v0.99.1"));
         assert!(changed.status.success());
         assert!(String::from_utf8_lossy(&changed.stderr).contains("capability cache warm=0"));
 
-        // The release policy is still evaluated on a warm host.
         f.artifact(true, false, None);
         let upgraded = f.run(Some("v0.99.123"));
         assert!(
@@ -631,7 +629,6 @@ cp "$HOME/fixtures/${url##*/}" "$dest"
         assert!(target.with_file_name("libssl.so.10").exists());
         let downloads = std::fs::read_to_string(f.dir.path().join("downloads")).unwrap();
         assert!(downloads.contains("/v0.99.123/jcode-linux-x86_64.tar.gz"));
-        // Exact version plus both capabilities makes subsequent runs idempotent.
         let result = f.run(Some("v0.99.123"));
         assert!(
             result.status.success(),

@@ -46,7 +46,6 @@ async fn discover_all_lists_actions() {
     let out = run_action(json!({ "action": "discover", "category": "all" }))
         .await
         .unwrap();
-    // Spot-check that several categories are present.
     for needle in [
         "press",
         "set_value",
@@ -173,7 +172,6 @@ async fn live_ui_tree() {
 async fn live_ocr_full_screen() {
     let out = run_action(json!({ "action": "ocr" })).await.unwrap();
     eprintln!("{}", out.output);
-    // Should not bail; either text or the explicit "no text" message.
     assert!(out.output.contains("text") || !out.output.is_empty());
 }
 
@@ -225,7 +223,6 @@ async fn live_applescript() {
 #[tokio::test]
 #[ignore = "requires GUI + permissions"]
 async fn live_background_set_value() {
-    // Open a fresh TextEdit document.
     run_action(json!({
         "action": "run_applescript",
         "script": "tell application \"TextEdit\" to activate\ndelay 0.4\ntell application \"TextEdit\" to make new document\ndelay 0.4"
@@ -233,7 +230,6 @@ async fn live_background_set_value() {
     .await
     .unwrap();
 
-    // Move focus away so TextEdit is in the background.
     run_action(json!({
         "action": "run_applescript",
         "script": "tell application \"System Events\" to set frontmost of (first process whose name is \"System Events\") to true"
@@ -242,7 +238,6 @@ async fn live_background_set_value() {
     .ok();
 
     let marker = "background-ax-marker-42";
-    // Set the text area value by AX path (AXScrollArea[1] -> AXTextArea[1]).
     run_action(json!({
         "action": "set_value",
         "element": { "app": "TextEdit", "path": [1, 1] },
@@ -259,7 +254,6 @@ async fn live_background_set_value() {
     .unwrap();
     assert!(content.output.contains(marker), "got: {}", content.output);
 
-    // Cleanup.
     run_action(json!({
         "action": "run_applescript",
         "script": "tell application \"TextEdit\" to close every document saving no\ntell application \"TextEdit\" to quit"

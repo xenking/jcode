@@ -40,8 +40,6 @@ pub fn config_edit_notice(path: &Path, before: &str, after: &str) -> Option<Stri
     if !is_active_config_file(path) {
         return None;
     }
-    // Force the next config() call to re-read instead of waiting out the
-    // staleness throttle, so "live now" is true the moment it is claimed.
     crate::config::Config::invalidate_cache();
 
     // A config file that no longer parses is silently ignored by

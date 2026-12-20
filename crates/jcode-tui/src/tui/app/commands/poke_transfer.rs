@@ -55,7 +55,6 @@ pub(in super::super) fn is_todo_confidence_summary_message(message: &str) -> boo
 }
 
 pub(super) fn is_incomplete_todo_poke(message: &str) -> bool {
-    // Current pokes arrive wrapped in a system reminder.
     let trimmed = crate::todo::unwrap_auto_poke_reminder(message.trim());
     trimmed.starts_with("You have ")
         && trimmed
@@ -110,9 +109,6 @@ pub(in super::super) fn clear_queued_poke_messages(app: &mut App) -> usize {
 pub(in super::super) fn disable_auto_poke(app: &mut App) -> usize {
     let cleared = clear_queued_poke_messages(app);
     app.auto_poke_incomplete_todos = false;
-    // Disarming is explicit (/poke off) or a circuit breaker; either way it must
-    // stick for the rest of the session instead of being re-armed by the
-    // default-on re-arm in `schedule_auto_poke_followup_if_needed`.
     app.auto_poke_default_on = false;
     app.todo_confidence_spike_challenged = false;
     app.todo_completion_gate_attempts = 0;
@@ -185,18 +181,13 @@ pub(in super::super) fn poke_triggered_display_message(incomplete_count: usize) 
 pub(in super::super) fn activate_auto_poke(app: &mut App) -> PokeActivation {
     let incomplete = incomplete_poke_todos(app);
     app.auto_poke_incomplete_todos = true;
-    // Explicitly turning poke on also restores default-on re-arming.
     app.auto_poke_default_on = true;
     app.todo_confidence_spike_challenged = false;
     app.todo_completion_gate_attempts = 0;
     app.last_auto_poke_fingerprint = None;
     app.auto_poke_attempts = 0;
     app.last_todo_ownership_fingerprint = None;
-    // Re-arming starts a fresh review cycle, so the deferred quality digest is
-    // eligible to be delivered again for the upcoming work.
     app.todo_gate_digest_delivered = false;
-    // Re-arming is an explicit user action: give the guardrail circuit
-    // breaker its full budget again (the user likely rephrased the task).
     app.consecutive_guardrail_stops = 0;
     app.turn_guardrail_stopped = false;
     app.set_status_notice("Poke: ON");

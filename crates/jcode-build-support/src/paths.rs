@@ -18,14 +18,12 @@ pub fn get_repo_dir() -> Option<PathBuf> {
         }
     }
 
-    // First try: compile-time directory
     let manifest_dir = env!("CARGO_MANIFEST_DIR");
     let path = PathBuf::from(manifest_dir);
     if let Some(repo) = find_repo_in_ancestors(&path) {
         return Some(repo);
     }
 
-    // Fallback: check relative to executable
     if let Ok(exe) = std::env::current_exe() {
         // Assume structure: repo/target/<profile>/<binary> (platform-specific executable name)
         if let Some(repo) = exe
@@ -114,8 +112,6 @@ pub fn resolve_binary_payload(path: &Path) -> PathBuf {
 
 fn wrapper_payload_sibling(path: &Path) -> Option<PathBuf> {
     let meta = std::fs::metadata(path).ok()?;
-    // Wrapper scripts are a few hundred bytes; real binaries are tens of MB.
-    // The size gate keeps us from reading a large binary just to check "#!".
     if !meta.is_file() || meta.len() > 4096 {
         return None;
     }
@@ -852,7 +848,6 @@ mod tests {
 
     #[test]
     fn resolve_binary_payload_follows_channel_symlink_to_wrapper() {
-        // The real layout: builds/<channel>/jcode -> versions/<v>/jcode (wrapper).
         let (temp, wrapper, payload) = release_install_fixture();
         let channel_dir = temp.path().join("channel");
         std::fs::create_dir_all(&channel_dir).expect("channel dir");
@@ -869,8 +864,6 @@ mod tests {
 
     #[test]
     fn resolve_binary_payload_keeps_real_binary() {
-        // A normal (non-wrapper) binary resolves to itself even with a sibling
-        // `.bin` file present: it is too large / not a script.
         let temp = tempfile::TempDir::new().expect("temp install");
         let binary = temp.path().join("jcode");
         std::fs::write(&binary, vec![0x7fu8; 8192]).expect("binary");

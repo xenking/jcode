@@ -60,7 +60,6 @@ pub fn effective(
                 .find(|account| pool_key(&account.id) == *member)
         })
         .collect();
-    // An account the config names is routed even when the page keeps it manual.
     let named: Vec<&SavedAccount> = saved
         .iter()
         .filter(|account| {

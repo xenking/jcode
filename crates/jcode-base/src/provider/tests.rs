@@ -1122,7 +1122,6 @@ fn new_session_fork_reloads_changed_config_provider_and_model() {
                 Some(jcode_provider_core::ResolvedCredential::ApiKey)
             );
 
-            // Ordinary forks still preserve the existing session's selection.
             let preserved = template.fork();
             assert_eq!(preserved.name(), "Claude");
             assert_eq!(preserved.model(), "claude-fable-5");

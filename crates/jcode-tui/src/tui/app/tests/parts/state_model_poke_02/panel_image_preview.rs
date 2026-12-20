@@ -53,9 +53,7 @@ fn test_panel_image_preview_click_render_dismiss_and_restore() {
         row,
         modifiers: KeyModifiers::empty(),
     };
-    // Click targets exclude the text header and chat.
     assert_eq!(crate::tui::ui::panel_image_preview::image_at(0, 0), None);
-    // Dragging across image placeholder rows remains a selection, not a click.
     app.handle_mouse_event(mouse(MouseEventKind::Down(MouseButton::Left), x, y));
     app.handle_mouse_event(mouse(MouseEventKind::Drag(MouseButton::Left), x, y + 1));
     app.handle_mouse_event(mouse(MouseEventKind::Up(MouseButton::Left), x, y + 1));
@@ -84,7 +82,6 @@ fn test_panel_image_preview_click_render_dismiss_and_restore() {
     assert_eq!(app.diff_pane_scroll, 2);
     let text = render_and_snap(&app, &mut terminal);
     assert!(text.contains("Preview fixture"));
-    // Reopening and clicking anywhere closes without clicking through.
     app.handle_mouse_event(mouse(MouseEventKind::Down(MouseButton::Left), x, y));
     app.handle_mouse_event(mouse(MouseEventKind::Up(MouseButton::Left), x, y));
     assert_eq!(app.panel_image_preview, Some(hash));

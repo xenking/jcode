@@ -26,8 +26,6 @@ esac
 for tool in git justrust python3 readelf; do
   command -v "$tool" >/dev/null || fail "missing required command: $tool"
 done
-# Match the build-metadata parser's supported preview identity before paying for
-# compilation. Invalid overrides otherwise fall back to the package version.
 python3 - <<'PY'
 import os
 import re

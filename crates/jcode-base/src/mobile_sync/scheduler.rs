@@ -172,8 +172,6 @@ impl Job {
             .as_ref()
             .map_or(0, |a| a.offset(&self.progress, &messages));
         let mut chunks = message_chunks(&messages[offset..]);
-        // Preserve title, todos (including []), updated_at and other metadata
-        // even when there are no new visible messages.
         if chunks.is_empty() {
             chunks.push(&[]);
         }
@@ -380,7 +378,6 @@ pub(super) async fn run(
             .run(&target),
         );
     }
-    // Preserve consumed hints and the wakeup permit, including same-ID saves.
     for id in dirty {
         mark_dirty(&id);
     }

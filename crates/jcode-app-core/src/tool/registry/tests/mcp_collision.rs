@@ -401,7 +401,6 @@ async fn connected_server_refresh_skips_identical_catalog_but_applies_changes() 
         .await;
     let before = registry.tool_names().await;
 
-    // Same catalog for server-a: surface unchanged.
     let same: Vec<_> = catalog[..1].to_vec();
     registry
         .refresh_connected_mcp_server(

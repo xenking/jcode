@@ -71,8 +71,6 @@ async fn unresolved_remote_retry_stays_unknown_when_link_or_seat_changes() {
             PathKind::Direct,
         )
         .unwrap();
-    // The seat stopped while the outcome was unresolved: still unknown, not
-    // seat_stopped.
     assert_eq!(
         request(&fixture.gov, CLIENT, submit).await,
         Reply::Submitted {
@@ -486,8 +484,6 @@ async fn remote_send_with_marker_reuses_receipt_after_lost_receipt() {
     };
     assert_eq!(wakes.load(Ordering::SeqCst), 1);
 
-    // The host committed, then the governance receipt was lost. Retrying the
-    // same key must reuse the original payload and return the same receipt.
     let service: MissionKey = "controller".parse().unwrap();
     let payload = payload_digest(&(selector, &command)).unwrap();
     fixture

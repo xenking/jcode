@@ -218,8 +218,6 @@ async fn exercise_proxies() {
     let eager_targets = targets(&eager).await;
     manager.read().await.disconnect_all().await;
 
-    // Cached proxies are built with neither server connected. Executing them
-    // exercises the actual connect-on-first-call path, not a warmed manager.
     let manager = Arc::new(RwLock::new(McpManager::with_config(config())));
     let mut definitions = cached_definitions();
     let cached = create_mcp_tools_from_cached_many(&definitions, manager.clone());

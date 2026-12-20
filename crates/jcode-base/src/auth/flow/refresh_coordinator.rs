@@ -110,9 +110,6 @@ mod tests {
 
     #[tokio::test]
     async fn refresh_uses_newest_stored_state() {
-        // The caller observed an old refresh token, but a fresher one is on
-        // disk (still expired, so a refresh is required). The refresh closure
-        // must receive the stored state, not the caller's stale observation.
         let result = single_flight(
             "test:newest-state".to_string(),
             || Some("stored-newer-token".to_string()),

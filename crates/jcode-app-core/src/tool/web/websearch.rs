@@ -512,8 +512,6 @@ fn custom_request(
             }
         }
     }
-    // Configured parameters replace endpoint query keys, rather than producing
-    // ambiguous duplicate keys. Preserve other endpoint parameters.
     let existing: Vec<(String, String)> = url
         .query_pairs()
         .filter(|(k, _)| !params.contains_key(k.as_ref()))
@@ -581,7 +579,6 @@ async fn search_custom_with_client(
     query: &str,
     count: usize,
 ) -> Result<Vec<SearchResult>> {
-    // The selected profile preserves the no-redirect policy and 30s timeout.
     let request = custom_request(client, config, query, count, |name| {
         match jcode_env::var(name) {
             Ok(value) => Some(value),
@@ -885,7 +882,6 @@ fn detect_anti_bot_page(html: &str) -> Option<&'static str> {
 }
 
 fn decode_ddg_url(url: &str) -> String {
-    // DDG wraps URLs like //duckduckgo.com/l/?uddg=ACTUAL_URL&...
     if let Some(uddg_start) = url.find("uddg=") {
         let start = uddg_start + 5;
         let end = url[start..]

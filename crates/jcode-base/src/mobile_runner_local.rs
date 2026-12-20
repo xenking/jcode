@@ -204,9 +204,6 @@ fn action_kind(command: &serde_json::Value) -> Result<LocalSessionAction> {
         Some("local_fork") => LocalSessionAction::Fork,
         _ => anyhow::bail!("unsupported local session action"),
     };
-    // Only queue metadata is permitted alongside an empty payload. Reject
-    // even whitespace, a path, or an unrecognized argument rather than
-    // silently treating a malformed request as a successful action.
     const FIELDS: &[&str] = &[
         "command_id",
         "kind",
@@ -309,7 +306,6 @@ pub async fn run_local_once(
     }
     .await;
     if let Err(error) = &outcome {
-        // The error text is ours, never the message content.
         crate::logging::warn(&format!("phone command was not delivered: {error:#}"));
     }
     super::complete(client, base, key, &command_id, &outcome).await?;
@@ -324,7 +320,6 @@ pub fn spawn_local_runner(host: Arc<dyn LocalSessionHost>) {
     tokio::spawn(async move {
         let client = mobile_sync::daemon_http_client();
         let machine = mobile_sync::machine_name();
-        // Created on first use so a daemon without mobile sync opens no socket.
         let mut wakeups: Option<events::Wakeups> = None;
         loop {
             if !enabled() {

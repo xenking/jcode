@@ -51,8 +51,6 @@ fn pattern(width: u32, height: u32, rgba: bool, seed: u32) -> DynamicImage {
 
 #[test]
 fn thumbnail_identity_exhaustive_channel_values() {
-    // Every value in every channel, with every RGB value paired with every
-    // alpha value, including hidden colors in fully transparent pixels.
     let rgba = ImageBuffer::from_fn(1024, 64, |x, y| {
         let index = y * 1024 + x;
         let value = index as u8;
@@ -157,9 +155,6 @@ fn thumbnail_identity_paired_benchmark() {
         hint::black_box,
         time::{Duration, Instant},
     };
-    // Both implementations live in the same binary/profile. Clone before
-    // starting the timer because production passes an already-owned image.
-    // Alternate execution order to reduce warmup/order bias. No JPEG timing.
     for (name, width, height, rgba) in [
         ("identity-rgb", 1024, 768, false),
         ("identity-rgba", 768, 1024, true),

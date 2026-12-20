@@ -151,7 +151,6 @@ async fn native_acp_agent_route_has_no_inference_prompt_or_tool_loop() {
         } else {
             assert_eq!(agent.run_turn(false).await.unwrap(), "Native agent answer");
         }
-        // A background notice is not a fresh task and must not replay the prior one.
         agent.add_message_with_display_role(
             Role::User,
             user_text("background completion"),
@@ -242,7 +241,6 @@ impl Provider for ServerlessRelayProvider {
 async fn serverless_relay_checkpoints_usage_and_rejections_without_replay() {
     let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     for streaming in [false, true] {
-        // Ordinary preflight, critical preflight, then a real rejection below budget.
         for (usage, emergency) in [(Some(919), false), (Some(960), true), (None, true)] {
             let overflow = usage.is_none();
             let provider = Arc::new(ServerlessRelayProvider {

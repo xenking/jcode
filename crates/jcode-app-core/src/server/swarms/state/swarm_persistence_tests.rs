@@ -227,7 +227,6 @@ fn ready_headless_members_with_live_ancestors_preserve_reports_across_reloads() 
             2
         );
         members = loaded.members.into_values().collect();
-        // Simulate the live coordinator reattaching before the next reload.
         *members
             .iter_mut()
             .find(|m| m.session_id == owner.session_id)
@@ -537,7 +536,6 @@ fn load_migrates_legacy_runtime_dir_state() {
         loaded.coordinators.get("swarm-migrate"),
         Some(&"coord-legacy".to_string())
     );
-    // Migrated copy lives in the durable dir now.
     assert!(state_path("swarm-migrate").exists());
 }
 
@@ -669,9 +667,6 @@ async fn stale_persist_cannot_regress_newer_plan_version() {
         HashMap::new(),
     );
 
-    // Gate: hold members.write() so persist A parks inside load_runtime at
-    // the final members.read(), AFTER it has already cloned the v5 plan
-    // under plans.read().
     let gate = swarm_state.members.write().await;
 
     let a = tokio::spawn({
@@ -680,24 +675,16 @@ async fn stale_persist_cannot_regress_newer_plan_version() {
             crate::server::persist_swarm_state_for("swarm-race", &swarm_state).await;
         }
     });
-    // Current-thread test runtime: yielding runs A until it parks on the
-    // contended members.read().await, past its v5 plan clone.
     for _ in 0..16 {
         tokio::task::yield_now().await;
     }
 
-    // Mutator B: bump the in-memory plan to v6 ...
     let v6_plan = {
         let mut plans = swarm_state.plans.write().await;
         let plan = plans.get_mut("swarm-race").expect("plan");
         plan.version = 6;
         plan.clone()
     };
-    // ... and B's persist half runs to completion while A is parked. In
-    // production this is B's own persist_swarm_state_for on another worker
-    // thread: nothing gates B on A (there is no per-swarm persist lock), so
-    // B's load_runtime observes v6 and its synchronous persist_swarm_state
-    // lands v6 on disk before A's task is polled again.
     persist_swarm_state("swarm-race", Some(&v6_plan), None, &[]);
     assert_eq!(
         load_runtime_state()
@@ -931,8 +918,6 @@ fn remove_swarm_state_removes_backup_and_cannot_resurrect() {
     let dir = tempfile::TempDir::new().expect("tempdir");
     let _env = test_env(&dir);
 
-    // First persist creates the primary; the second overwrite makes
-    // write_json_fast hard-link the previous (coord-v1) snapshot to `.bak`.
     persist_swarm_state("swarm-zombie", None, Some("coord-v1"), &[]);
     persist_swarm_state("swarm-zombie", None, Some("coord-v2"), &[]);
     let bak_path = state_path("swarm-zombie").with_extension("bak");
@@ -962,8 +947,6 @@ fn empty_persist_dissolution_removes_backup_and_cannot_resurrect() {
     let bak_path = state_path("swarm-dissolve").with_extension("bak");
     assert!(bak_path.exists(), "write_json_fast leaves a .bak hard link");
 
-    // Dissolution: no plan, no coordinator, no members hits the
-    // remove_file branch instead of writing a snapshot.
     persist_swarm_state("swarm-dissolve", None, None, &[]);
     assert!(!state_path("swarm-dissolve").exists());
     assert!(
@@ -1015,9 +998,6 @@ async fn stale_remove_cannot_delete_fresh_snapshot_or_restore_backup() {
         HashMap::new(),
     );
 
-    // Gate: hold members.write() so remover A parks inside load_runtime at
-    // the final members.read(), AFTER it has already observed the
-    // dissolved (all-empty) plans/coordinators/swarms_by_id state.
     let gate = swarm_state.members.write().await;
 
     let a = tokio::spawn({
@@ -1027,22 +1007,14 @@ async fn stale_remove_cannot_delete_fresh_snapshot_or_restore_backup() {
                 .await;
         }
     });
-    // Current-thread test runtime: yielding runs A until it parks on the
-    // contended members.read().await.
     for _ in 0..16 {
         tokio::task::yield_now().await;
     }
 
-    // Mutator B: the swarm is recreated while A is parked. B registers a
-    // new coordinator in memory ...
     {
         let mut coordinators = swarm_state.coordinators.write().await;
         coordinators.insert("swarm-del-race".to_string(), "coord-new".to_string());
     }
-    // ... and B's persist half runs to completion (in production this is
-    // B's own persist_swarm_state_for on another worker thread, whose
-    // uncontended lock reads resolve without suspending). This overwrite
-    // also hard-links the stale pre-dissolution snapshot to `.bak`.
     persist_swarm_state("swarm-del-race", None, Some("coord-new"), &[]);
     let on_disk = storage::read_json::<PersistedSwarmState>(&state_path("swarm-del-race"))
         .expect("fresh snapshot");
@@ -1130,7 +1102,6 @@ fn member_listed_in_several_snapshots_loads_only_into_its_newest_swarm() {
         "superseded snapshots must not keep reporting the session"
     );
 
-    // The superseded snapshots are rewritten so the duplicate is gone on disk.
     let rooster = storage::read_json::<PersistedSwarmState>(&state_path("session:session-rooster"));
     assert!(rooster.is_err() || rooster.is_ok_and(|state| state.members.is_empty()));
     let reloaded = load_runtime_state();

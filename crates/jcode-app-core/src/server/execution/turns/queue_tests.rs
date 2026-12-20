@@ -171,7 +171,6 @@ async fn queue_soft_interrupt_for_session_persists_when_live_queue_is_unavailabl
         .restore_session(&session_id)
         .expect("restore session should rehydrate interrupts");
     assert_eq!(restored.soft_interrupt_count(), 1);
-    // The durable queue remains until delivery is saved to session history.
     let persisted = crate::soft_interrupt_store::load(&session_id)
         .expect("load persisted interrupts after restore");
     assert_eq!(persisted.len(), 1);
@@ -301,7 +300,6 @@ async fn file_activity_notices_fold_into_the_pending_one_until_delivered() {
     }
     assert_eq!(pending.len(), 1);
 
-    // A session that went away no longer holds an entry in the pending map.
     queues.write().await.clear();
     deliver_file_activity_notice(
         "session_gone",

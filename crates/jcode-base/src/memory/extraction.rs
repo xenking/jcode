@@ -58,7 +58,6 @@ impl MemoryManager {
                 if error
                     .downcast_ref::<std::io::Error>()
                     .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) => {}
-            // The checkpoint is an optimization: an unreadable one must not disable extraction.
             Err(error) => crate::logging::warn(&format!(
                 "Ignoring unreadable memory extraction checkpoint: {error}"
             )),

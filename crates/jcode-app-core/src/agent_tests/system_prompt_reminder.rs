@@ -371,7 +371,6 @@ async fn turn_system_reminder_does_not_change_the_system_prompt() {
     assert!(last.starts_with("<system-reminder>"), "got {last:?}");
     assert!(last.contains("direct swarm message from fox"));
 
-    // The follow-up turn replays the reminder turn unchanged as its prefix.
     let follow_up = &requests[2].1;
     assert!(follow_up.len() > reminder_turn.len());
     for (before, after) in reminder_turn.iter().zip(follow_up.iter()) {
@@ -502,7 +501,6 @@ async fn late_skill_announcement_publishes_one_new_context_entry() {
         Registry::empty(),
         Some(project.path().to_str().unwrap()),
     );
-    // Freeze the session's initial skill snapshot before installing a skill.
     agent.build_system_prompt_split(None);
     let skill_dir = project.path().join(".jcode/skills/context-entry-test");
     std::fs::create_dir_all(&skill_dir).unwrap();

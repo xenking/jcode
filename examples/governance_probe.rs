@@ -62,7 +62,6 @@ async fn main() -> anyhow::Result<()> {
     let mut stdout = io::stdout().lock();
     loop {
         let mut header = [0; 4];
-        // EOF after a one-shot reply is normal; heartbeat loss is not EOF.
         match timeout(Duration::from_secs(6), recv.read(&mut header[..1])).await?? {
             Some(1) => {}
             None => break,

@@ -72,8 +72,6 @@ async fn legacy_clone_fallback_vs_recover_fallback_microprobe() {
             // round so allocator/cache/host drift does not favor one variant.
             for round in 0..=ROUNDS {
                 for legacy in [round % 2 == 0, round % 2 != 0] {
-                    // Producer payload construction is outside the interval:
-                    // measure forwarding, its necessary clones, and queue drain.
                     let events: Vec<_> = (0..EVENTS).map(|_| template.clone()).collect();
                     let started = Instant::now();
                     for event in events {
@@ -220,8 +218,6 @@ fn recover_returns_original_when_final_target_closes_after_liveness_check() {
     let (tx, rx) = mpsc::unbounded_channel();
     let mut receiver = Some(rx);
     let mut yielded = false;
-    // peek() asks for the next target after is_closed() accepted this one.
-    // Closing here deterministically exercises send failure, not prefiltering.
     let targets = std::iter::from_fn(|| {
         if !yielded {
             yielded = true;
@@ -283,8 +279,6 @@ fn thousand_wrapped_events_move_original_backing_instead_of_legacy_clone() {
     for _ in 0..1000 {
         let event = large_event();
         let original = payload(&event).as_ptr();
-        // Retain the original exactly as the former fallback implementation
-        // did, making pointer inequality deterministic rather than allocator reuse.
         assert_eq!(
             send_event_to_targets_recover([&tx], event.clone()).unwrap(),
             1
@@ -297,7 +291,6 @@ fn thousand_wrapped_events_move_original_backing_instead_of_legacy_clone() {
         moved_originals += usize::from(payload(&moved).as_ptr() == original);
         assert_eq!(payload(&moved), payload(&legacy));
     }
-    // Structural allocation ownership evidence, not a timing or allocator claim.
     assert_eq!(legacy_clones, 1000);
     assert_eq!(moved_originals, 1000);
     assert!(rx.try_recv().is_err());
@@ -327,8 +320,6 @@ impl Provider for UnusedProvider {
     }
 }
 
-// Match the client_lifecycle_tests lease fixture without accessing its private
-// items or mutating its source. Restore the environment even after a panic.
 struct IsolatedHome {
     previous: Option<std::ffi::OsString>,
     _directory: tempfile::TempDir,

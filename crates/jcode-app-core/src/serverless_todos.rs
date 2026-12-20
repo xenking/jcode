@@ -127,7 +127,6 @@ pub(crate) fn apply(
     payload: &str,
     live: &LiveStatuses,
 ) -> anyhow::Result<Option<WorkerSnapshot>> {
-    // Never select a local filename from remote data.
     anyhow::ensure!(
         jcode_serverless::gateway::valid_session_id(id),
         "invalid session id"

@@ -578,8 +578,6 @@ async fn test_stdin_reader_gets_eof_immediately() {
     let (tx, mut rx) = mpsc::unbounded_channel::<StdinInputRequest>();
     let tool = BashTool::new();
 
-    // Commands are non-interactive: a stdin reader sees EOF right away, and no
-    // input request is ever raised.
     let input =
         json!({"command": "if read -r line; then echo got; else echo eof_ok; fi", "timeout": 5000});
     let ctx = make_ctx(Some(tx));
@@ -606,7 +604,6 @@ async fn test_stdin_not_triggered_for_non_blocking_command() {
     let result = tool.execute(input, ctx).await.unwrap();
     assert!(result.output.contains("no_stdin_needed"));
 
-    // No stdin request should have been sent
     assert!(
         rx.try_recv().is_err(),
         "no stdin request should be sent for a command that doesn't read stdin"
@@ -618,8 +615,6 @@ async fn test_command_timeout_with_stdin_channel() {
     let (tx, _rx) = mpsc::unbounded_channel::<StdinInputRequest>();
     let tool = BashTool::new();
 
-    // A long-running command with a stdin channel present should be promoted
-    // to the background (kept running) on timeout, not killed with an error.
     let input = json!({"command": "sleep 30", "timeout": 1000});
     let ctx = make_ctx(Some(tx));
 
@@ -639,7 +634,6 @@ async fn test_command_timeout_with_stdin_channel() {
     assert_eq!(metadata["timeout_promoted"], true);
     assert_eq!(metadata["foreground_timeout_ms"], 1000);
 
-    // Clean up the still-running background task so it does not linger.
     let task_id = metadata["task_id"]
         .as_str()
         .expect("task_id should be present");
@@ -649,9 +643,6 @@ async fn test_command_timeout_with_stdin_channel() {
 #[tokio::test]
 async fn test_foreground_timeout_promotes_and_command_keeps_running() {
     let tool = BashTool::new();
-    // No stdin channel and Direct mode -> plain foreground path. The command runs
-    // longer than the timeout, so it should be promoted to background and keep
-    // running to completion rather than being killed at the timeout.
     let input = json!({"command": "sleep 0.5; echo fg_promote_ok", "timeout": 100});
     let ctx = make_ctx(None);
 
@@ -679,7 +670,6 @@ async fn test_foreground_timeout_promotes_and_command_keeps_running() {
         "output artifact should exist immediately after promotion"
     );
 
-    // Wait for the promoted command to finish on its own.
     let mut final_status = None;
     for _ in 0..40 {
         if let Some(status) = crate::background::global().status(&task_id).await
@@ -867,7 +857,6 @@ async fn test_stderr_captured_with_stdin() {
 
 #[tokio::test]
 async fn unanswered_stdin_request_closes_stdin_instead_of_hanging() {
-    // Client receives the request but never answers, like the TUI does.
     let (tx, mut rx) = mpsc::unbounded_channel::<StdinInputRequest>();
     let held = tokio::spawn(async move {
         let mut pending = Vec::new();
@@ -1192,8 +1181,6 @@ async fn test_background_command_without_timeout_keeps_running_past_default_fore
 #[cfg(unix)]
 #[tokio::test]
 async fn process_group_kill_guard_terminates_descendants() {
-    // build_shell_command runs the child in its own session (setsid), which
-    // also makes it a process group leader.
     let mut cmd = build_shell_command("sleep 60 & echo $!; wait");
     cmd.kill_on_drop(true).stdout(Stdio::piped());
 
@@ -1273,8 +1260,6 @@ async fn bash_refuses_to_delete_the_home_directory() {
     // The #604 incident, at the real tool boundary.
     let temp = tempfile::tempdir().expect("temp home");
     let home = temp.path().to_string_lossy().to_string();
-    // The gate reads HOME from the process environment at execute time, so this
-    // must hold the same lock the other env-mutating tests hold.
     let _env_lock = crate::storage::lock_test_env();
     let _home = EnvVarGuard::set("HOME", &home);
 
@@ -1317,7 +1302,6 @@ async fn bash_holds_a_risky_delete_until_justified_then_runs_it() {
     );
     let tool = BashTool::new();
 
-    // First attempt: no justification, so it is held.
     let held = tool
         .execute(
             serde_json::json!({ "command": command }),
@@ -1328,7 +1312,6 @@ async fn bash_holds_a_risky_delete_until_justified_then_runs_it() {
     assert!(held.to_string().contains("justification"), "{held}");
     assert!(target.exists(), "nothing should have been deleted yet");
 
-    // A blind retry is held identically: repetition is not consent.
     let retried = tool
         .execute(
             serde_json::json!({ "command": command }),
@@ -1339,7 +1322,6 @@ async fn bash_holds_a_risky_delete_until_justified_then_runs_it() {
     assert!(retried.to_string().contains("justification"));
     assert!(target.exists());
 
-    // With a real justification it proceeds.
     tool.execute(
         serde_json::json!({
             "command": command,
@@ -1355,8 +1337,6 @@ async fn bash_holds_a_risky_delete_until_justified_then_runs_it() {
 
 #[tokio::test]
 async fn bash_does_not_interfere_with_ordinary_commands() {
-    // If the gate fires on routine work it will be worked around, so this is a
-    // load-bearing test, not a formality.
     let temp = tempfile::tempdir().expect("temp dir");
     let workdir = temp.path().to_str().expect("utf8");
     std::fs::create_dir_all(temp.path().join("build")).expect("build dir");
@@ -1466,8 +1446,6 @@ mod promoted;
 
 #[test]
 fn background_timeout_honors_values_above_the_foreground_cap() {
-    // Field report: run_in_background with timeout=1800000 (30 min) was
-    // recorded as "timed out after 600000ms" and killed at 10 minutes.
     assert_eq!(background_timeout_ms(Some(1_800_000)), Some(1_800_000));
     assert_eq!(background_timeout_ms(Some(100)), Some(100));
     assert_eq!(background_timeout_ms(None), None);

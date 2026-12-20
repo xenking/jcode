@@ -50,9 +50,6 @@ impl BridgeState {
         let display = display.unwrap_or_else(|| {
             let prompt = event["prompt"].as_str().unwrap_or("");
             if prompt.trim().is_empty() {
-                // The daemon stores this placeholder for an empty
-                // payload; use it so the live row matches the reloaded
-                // one even when nothing was recalled.
                 "# Memory\n\n## Notes\n1. (empty injection payload)".to_string()
             } else {
                 prompt.to_string()
@@ -133,8 +130,6 @@ impl BridgeState {
                 tail.pop_front();
             }
             tail.push_back(HistoryMessage {
-                // A flattened preview is not a canonical rendered history row,
-                // so it must not borrow that row's stable id.
                 id: None,
                 attachments,
                 response_stats: None,
@@ -168,7 +163,6 @@ impl BridgeState {
     }
 
     pub(super) fn tool_done(&self, event: &Value, session_id: String) -> Vec<ServerFrame> {
-        // The final frame retains the full output's structured metadata.
         let full_output = event["output"].as_str().unwrap_or("");
         let mut output = full_output;
         let call_id = event["id"].as_str().unwrap_or("");

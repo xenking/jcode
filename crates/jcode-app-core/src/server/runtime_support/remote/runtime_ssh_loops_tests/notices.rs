@@ -12,7 +12,6 @@ fn waiting_on_running_tasks_never_notifies_and_suppression_notices_do_not_repeat
             todo::followup::Decision::default()
         );
     }
-    // A suppression reason is announced once, not after every turn.
     let mut paused = LoopState::default();
     let open = open_snapshot();
     let first = next_followup(&mut paused, &open);
@@ -20,7 +19,6 @@ fn waiting_on_running_tasks_never_notifies_and_suppression_notices_do_not_repeat
     for _ in 0..3 {
         assert!(next_followup(&mut paused, &open).notice.is_none());
     }
-    // A different reason is new information.
     paused.workflow = Some(Workflow {
         kind: "improve".into(),
         active: false,

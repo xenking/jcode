@@ -97,8 +97,6 @@ fn handle_fork_command(app: &mut App, trimmed: &str) -> bool {
 /// `/split`; `/btw` uses a side card instead and only annotates a prompt here on
 /// a remote daemon session.
 pub(super) fn fork_session_with_prompt_local(app: &mut App, prompt: Option<&str>) {
-    // Images attached to the input belong to the prompt being forked off, so
-    // they travel with it instead of lingering on the parent's next message.
     let images = if prompt.is_some() {
         app.take_pending_image_payloads()
     } else {

@@ -16,7 +16,6 @@ case "${1:-capture}" in
 
     snapshot)
         echo "Getting state snapshot from debug socket..."
-        # Connect and get just the first message (snapshot)
         timeout 1 nc -U "$DEBUG_SOCKET" | head -1 | jq '.'
         ;;
 

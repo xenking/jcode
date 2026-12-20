@@ -94,8 +94,6 @@ async fn abrupt_disconnect(turn: Turn, continue_on_disconnect: bool) -> Result<(
         .await??;
         let session_id = session_id.context("subscribe did not identify the session")?;
         {
-            // Empty sessions intentionally have no transcript file. A context-only
-            // message gives the idle case durable state without starting a model.
             writer
                 .write_all(
                     format!(
@@ -128,7 +126,6 @@ async fn abrupt_disconnect(turn: Turn, continue_on_disconnect: bool) -> Result<(
             })
             .await??;
         }
-        // An abrupt socket EOF is what the runtime sees when Desktop is killed.
         drop(writer);
         drop(reader);
         if continue_on_disconnect {
@@ -142,9 +139,6 @@ async fn abrupt_disconnect(turn: Turn, continue_on_disconnect: bool) -> Result<(
             return Ok(());
         }
         if matches!(turn, Turn::Streaming) {
-            // A client is a view, not the owner of the work: losing it must
-            // not cancel the turn or mark the session crashed. A new client
-            // reattaches to the same live, still-running turn.
             for _ in 0..25 {
                 assert_eq!(Session::load(&session_id)?.status(), SessionStatus::Active);
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -294,8 +288,6 @@ enum RemoteTurnEnd {
 
 /// Observe durable retention after EOF, then reclaim the same idle live session.
 async fn assert_retained_and_reconnect(socket: &std::path::Path, session_id: &str) -> Result<()> {
-    // Give the old attachment's EOF cleanup a chance to run. Check throughout
-    // the interval rather than accepting a single pre-cleanup Active snapshot.
     for _ in 0..25 {
         assert_eq!(Session::load(session_id)?.status(), SessionStatus::Active);
         tokio::time::sleep(Duration::from_millis(10)).await;

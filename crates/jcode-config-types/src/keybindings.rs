@@ -196,7 +196,6 @@ pub const KEYBINDING_DEFAULTS: &[KeybindingDefault] = &[
     KeybindingDefault {
         id: "scroll_up",
         description: "Scroll the transcript up one step",
-        // Shift+J/K scroll incrementally; the un-shifted Ctrl+J/K move by prompt.
         macos: PlatformDefault::dev("ctrl+shift+k"),
         other: PlatformDefault::dev("ctrl+shift+k"),
     },
@@ -271,8 +270,6 @@ pub const KEYBINDING_DEFAULTS: &[KeybindingDefault] = &[
     KeybindingDefault {
         id: "scroll_prompt_up",
         description: "Jump to the previous user prompt",
-        // Ctrl+K moves by prompt; Ctrl+[ stays as an equivalent fallback. The
-        // built-in prompt_jump handler also accepts Cmd/Option+K best-effort.
         macos: PlatformDefault::dev("ctrl+k"),
         other: PlatformDefault::dev("ctrl+k"),
     },
@@ -354,8 +351,6 @@ pub const KEYBINDING_DEFAULTS: &[KeybindingDefault] = &[
     KeybindingDefault {
         id: "voice_input",
         description: "Start or stop built-in voice input (Nari transcription)",
-        // Ctrl+Space is unused in jcode. Alt/Cmd+Space already route the next
-        // prompt to a new session.
         macos: PlatformDefault::dev("ctrl+space"),
         other: PlatformDefault::dev("ctrl+space"),
     },
@@ -427,8 +422,6 @@ fn validate_defaults(defaults: &[KeybindingDefault]) -> Vec<KeybindingIssue> {
             (true, false) => issues.push(asymmetry_issue(entry, KeybindingPlatform::MacOs)),
             (false, true) => issues.push(asymmetry_issue(entry, KeybindingPlatform::Other)),
             (true, true) => {
-                // Both bound: flag an auto-translated default whose counterpart
-                // was an explicit choice, so it can be confirmed or corrected.
                 for platform in [KeybindingPlatform::MacOs, KeybindingPlatform::Other] {
                     let here = entry.platform(platform);
                     let there = entry.platform(platform.counterpart());
@@ -542,7 +535,6 @@ mod tests {
 
     #[test]
     fn baseline_defaults_have_no_warnings() {
-        // The shipped baseline is a clean slate: matched, explicit choices.
         let issues = validate_keybinding_defaults();
         assert!(
             issues.is_empty(),
@@ -622,8 +614,6 @@ mod tests {
 
     #[test]
     fn both_automatic_is_not_flagged_as_unconfirmed() {
-        // If neither side is an explicit choice, there is no explicit
-        // counterpart to confirm against, so stay quiet.
         let defaults = &[KeybindingDefault {
             id: "example",
             description: "Example action",

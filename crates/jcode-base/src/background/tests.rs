@@ -79,7 +79,6 @@ async fn indexed_status_sees_external_replacements_and_progress_writes() -> Resu
     assert_eq!(manager.status("detached").await.unwrap().exit_code, Some(0));
     assert_eq!(manager.status_reads.load(Relaxed), reads + 1);
 
-    // Manager writes update the indexed value without any new status read.
     let mut live = running_status_fixture("managed", "detached-session");
     manager
         .save_status_file(&manager.status_path_for("managed"), &live)
@@ -254,7 +253,6 @@ async fn assert_adopted_owner_cancelled(reload: bool) -> Result<()> {
     let tmp = tempdir()?;
     let manager = BackgroundTaskManager::with_output_dir(tmp.path().to_path_buf());
     let (dropped_tx, dropped_rx) = tokio::sync::oneshot::channel();
-    // Capture the guard before spawn so even an unpolled task owns its work.
     let owner = SignalDrop(Some(dropped_tx));
     let handle = tokio::spawn(async move {
         let _owner = owner;
@@ -331,7 +329,6 @@ async fn adopted_task_output_exists_while_running_and_is_replaced_on_completion(
         .adopt_with_options("bash", None, "session-adopt-output", false, false, handle)
         .await;
 
-    // Keep the adopted work blocked so this checks Running, not a lucky completion.
     assert_eq!(
         manager.status(&info.task_id).await.unwrap().status,
         BackgroundTaskStatus::Running
@@ -944,8 +941,6 @@ async fn reconcile_marks_orphan_from_reloaded_process_failed() -> Result<()> {
     let tmp = tempdir()?;
     let manager = BackgroundTaskManager::with_output_dir(tmp.path().to_path_buf());
 
-    // Same PID, different instance token: exactly what an exec-based server
-    // reload leaves behind.
     let mut orphan = running_status_fixture("orphan1aaaa", "session-orphan");
     orphan.owner_pid = Some(std::process::id());
     orphan.owner_instance = Some("previous-process-image".to_string());
@@ -1001,7 +996,6 @@ async fn reconcile_leaves_non_orphans_alone() -> Result<()> {
     let tmp = tempdir()?;
     let manager = BackgroundTaskManager::with_output_dir(tmp.path().to_path_buf());
 
-    // Owned by this exact process image: could still be bootstrapping.
     let mut own = running_status_fixture("keep1aaaa", "session-keep");
     own.owner_pid = Some(std::process::id());
     own.owner_instance = Some(model::process_instance_token().to_string());
@@ -1017,7 +1011,6 @@ async fn reconcile_leaves_non_orphans_alone() -> Result<()> {
     foreign.owner_instance = Some("init-instance".to_string());
     write_status_fixture(&manager, &foreign).await;
 
-    // Detached with a live pid: reconciled by the detached path, not this one.
     let mut detached = running_status_fixture("keep4dddd", "session-keep");
     detached.detached = true;
     detached.pid = Some(std::process::id());
@@ -1050,15 +1043,12 @@ async fn status_read_self_heals_orphaned_task() -> Result<()> {
     orphan.owner_instance = Some("previous-process-image".to_string());
     write_status_fixture(&manager, &orphan).await;
 
-    // A plain status read (used by bg status / bg wait) heals the phantom
-    // without waiting for the startup sweep.
     let status = manager
         .status("orphan3cccc")
         .await
         .ok_or_else(|| anyhow!("status should exist"))?;
     assert_eq!(status.status, BackgroundTaskStatus::Failed);
 
-    // And wait() returns immediately instead of blocking to timeout.
     let wait_result = manager
         .wait("orphan3cccc", Duration::from_secs(5), false)
         .await
@@ -1110,7 +1100,6 @@ async fn abort_live_tasks_for_reload_finalizes_running_tasks() -> Result<()> {
     );
     assert!(status.completed_at.is_some());
 
-    // Idempotent: a second sweep finds nothing.
     assert_eq!(manager.abort_live_tasks_for_reload().await, 0);
     Ok(())
 }
@@ -1167,7 +1156,6 @@ async fn abort_live_tasks_for_reload_keeps_naturally_finished_status() -> Result
         )
         .await;
 
-    // Let the task finish and write its terminal status.
     for _ in 0..200 {
         let status = manager
             .status(&info.task_id)
@@ -1273,7 +1261,6 @@ async fn stall_watchdog_does_not_fire_for_task_that_finishes() -> Result<()> {
         .ok_or_else(|| anyhow!("task should exist"))?;
     assert_eq!(wait_result.reason, BackgroundTaskWaitReason::Finished);
 
-    // Give the watchdog time to notice the terminal status and exit.
     sleep(Duration::from_secs(30)).await;
     while let Ok(event) = bus_rx.try_recv() {
         if let BusEvent::BackgroundTaskStalled(event) = event {
@@ -1333,7 +1320,6 @@ async fn sweep_counts_tasks_and_skips_finished_status_bodies() -> Result<()> {
         Ok(jcode_tool_types::ToolOutput::new("unreachable"))
     });
     let info = manager.adopt("bash", "session-count", handle).await;
-    // Output files and unrelated files in the directory are not tasks.
     std::fs::write(tmp.path().join("notes.txt"), "x")?;
 
     assert_eq!(manager.sweep().await, manager.list().await.len());
@@ -1347,7 +1333,6 @@ async fn sweep_counts_tasks_and_skips_finished_status_bodies() -> Result<()> {
         "a finished task must not be read again"
     );
 
-    // Cleaned-up files leave the cache instead of growing it forever.
     std::fs::remove_file(&info.status_file)?;
     assert_eq!(manager.sweep().await, 0);
     assert_eq!(manager.task_count().await, 0);

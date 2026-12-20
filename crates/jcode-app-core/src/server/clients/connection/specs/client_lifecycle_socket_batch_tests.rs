@@ -411,7 +411,6 @@ async fn stop_fence_keeps_a_queued_prompt_until_an_explicit_send() {
         .unwrap()
         .clone();
 
-    // A turn owns the agent, so the follow-up stays in the queue.
     send_request(
         &mut writer,
         json!({"type":"message","id":2,"content":"busy"}),
@@ -426,7 +425,6 @@ async fn stop_fence_keeps_a_queued_prompt_until_an_explicit_send() {
     )
     .await;
     until_socket_event(&mut reader, |e| matches!(e, ServerEvent::Ack { id: 3 })).await;
-    // Keep the prompt out of the successful turn's completion drain.
     send_request(
         &mut writer,
         json!({"type":"set_queued_prompt_editing","id":4,"client_id":"q","prompt_id":"q","editing":true}),
@@ -451,8 +449,6 @@ async fn stop_fence_keeps_a_queued_prompt_until_an_explicit_send() {
         "the held prompt must not run with the turn"
     );
 
-    // Stop while idle: nothing to cancel now, but the next automatic dispatch is
-    // fenced before it can claim the preserved prompt.
     send_request(&mut writer, json!({"type":"cancel","id":5})).await;
     until_socket_event(&mut reader, |e| matches!(e, ServerEvent::Interrupted)).await;
     assert!(

@@ -77,8 +77,6 @@ async fn run_legacy_related_directions_do_not_add_turns_in_all_output_modes() {
             .unwrap();
 
             let session = crate::session::Session::load(agent.session_id()).unwrap();
-            // Count TestProvider replies even if a retired prompt is no longer
-            // recognized by the auto-poke classifier.
             let turns = session
                 .iter_messages()
                 .filter(|message| message.role == crate::message::Role::Assistant)
@@ -111,7 +109,6 @@ async fn two_tool_free_pokes_stop_in_all_output_modes() {
     let home = tempfile::tempdir().unwrap();
     crate::env::set_var("JCODE_HOME", home.path());
     crate::env::set_var("JCODE_RUN_AUTO_POKE", "1");
-    // Bound a regression without letting the ordinary turn limit mask it.
     crate::env::set_var("JCODE_RUN_AUTO_POKE_MAX_TURNS", "6");
     #[derive(Clone)]
     struct UpdatingProvider(String);
@@ -124,7 +121,6 @@ async fn two_tool_free_pokes_stop_in_all_output_modes() {
             system: &str,
             resume: Option<&str>,
         ) -> Result<EventStream> {
-            // A peer updates the task without a tool call by the responding agent.
             let mut todos = crate::todo::load_todos(&self.0)?;
             todos[0].content.push('!');
             crate::todo::save_todos(&self.0, &todos)?;

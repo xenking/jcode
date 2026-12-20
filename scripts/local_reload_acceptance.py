@@ -45,15 +45,12 @@ def run(binary, root):
         (root / name).mkdir(mode=0o700)
     data = root / "data"
     (data / "no_telemetry").touch()
-    # An established-install hint prevents onboarding model validation pings
-    # and lets the real composer receive /reload immediately.
     (data / "setup_hints.json").write_text(json.dumps({"launch_count": 10, "onboarding_start_choice_shown": True}))
     (data / "config.toml").write_text(
         '[features]\nserverless = true\n[display]\nauto_server_reload = false\n')
     initial = root / "initial-jcode"
     candidate = data / "builds/current/jcode"
     candidate.parent.mkdir(parents=True)
-    # Reflink if supported. Never touch or execute the caller's installation.
     for destination in (initial, candidate):
         subprocess.run(["cp", "--reflink=auto", "--preserve=mode,timestamps", str(binary), str(destination)], check=True)
     stamp = binary.stat().st_mtime_ns
@@ -119,7 +116,6 @@ def run(binary, root):
                         except OSError:
                             break
                         transcript.extend(chunk)
-                        # Respond to terminal device/cursor queries without sending user text.
                         if b"\x1b[6n" in chunk:
                             os.write(master, b"\x1b[1;1R")
             pump(5)

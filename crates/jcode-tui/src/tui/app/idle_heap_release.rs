@@ -81,9 +81,6 @@ impl App {
             return;
         }
 
-        // Below-threshold retention still regrows steadily on idle clients
-        // (heartbeats, remote snapshots), so re-trim on a slow cadence even
-        // after the once-per-idle trim already ran.
         let periodic_retrim_due = idle_retrim_due(self.idle_heap_release.last_idle_trim, now);
         if self.idle_heap_release.trimmed_this_idle_period && !periodic_retrim_due {
             return;
@@ -150,7 +147,6 @@ mod tests {
     #[test]
     fn idle_retrim_waits_for_first_trim_then_fires_on_cadence() {
         let now = std::time::Instant::now();
-        // No trim yet this idle period: the once-per-idle edge trim owns it.
         assert!(!idle_retrim_due(None, now));
         assert!(!idle_retrim_due(Some(now), now));
         assert!(idle_retrim_due(Some(now - IDLE_RETRIM_INTERVAL), now));

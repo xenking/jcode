@@ -798,8 +798,6 @@ impl LiveProviderModelCoveragePair {
         {
             return Some(LiveVerificationStageStatus::Passed);
         }
-        // Checkpoints listed in `missing_checkpoints` (and anything else
-        // unknown) intentionally fall through to `None`.
         self.non_passing_checkpoints.get(checkpoint).copied()
     }
 }
@@ -1834,7 +1832,6 @@ pub fn format_strict_live_provider_model_coverage_summary(
     out.push_str("Live provider/model readiness\n");
     out.push_str("=============================\n\n");
 
-    // -- Headline: the one number that matters. --------------------------------
     out.push_str(&format!(
         "READY: {}/{} provider+model pairs ({:.0}%) passed the full {}-stage pipeline.\n",
         summary.covered_provider_model_pairs,
@@ -1846,7 +1843,6 @@ pub fn format_strict_live_provider_model_coverage_summary(
     out.push_str("Anything short of READY is work-in-progress, not necessarily broken -- the\n");
     out.push_str("list below shows exactly how far each pair got and what to run next.\n\n");
 
-    // -- The pipeline legend (the 11 stages, numbered, in order). --------------
     out.push_str(&format!(
         "The pipeline ({stage_count} stages, in order; a pair is READY only after the last):\n"
     ));
@@ -1879,7 +1875,6 @@ pub fn format_strict_live_provider_model_coverage_summary(
             let detail = if not_ready == 0 && provider.total_model_pairs > 0 {
                 "all seen pairs READY".to_string()
             } else {
-                // The not-yet-READY pair that climbed furthest, plus its blocker.
                 let closest = all_pairs_for_rollup
                     .iter()
                     .filter(|pair| pair.provider_id == provider.provider_id && !pair.covered)
@@ -1898,8 +1893,6 @@ pub fn format_strict_live_provider_model_coverage_summary(
                                     "{not_ready} not ready (best {reached}/{stage_count}, {verb} {label})"
                                 )
                             }
-                            // No hard blocker but still not strictly covered: every
-                            // stage was reached, but some were skipped not passed.
                             None => format!(
                                 "{not_ready} not ready (best {reached}/{stage_count}, some stages skipped)"
                             ),
@@ -1919,13 +1912,11 @@ pub fn format_strict_live_provider_model_coverage_summary(
     }
     out.push('\n');
 
-    // -- Per-pair list: one line per pair, furthest first. ---------------------
     let mut all_pairs = summary
         .covered_pairs
         .iter()
         .chain(summary.uncovered_pairs.iter())
         .collect::<Vec<_>>();
-    // READY pairs first, then by furthest-reached descending, then name.
     all_pairs.sort_by(|a, b| {
         b.covered
             .cmp(&a.covered)
@@ -1938,7 +1929,6 @@ pub fn format_strict_live_provider_model_coverage_summary(
         out.push_str("No provider+model pairs have live evidence yet. Run\n");
         out.push_str("`jcode provider-doctor <provider> --tier full` to record one.\n\n");
     } else {
-        // `gap_limit == 0` means "no cap": show every pair.
         let cap = if gap_limit == 0 {
             all_pairs.len()
         } else {
@@ -1957,7 +1947,6 @@ pub fn format_strict_live_provider_model_coverage_summary(
             ));
         }
         let shown_pairs = all_pairs.iter().take(cap).collect::<Vec<_>>();
-        // Pad the status and name columns so the per-pair detail stays aligned.
         let status_width = shown_pairs
             .iter()
             .map(|pair| pair_status_token(pair, stage_count).len())
@@ -2009,8 +1998,6 @@ pub fn format_strict_live_provider_model_coverage_summary(
             roster.len(),
             ready
         ));
-        // Stable, scannable order: READY first, then in progress, then the rest;
-        // alphabetical within each bucket.
         fn status_rank(status: &str) -> u8 {
             match status {
                 "READY" => 0,
@@ -2100,7 +2087,6 @@ pub fn format_strict_live_provider_model_coverage_summary(
 
     summary.recorded_spend.append_report(&mut out);
 
-    // -- Footer: how to act on this report. ------------------------------------
     out.push_str("Next steps:\n");
     out.push_str("  Drive any OpenAI-compatible pair through the pipeline (records evidence):\n");
     out.push_str("    jcode provider-doctor <provider> --tier full   # spends balance\n");
@@ -2145,7 +2131,6 @@ fn humanize_time_ago(when: DateTime<Utc>, now: DateTime<Utc>) -> String {
     let delta = now.signed_duration_since(when);
     let date = when.format("%Y-%m-%d").to_string();
     if delta.num_seconds() < 0 {
-        // Clock skew / future timestamp: don't claim a negative age.
         return format!("just now ({date})");
     }
     let secs = delta.num_seconds();
@@ -2244,7 +2229,6 @@ pub fn classify_provider_test_coverage_line(line: &str) -> CoverageLineStyle {
         return Plain;
     }
 
-    // Detail-report checkpoint glyphs are unambiguous: color by the leading icon.
     match t.chars().next() {
         Some('✓') => return Pass,
         Some('✗') => return Fail,
@@ -2253,12 +2237,10 @@ pub fn classify_provider_test_coverage_line(line: &str) -> CoverageLineStyle {
         _ => {}
     }
 
-    // Per-pair / detail rows that are fully READY lead with the READY token.
     if t == "READY" || t.starts_with("READY ") || t.starts_with("READY\t") {
         return Pass;
     }
 
-    // Per-pair in-progress rows lead with an `N/M` stage count.
     if let Some(first) = t.split_whitespace().next()
         && is_stage_fraction(first)
     {
@@ -2281,7 +2263,6 @@ pub fn classify_provider_test_coverage_line(line: &str) -> CoverageLineStyle {
         return Plain;
     }
 
-    // Section banners, the headline count, `#` headings, and `Foo:` labels.
     if t.starts_with("READY:")
         || t.starts_with('#')
         || t == "Live provider/model readiness"
@@ -2291,7 +2272,6 @@ pub fn classify_provider_test_coverage_line(line: &str) -> CoverageLineStyle {
         return Title;
     }
 
-    // Detail-report status verdicts.
     if t.contains("Fully tested") || t.contains("all seen pairs READY") {
         return Pass;
     }
@@ -2320,7 +2300,6 @@ pub fn classify_provider_test_coverage_line(line: &str) -> CoverageLineStyle {
         return Dim;
     }
 
-    // Subdued metadata.
     if t.starts_with("last tested") || t.starts_with("Ledger:") || t.starts_with("Evidence source:")
     {
         return Dim;
@@ -2451,12 +2430,9 @@ mod tests {
         assert!(humanize_time_ago(now - Duration::days(3), now).starts_with("3 days ago"));
         assert!(humanize_time_ago(now - Duration::days(60), now).starts_with("2 months ago"));
         assert!(humanize_time_ago(now - Duration::days(400), now).starts_with("1 year ago"));
-        // Absolute date is always appended.
         assert!(humanize_time_ago(now - Duration::days(3), now).contains("(2026-05-27)"));
-        // Future timestamps don't go negative.
         assert!(humanize_time_ago(now + Duration::hours(1), now).starts_with("just now"));
 
-        // Actor classification is evidence-based on the build flag/version.
         assert_eq!(
             coverage_actor_label(false, "v0.16.0"),
             "user (release build)"
@@ -2847,7 +2823,6 @@ mod tests {
         let summary = strict_live_provider_model_coverage_summary(&coverage, "unit");
         let report = format_strict_live_provider_model_coverage_summary(&summary, 10);
         assert!(report.contains("0/0 provider+model pairs"));
-        // The report names every required stage in the pipeline legend.
         for label in [
             "live catalog",
             "picker shows model",
@@ -2957,7 +2932,6 @@ mod tests {
         let summary = strict_live_provider_model_coverage_summary(&coverage, "unit");
         let report = format_strict_live_provider_model_coverage_summary(&summary, 0);
 
-        // No glyph bars: the old `+++++` / `~`/`.` rendering is gone.
         assert!(
             !report.contains("+++++"),
             "glyph bar should be gone:\n{report}"
@@ -2966,7 +2940,6 @@ mod tests {
             !report.contains("In each bar"),
             "glyph legend should be gone:\n{report}"
         );
-        // One line per pair: READY pair, then the stuck pair as `N/11`.
         let ready_line = report
             .lines()
             .find(|l| l.contains("zai / glm-4.5"))

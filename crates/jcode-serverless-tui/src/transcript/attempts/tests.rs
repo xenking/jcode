@@ -489,8 +489,6 @@ fn legacy_worker_checkpoint_recovers_each_input_without_replaying_the_machine_pr
     }
     assert_eq!(saved["relay_history"][0], request);
 
-    // The worker submitted one request. Replies in its captured chat do not
-    // complete gateway turns or move the onboarding error before the chat.
     for suffix in [
         "",
         "\n\n**User:**\nfirst\n\n**Assistant:**\nanswered\n\n**User:**\nnext",

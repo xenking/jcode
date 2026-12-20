@@ -440,7 +440,6 @@ fn fork_basten_does_not_find_an_incidental_tuning_fork_essay() {
     picker.rebuild_items();
     wait(&mut picker);
     assert_eq!(ids(&picker), ["target"]);
-    // Repeat against resident token and decoded-text caches as well.
     picker.search_query = "fork bastem".into();
     picker.rebuild_items();
     wait(&mut picker);
@@ -575,7 +574,6 @@ fn retyped_later_user_prompt_beats_scattered_literal_hits() {
         user("can you tell me about resume session search") + &user("okay ltes do that"),
     )
     .unwrap();
-    // Every query word appears literally, but never together.
     std::fs::write(
         &noise_path,
         user("okay great") + &user("oaky is a typo") + &user("ltes test") + &user("do that later"),
@@ -615,7 +613,6 @@ fn typo_in_user_prompt_beats_literal_words_scattered_in_tool_output() {
         )
     };
     let mut sessions = Vec::new();
-    // Every word appears literally, but "zanzibar" only in a tool dump.
     for index in 0..8 {
         let path = temp.path().join(format!("common{index}.jsonl"));
         std::fs::write(&path, user("build the app") + &tool("zanzibar")).unwrap();
@@ -626,7 +623,6 @@ fn typo_in_user_prompt_beats_literal_words_scattered_in_tool_output() {
             &path,
         ));
     }
-    // The user typed the distinctive word, with a typo in a common one.
     let path = temp.path().join("rare.jsonl");
     std::fs::write(&path, user("biuld the zanzibar parser")).unwrap();
     sessions.push(session("rare", "unrelated", 500, &path));

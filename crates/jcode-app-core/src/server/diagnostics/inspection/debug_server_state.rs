@@ -383,8 +383,6 @@ struct MemoryIncidentTrend<'a> {
 fn memory_incident_trend(
     history: &[crate::process_memory::ProcessMemoryHistoryEntry],
 ) -> MemoryIncidentTrend<'_> {
-    // History is currently newest-first. Select by timestamps rather than
-    // relying on its storage order, including when a caller reverses it.
     let current_timestamp_ms = history
         .iter()
         .map(|entry| entry.timestamp_ms)
@@ -1165,7 +1163,6 @@ fn estimate_swarm_event_bytes(event: &SwarmEvent) -> usize {
     }
 
     let mut count = ByteCount(0);
-    // A partial rendering is not comparable to a full event. Fall back to its inline size.
     match std::fmt::write(&mut count, format_args!("{event:?}")) {
         Ok(()) => count.0,
         Err(_) => std::mem::size_of_val(event),

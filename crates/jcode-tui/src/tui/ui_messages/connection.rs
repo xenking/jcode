@@ -95,7 +95,6 @@ pub(crate) fn render_connection_system_message(
             )
         } else {
             let display_content = normalize_system_content_for_display(content);
-            // System messages render as plaintext, never markdown.
             let mut lines = render_plaintext_lines(&display_content, inner_width);
             if centered {
                 left_pad_lines_for_centered_mode(&mut lines, width);

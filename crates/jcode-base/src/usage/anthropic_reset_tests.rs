@@ -101,7 +101,6 @@ fn offer_requires_an_eligible_reset_arm() {
     }
     assert!(offer_from_status(&json!({}), None).is_none());
     assert!(offer_from_status(&json!({"juniper_tide": null}), None).is_none());
-    // A malformed next-available time is dropped rather than displayed.
     let spent = offer_from_status(&status(false, Some("soon")), None).unwrap();
     assert!(!spent.available);
     assert!(spent.next_available_at.is_none());
@@ -164,7 +163,6 @@ async fn preparation_is_read_only_and_pins_the_organization() {
             .find_map(|line| line.strip_prefix("user-agent: "))
             .unwrap();
         assert!(agent.starts_with("claude-cli/") && agent.ends_with(" (external, cli)"));
-        // The reference CLI's account-endpoint headers and nothing else (no request id).
         assert!(request.contains("anthropic-beta: oauth-2025-04-20"));
         assert!(request.contains("accept: application/json, text/plain, */*"));
         assert!(!request.contains("x-client-request-id"));

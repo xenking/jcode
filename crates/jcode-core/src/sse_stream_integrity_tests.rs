@@ -3,7 +3,6 @@ use super::*;
 
 #[test]
 fn multibyte_char_split_across_chunks_is_not_dropped() {
-    // "读" is 3 bytes; split it after the first byte.
     let full = "读取文件".as_bytes().to_vec();
     let mut decoder = Utf8StreamDecoder::new();
     let mut out = String::new();
@@ -106,7 +105,6 @@ fn truncated_trailing_object_is_reported_for_carry_over() {
 
 #[test]
 fn split_object_rejoins_into_valid_json() {
-    // Event 1 truncated, event 2 carries the remainder.
     let first = r#"{"choices":[{"delta":{"content":"Hello "#;
     let second = r#"world"}}]}"#;
     let split = split_concatenated_json(first).expect("partial");

@@ -579,7 +579,6 @@ fn a_repeated_op_returns_the_same_receipt_and_has_one_effect() {
         "a lost answer is recovered by GetReceipt with the same ID"
     );
 
-    // The receipt is durable: a restarted daemon still answers the retry.
     drop(inbox);
     let inbox = open(temp.path(), &wakes);
     assert_eq!(receipt(inbox.command(OWL, dm(1, "hello fox"))), first);
@@ -632,13 +631,11 @@ fn a_restart_between_the_inbox_write_and_the_wake_gives_one_input_and_one_wake()
     wakes.run_turns();
     assert_eq!(wakes.turns(), 0, "the wake never got queued");
 
-    // Restart: the record is the only trace, and recovery queues the wake.
     drop(inbox);
     let inbox = open(temp.path(), &wakes);
     assert_eq!(inbox.settle(), 1);
     wakes.run_turns();
     assert_eq!(inbox.settle(), 0, "delivered and retired");
-    // A sender retry and further recovery passes change nothing.
     assert_eq!(receipt(inbox.command(OWL, dm(1, "hello fox"))), accepted);
     drop(inbox);
     let inbox = open(temp.path(), &wakes);
@@ -657,8 +654,6 @@ fn a_restart_after_the_wake_was_queued_does_not_queue_a_second_turn() {
     let inbox = open(temp.path(), &wakes);
     assert_eq!(inbox.settle(), 1, "queued, not yet delivered");
     wakes.run_turns();
-    // A turn whose input reached the transcript is never queued again, even
-    // if the record was not retired before a crash.
     drop(inbox);
     let inbox = open(temp.path(), &wakes);
     assert_eq!(inbox.settle(), 0);
@@ -682,7 +677,6 @@ fn events_replay_after_a_cursor_and_land_in_order() {
     assert!(matches!(all[3].kind, EventKind::MessageDelivered { .. }));
     assert!(inbox.events_after(STRANGER, Cursor(0)).0.is_empty());
 
-    // The sender sees them shuffled and duplicated, and applies each once.
     let mut order = EventOrder::after(Cursor(1));
     let mut applied = Vec::new();
     for event in [&all[3], &all[1], &all[0], &all[3], &all[2]] {
@@ -690,7 +684,6 @@ fn events_replay_after_a_cursor_and_land_in_order() {
     }
     assert_eq!(applied, all[1..]);
 
-    // Cursors continue across a restart.
     drop(inbox);
     let inbox = open(temp.path(), &wakes);
     receipt(inbox.command(OWL, dm(3, "three")));
@@ -717,7 +710,6 @@ fn a_wake_cancelled_by_a_stop_is_dropped_not_queued_again() {
     let inbox = open(temp.path(), &wakes);
     receipt(inbox.command(OWL, dm(1, "hello fox")));
     wakes.stop_session();
-    // The session was resumed, so no stop marker remains to explain the gap.
     assert_eq!(inbox.settle(), 0);
     drop(inbox);
     let inbox = open(temp.path(), &wakes);
@@ -738,8 +730,6 @@ fn the_boot_counter_grows_across_starts_and_refuses_to_restart_from_a_bad_file()
     assert_eq!(super::next_boot(&path).unwrap(), 1);
     assert_eq!(super::next_boot(&path).unwrap(), 2);
 
-    // A counter that fell back to 1 would let a peer mistake this start for
-    // the first one.
     std::fs::write(&path, "not a number").unwrap();
     assert!(super::next_boot(&path).is_err());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "not a number");

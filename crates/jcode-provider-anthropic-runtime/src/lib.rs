@@ -337,7 +337,6 @@ async fn ensure_oauth_preflight(
         official.organization_uuid,
         official.email_address,
     ) else {
-        // Checked on every request; the missing fields do not change between them.
         static WARNED: AtomicBool = AtomicBool::new(false);
         if !WARNED.swap(true, Ordering::Relaxed) {
             jcode_base::logging::warn(
@@ -386,9 +385,6 @@ async fn ensure_oauth_preflight(
         url: String::new(),
     };
 
-    // These calls are nonessential bootstrap traffic. Run them concurrently so
-    // a slow or unreachable endpoint costs at most one per-request timeout
-    // instead of stacking four sequential timeouts before the real request.
     let (bootstrap, settings, grove, eval_result) = tokio::join!(
         oauth_preflight_get(
             client,
@@ -725,8 +721,6 @@ impl AnthropicProvider {
         }
         match value.as_str() {
             "off" | "disabled" => Some("none".to_string()),
-            // `swarm` is a UI sentinel meaning "configured root effort + use the swarm tool".
-            // Stored verbatim; resolved to a real effort in `actual_effort_for_model`.
             "none" | "low" | "medium" | "high" | "xhigh" | "max" | "swarm" => Some(value),
             other => {
                 jcode_base::logging::info(&format!(
@@ -927,8 +921,6 @@ impl AnthropicProvider {
         max_tokens: u32,
     ) -> (Option<ApiThinking>, Option<ApiOutputConfig>, Option<f32>) {
         let always_on = jcode_provider_core::anthropic::anthropic_thinking_always_on(model);
-        // On always-on models `none` means the lowest supported effort, never
-        // disabled thinking. Keep progress summaries available even at low effort.
         let resolved_effort = match resolved_effort {
             Some("none") if always_on => Some("low"),
             other => other,
@@ -1117,8 +1109,6 @@ impl AnthropicProvider {
             anyhow::ensure!(spec.oauth, "tenant credential is API key, not OAuth");
             return Ok((spec.access_token.clone(), true));
         }
-        // The cache is a snapshot for retrying an in-flight turn, not the
-        // authority for a new turn. Login/import and refresh update the store.
         let fresh_creds = self
             .load_oauth_credentials()
             .context("Failed to load Claude credentials")?;
@@ -1148,7 +1138,6 @@ impl AnthropicProvider {
             return Ok((fresh_creds.access_token, true));
         }
 
-        // Check if token needs refresh (expired or expiring within 5 minutes)
         if fresh_creds.expires_at < now + 300_000 && !fresh_creds.refresh_token.is_empty() {
             let active_label = self.oauth_refresh_label();
             let refreshed = match active_label.as_deref() {
@@ -1547,7 +1536,6 @@ impl Provider for AnthropicProvider {
         let fast = self.fast_request(&model, &token, is_oauth)?;
         let api_model = strip_1m_suffix(&model).to_string();
 
-        // Format request
         let server_tools = self.server_tools_for_request(
             // OAuth always targets api.anthropic.com, regardless of a gateway
             // base URL configured for API-key use.
@@ -1610,10 +1598,8 @@ impl Provider for AnthropicProvider {
             is_oauth
         ));
 
-        // Create channel for streaming events
         let (tx, rx) = mpsc::channel::<Result<StreamEvent>>(100);
 
-        // Clone what we need for the async task
         let credentials = Arc::clone(&self.credentials);
         let oauth_account_label = self.oauth_refresh_label();
         let oauth_session_id = self.oauth_session_id.clone();
@@ -1768,10 +1754,6 @@ impl Provider for AnthropicProvider {
     }
 
     fn set_model(&self, model: &str) -> Result<()> {
-        // Native-1M models (Opus 4.8/4.7) no longer carry a redundant `[1m]`
-        // alias. Gracefully migrate a stale `<model>[1m]` id (from old config or
-        // a restored session) to its canonical form, since the suffix is a no-op
-        // for these models.
         let model: &str = if is_1m_model(model)
             && matches!(
                 jcode_provider_core::anthropic_context_mode(model),
@@ -1826,8 +1808,6 @@ impl Provider for AnthropicProvider {
         if self.tenant.is_some() {
             return vec![self.model()];
         }
-        // Include both routes for model resolution. The picker reads each
-        // route's scoped snapshot and never copies these IDs across routes.
         jcode_base::provider::known_anthropic_model_ids()
     }
 
@@ -2086,7 +2066,6 @@ impl Provider for AnthropicProvider {
         let fast = self.fast_request(&model, &token, is_oauth)?;
         let api_model = strip_1m_suffix(&model).to_string();
 
-        // Format request
         let server_tools = self.server_tools_for_request(
             // OAuth always targets api.anthropic.com, regardless of a gateway
             // base URL configured for API-key use.
@@ -2153,10 +2132,8 @@ impl Provider for AnthropicProvider {
             is_oauth
         ));
 
-        // Create channel for streaming events
         let (tx, rx) = mpsc::channel::<Result<StreamEvent>>(100);
 
-        // Clone what we need for the async task
         let credentials = Arc::clone(&self.credentials);
         let oauth_account_label = self.oauth_refresh_label();
         let oauth_session_id = self.oauth_session_id.clone();
@@ -2164,7 +2141,6 @@ impl Provider for AnthropicProvider {
         let direct_transport = self.direct_transport.clone();
         let retry_settings = reasoning_request::RetrySettings::from_provider(self);
 
-        // Spawn task to handle streaming with retry logic
         let cache_capture = jcode_provider_core::cache_keepalive::Capture::current();
         let stream_task = async move {
             if tx
@@ -2277,7 +2253,6 @@ struct ToolUseAccumulator {
 
 /// Parse a single SSE event from the buffer
 fn parse_sse_event(buffer: &mut String) -> Option<SseEvent> {
-    // Look for complete event (ends with double newline)
     let event_end = buffer.find("\n\n")?;
     let event_str = buffer[..event_end].to_string();
     buffer.drain(..event_end + 2);
@@ -2388,7 +2363,7 @@ mod sse_utf8_chunk_tests {
     fn multibyte_char_split_across_chunks_decodes_cleanly() {
         let payload = "event: content_block_delta\ndata: {\"text\":\"你好世界\"}\n\n";
         let bytes = payload.as_bytes();
-        let split = payload.find('你').unwrap() + 1; // inside the 3-byte char
+        let split = payload.find('你').unwrap() + 1;
         let mut utf8 = jcode_base::util::Utf8StreamDecoder::new();
         let mut buffer = String::new();
         for chunk in [

@@ -10,7 +10,7 @@ use std::time::Duration;
 #[path = "browser_jev.rs"]
 mod browser_jev;
 
-const MAX_OPTIONS: usize = 240; // Includes four terminal/help options, below Jev's 255 limit.
+const MAX_OPTIONS: usize = 240;
 const MAX_OBSERVATION: usize = 48_000;
 // Internal state guard. The transport separately compacts history against its
 // stricter final serialized wire budget (including JSON string escaping).
@@ -100,7 +100,6 @@ fn redact_credentials(value: &mut Value) -> bool {
                 && let Ok(mut structured) = serde_json::from_str::<Value>(text)
                 && redact_credentials(&mut structured)
             {
-                // Bridge output commonly duplicates metadata as encoded JSON.
                 *text = structured.to_string();
                 true
             } else {
@@ -277,7 +276,6 @@ fn scoped(mut input: BrowserInput, parent: &BrowserInput) -> Result<BrowserInput
                     allowed.contains(&key.as_str()),
                     "Unsupported raw parameter {key}"
                 );
-                // Only known structured payloads are allowed; their member keys are validated.
                 if key == "fields" {
                     let fields = value.as_array().context("fields must be an array")?;
                     for field in fields {
@@ -327,7 +325,6 @@ fn scoped(mut input: BrowserInput, parent: &BrowserInput) -> Result<BrowserInput
             "Raw parameters require provider_command"
         );
     }
-    // Validate high-level action and its required fields before exposing an option.
     bridge_request(&input.action, &input)?;
     Ok(input)
 }
@@ -479,9 +476,6 @@ fn page_evidence(page: &Value) -> Value {
     json!({"url":page["url"],"title":page["title"],"text":page["text"].as_str().unwrap_or("").chars().take(2000).collect::<String>()})
 }
 
-// Irrelevant timers/ads may change while Jev decides. Auto-generated actions need
-// the same page and identical target, not an identical whole-document snapshot.
-// Exact scripts have opaque effects, so retain the conservative full-page check.
 fn action_still_valid(chosen: &Candidate, before: &Value, fresh: &Value) -> bool {
     if fresh["sensitive"] == true
         || before["url"] != fresh["url"]
@@ -544,8 +538,6 @@ async fn settle_after_action(
         let output = match bounded(ctx, remaining(), provider.execute("eval", observe, ctx)).await {
             Ok(output) => output,
             Err(error) if transition_disconnect(&error) => {
-                // Navigation tears down the old content script. Only retry the
-                // read-only observation, never the click/submission itself.
                 bounded(ctx, remaining(), async {
                     tokio::time::sleep(Duration::from_millis(150)).await;
                     Ok(())
@@ -640,8 +632,6 @@ pub(super) async fn run(
             let url=observation["url"].as_str().map(str::to_owned);
             if !initial_observed { initial_url=url.clone(); initial_document=observation["document_id"].clone(); initial_observed=true; }
             if url!=initial_url || observation["document_id"]!=initial_document {
-                // Caller scripts are page-bound. Retire them on navigation rather
-                // than aborting the whole task or reusing them on another page.
                 used_exact.extend(0..input.candidates.len());
             }
             if observation["credentials_redacted"]==true {
@@ -693,8 +683,6 @@ pub(super) async fn run(
                 let label=&request.options[index].label;
                 return Ok(("hand_back",format!("Low confidence: {:.3} below {threshold:.3}; tentative {}: {label}",decision.confidence,decision.choice)));
             }
-            // A DOM can change during decision latency. Refuse a stale selector instead of
-            // applying an enumerated ID to a different fresh page/control.
             let fresh=observe_page(provider,&observe,ctx,timeout,deadline).await?;
             let valid=if decision.choice=="done" {fresh["sensitive"]!=true && fresh["document_id"]==observation["document_id"] && fresh["url"]==observation["url"] && fresh["title"]==observation["title"] && fresh["text"]==observation["text"]} else {choices.get(index).is_some_and(|chosen|action_still_valid(chosen,&observation,&fresh))};
             if !valid {
@@ -756,7 +744,6 @@ pub(super) async fn run(
             previous_action=Some(action_key);
             trace.last_mut().unwrap()["after"]=page_evidence(&after);
             settled_observation=Some(after);
-            // Always re-observe before consulting the transport again, including done.
         }
     }.await;
     let (status, reason) = match result {
@@ -772,7 +759,6 @@ pub(super) async fn run(
                     format!("{quota} Tell the user this and continue with direct browser actions."),
                 )
             } else if decision_failed {
-                // A decision service failure is not a page/task blocker.
                 requested_help = Some("direct_actions");
                 (
                     "hand_back",

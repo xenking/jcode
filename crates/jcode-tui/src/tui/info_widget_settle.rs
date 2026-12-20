@@ -71,7 +71,6 @@ impl SettlementTracker {
     /// bounded on long transcripts.
     pub fn observe(&mut self, margins: &Margins, area_width: u16) -> SettledMargins {
         if area_width != self.area_width {
-            // Global re-wrap: every line index and width changed meaning.
             self.lines.clear();
             self.area_width = area_width;
         }
@@ -96,9 +95,6 @@ impl SettlementTracker {
             left.push(if settled { w_left } else { 0 });
         }
 
-        // Prune entries far from the viewport: they'll be re-learned on the way
-        // back, and this keeps the map proportional to the viewport, not the
-        // transcript.
         let keep_radius = rows.saturating_mul(8).max(512);
         let lo = margins.scroll_top.saturating_sub(keep_radius);
         let hi = margins.scroll_top.saturating_add(rows + keep_radius);

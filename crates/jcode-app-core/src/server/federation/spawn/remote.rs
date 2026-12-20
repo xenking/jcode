@@ -380,8 +380,6 @@ impl Coordinator {
         let Some(executor) = record.executor.as_ref() else {
             return;
         };
-        // R's link for both directions: outbound coordinator -> worker and
-        // inbound worker -> coordinator use the same line.
         if let Ok(local) = record.coordinator.as_str().parse::<SessionKey>()
             && let Ok(remote) = record.address.parse::<super::super::RemoteAddress>()
         {

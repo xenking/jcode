@@ -84,8 +84,6 @@ function nativeListEntry(candidates) {
   return null;
 }
 
-// jcode's own internal route labels, which are real priced traffic but are not
-// models.dev ids. Mapped explicitly so they do not land in the unpriced bucket.
 const LABEL_ALIASES = new Map([
   // The auto code-review pass runs on the Codex model family.
   ["codex-auto-review", "gpt-5.3-codex"],
@@ -124,14 +122,10 @@ const LOCAL_LABEL_PATTERNS = [
 
 const EFFORT = "xhigh|x-high|max-effort|max|high|medium|low|none|minimal";
 
-// Normalize a telemetry model label toward models.dev model ids. Users reach
-// the same model through many gateways that prefix or rename it. Returns
-// candidates in priority order, most literal first.
 export function normalizeLabel(label) {
   let s = String(label ?? "").trim();
   const alias = LABEL_ALIASES.get(s.toLowerCase());
   if (alias) return [alias];
-  // Strip jcode's own suffixes/markers.
   s = s.replace(/\[1m\]$/i, "").replace(/\[web\]$/i, "");
   // Parenthesized reasoning effort from routers: `cc/claude-opus-5-5(high)`.
   s = s.replace(new RegExp(`\\((${EFFORT})\\)$`, "i"), "");
@@ -141,16 +135,13 @@ export function normalizeLabel(label) {
   // Ollama cloud tags (`deepseek-v4.1-flash:cloud`, `...:1017-cloud`) name the
   // hosting route, not a different model. The base model keeps its list price.
   s = s.replace(/:(?:[\w.]+-)?cloud$/i, "");
-  // Reasoning-effort suffixes (`-xhigh`, `-high`) never change price.
   s = s.replace(/-(xhigh|x-high|max-effort)$/i, "");
   const candidates = new Set([s]);
   // jcode route prefix `provider:model` (`anthropic-oauth:opus-5-5`,
   // `zai-api:glm-5.3`). Only the first colon, and only when the left side
   // looks like a route name rather than part of a model id.
   const colon = s.match(/^([a-z][a-z0-9_-]*):(.+)$/i);
-  // `:latest` / `:0` style tags leave a right side with no model name in it.
   if (colon && /[a-z]{2}.*\d|\d.*[a-z]{2}/i.test(colon[2])) candidates.add(colon[2]);
-  // Gateway/route prefixes: `cc/`, `oc/`, `cx/`, `kr/`, `ag/`, `nvidia/z-ai/`.
   for (const c of [...candidates]) {
     const parts = c.split("/");
     if (parts.length > 1) {
@@ -201,8 +192,6 @@ export function canonTokens(name) {
   return out;
 }
 
-// Catalog ids by token form. Only names specific enough to identify a release:
-// a real word plus a version, never a bare word that an alias could contain.
 function buildTokenIndex(index) {
   const byKey = new Map();
   for (const [modelId, entries] of index) {
@@ -220,7 +209,6 @@ function buildTokenIndex(index) {
     if (!byFirst.has(item.tokens[0])) byFirst.set(item.tokens[0], []);
     byFirst.get(item.tokens[0]).push(item);
   }
-  // Longest first, so the most specific release wins.
   for (const list of byFirst.values()) list.sort((a, b) => b.tokens.length - a.tokens.length);
   return { byKey, byFirst };
 }
@@ -232,7 +220,6 @@ function tokenEstimate(candidates, tokenIndex) {
     // Gateways drop the vendor word: `antigravity-opus5.5` is claude-opus-5-5.
     const tier = tokens.findIndex((t) => /^(opus|sonnet|haiku|fable)$/.test(t));
     if (tier >= 0 && !tokens.includes("claude")) tokens = [...tokens.slice(0, tier), "claude", ...tokens.slice(tier)];
-    // A release still in preview is often labelled without the suffix.
     const preview = tokenIndex.byKey.get([...tokens, "preview"].join("-"));
     for (let at = 0; at < tokens.length; at++) {
       for (const item of tokenIndex.byFirst.get(tokens[at]) ?? []) {
@@ -391,11 +378,8 @@ export function resolvePriceRows(observed, index) {
     const match = router ? null
       : nativeListEntry(candidates) ?? pickEntry(candidates, index) ?? pickEntry(candidates, basenames);
     if (!match) {
-      // A router placeholder gets no estimate either: `pool12` is not a model.
       let estimate = router ? null : familyEstimate(label, families);
       if (!estimate && !router) {
-        // Local weights are checked before the looser token match, so a
-        // quantized build is not priced like the hosted release it derives from.
         const local = isLocalLabel(label);
         const wrapped = embeddedEstimate(candidates, embedded)
           ?? (local ? null : tokenEstimate(candidates, tokenIndex));
@@ -469,7 +453,6 @@ function buildFamilyIndex(index) {
 
 function familyEstimate(label, families) {
   for (const candidate of normalizeLabel(label)) {
-    // Only versioned names: opaque aliases like `coder` or `high` stay unpriced.
     if (!/\d/.test(candidate)) continue;
     const fam = families.get(familyKey(candidate));
     // Only for releases at least as new as the newest priced member. Older
@@ -516,14 +499,8 @@ function embeddedEstimate(candidates, embedded) {
   return null;
 }
 
-// Preserve known catalog prices and estimates across transient catalog misses.
-// A prior 'free' classification is not a known catalog price: allow the resolver
-// to correct it to 'unpriced' when a routing/subscription alias was mislabeled.
 export const PRICE_KIND_RANK_SQL = (col) =>
   `(CASE ${col} WHEN 'unpriced' THEN 0 WHEN 'family_estimate' THEN 1 ELSE 2 END)`;
-// Router placeholders name no model, so an old price row for one is always
-// wrong (the catalog lists a $0 "auto" that used to match) and must not be
-// preserved. Mirrors ROUTER_LABEL.
 export const ROUTER_LABEL_SQL = (col) =>
   `(lower(${col}) IN ('auto', 'default', 'unknown', 'router', 'pool') OR (lower(${col}) GLOB 'pool[0-9]*' AND lower(${col}) NOT GLOB 'pool*[^0-9]*'))`;
 // Older syncs stripped these suffixes and marked the base rate as exact.
@@ -570,7 +547,6 @@ export function observedLabelsSql() {
   return OBSERVED_LABELS_SQL;
 }
 
-// Nightly cron entry: price every label seen in the last `days` days.
 export async function syncModelPrices(env, { days = 3, fetchImpl = fetch, batchSize = 50 } = {}) {
   const response = await fetchImpl(CATALOG_URL);
   if (!response.ok) throw new Error(`models.dev returned ${response.status}`);

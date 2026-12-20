@@ -104,8 +104,6 @@ impl Snapshot {
         for report in reports.iter_mut() {
             self.attach(report);
         }
-        // A key may have been used for the first time after the last probe.
-        // Such cards are projections, never persisted in the quota cache.
         if let Some(store) = &self.0 {
             for (source_key, entry) in &store.entries {
                 if source_key.contains(":oauth:")

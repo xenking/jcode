@@ -177,7 +177,6 @@ fn save_claude_tokens_updates_fox_without_touching_otter() -> Result<()> {
     let _lock = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().map_err(|e| anyhow!(e))?;
     let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
-    // New logins get numbered storage keys, independent of the account's email.
     let (otter_label, fox_label) = ("claude-1", "claude-2");
     for (label, email) in [
         (otter_label, "otter@example.invalid"),
@@ -346,7 +345,6 @@ async fn claude_profile_subscription_metadata_merges_without_clobbering_tokens()
     )
     .await?;
     assert_eq!(profile.subscription_type().as_deref(), Some("max"));
-    // A refresh completed while the profile request was in flight.
     claude_auth::update_account_tokens(&label, "new_access", "new_refresh", 2)?;
     let subscription_type = profile.subscription_type();
     claude_auth::update_account_profile_metadata(&label, profile.account.email, subscription_type)?;

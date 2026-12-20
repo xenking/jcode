@@ -617,7 +617,6 @@ fn virtualized_session_list_matches_full_ratatui_list() {
         .collect();
     let mut actual = SessionPicker::new(sessions.clone());
     let mut expected = SessionPicker::new(sessions);
-    // Include one-row headers among variable-height prompt/crash entries.
     actual
         .items
         .insert(0, PickerItem::SavedHeader { session_count: 18 });

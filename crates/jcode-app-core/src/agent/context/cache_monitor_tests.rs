@@ -381,9 +381,6 @@ async fn native_compaction_cache_refresh_is_classified_before_compaction_is_anno
                     ..
                 } => {
                     assert_eq!(trigger, "openai_native_auto");
-                    // The previous request's measured input plus output is the
-                    // pre-compaction size. The compacting response's input
-                    // usage is not a pre-compaction count.
                     let pre = pre_tokens.expect("measured pre-compaction size");
                     assert_eq!(pre, 216_517 + 5);
                     let post = post_tokens.expect("local post-compaction estimate");
@@ -500,7 +497,6 @@ async fn run_account_turns(switch_account: bool) -> Vec<ServerEvent> {
     let (tx, mut rx) = mpsc::unbounded_channel();
     for (index, text) in ["warm cache", "continue"].into_iter().enumerate() {
         if index == 1 && switch_account {
-            // Same as an accepted failover route: rebind runtime and session.
             *account.lock().unwrap() = "claude-otter".into();
             agent.session.apply_route(crate::session::Route {
                 route_api_method: Some("claude-oauth@claude-otter".into()),

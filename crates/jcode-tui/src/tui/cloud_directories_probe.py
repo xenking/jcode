@@ -118,7 +118,6 @@ def metadata(data, check_time, journal=False):
         while True:
             check_time()
             end = string(pos)
-            # Unrecognized long keys need validation, not decoding/allocation.
             key = json.loads(data[pos:end]) if end - pos <= 1024 else None
             pos = space(end)
             if data[pos:pos + 1] != b':':
@@ -130,7 +129,6 @@ def metadata(data, check_time, journal=False):
                 end = skip(pos)
                 if key in wanted:
                     if journal and wanted == {'meta'}:
-                        # Only object-valued meta participates in journal replay.
                         result[key] = None
                     else:
                         if not journal and end - pos > 16384:
@@ -155,15 +153,11 @@ def metadata(data, check_time, journal=False):
 
 
 def session_fields(path, check_time):
-    # Large sessions journal metadata without rewriting the snapshot. The newest
-    # complete record is authoritative, exactly as load_startup_stub handles it.
     journal = path.with_suffix('.journal.jsonl')
     try:
         with open(journal, 'rb') as stream:
             if os.fstat(stream.fileno()).st_size:
                 with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
-                    # Check every record's byte bound, including superseded ones.
-                    # Only the newest valid metadata record needs JSON parsing.
                     start = cursor = 0
                     while cursor < len(data):
                         check_time()
@@ -178,7 +172,6 @@ def session_fields(path, check_time):
                     end = len(data)
                     while end:
                         check_time()
-                        # Include the newline in the same bound as readline.
                         start = data.rfind(b'\n', 0, end - 1) + 1
                         try:
                             entry = metadata(data[start:end], check_time, journal=True)
@@ -186,7 +179,7 @@ def session_fields(path, check_time):
                             if isinstance(meta, dict):
                                 return {key: meta.get(key) for key in FIELDS}
                         except (ValueError, AttributeError):
-                            pass  # tolerate partial/malformed appends, like replay
+                            pass
                         end = start
     except FileNotFoundError:
         pass
@@ -311,8 +304,6 @@ def collect(current, home=None, state=None, alive=None, current_session_id=None)
             if path.name == current_session_id and current_path:
                 session = {'working_dir': str(current_path)}
             else:
-                # Other fresh idle sessions have no disk metadata yet. Keep
-                # their count explicitly unassigned, never guess their cwd.
                 pending[0] += 1
                 pending[1] += int(marker_pid(state / 'streaming_pids' / path.name) is not None)
                 continue
@@ -326,9 +317,6 @@ def collect(current, home=None, state=None, alive=None, current_session_id=None)
         busy = marker_pid(state / 'streaming_pids' / path.name) is not None
         live.append((root, busy))
 
-    # Cloud handoffs preserve absolute repository paths, rather than using one
-    # fixed /workspace root. Leases locate restored roots, including idle ones.
-    # Also include immediate user/project siblings so unused directories show 0.
     parents = {home}
     parents.update(home / name for name in ('workspaces', 'projects', 'repos')
                    if (home / name).is_dir())

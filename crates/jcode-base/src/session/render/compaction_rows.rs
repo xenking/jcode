@@ -49,8 +49,6 @@ pub(super) fn insert_compaction_rows(
         .collect();
     rows.sort_by_key(|(at, _)| *at);
     for (at, mut row) in rows {
-        // Divider rows carry the compaction's own time so the meta line and the
-        // insertion point agree.
         row.timestamp_ms = Some(at);
         let index = rendered
             .iter()
@@ -184,7 +182,6 @@ pub fn compaction_divider_content(
     if let Some(count) = active_messages {
         let _ = writeln!(detail, "messages kept verbatim: {count}");
     }
-    // Snapcompact's summary is a reading guide for the model, not a recap.
     if method == "snapcompact" {
         detail.push_str("\nScroll up to read earlier messages.");
     } else if method != "shake"

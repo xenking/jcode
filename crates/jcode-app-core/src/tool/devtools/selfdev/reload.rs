@@ -161,10 +161,6 @@ impl ReloadContext {
         was_interrupted: bool,
         restored_turns: Option<usize>,
     ) -> Option<ReloadRecoveryDirective> {
-        // Every resume History asks this, and building the background-task
-        // note scans the task and await state directories (up to ~200ms per
-        // client during a reconnect storm).
-        // Only the reload-context branch embeds the note.
         let note = if reload_ctx.is_some() {
             persisted_background_tasks_note(session_id)
         } else {
@@ -200,11 +196,6 @@ pub fn persisted_background_tasks_note(session_id: &str) -> String {
         ));
     }
 
-    // Background awaits auto-resume on the new server and report via
-    // notify/wake, so they need no agent action. Only blocking awaits, whose
-    // socket waiter dies with the old process, must be rerun by the agent.
-    // Awaits whose members have all finished (session closed, crashed, or
-    // gone) have nothing left to wait for, so they are not re-announced.
     let member_finished = |session_id: &str| -> bool {
         crate::session::Session::load(session_id)
             .map(|session| session_status_is_finished(&session.status()))
@@ -348,7 +339,6 @@ impl SelfDevTool {
         // Synthetic builds must never publish activation state, even when
         // JCODE_HOME is unset and storage resolves to the production home.
         if !test_mode {
-            // Update manifest - track what we're testing
             let mut manifest = build::BuildManifest::load()?;
             manifest.canary = Some(hash.clone());
             manifest.canary_status = Some(build::CanaryStatus::Testing);
@@ -370,7 +360,6 @@ impl SelfDevTool {
             return Err(error);
         }
 
-        // Save reload context for continuation after restart
         let reload_ctx = ReloadContext {
             task_context: context,
             version_before,

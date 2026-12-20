@@ -11,7 +11,6 @@ pub(crate) fn parse_numstat(
         let (Some(a), Some(r), Some(path)) = (parts.next(), parts.next(), parts.next()) else {
             continue;
         };
-        // Renames: `old => new` or `dir/{old => new}/file`.
         let path = if let (Some(open), Some(close)) = (path.find('{'), path.find('}')) {
             let inner = &path[open + 1..close];
             let new = inner.rsplit(" => ").next().unwrap_or(inner);

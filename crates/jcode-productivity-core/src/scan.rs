@@ -61,7 +61,6 @@ pub fn scan_all() -> Result<ScanResult> {
     let started = Instant::now();
     let dir = sessions_dir()?;
 
-    // Load prior cache (best-effort; ignore corruption).
     let mut cache: Cache = std::fs::read(cache_path()?)
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
@@ -103,7 +102,6 @@ pub fn scan_all() -> Result<ScanResult> {
     let cache_hits = AtomicU64::new(0);
     let parse_errors = AtomicU64::new(0);
 
-    // Parse (or reuse cache) in parallel. Returns (filename, entry).
     let results: Vec<(String, CacheEntry)> = files
         .par_iter()
         .filter_map(|(name, len, mtime_ns)| {
@@ -132,7 +130,6 @@ pub fn scan_all() -> Result<ScanResult> {
         })
         .collect();
 
-    // Rebuild cache from this scan (drops entries for deleted files).
     let mut new_entries: HashMap<String, CacheEntry> = HashMap::with_capacity(results.len());
     let mut summaries: Vec<SessionSummary> = Vec::with_capacity(results.len());
     for (name, entry) in results {
@@ -310,8 +307,6 @@ fn summarize(raw: RawSession) -> SessionSummary {
         };
 
     for msg in &raw.messages {
-        // A rewound anchor no longer belongs to this transcript. Never add a
-        // fake assistant message or lose the counts on surrounding responses.
         if msg
             .id
             .as_ref()
@@ -343,8 +338,6 @@ fn summarize(raw: RawSession) -> SessionSummary {
                 RawBlock::Text { text } => {
                     let len = text.chars().count() as u64;
                     if role == "user" {
-                        // Skip giant tool-result-ish or reminder blobs from the
-                        // human "typed" proxy; keep it to real prompts.
                         if !text.trim_start().starts_with("<system-reminder>") {
                             s.user_chars += len;
                         }
@@ -361,8 +354,6 @@ fn summarize(raw: RawSession) -> SessionSummary {
         }
     }
 
-    // Fall back to header timestamps for the activity calendar when individual
-    // messages lacked timestamps (common for imported transcripts).
     if active_dates.is_empty()
         && let Some(ts) = raw.updated_at.as_deref().or(raw.created_at.as_deref())
         && let Ok(dt) = DateTime::parse_from_rfc3339(ts)

@@ -444,7 +444,6 @@ async fn a_repeated_apply_decision_with_one_operation_id_resumes_once() {
     let status = request_row(&world.w_home, approval);
     assert_eq!(status.0, "decided");
     assert_eq!(status.1, 1);
-    // A new operation for the already redeemed decision is refused.
     let again = decision_command(OwnerDecision {
         approval,
         seat,
@@ -492,7 +491,6 @@ async fn a_decision_for_one_seat_cannot_resume_another_seat() {
         None,
     );
     let digest_b = request_digest(&world.w_home, approval_b);
-    // Seat A's name against B's card.
     let crossed = decision_command(OwnerDecision {
         approval: approval_b,
         seat: seat_a,
@@ -507,7 +505,6 @@ async fn a_decision_for_one_seat_cannot_resume_another_seat() {
     assert_eq!(file_lines(&file_a), 0);
     assert_eq!(file_lines(&file_b), 0);
     assert_eq!(request_row(&world.w_home, approval_b).0, "parked");
-    // A's own decision still works and never touches B.
     let digest_a = request_digest(&world.w_home, approval_a);
     let own = decision_command(OwnerDecision {
         approval: approval_a,

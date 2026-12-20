@@ -72,7 +72,6 @@ async fn assert_second_request_extends_the_first(
         requests: Arc::default(),
     };
     let mut agent = Agent::new(Arc::new(recorder.clone()), Registry::empty());
-    // The sessions the retired open-requests reminder used to cover.
     agent
         .session
         .set_pinned_skill_names(vec!["poteto-mode".into()]);
@@ -155,7 +154,6 @@ async fn pending_skill_suggestion_leaves_requests_byte_identical() {
         drop(guard);
         crate::agent::skill_advice::after_user_turn(Arc::clone(&agent), session_id.clone());
     }
-    // The third completed turn runs the judge in the background.
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         while crate::agent::skill_advice::snapshot(&session_id)
             .suggestion
@@ -178,7 +176,6 @@ async fn pending_skill_suggestion_leaves_requests_byte_identical() {
         .run_once_streaming_mpsc("Next step", vec![], None, tx)
         .await
         .unwrap();
-    // The last request before the judge ran, and the first one after it.
     let requests = recorder.requests.lock().unwrap();
     let [.., before_judge, after_judge] = &requests[..] else {
         panic!("expected four requests, got {}", requests.len());

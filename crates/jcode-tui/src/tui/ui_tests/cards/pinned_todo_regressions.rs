@@ -3,8 +3,6 @@ use ratatui::{Terminal, backend::TestBackend};
 
 /// Keep pinning deterministic without modifying the developer's config.
 fn with_pinned_todos_config(f: impl FnOnce()) {
-    // Always acquire environment before render state. App construction under
-    // with_temp_jcode_home takes these locks in this same order.
     let _env_lock = crate::storage::lock_test_env();
     let _render_lock = viewport_snapshot_test_lock();
     let home = tempfile::tempdir().expect("temporary test home");
@@ -106,14 +104,9 @@ fn pinned_config_and_app_reset_lock_order_does_not_deadlock() {
             let (started_tx, started_rx) = std::sync::mpsc::channel();
             let pinned = std::thread::spawn(move || {
                 started_tx.send(()).unwrap();
-                // Exercise the actual rendering test's lock acquisition path,
-                // not a duplicate of the helper's intended implementation.
                 justrust_status_is_below_todos_and_never_wraps();
             });
             started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
-            // Give the pinned test a chance to block on the held environment.
-            // Previously it first held render state, creating the ABBA cycle
-            // when the environment owner reset render state below.
             std::thread::sleep(Duration::from_millis(25));
             crate::tui::ui::clear_test_render_state_for_tests();
             drop(env);
@@ -126,7 +119,6 @@ fn pinned_config_and_app_reset_lock_order_does_not_deadlock() {
         "{}::pinned_config_and_app_reset_lock_order_does_not_deadlock",
         module_path!()
     );
-    // libtest names omit the crate prefix from module_path!().
     let name = name.split_once("::").unwrap().1;
     let mut child = jcode_env::command(std::env::current_exe().unwrap())
         .args(["--exact", name, "--nocapture"])
@@ -404,8 +396,6 @@ fn pinned_todo_regression_packed_fresh_session_keeps_prompt_when_band_appears() 
             text.contains("Fresh session prompt remains visible"),
             "prompt lost:\n{text}"
         );
-        // The old fresh-session sizing reserved no band rows, leaving the same
-        // message area as before and allowing the band to consume the prompt.
         assert!(after.layout.estimated_content_height > before.layout.estimated_content_height);
         assert!(
             after.layout.messages_area.as_ref().unwrap().height

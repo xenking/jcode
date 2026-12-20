@@ -316,14 +316,12 @@ fn oauth_format_tools_keeps_full_custom_toolset() {
             "missing builtin {builtin} in {names:?}"
         );
     }
-    // The previously-dropped custom tools are now forwarded.
     for custom in ["websearch", "webfetch", "browser", "codesearch", "memory"] {
         assert!(
             names.contains(&custom),
             "custom tool {custom} was dropped on OAuth; got {names:?}"
         );
     }
-    // No duplicates from the registry.
     assert_eq!(names.iter().filter(|n| **n == "subagent").count(), 1);
     assert_eq!(names.iter().filter(|n| **n == "bash").count(), 1);
     assert_eq!(names.iter().filter(|n| **n == "read").count(), 1);

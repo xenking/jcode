@@ -455,7 +455,6 @@ async fn failed_checkpoint_save_reaches_the_waiting_reload_before_its_timeout() 
     let id = agent.session_id().to_owned();
     *provider.0.lock().unwrap() = Some(id.clone());
     let (events, _received) = tokio::sync::mpsc::unbounded_channel();
-    // The turn's own outcome is not what the reload waits for.
     let _ = agent
         .run_once_streaming_mpsc("save me", Vec::new(), None, events)
         .await;

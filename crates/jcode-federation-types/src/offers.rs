@@ -110,7 +110,6 @@ pub fn provider_for_api_method(api_method: &str) -> Result<String, RouteError> {
 
 fn validate_model(raw: &str) -> Result<String, RouteError> {
     let model = raw.trim();
-    // An account pin is a local login selector, not part of the model.
     let model = model
         .split_once('@')
         .map_or(model, |(model, _)| model)
@@ -624,7 +623,6 @@ impl OfferTable {
         for offer in &offers {
             offer.validate()?;
         }
-        // Duplicate route ids make a placement ambiguous.
         for (index, offer) in offers.iter().enumerate() {
             if offers[..index]
                 .iter()

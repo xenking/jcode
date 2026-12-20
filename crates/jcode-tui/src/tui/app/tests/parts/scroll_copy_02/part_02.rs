@@ -45,7 +45,6 @@ fn test_expand_badge_shortcut_toggles_inline_diff_and_pulses_key() {
 
 #[test]
 fn test_alt_shift_i_toggles_inline_images_and_persists() {
-    // App setup also takes the render lock, so always acquire env first.
     let _env_guard = crate::storage::lock_test_env();
     let _render_lock = scroll_render_test_lock();
     let temp = tempfile::tempdir().expect("tempdir");
@@ -83,7 +82,6 @@ fn test_alt_shift_i_toggles_inline_images_and_persists() {
         ))
     );
 
-    // The flag persists for the next app (e.g. resume after restart).
     assert!(!crate::tui::app::ui_prefs::inline_images_visible());
 
     app.handle_key_event(KeyEvent::new(
@@ -113,8 +111,6 @@ fn text_only_transcript_updates_keep_inline_image_signature_cached() {
             session_image: None,
             history_message_index: None,
             media_type: "image/png".to_string(),
-            // Large enough to make accidental payload cloning/re-rendering costly,
-            // without bloating the test process excessively.
             data: format!("{index:02}-{}", "A".repeat(256 * 1024)),
             label: Some(format!("image-{index}.png")),
             source: crate::session::RenderedImageSource::UserInput,
@@ -323,8 +319,6 @@ fn assert_rendered_expand_badge_shortcut_expands_to_full_diff(
 fn test_expand_badge_rendered_shortcut_expands_with_explicit_shift_event() {
     use crossterm::event::{KeyCode, KeyModifiers};
 
-    // Matches the debug key injector and terminals that report Alt+Shift+E as a
-    // lowercase char plus an explicit SHIFT modifier.
     assert_rendered_expand_badge_shortcut_expands_to_full_diff(
         KeyCode::Char('e'),
         KeyModifiers::ALT | KeyModifiers::SHIFT,
@@ -335,8 +329,6 @@ fn test_expand_badge_rendered_shortcut_expands_with_explicit_shift_event() {
 fn test_expand_badge_rendered_shortcut_expands_with_alt_uppercase_event() {
     use crossterm::event::{KeyCode, KeyModifiers};
 
-    // Matches terminals that encode Alt+Shift+E like the copy badge path:
-    // Alt plus an uppercase character and no explicit SHIFT modifier.
     assert_rendered_expand_badge_shortcut_expands_to_full_diff(
         KeyCode::Char('E'),
         KeyModifiers::ALT,
@@ -347,8 +339,6 @@ fn test_expand_badge_rendered_shortcut_expands_with_alt_uppercase_event() {
 fn test_expand_badge_rendered_shortcut_expands_with_alt_lowercase_event() {
     use crossterm::event::{KeyCode, KeyModifiers};
 
-    // Matches terminals that lose the Shift bit and lowercase the character for
-    // Alt+Shift+E. The fallback is intentionally scoped to the expand badge.
     assert_rendered_expand_badge_shortcut_expands_to_full_diff(
         KeyCode::Char('e'),
         KeyModifiers::ALT,
@@ -902,9 +892,6 @@ fn test_side_panel_dismiss_survives_local_page_refresh() {
 fn test_side_panel_close_keeps_visible_file_diff_focused_and_scrollable() {
     let _render_lock = scroll_render_test_lock();
     let (mut app, _) = make_edit_badge_test_app(30);
-    // The File diff cache is process-global and keyed by path and message
-    // index. Sibling tests render shorter `demo.txt` edits at the same index,
-    // so use a path of our own to always render this 30-line diff.
     if let Some(tool) = app.display_messages[1].tool_data.as_mut() {
         tool.input["file_path"] = serde_json::json!("side-close-file-diff.txt");
     }
@@ -994,7 +981,6 @@ fn test_side_panel_close_in_file_mode_without_edits_restores_composer() {
 fn test_mouse_click_in_input_switches_focus_from_side_panel() {
     let _render_lock = scroll_render_test_lock();
     let mut app = create_test_app();
-    // Keep first-run suggestions from replacing the composer under test.
     app.push_display_message(DisplayMessage::assistant("seed transcript"));
     app.diagram.mode = crate::config::DiagramDisplayMode::None;
     app.diagram.enabled = false;
@@ -1048,7 +1034,6 @@ fn test_mouse_click_in_input_switches_focus_from_side_panel() {
 fn test_mouse_click_in_wrapped_input_moves_cursor_to_second_visual_line() {
     let _render_lock = scroll_render_test_lock();
     let mut app = create_test_app();
-    // Keep first-run suggestions from replacing the composer under test.
     app.push_display_message(DisplayMessage::assistant("seed transcript"));
     app.diagram.mode = crate::config::DiagramDisplayMode::None;
     app.diagram.enabled = false;
@@ -1071,9 +1056,6 @@ fn test_mouse_click_in_wrapped_input_moves_cursor_to_second_visual_line() {
         modifiers: KeyModifiers::empty(),
     });
 
-    // The idle composer no longer reserves space for the old send-mode glyph,
-    // so this 11-column input wraps after eight characters. Column four on the
-    // second visual line is one character into that segment.
     assert_eq!(app.cursor_pos, 9);
 }
 
@@ -1096,9 +1078,6 @@ fn test_click_on_inline_image_label_line_cycles_level() {
     const IMAGE_ID: u64 = 0xFEED;
     let chat_width: u16 = 80;
 
-    // Build a real inline-image section: a `shot.png … hide` label line
-    // followed by Fit-rendered placeholder rows with a scanned `image_regions`
-    // entry.
     let items = vec![InlineImageItem {
         id: IMAGE_ID,
         width: 600,
@@ -1109,8 +1088,6 @@ fn test_click_on_inline_image_label_line_cycles_level() {
     }];
     let section = build_section(&items, chat_width, 40, false, true, &AllFit);
 
-    // Locate the label line (the one carrying the image label); the whole line
-    // is the click target now that the expand badge is gone.
     let label_line = section
         .wrapped_plain_lines
         .iter()
@@ -1148,7 +1125,6 @@ fn test_click_on_inline_image_label_line_cycles_level() {
         "image should start at Fit"
     );
 
-    // Click the label line (button up is what fires the cycle).
     let handled = app.handle_mouse_event(MouseEvent {
         kind: MouseEventKind::Up(MouseButton::Left),
         column: content_area.x + 2,
@@ -1252,7 +1228,6 @@ fn test_kitty_jitter_click_on_image_label_still_cycles_level() {
         });
     };
 
-    // Down, same-cell Drag (kitty pixel jitter), Up: must count as a click.
     inject(&mut app, MouseEventKind::Down(MouseButton::Left));
     inject(&mut app, MouseEventKind::Drag(MouseButton::Left));
     inject(&mut app, MouseEventKind::Up(MouseButton::Left));
@@ -1379,7 +1354,6 @@ fn test_real_draw_click_on_body_anchored_image_label_cycles_level() {
     let backend = ratatui::backend::TestBackend::new(80, 40);
     let mut terminal = ratatui::Terminal::new(backend).expect("failed to create test terminal");
 
-    // REAL draw: this records the live copy-viewport snapshot used by clicks.
     let rendered = render_and_snap(&app, &mut terminal);
     assert!(
         rendered.contains("shot.png"),
@@ -1394,8 +1368,6 @@ fn test_real_draw_click_on_body_anchored_image_label_cycles_level() {
         "internal marker must never leak"
     );
 
-    // Find the label line in the actual buffer: scan rows for the row carrying
-    // the image label, then click a cell inside the label text.
     let buf = terminal.backend().buffer();
     let area = *buf.area();
     let mut badge: Option<(u16, u16)> = None;
@@ -1404,8 +1376,6 @@ fn test_real_draw_click_on_body_anchored_image_label_cycles_level() {
         for col in 0..area.width {
             line.push_str(buf[(col, row)].symbol());
         }
-        // The transcript also shows the tool-call row ("read shot.png"); the
-        // image label row is the one that carries the show/hide badge keys.
         if !line.contains("shot.png") || !line.contains("1×1") {
             continue;
         }
@@ -1426,10 +1396,6 @@ fn test_real_draw_click_on_body_anchored_image_label_cycles_level() {
         "image should start at Fit before any click"
     );
 
-    // REAL click on the rendered label cell. A terminal delivers a *pair* of
-    // events for one physical click: `Down` then `Up`. We must replay both, just
-    // like the live event loop, or we silently skip the copy-selection state the
-    // `Down` arms (which is exactly what the user's click goes through).
     app.handle_mouse_event(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: badge_col,
@@ -1601,8 +1567,6 @@ fn test_click_on_inline_image_body_cycles_level() {
 
     assert_eq!(app.image_expand_level(IMAGE_ID), ImageExpandLevel::Fit);
 
-    // Click in the middle of the image body (a placeholder row, inside the
-    // rendered width). Down then Up, like a real terminal click.
     let body_row = content_area.y + region.abs_line_idx as u16 + 1;
     let body_col = content_area.x + region.width / 2;
     let click = |app: &mut App, col: u16, row: u16| {

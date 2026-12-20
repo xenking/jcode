@@ -278,8 +278,6 @@ impl PinnedTodo<'_> {
         )
     }
 
-    // Keep the overview one line even with hundreds of tasks. Each segment
-    // shows a phase's completion, falling back to the overall ratio for long plans.
     fn rail(&self, phases: &[Phase<'_>], progress: &Progress) -> Div {
         let segment = |p: &Progress| {
             div()

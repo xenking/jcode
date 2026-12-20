@@ -72,7 +72,6 @@ pub(super) fn append<'a>(
     let Some(key) = version(path, &ctx.session_id, body.as_bytes()) else {
         return;
     };
-    // Bound both scanning work and emitted metadata for large result sets.
     for (line, shown) in rows.take(MAX_ANCHORS) {
         if line > 0 && shown.len() <= 512 && body.lines().nth(line - 1) == Some(shown) {
             let _ = writeln!(out, "\n[edit anchor {}] {shown}", token(&key, line));

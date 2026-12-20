@@ -151,7 +151,6 @@ fn operator_limit(tenant: &str) -> u64 {
             _ => (),
         }
     }
-    // Reservations run every second: report a bad configuration once, not per slice.
     static WARNING: std::sync::Once = std::sync::Once::new();
     WARNING.call_once(|| {
         crate::gateway::oplog::log(
@@ -224,8 +223,6 @@ impl Store {
         let (month, end) = month_bounds(now);
         state.used_ms = current_used(&state, month);
         state.month_start = month;
-        // Operator-only environment configuration, never request or transcript data.
-        // Per-tenant overrides are a JSON object mapping tenant IDs to hour limits.
         let tenant = self.0.tenant_id().as_key();
         // A verified downgrade must replace a prior paid allowance, not keep
         // the historical maximum. Usage itself is never reset by tier changes.
@@ -270,7 +267,6 @@ struct Reservation {
 impl Reservation {
     fn acquire(ctx: &TenantContext) -> Result<Self> {
         let store = Store(ctx.store().clone());
-        // Include tenant key in the override lookup without trusting client input.
         let (amount, month) = store.reserve(now_ms()?)?;
         Ok(Self {
             store,

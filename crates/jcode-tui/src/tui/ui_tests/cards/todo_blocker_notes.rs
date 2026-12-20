@@ -78,7 +78,6 @@ fn blocker_footer_renders_immediately_above_input() {
         "{rows:#?}"
     );
     let blocker_row = &terminal.backend().buffer().content[(input_row - 1) * 120..input_row * 120];
-    // The wide glyph's continuation cell carries no style of its own.
     for cell in blocker_row
         .iter()
         .take("✋ Needs".width())

@@ -114,18 +114,13 @@ def main() -> int:
             return 3
         time.sleep(3.0)
 
-        # Dismiss the onboarding start-choice picker (a full-screen overlay).
         client.send(b"\x1b")
         time.sleep(1.5)
-        # Clear the transcript so `time_since_activity()` stops reporting deep
-        # idle: with an empty transcript it falls through to the app-uptime clock,
-        # which is the genuine "fresh idle screen" the donut is designed for.
         try:
             flick.client_cmd(cmd_path, resp_path, "message:/clear", timeout_s=10.0)
         except Exception:
             pass
         time.sleep(2.5)
-        # Real interaction resets the activity clock.
         client.send(b"x")
         time.sleep(0.3)
         flick.client_cmd(cmd_path, resp_path, "set_input:")
@@ -151,8 +146,6 @@ def main() -> int:
         })
         print(json.dumps(out, indent=2))
 
-        # The donut is expected here. If it animates, rows move and the cheap
-        # partial path carries the ticks.
         if after["donut_active"] and after["area"]:
             ok = len(churn) > 0 and partial_rate > 5
             print("\n  ANIMATING" if ok else "\n  NOT ANIMATING (regression?)")

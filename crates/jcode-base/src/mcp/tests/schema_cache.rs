@@ -41,11 +41,9 @@ fn fingerprint_is_stable_and_sensitive() {
         "identical configs must fingerprint equally"
     );
 
-    // Different args -> different fingerprint.
     let c = cfg("node", &["other.js"]);
     assert_ne!(fingerprint_config(&a), fingerprint_config(&c));
 
-    // Different command -> different fingerprint.
     let d = cfg("python", &["server.js"]);
     assert_ne!(fingerprint_config(&a), fingerprint_config(&d));
 
@@ -99,7 +97,6 @@ fn tools_for_respects_fingerprint() {
     let config = cfg("node", &["s.js"]);
     cache.update("srv", &config, vec![tool("alpha"), tool("beta")]);
 
-    // Same config -> cached tools returned.
     let got = cache.tools_for("srv", &config).expect("cached tools");
     assert_eq!(got.len(), 2);
 
@@ -110,7 +107,6 @@ fn tools_for_respects_fingerprint() {
         "config change must invalidate cached schemas"
     );
 
-    // Unknown server -> None.
     assert!(cache.tools_for("nope", &config).is_none());
 }
 
@@ -159,7 +155,6 @@ fn update_reports_change_only_on_diff() {
         cache.update("srv", &config, vec![tool("a"), tool("b")]),
         "added tool must be marked changed"
     );
-    // Tool reordering should NOT count as a change (set comparison).
     assert!(
         !cache.update("srv", &config, vec![tool("b"), tool("a")]),
         "reordered identical tools must not churn the cache"
@@ -180,7 +175,6 @@ fn retain_prunes_removed_servers() {
     assert!(cache.tools_for("keep", &config).is_some());
     assert!(cache.tools_for("drop", &config).is_none());
 
-    // No-op retain reports false.
     assert!(!cache.retain_servers(&["keep".to_string()]));
 }
 
@@ -188,7 +182,6 @@ fn retain_prunes_removed_servers() {
 fn load_save_roundtrip_via_temp_home() {
     let _guard = crate::storage::lock_test_env();
     let tmp = tempfile::tempdir().unwrap();
-    // Point the jcode dir at a temp location.
     jcode_env::set_var("JCODE_HOME", tmp.path());
 
     let mut cache = McpSchemaCache::default();
@@ -237,7 +230,6 @@ fn sync_server_writes_once_skips_repeats_and_notices_external_edits() {
         "external edit must not be masked by the in-process memo"
     );
 
-    // A changed catalog is written.
     let fewer = vec![tool("alpha")];
     assert!(McpSchemaCache::sync_server("sync-srv", &config, &fewer));
     assert_eq!(

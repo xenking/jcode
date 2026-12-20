@@ -205,7 +205,6 @@ def verify(harness, point, token, label, wait_for, load_persisted, dump, require
             while not all(all(pair) for pair in deliveries) and time.monotonic() < until:
                 time.sleep(0.05)
                 deliveries = counts()
-            # Allow another replay tick before asserting no duplicate.
             if all(all(pair) for pair in deliveries):
                 time.sleep(1.2)
                 deliveries = counts()

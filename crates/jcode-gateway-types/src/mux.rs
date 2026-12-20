@@ -236,7 +236,6 @@ fn spawn_channel<T: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         let receive = async {
             while let Some(message) = incoming.recv().await {
                 if write.write_all(&message.frame[PREFIX..]).await.is_err() {
-                    // There is no local reader left to drain to.
                     break;
                 }
             }
@@ -283,7 +282,6 @@ fn spawn_channel<T: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 () = &mut receive => {},
                 _ = send => {},
                 _ = remote_closed => {
-                    // Drain until EOF, a local write failure, or the close deadline.
                     tokio::select! {
                         biased;
                         () = receive => {},

@@ -85,14 +85,13 @@ mod tests {
             },
             tx,
         );
-        // Caller returned already; a "ping" proceeds while the build is blocked.
         assert!(rx.try_recv().is_err());
         gate.notify_one();
         assert!(matches!(rx.recv().await, Some(ServerEvent::Done { id: 7 })));
     }
 
     #[tokio::test]
-    #[allow(clippy::await_holding_lock)] // serializes JCODE_HOME across the async handler
+    #[allow(clippy::await_holding_lock)]
     async fn set_and_clear_multiplier_persist_and_return_the_view() {
         let _lock = jcode_base::storage::lock_test_env();
         let home = tempfile::tempdir().unwrap();

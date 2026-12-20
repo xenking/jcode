@@ -97,7 +97,6 @@ fn kv_cache_baseline_from_other_session_is_ignored() {
         signature: Some(big_signature),
     });
 
-    // Switch to a brand-new, much smaller session and start its first request.
     app.remote_session_id = Some("session_small".to_string());
     let small_signature = App::kv_cache_request_signature(
         &[Message::user("hello from small session")],
@@ -149,7 +148,6 @@ fn kv_cache_baseline_same_session_still_compares() {
         signature: Some(baseline_signature),
     });
 
-    // Append-only growth in the same session keeps the prefix intact.
     let mut grown = history.clone();
     grown.push(Message::user("follow up"));
     let grown_signature = App::kv_cache_request_signature(&grown, &[], "system", "");

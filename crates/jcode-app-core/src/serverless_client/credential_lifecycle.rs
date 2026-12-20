@@ -94,7 +94,6 @@ pub async fn exchange_grant_with_routing(
     }
     let mut request = client.post(&url).json(&body);
     if read_only {
-        // Don't spend the full vault upload deadline on one renewal probe.
         request = request.timeout(Duration::from_secs(15));
     }
     let resp = request
@@ -310,7 +309,6 @@ impl GrantLifecycle {
                 return current.fallback();
             }
         };
-        // Never silently attach an existing session to a different local login.
         anyhow::ensure!(
             refreshed.tenant_id == self.tenant_id && refreshed.provider == provider,
             "Serverless grant renewal identity changed"

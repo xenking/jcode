@@ -282,15 +282,9 @@ const RUST_ONLY: &[&str] = &[
     "shared_ssh_transport",
     // TypeScript can inspect the handshake capabilities directly.
     "openrig_self_host_id",
-    // `connect_with` is the explicit transport seam Rust tests use; TypeScript
-    // accepts its transport through the options passed to `connect`.
     "connect_with",
-    // `Drop` closes the connection in Rust, so there is no `close()` to mirror.
     "is_closed",
-    // Rust event channels close without an error payload. TS transports expose
-    // failures via events; this accessor preserves the Rust reader cause.
     "disconnect_reason",
-    // TS reads `client.socketPath` as a field; Rust exposes it as an accessor.
     "socket_path",
     // Rollout cancellation is driven by Rust clients (TUI, Desktop); the
     // TypeScript SDK has no rollout surface yet.
@@ -299,10 +293,7 @@ const RUST_ONLY: &[&str] = &[
     "connect_native_ssh",
     // Rust owns the optional iroh transport; TypeScript accepts a caller-supplied transport.
     "connect_iroh",
-    // Relay selection travels with the Rust caller; TypeScript accepts a caller-supplied transport.
     "connect_iroh_with_relays",
-    // The paired harness supervises a local CLI process pair, which
-    // TypeScript clients do not provision.
     "connect_paired_harness",
     "pair_harness",
 ];
@@ -359,7 +350,6 @@ fn every_impl_file_is_scanned() {
     let mut unregistered = Vec::new();
     let mut pending = vec![root.clone()];
     while let Some(dir) = pending.pop() {
-        // Test sources describe the surface; they do not add to it.
         if dir.file_name().and_then(|name| name.to_str()) == Some("sdk_tests") {
             continue;
         }

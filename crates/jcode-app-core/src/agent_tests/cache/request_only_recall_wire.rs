@@ -298,7 +298,6 @@ async fn exercise_turn(
         session.add_message(call.role, call.content);
         session.add_message(result.role, result.content);
     } else if role.is_some() {
-        // A notification wakes the model after it answered the last human turn.
         let answer = Message::assistant_text("Synthetic answer");
         session.add_message(answer.role, answer.content);
     }

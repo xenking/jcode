@@ -77,8 +77,6 @@ class GenerateReleaseNotesTests(unittest.TestCase):
                 env=env,
                 text=True,
             )
-            # Must compare against published v1.0.1, NOT unpublished draft v1.0.2,
-            # and must include the commit from v1.0.2 in fallback commit grouping.
             self.assertIn(
                 "**Full changelog**: https://github.com/1jehuang/jcode/compare/v1.0.1...v1.0.3",
                 output,

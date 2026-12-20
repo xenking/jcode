@@ -6,10 +6,6 @@ use std::path::PathBuf;
 use crate::ambient_paths::ambient_dir;
 use crate::storage;
 
-// ---------------------------------------------------------------------------
-// User Directives (from email replies)
-// ---------------------------------------------------------------------------
-
 /// A user directive received via email reply to an ambient cycle notification.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UserDirective {

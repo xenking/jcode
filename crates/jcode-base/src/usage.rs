@@ -134,7 +134,6 @@ use tokio::sync::RwLock;
 /// Anthropic OAuth API root. Usage, saved resets and session resets live under it.
 const OAUTH_API_BASE: &str = "https://api.anthropic.com/api/oauth";
 
-// Include monthly spend even when the saved plan is missing or outdated.
 const USAGE_QUERY: &str = "cedar_ember=1";
 
 /// Second read, only when no saved reset is spendable: the session-reset
@@ -266,7 +265,6 @@ async fn fetch_anthropic_usage_data_uncached(
 ) -> Result<UsageData> {
     let mut request_log = flight::RequestLog::new(&cache_key);
     let probe_started = Instant::now();
-    // Quota meters leave from the same egress as the account's inference.
     let client = crate::egress::client("claude", account_label.as_deref()).await?;
     let response = usage_request(&client, base, USAGE_QUERY, &access_token)
         .send()
@@ -755,8 +753,6 @@ fn enqueue_anthropic_usage_tasks(tasks: &mut tokio::task::JoinSet<Option<Provide
             } else {
                 ""
             };
-            // The user's name, or organization or email, plus the plan. The
-            // internal id is the last resort, never the only thing shown.
             let who = identity.map_or(account.label.as_str(), |identity| {
                 identity.display_name.as_str()
             });
@@ -941,7 +937,6 @@ fn active_openai_usage_report(results: &[ProviderUsage]) -> Option<&ProviderUsag
     results
         .iter()
         .find(|report| report.oauth_source_key.as_deref() == Some(&key))
-        // Direct account probes do not go through the aggregate source tagger.
         .or_else(|| {
             results.iter().find(|report| {
                 report.oauth_source_key.is_none() && report.provider_name == expected_name

@@ -76,7 +76,7 @@ mod file_commit;
 mod file_diff;
 #[path = "web/gmail.rs"]
 mod gmail;
-// The initiative tool is intentionally unregistered (4928a1c92) but kept for re-enable.
+
 #[path = "ui/applet.rs"]
 pub mod applet;
 pub(crate) mod clock;
@@ -236,7 +236,6 @@ pub(crate) fn register_granted_tool_policy(
         isolation,
     );
     let owner = NEXT_CREATION_POLICY_OWNER.fetch_add(1, Ordering::Relaxed);
-    // Profile changes replace the ordinary policy but cannot widen the creation ceiling.
     policies.entry(session_id.to_string()).or_default().owner = owner;
     SessionToolPolicyRegistration {
         _registration: registration,
@@ -407,8 +406,6 @@ impl Clone for Registry {
             mcp_manager: self.mcp_manager.clone(),
             skills: self.skills.clone(),
             validators: self.validators.clone(),
-            // Each clone gets a fresh CompactionManager to prevent parallel
-            // subagents from corrupting each other's message history
             compaction: Arc::new(RwLock::new(CompactionManager::new())),
         }
     }
@@ -994,7 +991,6 @@ impl Registry {
             }
         };
 
-        // Drop the lock before executing
         drop(tools);
 
         let schema = Arc::new(custom_definition.map_or_else(
@@ -1146,8 +1142,6 @@ impl Registry {
                     Self::tool_lifecycle_fields("blocked", name, resolved_name, &input, &ctx);
                 fields.push(("block_reason".to_string(), format!("{error:#}")));
                 crate::logging::event_warn("TOOL_LIFECYCLE", fields);
-                // A refusal at the human gate is the outcome of this call, so a
-                // codemode run lists it (as failed) next to the calls that ran.
                 if let Some((ledger, seq)) = codemode {
                     let refused: Result<ToolOutput> = Err(error);
                     let now = std::time::Instant::now();
@@ -1235,7 +1229,6 @@ impl Registry {
             .guard_context_overflow(&ctx.session_id, output, codemode.is_some())
             .await?;
         match approval_note.as_deref() {
-            // A script reads the typed value, never this text, so the note travels beside it.
             Some(note) if codemode.is_some() => {
                 let metadata = output.metadata.get_or_insert_with(|| serde_json::json!({}));
                 if let Some(metadata) = metadata.as_object_mut() {

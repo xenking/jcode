@@ -395,7 +395,6 @@ fn resolve_effort(
 ) -> Result<Option<String>, PlacementRefusal> {
     let wanted =
         clean(request.effort.as_deref()).or_else(|| clean(owner.default_effort.as_deref()));
-    // Local spawn default when neither the request nor config names one.
     let wanted = wanted.unwrap_or("low").to_owned();
     let runtime_name = super::provider_name_for_effort(&offer.api_method, offer.route.provider());
     let owner_cap = super::strictest_effort_cap(

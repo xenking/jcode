@@ -108,8 +108,6 @@ def main():
     def daemon_pid():
         return h.state["processes"]["server"]["pid"]
 
-    # An attached terminal restarts a daemon that goes away. That is a client
-    # start, which step 4 covers, so close it for the earlier steps.
     h.tmux("kill-session", "-t", "verify")
     wait_for(lambda: not alive(h.state["processes"]["tmux"]["pid"]), "terminal shutdown", 10)
     first = wait_for(server_id, "the run's own daemon")
@@ -117,7 +115,6 @@ def main():
     keepalive = KeepAlive([str(x) for x in serve], dict(h.env, JCODE_SERVE_SUPERVISED="1"),
                           h.root / "workspace", h.evidence / "supervised.log")
     try:
-        # 1. Another daemon owns the socket.
         keepalive.begin()
         time.sleep(POLL + 3)
         require(keepalive.starts == 1 and keepalive.exits == [],
@@ -125,7 +122,6 @@ def main():
         require(server_id() == first and alive(first_pid), "The supervised start disturbed the daemon")
         receipt["1_waits_beside_a_live_daemon"] = {"daemon": first, "supervised_pid": keepalive.child.pid}
 
-        # 2. Killed by something other than the owner: it comes back by itself.
         os.killpg(first_pid, signal.SIGTERM)
         wait_for(lambda: not alive(first_pid), "the first daemon's exit", 20)
         second = wait_for(lambda: (i := server_id()) and i != first and i, "supervised takeover",
@@ -135,7 +131,6 @@ def main():
                                                           "pid": supervised_pid}
         require(not stop_records(), "An external kill left an owner stop record")
 
-        # 3. The owner stops it: KeepAlive restarts the process, which stays down.
         starts_before = keepalive.starts
         stop = subprocess.run([str(h.binary), "--no-update", "--no-selfdev", "--socket", str(socket_path),
                                "server", "stop", "--force"], env=h.env, capture_output=True, text=True,
@@ -160,7 +155,6 @@ def main():
         require(not stop_records(), "The client's start did not consume the owner stop record")
         receipt["4_one_daemon_with_a_client_start"] = {"daemon": third, "pid": client_daemon.pid}
 
-        # 5. That daemon is killed by something else: supervision takes over again.
         os.killpg(client_daemon.pid, signal.SIGTERM)
         wait_for(lambda: client_daemon.poll() is not None, "the client daemon's exit", 20)
         fourth = wait_for(lambda: (i := server_id()) and i != third and i,

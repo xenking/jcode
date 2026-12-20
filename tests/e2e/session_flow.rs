@@ -113,7 +113,6 @@ async fn resume_session_restores_persisted_compaction_for_provider_context() -> 
             .join("\n---\n");
         assert!(joined.contains("recent preserved turn"));
         assert!(joined.contains("continue from the restored session"));
-        // Text-summary recovery keeps bounded user excerpts, not stale assistant turns.
         assert_eq!(joined.matches("older user turn").count(), 1);
         assert!(!joined.contains("older assistant turn"));
 
@@ -131,7 +130,6 @@ async fn test_simple_response() -> Result<()> {
     let _env = setup_test_env()?;
     let provider = MockProvider::new();
 
-    // Queue a simple response
     provider.queue_response(vec![
         StreamEvent::TextDelta("Hello! ".to_string()),
         StreamEvent::TextDelta("How can I help?".to_string()),
@@ -264,7 +262,6 @@ async fn test_clear_preserves_debug_for_resumed_debug_session() -> Result<()> {
     subscribe_client(&mut client).await?;
     let resume_id = client.resume_session(&debug_session_id).await?;
 
-    // Drain resume completion so clear() events are unambiguous.
     let mut saw_resume_history = false;
     let resume_deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < resume_deadline {

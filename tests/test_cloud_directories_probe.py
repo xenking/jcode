@@ -122,7 +122,6 @@ class CloudDirectoriesTests(unittest.TestCase):
     def test_large_snapshot_skips_transcript_and_nested_metadata(self):
         self.session('large')
         path = self.state / 'sessions' / 'large.json'
-        # Exercise the real >32MiB failure found on the persistent cloud VM.
         with path.open('w') as stream:
             stream.write('{"messages":[{"working_dir":"/wrong","is_debug":true,"content":"')
             stream.write('x' * (33 * 1024 * 1024))

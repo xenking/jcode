@@ -229,7 +229,6 @@ impl AgentProfileConfig {
         let pick = |user: &Option<String>, builtin: &Option<String>| {
             user.clone().or_else(|| builtin.clone())
         };
-        // A user file replaces built-in inline text, and vice versa.
         let (instructions, instructions_file) =
             if self.instructions.is_some() || self.instructions_file.is_some() {
                 (self.instructions.clone(), self.instructions_file.clone())

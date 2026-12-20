@@ -98,8 +98,6 @@ pub fn group_effort_variant_routes(routes: Vec<ModelRoute>) -> Vec<ModelRoute> {
     use std::collections::HashMap;
 
     type Key = (String, String, Option<String>, String);
-    // A route's group and its own level. An id with no level is the stem
-    // itself, so a bare `grok-4.7` beside `grok-4.7-low` is one model.
     let member_of = |route: &ModelRoute| -> (Key, Option<&'static str>) {
         let (stem, level) = match split_effort_variant(&route.model) {
             Some((stem, level)) => (stem, Some(level)),
@@ -126,7 +124,6 @@ pub fn group_effort_variant_routes(routes: Vec<ModelRoute>) -> Vec<ModelRoute> {
     }
     levels.retain(|_, found| found.len() >= 2);
 
-    // Slot index per group, so the row keeps the position of its first member.
     let mut slots: HashMap<Key, usize> = HashMap::new();
     let mut out: Vec<ModelRoute> = Vec::with_capacity(routes.len());
     for route in routes {
@@ -290,7 +287,6 @@ mod tests {
             split_effort_variant("claude-opus-5-thinking-xhigh"),
             Some(("claude-opus-5-thinking".into(), "xhigh"))
         );
-        // Cursor's older ids put the level before `-thinking`.
         assert_eq!(
             split_effort_variant("claude-4.6-opus-high-thinking"),
             Some(("claude-4.6-opus-thinking".into(), "high"))
@@ -355,7 +351,6 @@ mod tests {
             grouped[0].reasoning_efforts.as_deref(),
             Some(&["low", "high"].map(String::from)[..])
         );
-        // A lone level beside its bare id is no choice: both stay.
         let lone = group_effort_variant_routes(["grok-4.7", "grok-4.7-low"].map(route).into());
         assert_eq!(lone.len(), 2);
     }
@@ -464,11 +459,9 @@ mod tests {
         assert_eq!(index.levels("lone-high"), Vec::<&str>::new());
         assert_eq!(index.level_of("m-medium"), Some("medium"));
         assert_eq!(index.level_of("plain"), None);
-        // The row opens on the default level, then keeps the one running.
         assert_eq!(index.select("m", "plain").as_deref(), Some("m-high"));
         assert_eq!(index.select("m", "m-low").as_deref(), Some("m-low"));
         assert_eq!(index.select("m", "other-low").as_deref(), Some("m-high"));
-        // A concrete id, a lone level, an unknown id and a listed bare id pass through.
         assert_eq!(index.select("m-low", "plain"), None);
         assert_eq!(index.select("lone-high", "plain"), None);
         assert_eq!(index.select("nope", "plain"), None);

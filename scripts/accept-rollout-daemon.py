@@ -348,7 +348,6 @@ def foreign_desktop_refusal(root, old, new):
         host.start()
         source = root / "dev-desktop.c"
         source.write_text(DEV_DESKTOP_C)
-        # Not under target/debug: live supervisors watch that path on this host.
         dev = root / "checkout/dev-build/jcode-desktop"
         dev.parent.mkdir(parents=True)
         subprocess.run(["cc", str(source), "-o", str(dev)], check=True)

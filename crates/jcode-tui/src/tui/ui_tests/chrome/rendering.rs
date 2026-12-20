@@ -770,7 +770,6 @@ fn test_light_theme_adapted_frame_has_readable_contrast() {
             ratatui::style::Color::Indexed(n) => crate::tui::color_support::indexed_to_rgb(n),
             _ => return None,
         };
-        // Perceived luminance approximation.
         Some((0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32) / 255.0)
     }
 
@@ -823,7 +822,6 @@ fn test_light_theme_adapted_frame_has_readable_contrast() {
         let Some(fg_lum) = channel_lum(cell.fg) else {
             continue;
         };
-        // Reset bg on a light terminal is near-white (lum ~1.0).
         let bg_lum = channel_lum(cell.bg).unwrap_or(1.0);
         assert!(
             (fg_lum - bg_lum).abs() > 0.2,
@@ -884,7 +882,6 @@ fn test_configured_palette_recolors_a_real_rendered_frame() {
         terminal.backend().buffer().clone()
     }
 
-    // The palette is process-global, so always restore it, even on failure.
     struct Restore;
     impl Drop for Restore {
         fn drop(&mut self) {
@@ -896,7 +893,6 @@ fn test_configured_palette_recolors_a_real_rendered_frame() {
     jcode_tui_style::set_palette(jcode_tui_style::Palette::default());
     let baseline = render();
 
-    // Recolor the user role to a color nothing in the default palette is near.
     let mut palette = jcode_tui_style::Palette::default();
     palette.set(jcode_tui_style::Role::User, (250, 40, 200));
     jcode_tui_style::set_palette(palette);
@@ -940,7 +936,6 @@ fn test_configured_palette_recolors_a_real_rendered_frame() {
         "Ristretto user background must be painted"
     );
 
-    // Restore the default palette and verify the transcript still renders.
     jcode_tui_style::set_palette(jcode_tui_style::Palette::default());
     assert!(text_of(&render()).contains("hello there"));
 }

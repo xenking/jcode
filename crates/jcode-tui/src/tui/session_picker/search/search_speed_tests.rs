@@ -204,7 +204,6 @@ fn benchmark_resume_search_speed() {
         picker.search_active = true;
         let mut keys = Vec::new();
         for _ in 0..samples {
-            // Prefix setup is outside timing. Measure a real final keystroke.
             picker.search_query = "quart".into();
             picker.rebuild_items();
             let start = Instant::now();

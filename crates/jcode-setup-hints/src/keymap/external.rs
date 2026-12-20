@@ -50,8 +50,6 @@ fn apply_modifier(token: &str, mods: &mut Mods, hyper_mods: Mods) -> bool {
         "shift" => mods.shift = true,
         // "hyper" is an app-defined alias for some bundle of real modifiers.
         "hyper" => *mods = mods.or(hyper_mods),
-        // "fn" is not representable as a jcode modifier; ignore it so the rest of
-        // the chord still parses.
         "fn" | "function" => {}
         _ => return false,
     }
@@ -85,7 +83,6 @@ fn chord_from_tokens<'a>(
             continue;
         }
         if !apply_modifier(token, &mut mods, hyper_mods) {
-            // Last non-modifier token wins as the key.
             key = Some(token.to_string());
         }
     }
@@ -197,7 +194,6 @@ pub fn parse_aerospace(text: &str) -> Vec<DiscoveredBinding> {
             continue;
         };
         for (chord_str, action_val) in bindings {
-            // AeroSpace separates modifiers and key with '-'.
             let Some(chord) = chord_from_tokens(chord_str.split('-'), Mods::default()) else {
                 continue;
             };
@@ -240,10 +236,6 @@ pub fn read_aerospace() -> Vec<DiscoveredBinding> {
     Vec::new()
 }
 
-// ---------------------------------------------------------------------------
-// skhd (~/.config/skhd/skhdrc or ~/.skhdrc)
-// ---------------------------------------------------------------------------
-
 /// Parse an skhd config into discovered bindings. skhd lines look like:
 ///
 /// ```text
@@ -262,7 +254,6 @@ pub fn parse_skhd(text: &str) -> Vec<DiscoveredBinding> {
         if line.is_empty() || line.starts_with('#') || line.starts_with("::") {
             continue;
         }
-        // Activation is everything before the first ':' that starts the command.
         let Some(colon) = line.find(':') else {
             continue;
         };
@@ -271,10 +262,8 @@ pub fn parse_skhd(text: &str) -> Vec<DiscoveredBinding> {
         if activation.is_empty() {
             continue;
         }
-        // Strip an optional leading mode list ("mode_name <") if present.
         let activation = activation.rsplit('<').next().unwrap_or(activation).trim();
 
-        // Split modifiers from key on the first '-'. Modifiers use '+'.
         let (mods_part, key_part) = match activation.split_once('-') {
             Some((m, k)) => (m, k),
             None => ("", activation),
@@ -310,10 +299,6 @@ pub fn read_skhd() -> Vec<DiscoveredBinding> {
     }
     Vec::new()
 }
-
-// ---------------------------------------------------------------------------
-// Aggregation
-// ---------------------------------------------------------------------------
 
 /// Read every supported external app's bindings on this machine.
 pub fn read_external_bindings() -> Vec<DiscoveredBinding> {
@@ -449,7 +434,6 @@ cmd + shift - j : yabai -m window --swap south\n\
 
     #[test]
     fn skhd_keyless_modifier_only_is_skipped() {
-        // A bare modifier with no key cannot form a chord.
         let binds = parse_skhd("cmd - : noop\n");
         assert!(binds.is_empty());
     }

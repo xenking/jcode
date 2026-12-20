@@ -391,10 +391,8 @@ mod tests {
             }"#,
         )
         .expect("Muse native catalog should parse");
-        // Hidden entry filtered.
         assert_eq!(models.len(), 2, "is_hidden models must be dropped");
         assert!(!models.iter().any(|m| m.id == "muse-spark-contrib"));
-        // Nested limit.context preserved verbatim, not guessed Wonder Full 1_007_997.
         let spark = models.iter().find(|m| m.id == "muse-spark-1.3").unwrap();
         assert_eq!(spark.name, "Muse Spark 1.3");
         assert_eq!(spark.context_length, Some(1_048_576));
@@ -508,11 +506,9 @@ mod tests {
             ]
         }"#;
         let models = parse_openai_compatible_models_response(fixture).unwrap();
-        // hidden + non-text filtered -> 2 chat models
         assert_eq!(models.len(), 2);
         assert!(models.iter().any(|m| m.id == "muse-spark-1.3"));
         assert!(models.iter().any(|m| m.id == "muse-wonder-1.0"));
-        // Wonder context is verbatim 1_007_997, not a guessed Wonder Full id.
         assert_eq!(
             models
                 .iter()

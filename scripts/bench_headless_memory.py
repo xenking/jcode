@@ -49,10 +49,6 @@ def log(msg: str) -> None:
     print(f"[{time.strftime('%H:%M:%S')}] {msg}", file=sys.stderr, flush=True)
 
 
-# ---------------------------------------------------------------------------
-# jcode
-# ---------------------------------------------------------------------------
-
 def debug_cmd(sock_path: str, cmd: str, session_id: str | None = None, timeout: float = 600) -> str:
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     sock.settimeout(timeout)
@@ -68,7 +64,6 @@ def debug_cmd(sock_path: str, cmd: str, session_id: str | None = None, timeout: 
         if not chunk:
             break
         data += chunk
-        # Responses are newline-delimited; skip non-final events.
         while b"\n" in data:
             line, data = data.split(b"\n", 1)
             if not line.strip():
@@ -402,7 +397,6 @@ class CodexSession(JsonLineProc):
         def done(ev: dict):
             method = ev.get("method", "")
             if "id" in ev and method:
-                # Server-initiated request (approval etc): decline so the turn continues.
                 self.send({"jsonrpc": "2.0", "id": ev["id"], "result": {"decision": "decline"}})
                 return None
             if ev.get("id") == rid and "error" in ev:

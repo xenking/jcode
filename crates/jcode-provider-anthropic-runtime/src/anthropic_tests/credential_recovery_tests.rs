@@ -85,8 +85,6 @@ async fn rejected_refresh_preserves_access_until_real_expiry() {
     let refresh = "test-permanently-rejected-refresh";
     jcode_base::auth::refresh_state::record_permanent_rejection("claude", refresh, "invalid_grant")
         .unwrap();
-    // The store assigns a numbered label on insertion. Reuse that label to
-    // expire the active account, not a new, inactive second account.
     let mut label = String::new();
     for expired in [false, true] {
         label =

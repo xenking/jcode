@@ -603,8 +603,6 @@ impl MultiProvider {
         // of silently falling through to an unrelated saved manual API key.
         for ready in [true, false] {
             for key in pool.partition(&keys).0 {
-                // Exclusion is authoritative even if a malformed saved pool also
-                // lists the same billing identity among its members.
                 if pool.excluded.iter().any(|excluded| excluded == key) {
                     continue;
                 }

@@ -70,15 +70,11 @@ assert_line() {
   fi
 }
 
-# 32,768 free + 393,216 inactive + 32,768 speculative 16 KiB pages =
-# 7,168 MiB available. At 1,792 MiB/job, memory limits an 8-CPU Mac to 4 jobs.
 output=$(run_setup)
 assert_line "$output" 'os=Darwin'
 assert_line "$output" 'build_jobs_status=adaptive:4 (cpus=8, mem_avail=7168MiB, budget=1792MiB/job)'
 assert_line "$output" 'cargo_build_jobs=4'
 
-# Both documented overrides bypass memory probing, with JCODE_BUILD_JOBS taking
-# precedence when both are present.
 output=$(run_setup TEST_VM_STAT_MODE=failed CARGO_BUILD_JOBS=7)
 assert_line "$output" 'build_jobs_status=override:7'
 assert_line "$output" 'cargo_build_jobs=7'

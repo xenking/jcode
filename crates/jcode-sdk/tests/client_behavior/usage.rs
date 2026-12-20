@@ -162,7 +162,6 @@ fn run_usage_replaces_previous_cache_counters_and_pricing() {
         ((20, 5), Some(Unpriced)),
         ((20, 5), Some(Partial)),
         ((20, 5), None),
-        // A silent final response displaces both counters and the receipt.
         ((0, 0), Some(Partial)),
     ] {
         let usage = latest_usage(counts, latest);

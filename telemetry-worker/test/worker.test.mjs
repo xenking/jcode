@@ -1,8 +1,3 @@
-// Tests for the telemetry worker's dual-write + D1 self-defense behavior.
-// Run with: node --test test/
-//
-// The worker module is plain ESM with injected bindings (env.DB, env.FIREHOSE),
-// so it can be exercised without wrangler by passing mocks.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
@@ -124,8 +119,6 @@ function makeR2() {
   };
 }
 
-// Minimal D1 mock. `plan` lets tests fail specific statements or set the
-// reported database size.
 function makeDb(plan = {}) {
   const executed = [];
   const sizeAfter = plan.sizeAfter ?? 1000;
@@ -338,8 +331,6 @@ function makeCtx() {
   };
 }
 
-// Position of `column` in an `INSERT ... (col1, col2, ...) VALUES` statement,
-// matching the bound values array. Returns -1 when the column is absent.
 function columnIndex(sql, column) {
   const match = sql.match(/\(([^)]+)\)\s*VALUES/i);
   if (!match) return -1;
@@ -361,13 +352,12 @@ test("event is dual-written: firehose point + D1 insert", async () => {
 
   assert.equal(firehose.points.length, 1);
   const point = firehose.points[0];
-  // index1 = telemetry_id (sampling key)
   assert.deepEqual(point.indexes, ["11111111-2222-3333-4444-555555555555"]);
   // FIREHOSE_SCHEMA blob positions (append-only contract):
-  assert.equal(point.blobs[0], "onboarding_step"); // blob1 = event
-  assert.equal(point.blobs[7], "auth_failed"); // blob8 = step
-  assert.equal(point.blobs[8], "testprov"); // blob9 = auth_provider
-  assert.equal(point.blobs[10], "callback_timeout"); // blob11 = auth_failure_reason
+  assert.equal(point.blobs[0], "onboarding_step");
+  assert.equal(point.blobs[7], "auth_failed");
+  assert.equal(point.blobs[8], "testprov");
+  assert.equal(point.blobs[10], "callback_timeout");
   assert.equal(point.blobs.length, 20);
   assert.equal(point.doubles.length, 20);
 
@@ -474,7 +464,7 @@ test("session_end persists todo telemetry into session_details", async () => {
 });
 
 test("turn token fallback binds NULL in details and keeps the numeric firehose layout", async () => {
-  const db = makeDb(); // No token columns on the parent events table.
+  const db = makeDb();
   const firehose = makeFirehose();
   const body = makeBody({ event: "turn_end", event_id: "partial-turn", output_tokens: 0, total_tokens: 14 });
   const response = await worker.fetch(postRequest(body), { DB: db, FIREHOSE: firehose }, makeCtx());
@@ -655,7 +645,6 @@ test("SQLITE_FULL-class insert failure schedules an emergency prune", async () =
   const ctx = makeCtx();
 
   await worker.fetch(postRequest(makeBody()), { DB: db, FIREHOSE: firehose }, ctx);
-  // The prune is scheduled via ctx.waitUntil; drain it and check DELETEs ran.
   await Promise.all(ctx.waited);
 
   assert.ok(
@@ -965,10 +954,6 @@ test("unknown event type is rejected", async () => {
   assert.equal(response.status, 400);
 });
 
-// ---------------------------------------------------------------------------
-// Website analytics events (web_pageview / web_cta_click)
-// ---------------------------------------------------------------------------
-
 function makeWebBody(overrides = {}) {
   return {
     event: "web_pageview",
@@ -1187,10 +1172,10 @@ test("web events are firehosed to FIREHOSE_WEB with visitor_id as index1", async
   const point = webFirehose.points[0];
   assert.deepEqual(point.indexes, ["aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"]);
   // FIREHOSE_WEB_SCHEMA blob positions (append-only contract):
-  assert.equal(point.blobs[0], "web_cta_click"); // blob1 = event
-  assert.equal(point.blobs[7], "/pricing"); // blob8 = path
-  assert.equal(point.blobs[9], "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"); // blob10 = visitor_id
-  assert.equal(point.blobs[13], "install"); // blob14 = cta
+  assert.equal(point.blobs[0], "web_cta_click");
+  assert.equal(point.blobs[7], "/pricing");
+  assert.equal(point.blobs[9], "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+  assert.equal(point.blobs[13], "install");
 });
 
 test("web_vital validates, caps, stores, and appends firehose fields", async () => {
@@ -1221,10 +1206,10 @@ test("web_vital validates, caps, stores, and appends firehose fields", async () 
   assert.ok(!detailInsert.values.some((value) => String(value).includes("token=secret")));
 
   const point = webFirehose.points[0];
-  assert.equal(point.blobs[17], "LCP"); // blob18 = metric_name
-  assert.equal(point.blobs[18], "poor"); // blob19 = rating
-  assert.equal(point.blobs[19], ""); // blob20 = error_kind
-  assert.equal(point.doubles[1], 300_000); // double2 = metric_value
+  assert.equal(point.blobs[17], "LCP");
+  assert.equal(point.blobs[18], "poor");
+  assert.equal(point.blobs[19], "");
+  assert.equal(point.doubles[1], 300_000);
 });
 
 test("web_vital accepts only standard finite nonnegative metrics and ratings", async () => {
@@ -1274,7 +1259,7 @@ test("web_error stores only an allowed coarse classification", async () => {
     const detailInsert = db.executed.find(({ sql }) => /INSERT OR IGNORE INTO web_details/.test(sql));
     assert.ok(detailInsert.values.includes(error_kind));
     assert.ok(!detailInsert.values.some((value) => /private|secret|cdn\.example|ycombinator/.test(String(value))));
-    assert.equal(webFirehose.points[0].blobs[19], error_kind); // blob20
+    assert.equal(webFirehose.points[0].blobs[19], error_kind);
   }
 
   const rejected = await worker.fetch(
@@ -1302,10 +1287,6 @@ test("scheduled retention prunes funnel events and redacts conversion joins afte
     /DELETE FROM install_details WHERE event_id IN/.test(sql) && values[0] === "install_funnel"
   ));
 });
-
-// ---------------------------------------------------------------------------
-// Token subscription plan events
-// ---------------------------------------------------------------------------
 
 function makeSubscriptionBody(overrides = {}) {
   return makeBody({
@@ -1469,7 +1450,6 @@ test("country is taken from request.cf and rolled up per day", async () => {
   );
   assert.equal(response.status, 200);
 
-  // Geo firehose point: blob2 = country, normalized to uppercase.
   assert.equal(geo.points.length, 1);
   assert.equal(geo.points[0].blobs[0], "install");
   assert.equal(geo.points[0].blobs[1], "DE");
@@ -1493,8 +1473,6 @@ test("lifecycle events stamp last_country on the DAU rollup", async () => {
   const dau = db.executed.find(({ sql }) => /INSERT INTO daily_active_users/.test(sql));
   assert.ok(dau, "daily_active_users rollup should be written");
   assert.ok(columnIndex(dau.sql, "last_country") >= 0, "last_country column should be present");
-  // last_country is the final bound placeholder (raw_active is a literal 1, so
-  // column positions and bind positions are intentionally not aligned).
   assert.equal(dau.values[dau.values.length - 1], "JP");
 });
 

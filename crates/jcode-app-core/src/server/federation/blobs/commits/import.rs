@@ -125,7 +125,6 @@ impl VerifiedImport {
                 .quarantine
                 .keep(repo, self.hash)
                 .map_err(PublishError::Refused)?;
-            // From the first publication onward, never claim a clean refusal on I/O failure.
             let reused_paths = pack.publish().map_err(PublishError::Unknown)?;
             if reused_paths {
                 check_closure(repo.closure_command(), &range.head.to_string())
@@ -241,8 +240,6 @@ impl Quarantine {
         fs::create_dir_all(&pack_dir)?;
         let temp = NamedTempFile::new_in(&pack_dir)?.into_temp_path();
         let keep = destination.with_extension("keep");
-        // A keep file pins the verified pack until its ref is durable. Do not
-        // take ownership of a keep file already created by a different writer.
         let keep = match temp.persist_noclobber(&keep) {
             Ok(()) => Some(TempPath::from_path(keep)),
             Err(error) if error.error.kind() == ErrorKind::AlreadyExists => None,

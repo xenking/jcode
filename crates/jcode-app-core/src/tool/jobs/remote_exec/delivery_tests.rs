@@ -265,7 +265,6 @@ impl Provider for UsageTransport {
             yield Ok(StreamEvent::InputIncludesCache(false));
             yield Ok(usage(90));
             yield Ok(StreamEvent::MeteredCost(Some(123_456)));
-            // A different fork changes the selection, not this RPC's transport.
             *selection.lock().unwrap() = "other";
             yield Ok(StreamEvent::RetryRollback { attempt: 1, max: 2 });
             yield Ok(StreamEvent::InputIncludesCache(true));
@@ -294,7 +293,6 @@ async fn reverse_usage_round_trip_keeps_transport_layout_but_not_prices_across_r
             .unwrap();
         drop(tx);
 
-        // Inspect the actual worker bytes, including fields the gateway might ignore.
         let mut bytes = Vec::new();
         transport::write_frames(&mut bytes, rx).await.unwrap();
         peer.get_mut().write_all(&bytes).await.unwrap();
@@ -378,7 +376,6 @@ async fn replacing_the_dispatch_slot_preserves_the_original_callback_socket() {
         timeout(LIMIT, stream.next()).await.unwrap(),
         Some(Ok(StreamEvent::NativeToolCall { .. }))
     ));
-    // No Arc other than the pending request keeps the original Client alive.
     let (replacement, mut next) = attach(session).await;
     slot.sender()
         .unwrap()
@@ -447,7 +444,6 @@ async fn identical_callback_ids_on_two_inferences_do_not_cross_or_outlive_the_so
     .await;
     assert!(handle.await.unwrap().is_none());
     assert!(b.sender().is_none());
-    // The first stream is not being polled while the foreground tool runs.
     drop(peer);
     timeout(LIMIT, tx_a.closed()).await.unwrap();
     assert!(first.next().await.unwrap().is_err());

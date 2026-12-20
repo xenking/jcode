@@ -118,7 +118,6 @@ fn fit_geometry_height_bound_image_narrows_proportionally() {
     let (rows, cols) = fit_geometry(1000, 4000, 100, 40);
     let cap = ((40u32 * MAX_VIEWPORT_FRACTION_PERCENT as u32) / 100) as u16;
     assert!(rows <= cap);
-    // Width-bound it would be ~100 cols; height-bound it must be far less.
     assert!(cols < 50, "height-bound image should be narrow, got {cols}");
     assert!(cols > 2, "image must occupy some columns, got {cols}");
 }
@@ -302,9 +301,6 @@ fn expand_level_caps_grow_monotonically() {
 
 #[test]
 fn expanded_level_upscales_a_small_mermaid_render() {
-    // Mermaid's content-hugging PNG can be much smaller than the available
-    // transcript width. The old geometry refused to exceed native pixels,
-    // so clicking changed the level and toast but not the displayed size.
     let fit = fit_geometry_anchored(100, 100, 80, ImageExpandLevel::Fit);
     let large = fit_geometry_anchored(100, 100, 80, ImageExpandLevel::Large);
 
@@ -379,8 +375,6 @@ fn payload_registry_roundtrips() {
 #[test]
 fn payload_registry_evicts_by_byte_budget() {
     let mut reg = PayloadRegistry::new();
-    // Payloads sized so ~5 of them exceed the byte budget long before the
-    // 512-entry count bound.
     let payload = "x".repeat(PAYLOAD_REGISTRY_MAX_BYTES / 4);
     for id in 0..8u64 {
         reg.insert(id, "image/png", &payload);
@@ -394,9 +388,7 @@ fn payload_registry_evicts_by_byte_budget() {
     }
     // Newest payload always survives.
     assert!(reg.get(7).is_some(), "newest payload must not be evicted");
-    // Oldest payloads were evicted to make room.
     assert!(reg.get(0).is_none(), "oldest payload should be evicted");
-    // A single payload larger than the whole budget still gets stored.
     let mut solo = PayloadRegistry::new();
     let huge = "y".repeat(PAYLOAD_REGISTRY_MAX_BYTES + 1);
     solo.insert(99, "image/png", &huge);
@@ -509,7 +501,6 @@ fn overflow_slot_keeps_the_newest_request() {
 /// is never staged twice. Draws must keep working afterwards.
 #[test]
 fn materialize_releases_payload_and_blocks_restaging() {
-    // Distinct payload so this test's id cannot collide with others.
     let id = mermaid::inline_image_id("image/png", MATERIALIZE_PNG_B64_RELEASE);
     register_payload(id, "image/png", MATERIALIZE_PNG_B64_RELEASE);
     assert!(
@@ -521,7 +512,6 @@ fn materialize_releases_payload_and_blocks_restaging() {
         PAYLOAD_REGISTRY.lock().unwrap().get(id).is_none(),
         "payload must be released after materialization"
     );
-    // Prepare passes keep calling register_payload; it must stay empty.
     register_payload(id, "image/png", MATERIALIZE_PNG_B64_RELEASE);
     assert!(
         PAYLOAD_REGISTRY.lock().unwrap().get(id).is_none(),
@@ -554,7 +544,6 @@ fn payload_registry_remove_keeps_accounting_consistent() {
         bytes_with_both - ("image/png".len() + "AAAA".len()),
         "byte accounting must shrink by exactly the removed entry"
     );
-    // Removing an absent id is a no-op.
     reg.remove(42);
     assert_eq!(reg.map.len(), 1);
 }
@@ -709,8 +698,6 @@ fn unplaced_items_falls_back_for_missing_anchor_targets() {
     ];
 
     let unplaced = anchored.unplaced_items(&messages);
-    // tool-missing (1) + prompt ordinal 5 (1) + unanchored (1) = 3.
-    // tool-present and prompt 0 are placed in the body, not here.
     assert_eq!(unplaced.len(), 3);
 }
 
@@ -718,7 +705,6 @@ fn unplaced_items_falls_back_for_missing_anchor_targets() {
 fn anchored_image_lines_round_trip_through_region_scan() {
     let items = vec![item(600, 400)];
     let lines = anchored_image_lines(&items, 80, true, &AllFit);
-    // Find the marker line and verify its geometry parse.
     let parsed: Vec<(u64, u16, u16)> = lines
         .iter()
         .filter_map(mermaid::parse_inline_image_placeholder)
@@ -729,7 +715,6 @@ fn anchored_image_lines_round_trip_through_region_scan() {
     let (expected_rows, expected_cols) = fit_geometry_anchored(600, 400, 80, ImageExpandLevel::Fit);
     assert_eq!(rows, expected_rows);
     assert_eq!(cols, expected_cols);
-    // Marker line is followed by rows-1 blank placeholder lines.
     let marker_idx = lines
         .iter()
         .position(|line| mermaid::parse_inline_image_placeholder(line).is_some())

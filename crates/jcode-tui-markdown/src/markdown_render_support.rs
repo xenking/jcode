@@ -85,10 +85,6 @@ pub fn extract_copy_targets_from_rendered_lines(lines: &[Line<'static>]) -> Vec<
             });
             continue;
         }
-        // Blockquote lines render flush-left with a `│ ` gutter (repeated when
-        // nested). Code/math frame bodies also use the gutter, but those are
-        // consumed by the `┌─` frame branch above, so any gutter line reached
-        // here belongs to a blockquote.
         if is_blockquote_gutter_line(&text) {
             let start = idx;
             let mut content_lines = Vec::new();
@@ -99,10 +95,6 @@ pub fn extract_copy_targets_from_rendered_lines(lines: &[Line<'static>]) -> Vec<
                     idx += 1;
                     continue;
                 }
-                // Nested quotes (and multi-paragraph quotes) render a blank
-                // separator line between gutter runs. Bridge blank lines when
-                // the run resumes with another gutter line so the whole quote
-                // gets a single badge.
                 if line_text.trim().is_empty() {
                     let mut probe = idx + 1;
                     while probe < lines.len() && line_plain_text(&lines[probe]).trim().is_empty() {
@@ -176,7 +168,6 @@ pub(super) fn render_table_aligned(
 
     let mut lines = Vec::new();
 
-    // Calculate column widths
     let num_cols = rows.iter().map(|r| r.len()).max().unwrap_or(0);
     let mut col_widths: Vec<usize> = vec![0; num_cols];
 
@@ -188,9 +179,7 @@ pub(super) fn render_table_aligned(
         }
     }
 
-    // Apply max width constraint if specified
     if let Some(max_w) = max_width {
-        // Account for separators: " │ " = 3 chars between each column
         let separator_space = if num_cols > 1 { (num_cols - 1) * 3 } else { 0 };
         let available = max_w.saturating_sub(separator_space);
 
@@ -218,9 +207,6 @@ pub(super) fn render_table_aligned(
         }
     }
 
-    // Render each row. Cells that exceed their allocated column width are
-    // wrapped into multiple physical lines instead of being truncated, so table
-    // output remains bounded to the terminal width without hiding content.
     for (row_idx, row) in rows.iter().enumerate() {
         let wrapped_cells: Vec<Vec<String>> = row
             .iter()
@@ -271,7 +257,6 @@ pub(super) fn render_table_aligned(
                     }
                 };
 
-                // Header row gets bold styling
                 let style = if row_idx == 0 {
                     Style::default().fg(bold_color()).bold()
                 } else {
@@ -287,7 +272,6 @@ pub(super) fn render_table_aligned(
             lines.push(Line::from(spans).left_aligned());
         }
 
-        // Add separator after header row
         if row_idx == 0 {
             let separator: String = col_widths
                 .iter()
@@ -384,7 +368,6 @@ pub fn render_table_with_width(rows: &[Vec<String>], max_width: usize) -> Vec<Li
 pub(super) fn highlight_code_cached(code: &str, lang: Option<&str>) -> Vec<Line<'static>> {
     let hash = hash_code(code, lang);
 
-    // Check cache first
     if let Ok(cache) = HIGHLIGHT_CACHE.lock()
         && let Some(lines) = cache.get(hash)
     {
@@ -394,13 +377,11 @@ pub(super) fn highlight_code_cached(code: &str, lang: Option<&str>) -> Vec<Line<
         return lines;
     }
 
-    // Cache miss - do the highlighting
     if let Ok(mut state) = MARKDOWN_DEBUG.lock() {
         state.stats.highlight_cache_misses += 1;
     }
     let lines = highlight_code(code, lang);
 
-    // Store in cache
     if let Ok(mut cache) = HIGHLIGHT_CACHE.lock() {
         cache.insert(hash, lines.clone());
     }
@@ -412,7 +393,6 @@ pub(super) fn highlight_code_cached(code: &str, lang: Option<&str>) -> Vec<Line<
 pub(super) fn highlight_code(code: &str, lang: Option<&str>) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
 
-    // Try to find syntax for the language
     let syntax = lang
         .and_then(|l| SYNTAX_SET.find_syntax_by_token(l))
         .unwrap_or_else(|| SYNTAX_SET.find_syntax_plain_text());
@@ -428,7 +408,6 @@ pub(super) fn highlight_code(code: &str, lang: Option<&str>) -> Vec<Line<'static
                 lines.push(Line::from(syntect_ranges_to_spans(ranges)));
             }
             Err(_) => {
-                // Fallback to plain text
                 lines.push(Line::from(Span::styled(
                     line.to_string(),
                     Style::default().fg(code_fg()),
@@ -449,8 +428,6 @@ fn syntect_ranges_to_spans(ranges: Vec<(SynStyle, &str)>) -> Vec<Span<'static>> 
     for (style, text) in ranges {
         let style = syntect_to_ratatui_style(style);
         if let Some(last) = spans.last_mut() {
-            // Whitespace shows no foreground colour, so a whitespace run can
-            // join either neighbour when background and modifiers match.
             let same_ink = last.style.bg == style.bg
                 && last.style.add_modifier == style.add_modifier
                 && last.style.sub_modifier == style.sub_modifier
@@ -516,7 +493,7 @@ pub fn highlight_file_lines(
     let lines: Vec<&str> = content.lines().collect();
 
     for (i, line) in lines.iter().enumerate() {
-        let line_num = i + 1; // 1-indexed
+        let line_num = i + 1;
         if let Ok(ranges) = highlighter.highlight_line(line, &SYNTAX_SET)
             && line_numbers.contains(&line_num)
         {

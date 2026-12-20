@@ -176,7 +176,6 @@ fn prefilter(pat: &[char], hay: &[char], max_err: u8) -> bool {
         }
     }
 
-    // Stage 2: multiplicity-aware counting for candidates that passed.
     let mut ascii = [0u16; 128];
     let mut other: Vec<char> = Vec::new();
     for &c in hay {
@@ -528,8 +527,6 @@ pub fn fuzzy_score_tokens(needle: &str, haystack: &str) -> Option<i32> {
 /// then bound insertions, deletions, substitutions and adjacent transpositions.
 pub fn search_word_is_close(needle: &str, word: &str) -> bool {
     let word = word.trim_matches(|c: char| !c.is_alphanumeric());
-    // Common short ASCII queries allow exactly one edit. Resolve that at
-    // the first mismatch instead of allocating two vectors and filling a DP table.
     if (4..=8).contains(&needle.len()) && needle.is_ascii() && word.is_ascii() {
         let (a, b) = (needle.as_bytes(), word.as_bytes());
         if a.len().abs_diff(b.len()) > 1 {
@@ -675,7 +672,6 @@ impl PreparedTokenQuery {
                 || (word.meaningful >= 4
                     && word.chars.iter().all(|c| c.is_alphabetic())
                     && haystack.split_whitespace().any(|token| {
-                        // Bound DP work for pasted URLs and minified data.
                         token.chars().count() <= 128
                             && search_word_is_close(&literal, token)
                             && score_prepared_word(word, token, &mut scratch).is_some()
@@ -834,7 +830,6 @@ mod tests {
 
     #[test]
     fn literal_substring_outranks_typo_match_in_another_field() {
-        // `neon` is a one-transposition typo of `none`; the literal hit must win.
         let literal =
             fuzzy_score_tokens("gemini neon", "google/gemini-4-neon (high) Google").unwrap();
         let typo =
@@ -893,11 +888,8 @@ mod tests {
 
     #[test]
     fn weak_scattered_matches_are_discarded() {
-        // All chars are present but scattered mid-token with long gaps: reject.
         assert!(fuzzy_score("mrca", "premium-orchestra-cathedral").is_none());
-        // Boundary-aligned acronym matches remain valid.
         assert!(fuzzy_score("aeiu", "america-external-input-utility").is_some());
-        // Clean subsequence and light typos still pass.
         assert!(fuzzy_score("gpt5", "gpt-5-codex").is_some());
         assert!(fuzzy_score("sonet", "claude-sonnet-4.5").is_some());
     }
@@ -915,7 +907,6 @@ mod tests {
             fuzzy_score_tokens("opus 5 api", "claude-opus-4-5-2025 anthropic-api responses")
                 .is_some()
         );
-        // Unrelated models still do not match.
         assert!(fuzzy_score_tokens("opus 5 api", "gpt-5.5 openai api").is_none());
     }
 

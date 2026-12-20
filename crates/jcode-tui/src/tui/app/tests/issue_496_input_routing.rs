@@ -25,7 +25,6 @@ fn test_cancel_command_idle_reports_nothing_to_cancel() {
         "expected nothing-to-cancel notice, got: {}",
         last.content
     );
-    // Regression: this used to fall through to skill parsing.
     assert!(
         !last.content.contains("Unknown skill"),
         "'/cancel' must not be parsed as a skill: {}",
@@ -131,11 +130,9 @@ fn test_command_palette_suppressed_while_api_key_prompt_pending() {
         "only /cancel may be suggested while a login prompt is pending"
     );
 
-    // Non-slash input (the key itself) gets no suggestions at all.
     app.set_input_for_test("sk-or-abc");
     assert!(app.command_suggestions().is_empty());
 
-    // Prefixes of /cancel keep the single suggestion; other commands do not.
     app.set_input_for_test("/can");
     assert_eq!(app.command_suggestions().len(), 1);
     app.set_input_for_test("/model");
@@ -168,7 +165,6 @@ fn test_menu_number_rejected_as_api_key() {
         ),
         "API key prompt must remain pending after rejecting menu-number input"
     );
-    // Nothing was persisted.
     assert!(jcode_env::var("OPENROUTER_API_KEY").map_or(true, |v| v != "1"));
 }
 

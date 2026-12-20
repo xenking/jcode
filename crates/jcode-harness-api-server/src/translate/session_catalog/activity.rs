@@ -74,8 +74,6 @@ impl BridgeState {
             let context = entry.context.get_or_insert_with(Default::default);
             context.activity.get_or_insert(activity).last_message_at_ms =
                 activity.last_message_at_ms;
-            // Only fill absent activity. A concurrent save that already wrote
-            // the new field, including an explicit null, wins.
             if connection.is_none()
                 && let Some(path) = Self::recent_session_index_path()
             {

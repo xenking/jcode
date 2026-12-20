@@ -34,7 +34,6 @@ pub(super) fn resolve_acp_skill_invocation(
     text: &str,
 ) -> Option<(String, Option<String>)> {
     let trimmed = text.trim_end();
-    // Like built-in commands, a leading space escapes skill interpretation.
     let normalized = if let Some(rest) = trimmed.strip_prefix('$') {
         format!("/{rest}")
     } else if trimmed.starts_with('/') {

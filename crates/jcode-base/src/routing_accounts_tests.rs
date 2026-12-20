@@ -53,7 +53,6 @@ fn saved_logins_are_routed_in_pool_priority_order_without_any_entry() {
 
     let routing = effective(&RoutingConfig::default(), &three_logins(), &pool);
 
-    // The page's order: priority tiers, the user's placement within a tier.
     assert_eq!(
         ids(&routing),
         ["claude:panda", "claude:fox", "claude:otter"]
@@ -107,7 +106,6 @@ fn an_entry_overrides_only_what_it_sets() {
                 priority: Some(PriorityConfig::Flat(9)),
                 ..AccountConfig::default()
             },
-            // Not a saved login: kept as written.
             AccountConfig {
                 id: "opencode-go:work".into(),
                 kind: Some(AccountKind::Metered),
@@ -148,7 +146,6 @@ fn an_icon_tells_accounts_of_one_provider_apart_and_a_lone_account_shows_none() 
     assert_eq!(icon_in(&lone, "claude:fox"), None);
     assert_eq!(icon_in(&lone, "openai:otter"), None);
 
-    // An icon the owner set himself stays on a lone account.
     let configured = RoutingConfig {
         accounts: vec![AccountConfig {
             id: "claude:fox".into(),
@@ -271,7 +268,6 @@ fn metered_keys_are_not_routed_until_the_user_puts_them_on_the_list() {
         ]
     );
 
-    // Placing a key on the page is what adds it, after the logins it follows.
     let placed = AccountPool {
         members: vec!["claude:claude-otter".into(), "opencode-go:second".into()],
         ..pool
@@ -321,7 +317,6 @@ fn an_account_list_written_by_hand_keeps_routing_exactly_what_it_names() {
     };
     let routing = effective(&written, &work_logins(), &pool_for(&work_logins()));
     assert_eq!(routing.mode, RoutingMode::Auto);
-    // The four he wrote keep their priorities; only the keys nobody listed leave.
     assert_eq!(
         ids(&routing),
         [
@@ -340,7 +335,6 @@ fn an_account_list_written_by_hand_keeps_routing_exactly_what_it_names() {
         assert_eq!(priority_of(&routing, account), Some(priority), "{account}");
     }
 
-    // A key he did write down stays routed even though the page keeps it manual.
     let mut with_key = written;
     with_key
         .accounts
@@ -364,7 +358,6 @@ fn auto_switch_off_means_routing_is_off_whatever_the_config_says() {
         effective(&auto, &three_logins(), &manual).mode,
         RoutingMode::Off
     );
-    // The list itself is kept for when the switch goes back on.
     assert_eq!(ids(&effective(&auto, &three_logins(), &manual)).len(), 3);
     assert_eq!(
         effective(&auto, &three_logins(), &pool_for(&three_logins())).mode,

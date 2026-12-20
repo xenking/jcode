@@ -22,7 +22,6 @@ impl Registry {
                     2
                 } else {
                     let dist = levenshtein(&needle, &hay);
-                    // Only suggest near-misses, scaled to the longer name.
                     let threshold = (hay.len().max(needle.len()) / 3).max(2);
                     if dist <= threshold {
                         3 + dist

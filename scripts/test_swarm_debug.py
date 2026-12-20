@@ -27,7 +27,6 @@ def send_cmd(cmd, session_id=None, timeout=10):
 
     sock.send((json.dumps(req) + '\n').encode())
 
-    # Read response with non-blocking to handle slow responses
     data = b''
     sock.setblocking(False)
     start = time.time()
@@ -36,7 +35,6 @@ def send_cmd(cmd, session_id=None, timeout=10):
             chunk = sock.recv(4096)
             if chunk:
                 data += chunk
-                # Check if we have a complete JSON response
                 try:
                     resp = json.loads(data.decode())
                     sock.close()
@@ -89,12 +87,10 @@ def test_basic_swarm_commands():
         ok, output = send_cmd(cmd)
         if ok:
             print(f"  ✓ {cmd}: {desc}")
-            # Verify output is valid JSON
             try:
                 parsed = json.loads(output) if output and output.strip() not in ['', '{}'] else output
                 passed += 1
             except json.JSONDecodeError:
-                # Some outputs might be plain strings
                 passed += 1
         else:
             print(f"  ✗ {cmd}: {desc} - FAILED: {output[:100]}")
@@ -109,11 +105,9 @@ def test_swarm_touches_timestamps():
     passed = 0
     failed = 0
 
-    # Check touches output format (even if empty)
     ok, output = send_cmd("swarm:touches")
     if ok:
         touches = json.loads(output)
-        # Check that if there are touches, they have timestamp_unix
         if len(touches) > 0:
             if 'timestamp_unix' in touches[0]:
                 print("  ✓ swarm:touches includes timestamp_unix field")
@@ -148,7 +142,6 @@ def test_swarm_member_timestamps():
             print("  ⚠ No members to test (empty swarm)")
             return 1, 0
 
-        # Check for timestamp fields
         sample = members[0]
         required_fields = ['joined_secs_ago', 'status_changed_secs_ago']
 
@@ -173,10 +166,8 @@ def test_swarm_session_details():
     passed = 0
     failed = 0
 
-    # Test with a made-up session ID - should return an error gracefully
     ok, output = send_cmd("swarm:session:nonexistent_session_123")
     if not ok:
-        # Error is expected for nonexistent session
         if "not found" in output.lower() or "unknown" in output.lower() or "no session" in output.lower():
             print("  ✓ swarm:session handles unknown session gracefully")
             passed += 1
@@ -196,7 +187,6 @@ def test_swarm_context_timestamps():
     passed = 0
     failed = 0
 
-    # Check context output format (even if empty)
     ok, output = send_cmd("swarm:context")
     if ok:
         contexts = json.loads(output)
@@ -224,7 +214,6 @@ def test_swarm_proposals():
     passed = 0
     failed = 0
 
-    # Test basic proposals list
     ok, output = send_cmd("swarm:proposals")
     if ok:
         try:
@@ -238,7 +227,6 @@ def test_swarm_proposals():
         print(f"  ✗ swarm:proposals failed: {output[:100]}")
         failed += 1
 
-    # Test proposals for a swarm
     ok, output = send_cmd("swarm:proposals:/tmp")
     if ok:
         try:
@@ -337,7 +325,6 @@ def test_swarm_help():
     passed = 0
     failed = 0
 
-    # Check for documented commands
     commands_to_check = [
         "swarm:proposals",
         "swarm:touches:swarm:",
@@ -365,7 +352,6 @@ def test_event_commands():
     passed = 0
     failed = 0
 
-    # Test events:count
     ok, output = send_cmd("events:count")
     if ok:
         data = json.loads(output)
@@ -379,7 +365,6 @@ def test_event_commands():
         print(f"  ✗ events:count failed: {output[:80]}")
         failed += 1
 
-    # Test events:types
     ok, output = send_cmd("events:types")
     if ok:
         data = json.loads(output)
@@ -393,7 +378,6 @@ def test_event_commands():
         print(f"  ✗ events:types failed: {output[:80]}")
         failed += 1
 
-    # Test events:recent
     ok, output = send_cmd("events:recent")
     if ok:
         events = json.loads(output)
@@ -403,7 +387,6 @@ def test_event_commands():
         print(f"  ✗ events:recent failed: {output[:80]}")
         failed += 1
 
-    # Test events:recent:10
     ok, output = send_cmd("events:recent:10")
     if ok:
         events = json.loads(output)
@@ -413,7 +396,6 @@ def test_event_commands():
         print(f"  ✗ events:recent:10 failed: {output[:80]}")
         failed += 1
 
-    # Test events:since:0
     ok, output = send_cmd("events:since:0")
     if ok:
         events = json.loads(output)
@@ -430,7 +412,6 @@ def main():
     print("Swarm Debug Socket Test Suite")
     print("=" * 60)
 
-    # Check socket exists
     if not os.path.exists(SOCKET_PATH):
         print(f"\n✗ Debug socket not found at {SOCKET_PATH}")
         print("Make sure jcode server is running with debug control enabled.")

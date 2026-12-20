@@ -32,7 +32,6 @@ fn configured_colors_survive_a_real_config_file_round_trip() {
         "the generated config should point at the palette generator"
     );
 
-    // A user setting colors by hand, alongside an unrelated existing setting.
     std::fs::write(
         &path,
         "[display]\ncentered = false\n\n[display.colors]\nerror = \"#1050f0\"\nai = \"#ffaa00\"\n",
@@ -122,7 +121,6 @@ fn reported_display_config_survives_a_real_config_file_round_trip() {
         loaded.display.reasoning_display(),
         jcode_config_types::ReasoningDisplayMode::Current
     );
-    // "inline" is the inline-only mode: no dedicated diagram widget.
     assert_eq!(
         loaded.display.diagram_mode,
         jcode_config_types::DiagramDisplayMode::None

@@ -516,8 +516,6 @@ pub(super) fn handle_todos_view_command(app: &mut App, trimmed: &str) -> bool {
     };
 
     match arg {
-        // Default: show the todo list as an inline chat card (toggles off when
-        // the card is already the latest message).
         "" | "card" => {
             app.toggle_todo_card();
         }
@@ -625,7 +623,6 @@ fn hash_background_tasks(tasks: &[crate::tui::ui::TodoCardBackgroundTask]) -> u6
             crate::logging::warn(&format!(
                 "Cannot fingerprint todo background tasks: {error}"
             ));
-            // Avoid mistaking a failed encoding for an empty task list.
             tasks.len().hash(&mut hasher);
         }
     }
@@ -684,7 +681,6 @@ fn hash_todo_card_agents(agents: &[crate::tui::ui::TodoCardAgent]) -> u64 {
         serde_json::to_string(&agent.live_status)
             .unwrap_or_default()
             .hash(&mut hasher);
-        // Hash every displayed age, including quiet activity and scoped waits.
         for age in [agent.age_secs, agent.activity_age_secs, agent.wait_age_secs] {
             age.map(|age| if age < 60 { age } else { age / 60 * 60 })
                 .hash(&mut hasher);

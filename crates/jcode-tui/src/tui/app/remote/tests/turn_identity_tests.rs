@@ -468,7 +468,6 @@ fn old_completion_and_error_cannot_idle_newer_external_turn() {
         ));
         assert!(app.is_processing);
     }
-    // Request IDs are intentionally unrelated to the authoritative turn ID.
     handle_server_event(
         &mut app,
         scoped("runtime", 2, ServerEvent::Done { id: 999 }),

@@ -97,8 +97,6 @@ impl App {
         match code {
             KeyCode::Up => {
                 if index == 0 {
-                    // Past the oldest queued prompt: restore the draft and let
-                    // ordinary prompt history handle this Up.
                     self.cancel_queued_prompt_edit(remote).await;
                     return false;
                 }
@@ -140,7 +138,6 @@ impl App {
             .unwrap_or_default();
         attachments.extend(new_attachments);
         if content.trim().is_empty() && prepared.images.is_empty() && attachments.is_empty() {
-            // An empty composer is not a prompt: keep the queued item as it was.
             self.restore_queued_prompt_draft(edit, remote).await;
             self.set_status_notice("Kept queued prompt unchanged");
             return true;
@@ -201,8 +198,6 @@ impl App {
         let Some(prompt) = self.server_queued_prompts.get(index).cloned() else {
             return;
         };
-        // Switching items keeps the draft captured when editing began and
-        // moves the daemon hold to the newly selected prompt.
         let (draft, cursor_pos, images) = match self.queued_prompt_edit.take() {
             Some(previous) => {
                 if let Err(error) = remote

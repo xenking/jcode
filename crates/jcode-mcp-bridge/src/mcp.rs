@@ -18,7 +18,6 @@ pub fn handle_jsonrpc_message(engine: &ToolEngine, message: Value) -> Option<Val
     };
     let params = message.get("params").cloned().unwrap_or_else(|| json!({}));
 
-    // Notifications carry no `id` and never produce a response.
     let req_id = id?;
 
     match method {

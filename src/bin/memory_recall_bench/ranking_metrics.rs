@@ -32,5 +32,3 @@ pub(super) fn ndcg_at(ranked: &[String], rel: &HashSet<&String>, k: usize) -> f3
     }
     if idcg == 0.0 { 0.0 } else { dcg / idcg }
 }
-
-// ---------------- helpers ----------------

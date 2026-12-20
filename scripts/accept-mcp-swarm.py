@@ -47,7 +47,6 @@ def role_provider(self):
         return content
 
     users = [i for i, m in enumerate(messages) if m.get("role") == "user"]
-    # A worker is forked from the root's history; its own task is the last user message.
     last_user = text(messages[users[-1]]) if users else ""
     since = messages[users[-1] + 1:] if users else messages
     called = any(m.get("tool_calls") for m in since if m.get("role") == "assistant")
@@ -81,7 +80,6 @@ def main():
     with tempfile.TemporaryDirectory(prefix="jcode-mcp-swarm-", dir="/tmp") as temp:
         root = pathlib.Path(temp).resolve()
         run = T.Run(args.binary, root, "swarm", T.approval_servers(root, "swarm"), "")
-        # Long enough for the cards to be answered, short enough to fail fast.
         run.env["JCODE_MCP_APPROVAL_ATTACH_WAIT_SECS"] = "5"
         try:
             client = None
@@ -122,7 +120,6 @@ def main():
                 (keep / "cards.json").write_text(json.dumps(cards, indent=2))
             client.close()
         except BaseException:
-            # The temp dir is removed on exit: show why before it goes.
             logs = sorted((run.root / "jcode" / "logs").glob("*.log"))
             lines = logs[-1].read_text().splitlines() if logs else []
             print("--- jcode log tail ---\n" + "\n".join(lines[-60:]), file=sys.stderr)

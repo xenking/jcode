@@ -53,7 +53,6 @@ fn token_usage_respects_turn_fences_and_repeat_bootstraps() {
     ));
     assert!(matches!(frames[1].event, ApiEvent::TurnDone { .. }));
 
-    // Nor may a bare request or rollback invalidate current scoped usage.
     state.legacy_event_to_api(&started("runtime", 4));
     state.legacy_event_to_api(&scoped("runtime", 4, tokens));
     state.legacy_event_to_api(&request);

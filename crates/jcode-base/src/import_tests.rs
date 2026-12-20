@@ -871,7 +871,6 @@ fn test_import_opencode_session_creates_jcode_snapshot() {
     )
     .unwrap();
 
-    // Modern OpenCode (Go storage) keeps message body text in part files.
     std::fs::write(
         user_part_dir.join("prt-user.json"),
         concat!(
@@ -1043,12 +1042,10 @@ fn test_reimporting_claude_session_preserves_jcode_continuation() {
         )
         .unwrap();
 
-    // First selection imports the transcript.
     let imported = import_session_from_file(&transcript_path, "claude-continued").unwrap();
     assert_eq!(imported.message_count(), 2);
     let imported_id = imported_claude_code_session_id("claude-continued");
 
-    // User resumes inside jcode and appends a jcode-only follow-up message.
     let mut session = Session::load(&imported_id).unwrap();
     session.append_stored_message(StoredMessage {
         memory: None,
@@ -1106,9 +1103,6 @@ fn test_import_cursor_session_creates_jcode_snapshot() {
     let temp = tempfile::TempDir::new().unwrap();
     let _home = EnvVarGuard::set_path("JCODE_HOME", temp.path());
 
-    // Cursor stores transcripts at
-    // ~/.cursor/projects/<project>/agent-transcripts/<uuid>/<uuid>.jsonl where the
-    // project dir encodes the cwd with `-` separators.
     let session_id = "11111111-2222-3333-4444-555555555555";
     let transcript_dir = temp.path().join(format!(
         "external/.cursor/projects/tmp-cursor-demo/agent-transcripts/{session_id}"
@@ -1146,7 +1140,6 @@ fn test_import_cursor_session_creates_jcode_snapshot() {
         "expected assistant text to import: {all_text:?}"
     );
 
-    // Resolving the resume target should import and remap to the jcode snapshot.
     let resumed = crate::import::resolve_resume_target_to_jcode(
         &jcode_session_types::ResumeTarget::CursorSession {
             session_id: session_id.to_string(),

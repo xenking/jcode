@@ -192,7 +192,6 @@ impl App {
             return;
         }
         if todos.iter().any(|todo| todo.status != "completed") {
-            // Work in flight: arm (or keep) the long-task timer.
             self.subscribe_nudge
                 .todo_started
                 .get_or_insert_with(Instant::now);
@@ -319,7 +318,6 @@ mod tests {
     #[test]
     fn weekly_gate_blocks_within_a_week_and_allows_after() {
         let week = NUDGE_INTERVAL.as_secs();
-        // Fresh state (never shown, last_shown 0) allows immediately.
         assert!(weekly_gate_allows(0, week));
         assert!(weekly_gate_allows(0, u64::MAX));
         assert!(weekly_gate_allows(1_000, 1_000 + week));
@@ -334,19 +332,15 @@ mod tests {
         let gate = crate::todo::ConfidenceState::Validated;
         // Empty list never qualifies.
         assert!(!long_task_todos_qualify(&[]));
-        // Incomplete item disqualifies.
         assert!(!long_task_todos_qualify(&[
             todo("completed", Some(gate)),
             todo("in_progress", Some(gate)),
         ]));
-        // Low completion confidence disqualifies ("quality gate failed").
         assert!(!long_task_todos_qualify(&[todo(
             "completed",
             Some(crate::todo::ConfidenceState::Plausible)
         )]));
-        // Missing confidence disqualifies.
         assert!(!long_task_todos_qualify(&[todo("completed", None)]));
-        // All completed at/above the gate qualifies.
         assert!(long_task_todos_qualify(&[
             todo("completed", Some(gate)),
             todo("completed", Some(crate::todo::ConfidenceState::Verified)),

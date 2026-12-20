@@ -183,8 +183,6 @@ async fn sdk_tries_each_login_once_per_turn_even_with_a_sibling_model() -> anyho
     assert_eq!(*relay.calls.lock().unwrap(), [0, 1]);
     assert!(error.to_string().contains("account 1"), "{error:#}");
 
-    // No persistent cooldown: a separate user turn starts on B and may
-    // try A again, but must not bounce back to B after A fails.
     let error = process_message_with_server_failover(agent, "next", vec![], None, tx, true)
         .await
         .unwrap_err();

@@ -236,7 +236,6 @@ fn test_openai_service_tiers_scoped_disk_cache() {
             Some(Default::default())
         );
         assert_eq!(cached_openai_service_tiers_for_scope("tiers-missing"), None);
-        // A subsequent snapshot replaces old claims, rather than leaking them.
         persist_openai_model_catalog_for_scope(
             "tiers-a",
             &OpenAIModelCatalog {
@@ -450,7 +449,6 @@ fn test_anthropic_catalog_refresh_scopes_retry_and_empty_retention() {
         assert!(!begin_anthropic_model_catalog_refresh_for_scope(api));
         assert!(begin_anthropic_model_catalog_refresh_for_scope(oauth));
         finish_anthropic_model_catalog_refresh_for_scope(api);
-        // A failed fetch releases in-flight but remains retry-throttled.
         assert!(!begin_anthropic_model_catalog_refresh_for_scope(api));
         populate_anthropic_models_for_scope(oauth, vec!["claude-cached-success".into()]);
         finish_anthropic_model_catalog_refresh_for_scope(oauth);

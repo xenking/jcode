@@ -541,7 +541,6 @@ async fn idle_cache_expiry_shakes_at_ttl_before_the_next_user_turn() {
             .1
             .is_none()
     );
-    // Token growth due solely to a new prompt is not another cache expiry.
     let large_prompt = "new prompt ".repeat(80_000);
     agent.add_message(
         Role::User,
@@ -645,7 +644,6 @@ async fn prompt_arriving_during_idle_fold_joins_it_without_shaking() {
 async fn cold_request(configured_ttl: u64) {
     let _guard = crate::storage::lock_test_env();
     let (_home, mut agent, before) = fixture(configured_ttl, 315_000, 5_000).await;
-    // 315k prose + 100k tool output + the family's system overhead and per-call framing.
     assert!((430_000..460_000).contains(&before), "fixture: {before}");
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let tx = crate::stream_batching::BatchingSender::new(tx, agent.session_id().into());
@@ -1126,7 +1124,6 @@ async fn a_cold_cache_does_not_shake_for_a_few_percent() {
     assert_eq!(dividers.len(), 1, "one cold-cache notice: {dividers:?}");
     assert!(dividers[0].starts_with("cache cold · "), "{}", dividers[0]);
 
-    // A retried request is the same cold cache: no second notice.
     agent.messages_for_provider(None).await.unwrap();
     let stored = agent
         .session

@@ -29,8 +29,6 @@ impl Agent {
                 expected
             );
         }
-        // If the requested model was rejected, even the correct account
-        // might be on a different model or billing method.
         anyhow::ensure!(
             !self.unresolved_relay_route(),
             "Could not restore this serverless session's saved route locally. Select a local model with /model before sending a request."

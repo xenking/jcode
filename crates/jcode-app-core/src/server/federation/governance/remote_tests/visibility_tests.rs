@@ -380,8 +380,6 @@ async fn tagged_membership_entry_is_only_visible_to_its_own_swarm() {
             .all(|seat| seat.id != fixture.remote_seat)
     );
 
-    // Coordinator session moves from swarm A to swarm B while its roster row
-    // stays. Sync B first, then A.
     {
         let mut swarms = fixture.gov.swarm.swarms_by_id.write().await;
         swarms.get_mut("native").unwrap().remove(COORD);
@@ -626,7 +624,6 @@ async fn coordinator_leave_and_row_removal_overlap_emit_one_seat_left() {
         .get_mut("native")
         .unwrap()
         .remove(COORD);
-    // Touch inspect so both inputs are reconciled before the subscriber reads.
     let _ = request(
         &fixture.gov,
         CLIENT,

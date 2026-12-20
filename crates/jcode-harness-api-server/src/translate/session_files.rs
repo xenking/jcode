@@ -226,10 +226,6 @@ impl BridgeState {
         }
         let root = Self::session_root(session_id)?;
         let needle = query.to_ascii_lowercase();
-        // Scan a bounded project-wide set before applying the name filter.
-        // Stopping at `limit * 10` made a query incorrectly return no results
-        // whenever the matching directory happened to sort later in a large
-        // repository.
         Ok(Self::walk_files(&root, MAX_WALK_FILES)
             .into_iter()
             .filter_map(|path| {

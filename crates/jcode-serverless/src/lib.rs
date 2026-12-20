@@ -87,7 +87,6 @@ mod tests {
             b"SECRET_B_TRANSCRIPT"
         );
 
-        // Tenant B cannot traverse into Tenant A's directory.
         assert!(b.resolve("../tenant-a/sessions/s1.json").is_err());
         assert!(b.resolve("/etc/passwd").is_err());
     }

@@ -23,10 +23,8 @@ mod win;
 struct ComputerInput {
     #[serde(alias = "op")]
     action: String,
-    // discovery
     #[serde(default)]
     category: Option<String>,
-    // coordinates
     #[serde(default)]
     x: Option<f64>,
     #[serde(default)]
@@ -39,7 +37,6 @@ struct ComputerInput {
     w: Option<f64>,
     #[serde(default)]
     h: Option<f64>,
-    // text / keys
     #[serde(default)]
     text: Option<String>,
     #[serde(default)]
@@ -50,7 +47,6 @@ struct ComputerInput {
     dy: Option<i32>,
     #[serde(default)]
     depth: Option<u32>,
-    // AX / scoping
     #[serde(default)]
     app: Option<String>,
     #[serde(default)]
@@ -68,7 +64,6 @@ struct ComputerInput {
     // windows
     #[serde(default)]
     window_id: Option<i64>,
-    // scripting / wait / system
     #[serde(default)]
     script: Option<String>,
     #[serde(default)]
@@ -203,7 +198,6 @@ fn is_mutating(action: &str) -> bool {
 fn run(input: ComputerInput) -> Result<ToolOutput> {
     let action = input.action.as_str();
 
-    // dry_run: for mutating actions, report the intended target and stop.
     if input.dry_run == Some(true) && is_mutating(action) {
         return Ok(ToolOutput::new(format!(
             "[dry_run] would perform '{action}' (no action taken). \
@@ -212,17 +206,14 @@ fn run(input: ComputerInput) -> Result<ToolOutput> {
     }
 
     let result = dispatch(action, &input);
-    // Cap large textual outputs to protect context (images are unaffected).
     result.map(|o| cap_output(o, 16_000))
 }
 
 #[cfg(target_os = "macos")]
 fn dispatch(action: &str, input: &ComputerInput) -> Result<ToolOutput> {
     match action {
-        // ---- discovery & setup ----
         "discover" => discover::discover(input.category.as_deref()),
 
-        // ---- observe ----
         "screenshot" => screen::screenshot(),
         "ocr" => screen::ocr(input.region),
         "window_screenshot" => {
@@ -240,7 +231,6 @@ fn dispatch(action: &str, input: &ComputerInput) -> Result<ToolOutput> {
             )
         }
 
-        // ---- coordinate input (visible) ----
         "move" => {
             let (x, y) = require_xy(input)?;
             input::move_to(x, y)?;
@@ -319,7 +309,6 @@ fn dispatch(action: &str, input: &ComputerInput) -> Result<ToolOutput> {
             Ok(ToolOutput::new(format!("{action} {keys}")))
         }
 
-        // ---- AX background actions (Tier 1) ----
         "find_element" => {
             let app = input
                 .app
@@ -382,7 +371,6 @@ fn dispatch(action: &str, input: &ComputerInput) -> Result<ToolOutput> {
         "minimize_window" => win::minimize_window(req_app(input)?),
         "close_window" => win::close_window(req_app(input)?),
 
-        // ---- clipboard / scripting / system (Tier 3/4) ----
         "get_clipboard" => sys::get_clipboard(),
         "set_clipboard" => {
             let t = input

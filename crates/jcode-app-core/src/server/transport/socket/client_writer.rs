@@ -48,8 +48,6 @@ pub(super) fn side_panel_for_client(
         for page in &mut snapshot.pages {
             if page.format == crate::side_panel::SidePanelPageFormat::Pdf {
                 page.format = crate::side_panel::SidePanelPageFormat::Markdown;
-                // This is a generated fallback, not a linked Markdown file.
-                // Otherwise old TUIs re-read binary PDF bytes as text on change.
                 page.source = crate::side_panel::SidePanelPageSource::Ephemeral;
             }
             page.pdf_data = None;

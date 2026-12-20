@@ -22,7 +22,6 @@ pub(super) fn half(image: &RgbImage) -> RgbImage {
     if source.len() != stride * height as usize {
         return image::imageops::thumbnail(image, width / 2, height / 2);
     }
-    // Use the same factory as imageops so color-space metadata is retained.
     let mut output = image.buffer_with_dimensions(width / 2, height / 2);
     let target = output.as_mut();
     let mut y = 0usize;

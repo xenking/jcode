@@ -151,16 +151,13 @@ fn first_three_launches_can_include_hotkey_notice_too() {
     let (_, message) = hints.display_message.expect("expected display message");
     assert!(!message.contains("Alt+C"));
     assert!(message.contains("Cmd+;"));
-    // The notice should make clear the hotkey works globally, not just inside jcode.
     assert!(message.contains("system-wide"));
-    // All three launch hotkeys should be mentioned.
     assert!(message.contains("Cmd+'"));
     assert!(message.contains("Cmd+Shift+'"));
 }
 
 #[test]
 fn default_resolved_hotkeys_match_legacy_three() {
-    // With no config, the resolver reproduces the historical three hotkeys.
     let resolved = launch_hotkeys::resolve_launch_hotkeys(
         &jcode_config_types::LaunchHotkeysConfig::default(),
         "/usr/local/bin/jcode",
@@ -170,7 +167,6 @@ fn default_resolved_hotkeys_match_legacy_three() {
     let chords: Vec<&str> = resolved.iter().map(|r| r.chord.as_str()).collect();
     assert_eq!(chords, vec!["cmd+;", "cmd+'", "cmd+shift+'"]);
 
-    // Home launch passes no extra subcommand; self-dev passes `self-dev`.
     let home = launch_hotkeys::shell_command_for(&resolved[0], "/usr/local/bin/jcode");
     assert!(home.starts_with("cd \"$HOME\"; "));
     assert!(!home.contains("self-dev"));
@@ -186,7 +182,6 @@ fn default_resolved_hotkeys_match_legacy_three() {
 
 #[test]
 fn baked_repo_hotkey_cds_into_fixed_dir() {
-    // A config-baked per-repo hotkey opens a fixed directory.
     let config = jcode_config_types::LaunchHotkeysConfig {
         enabled: Some(true),
         imported: true,
@@ -215,14 +210,11 @@ fn baked_repo_hotkey_cds_into_fixed_dir() {
 fn should_record_last_dir_skips_home_only() {
     use std::path::Path;
     let home = Path::new("/Users/jeremy");
-    // Home itself is skipped (Cmd+; already covers home).
     assert!(!super::should_record_last_dir(home, Some(home)));
-    // Any other project dir is recorded for Cmd+'.
     assert!(super::should_record_last_dir(
         Path::new("/Users/jeremy/projects/foo"),
         Some(home)
     ));
-    // With no known home, always record.
     assert!(super::should_record_last_dir(home, None));
 }
 
@@ -257,7 +249,6 @@ fn install_writes_executable_scripts_and_plan() {
         assert_eq!(mode & 0o111, 0o111, "script should be executable");
     }
 
-    // Only the self-dev (3rd) script invokes the self-dev subcommand.
     let selfdev = std::fs::read_to_string(&plan[2].script).unwrap();
     assert!(selfdev.contains("self-dev"));
     let home = std::fs::read_to_string(&plan[0].script).unwrap();
@@ -306,9 +297,7 @@ fn macos_terminal_notice_only_fires_for_default_terminal_app() {
     assert_eq!(title, "Terminal");
     assert!(message.contains("Terminal.app renders jcode poorly"));
     assert!(message.contains("Ghostty"));
-    // It is a plain notice, not an AI handoff prompt.
     assert!(hints.auto_send_message.is_none());
-    // The nudge is marked handled so it only ever shows once.
     assert!(state.mac_ghostty_guided);
     assert!(state.mac_ghostty_dismissed);
 }
@@ -329,7 +318,6 @@ fn macos_terminal_notice_silent_for_modern_terminals() {
             macos_terminal_notice(&mut state, terminal).is_none(),
             "{terminal:?} should not be nudged"
         );
-        // Even when silent, the nudge is marked handled so we never re-check it.
         assert!(state.mac_ghostty_guided);
         assert!(state.mac_ghostty_dismissed);
     }
@@ -348,7 +336,6 @@ fn nudge_budget_caps_at_max_and_persists() {
         state.terminal_nudge_count = shown;
     }
 
-    // After MAX_TERMINAL_NUDGES, we stop asking even without an explicit dismiss.
     assert_eq!(state.terminal_nudge_count, MAX_TERMINAL_NUDGES);
     assert!(!state.nudge_budget_remaining());
 }
@@ -390,32 +377,27 @@ fn load_from_defaults_when_both_missing() {
 
 #[test]
 fn conflict_hint_decision_warns_only_when_conflicts_change() {
-    // No conflicts ever: empty == empty => stay silent.
     assert_eq!(
         conflict_hint_decision("", ""),
         ConflictHintDecision::Unchanged
     );
 
-    // New conflicts where there were none: warn.
     assert_eq!(
         conflict_hint_decision("keybindings.model_switch_next|ctrl+tab|ctrl+tab", ""),
         ConflictHintDecision::Warn
     );
 
-    // Same conflicts as last time: stay silent.
     let sig = "keybindings.model_switch_next|ctrl+tab|ctrl+tab";
     assert_eq!(
         conflict_hint_decision(sig, sig),
         ConflictHintDecision::Unchanged
     );
 
-    // Conflicts resolved since last time (had some, now none): update silently.
     assert_eq!(
         conflict_hint_decision("", sig),
         ConflictHintDecision::ResolvedSilently
     );
 
-    // Conflict set changed (different conflicts): warn again.
     assert_eq!(
         conflict_hint_decision("keybindings.scroll_up|ctrl+k|ctrl+k", sig),
         ConflictHintDecision::Warn
@@ -451,7 +433,6 @@ fn keymap_conflict_hint_full_path_debounces_and_persists_signature() {
     let cfg = KeybindingsConfig::default();
     let mut state = SetupHintsState::default();
 
-    // 1) First time with a real conflict: warn + state changes.
     let conflicting = snapshot(vec![term("ctrl+tab", "next_tab")]);
     let (hint, changed) = keymap_conflict_hint_for(&cfg, &conflicting, &mut state);
     assert!(hint.is_some(), "should warn on first conflict");
@@ -461,7 +442,6 @@ fn keymap_conflict_hint_full_path_debounces_and_persists_signature() {
     assert!(body.contains("keybindings.model_switch_next"));
     assert!(!state.keymap_conflict_signature.is_empty());
 
-    // 2) Same conflict again: debounced, no state change.
     let (hint2, changed2) = keymap_conflict_hint_for(&cfg, &conflicting, &mut state);
     assert!(hint2.is_none(), "same conflict set must not re-warn");
     assert!(!changed2, "no state change when nothing changed");
@@ -478,7 +458,6 @@ fn keymap_conflict_hint_full_path_debounces_and_persists_signature() {
 fn glyph_safe_notice_shows_once_then_debounces() {
     let mut state = SetupHintsState::default();
 
-    // First launch in a fragile terminal: disclose the tradeoff and persist.
     let (hint, changed) = glyph_safe_notice_for(true, &mut state);
     assert!(
         hint.is_some(),
@@ -491,7 +470,6 @@ fn glyph_safe_notice_shows_once_then_debounces() {
     assert!(body.contains("quantizes colors"));
     assert!(body.contains("JCODE_GLYPH_SAFE_MODE=off"));
 
-    // Subsequent launches: debounced, no repeat.
     let (hint2, changed2) = glyph_safe_notice_for(true, &mut state);
     assert!(hint2.is_none(), "must not re-disclose on later launches");
     assert!(!changed2);
@@ -560,7 +538,6 @@ fn launch_hotkey_notice_hides_individually_learned_bindings() {
         row("cmd+'", "last project", false),
     ];
     let mut usage = std::collections::HashMap::new();
-    // cmd+; used enough to be considered learned; cmd+' still new.
     usage.insert("cmd+;".to_string(), LAUNCH_HOTKEY_LEARNED_USES);
     let lines = launch_hotkey_notice_lines(&rows, &usage, 1).expect("one binding still new");
     assert_eq!(lines.len(), 1);

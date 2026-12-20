@@ -105,7 +105,6 @@ fn recency_weight(last_used: Option<DateTime<Utc>>, now: DateTime<Utc>, opts: &R
         return opts.floor_weight;
     };
     let age_days = (now - ts).num_seconds().max(0) as f64 / 86_400.0;
-    // Exponential decay: weight = 0.5 ^ (age / half_life).
     let decayed = 0.5_f64.powf(age_days / opts.half_life_days.max(0.000_1));
     decayed.max(opts.floor_weight)
 }
@@ -138,8 +137,6 @@ where
         .map(|p| normalize_path(p))
         .collect();
 
-    // Cache resolver results per distinct working dir so we do not re-stat the
-    // same directory once per session.
     let mut resolved_cache: HashMap<String, Option<PathBuf>> = HashMap::new();
     let mut acc: HashMap<PathBuf, Acc> = HashMap::new();
 
@@ -261,8 +258,6 @@ where
         .max_by(|(path_a, last_used_a), (path_b, last_used_b)| {
             last_used_a
                 .cmp(last_used_b)
-                // Reverse the path comparison so `max_by` picks the
-                // lexicographically smaller path when timestamps tie.
                 .then_with(|| path_b.cmp(path_a))
         })
         .map(|(path, _)| path)
@@ -331,14 +326,11 @@ pub fn build_launch_hotkey_plan(
     chords: &[&str],
 ) -> Vec<PlannedHotkey> {
     let home_norm = normalize_path(home);
-    // Top repos, excluding home itself, in rank order.
     let repos: Vec<&RankedRepo> = ranked
         .iter()
         .filter(|r| normalize_path(Path::new(&r.path)) != home_norm)
         .collect();
 
-    // Slot order interleaves the top repo, then home, then the remaining repos.
-    // dirs[i] is the directory for chord slot i.
     let mut dirs: Vec<(String, String)> = Vec::new();
     if let Some(top) = repos.first() {
         dirs.push((top.path.clone(), dir_label(&top.path)));
@@ -476,8 +468,6 @@ mod tests {
     #[test]
     fn recency_outranks_raw_frequency() {
         let now = ts(2026, 6, 25);
-        // `old` has many sessions but all a year old; `fresh` has fewer but
-        // recent. With a 21-day half-life, fresh should win.
         let mut locs = vec![];
         for _ in 0..20 {
             locs.push(SessionLocation::new("/repo/old", Some(ts(2025, 6, 25))));
@@ -676,7 +666,6 @@ mod tests {
             &ranked,
             &DEFAULT_LAUNCH_HOTKEY_CHORDS,
         );
-        // Slots: top, home, #2, #3, #4 -> 5 chords total.
         assert_eq!(plan.len(), 5);
         assert_eq!(plan[0].chord, "cmd+;");
         assert_eq!(plan[0].dir, "/u/jeremy/jcode");
@@ -702,10 +691,8 @@ mod tests {
             &ranked,
             &DEFAULT_LAUNCH_HOTKEY_CHORDS,
         );
-        // Top repo slot is jcode (home filtered out), then home gets cmd+'.
         assert_eq!(plan[0].dir, "/u/jeremy/jcode");
         assert_eq!(plan[1].dir, "/u/jeremy");
-        // No duplicate dir bound to two chords.
         let mut dirs: Vec<&str> = plan.iter().map(|p| p.dir.as_str()).collect();
         dirs.sort();
         dirs.dedup();
@@ -750,11 +737,8 @@ mod tests {
             "session_b.json",
             r#"{"working_dir":"/Users/jeremy/scrollwm","id":"b"}"#,
         );
-        // No working_dir -> skipped.
         write("session_c.json", r#"{"id":"c"}"#);
-        // .bak sibling -> skipped (not .json suffix match).
         write("session_a.bak", r#"{"working_dir":"/should/not/count"}"#);
-        // Not JSON -> skipped.
         write("notes.json", "this is not json");
 
         let mut locs = collect_jcode_session_locations(dir.path());
@@ -764,7 +748,6 @@ mod tests {
             dirs,
             vec!["/Users/jeremy/jcode-github", "/Users/jeremy/scrollwm"]
         );
-        // mtime-derived timestamp is populated.
         assert!(locs.iter().all(|l| l.last_used.is_some()));
     }
 

@@ -59,7 +59,6 @@ pub(super) fn plain_lines(text: &str) -> Vec<String> {
         {
             continue;
         }
-        // Headings are labels ("Summary"), not content.
         if line.starts_with('#') {
             continue;
         }
@@ -131,7 +130,6 @@ pub(super) fn trailing_question(text: &str) -> Option<String> {
     if !last.trim_end_matches(['*', '_', ')']).ends_with('?') {
         return None;
     }
-    // Keep the last sentence, plus the one before if it sets up the question.
     let mut start = 0;
     for (i, c) in last.char_indices() {
         if matches!(c, '.' | '!' | '?') && i + 1 < last.len() - 1 {
@@ -227,7 +225,6 @@ pub(super) fn summarize_wake(text: &str) -> String {
         return line;
     }
     if let Some(rest) = text.trim().strip_prefix("**Background task stalled** ") {
-        // Incomplete optional wake headers intentionally render missing pieces empty.
         let header = rest.lines().next().unwrap_or("");
         let label = match header.split(" · ").nth(1) {
             Some(label) => plain_inline(label),

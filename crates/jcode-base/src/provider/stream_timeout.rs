@@ -81,7 +81,6 @@ mod tests {
             );
         }
 
-        // High efforts think silently for minutes, so they need more headroom.
         assert_eq!(stream_idle_timeout_multiplier_for_effort(Some("high")), 2);
         assert_eq!(stream_idle_timeout_multiplier_for_effort(Some("xhigh")), 3);
         assert_eq!(stream_idle_timeout_multiplier_for_effort(Some("max")), 4);
@@ -89,7 +88,6 @@ mod tests {
         // The swarm sentinel resolves to the top wire effort upstream.
         assert_eq!(stream_idle_timeout_multiplier_for_effort(Some("swarm")), 4);
 
-        // Casing and padding come from config/CLI input, so normalize both.
         assert_eq!(stream_idle_timeout_multiplier_for_effort(Some("  MAX ")), 4);
 
         // An unknown/future effort must fall back to the base budget rather

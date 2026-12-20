@@ -143,7 +143,6 @@ function linkCredentialFile(source: string, root: string, relative: string): boo
   try {
     fs.unlinkSync(destination);
   } catch {
-    // Absent, which is the common case.
   }
   fs.symlinkSync(source, destination);
   return true;
@@ -291,7 +290,6 @@ export function inheritCredentials(fromHome: string, toHome: string): string[] {
       }
     }
   } catch {
-    // No app config directory is a normal fresh-install state.
   }
 
   // Other CLIs' credential stores, which jcode reads directly and which
@@ -326,7 +324,6 @@ export function inheritCredentials(fromHome: string, toHome: string): string[] {
       }
     }
   } catch {
-    // OpenClaw is optional.
   }
   return inherited;
 }
@@ -407,14 +404,11 @@ async function stopInstanceDaemon(
 
   const signal = (sig: NodeJS.Signals) => {
     try {
-      // Negative pid: the daemon leads its own group after setsid(), and its
-      // helper children have to go too or they keep writing into the home.
       process.kill(-pid, sig);
     } catch {
       try {
         process.kill(pid, sig);
       } catch {
-        // Already gone.
       }
     }
   };
@@ -509,8 +503,6 @@ function removeInstanceHome(home: string): void {
   try {
     walk(home);
   } catch {
-    // A stray file is a leaked temp directory; deleting the wrong thing is
-    // unrecoverable. Prefer the leak.
   }
 }
 
@@ -545,7 +537,6 @@ export async function launchInstance(options: LaunchOptions = {}): Promise<Launc
     try {
       fs.unlinkSync(path.join(runtimeDir, stale));
     } catch {
-      // Absent, which is the normal case for a fresh home.
     }
   }
 
@@ -555,8 +546,6 @@ export async function launchInstance(options: LaunchOptions = {}): Promise<Launc
 
   const child = spawn(
     binary,
-    // `--no-update` turns off the bridge's own update check, which also runs for
-    // source builds.
     ["--no-update", "api-bridge", "--api-socket", socketPath],
     {
       cwd: options.workingDir ?? process.cwd(),
@@ -595,11 +584,6 @@ export async function launchInstance(options: LaunchOptions = {}): Promise<Launc
     exited = { code, signal };
   });
 
-  // A spawn failure (jcode not installed, which is the most likely first-run
-  // problem) emits "error" on the child. Node treats an unlistened "error" as
-  // a fatal throw from deep inside child_process, so without this the caller
-  // cannot catch it at all: their process dies with a raw ENOENT stack instead
-  // of being told to install jcode.
   let spawnError: NodeJS.ErrnoException | undefined;
   child.once("error", (error: NodeJS.ErrnoException) => {
     spawnError = error;
@@ -630,7 +614,6 @@ export async function launchInstance(options: LaunchOptions = {}): Promise<Launc
 
     if (exited === undefined) {
       child.kill("SIGTERM");
-      // Give it a moment to unwind before insisting.
       await new Promise<void>((resolve) => {
         const timer = setTimeout(() => {
           child.kill("SIGKILL");
@@ -679,7 +662,6 @@ export async function launchInstance(options: LaunchOptions = {}): Promise<Launc
     try {
       if (exited === undefined) child.kill("SIGTERM");
     } catch {
-      // Already gone.
     }
     // The daemon calls setsid(), so it leads its own session and no signal
     // aimed at the bridge can reach it. Killing the bridge alone is exactly
@@ -691,20 +673,15 @@ export async function launchInstance(options: LaunchOptions = {}): Promise<Launc
       // still be flushing when this process is gone, recreating the very
       // directory being removed below.
       try {
-        // Negative pid: the daemon leads a group, so its helpers go with it.
         process.kill(-pid, "SIGKILL");
       } catch {
         try {
           process.kill(pid, "SIGKILL");
         } catch {
-          // Already gone.
         }
       }
     }
 
-    // Remove the home too. Reaping the daemon alone still leaves a temp
-    // directory per crash, which for a server that restarts is the same
-    // unbounded growth in a different resource.
     if (ephemeral) {
       try {
         removeInstanceHome(jcodeHome);

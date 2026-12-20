@@ -96,7 +96,6 @@ fn todo_add_missing_properties_is_repaired_on_gemini_wire_paths() {
     let built = jcode_provider_gemini::build_tools(&tools).expect("tools");
     let wire = serde_json::to_value(&built).expect("serialize request tools");
     let direct = &wire[0]["functionDeclarations"][0]["parameters"];
-    // Use the exact model name from the failing session to exercise routing.
     let antigravity = jcode_provider_antigravity::antigravity_compatible_schema(
         &schema,
         "gemini-3.8-flash-tiered",
@@ -234,7 +233,6 @@ fn openrouter_sends_a_schema_its_strictest_upstream_accepts() {
 /// silently reverting off it fails too.
 #[test]
 fn provider_request_builders_that_reach_the_dialect_engine_are_pinned() {
-    // (source file, reaches the engine)
     const BUILDERS: &[(&str, bool)] = &[
         ("../jcode-provider-gemini/src/lib.rs", true),
         ("../jcode-provider-antigravity/src/lib.rs", true),

@@ -59,8 +59,6 @@ def recent_session(debug_sock: Path, working_dir: str) -> str | None:
             continue
         if row.get("working_dir") not in (working_dir, None):
             continue
-        # Prefer sessions with real content, since an empty one cannot reproduce
-        # transcript render cost.
         msgs = row.get("message_count") or row.get("messages") or 0
         updated = row.get("updated_at") or row.get("last_active") or ""
         key = (msgs > 0, str(updated))
@@ -115,8 +113,6 @@ def measure(client, cmd_path: Path, resp_path: Path, label: str,
             "p95": round(rs[min(len(rs) - 1, int(len(rs) * 0.95))], 2),
             "max": round(rs[-1], 2),
         }
-        # The number that matters: how much of the wall clock is spent rendering.
-        # Anything approaching 1.0 leaves no headroom for a keystroke.
         out["render_duty_cycle"] = round(sum(rs) / (elapsed * 1000.0), 3)
         chg = [s["changed_cells"] for s in fresh if s.get("changed_cells") is not None]
         if chg:
@@ -143,8 +139,6 @@ def main() -> int:
     flick.ROWS, flick.COLS = args.rows, args.cols
     binary = str(Path(args.binary).resolve())
 
-    # Talk to the user's real server, with their real home/config/sessions. This
-    # is the configuration the lag report came from.
     runtime = Path(os.environ.get("JCODE_RUNTIME_DIR")
                    or f"/run/user/{os.getuid()}")
     env = os.environ.copy()

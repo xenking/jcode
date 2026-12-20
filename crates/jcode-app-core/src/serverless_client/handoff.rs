@@ -144,8 +144,6 @@ pub(super) async fn submit(
 ) -> Result<FinishedTurn> {
     // Claim the session before a second daemon can attach a competing worker.
     let owner = in_flight::enter(gateway_url, session_id)?;
-    // Only initial setup is repeatable. Neither /turn nor a handoff /resume
-    // can be reached from the reconnect loop.
     let prepared;
     let (grant, progress_mode) = if let Some(native) = native {
         prepared = native
@@ -161,7 +159,6 @@ pub(super) async fn submit(
             )
             .await?;
         }
-        // Standalone turns have no live progress consumer.
         (grant, conversation::ProgressMode::Stream)
     };
     let turn_id = uuid::Uuid::new_v4().to_string();
@@ -343,8 +340,6 @@ impl Submission<'_> {
         let mut observed = resumed;
         let send = post.json(&self.request).send();
         tokio::pin!(send);
-        // Streaming gateways send headers before executing the turn. Don't
-        // open a competing connection just to abandon it as headers arrive.
         let resp = if let Some(progress) = progress
             && self.progress_mode == conversation::ProgressMode::LegacyPoll
         {

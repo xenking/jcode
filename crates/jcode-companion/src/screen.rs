@@ -97,7 +97,6 @@ fn snapshot(
             app_id: text(&window["app_id"], 128),
             title: text(&window["title"], 512),
             workspace_id: window.get("workspace_id").and_then(Value::as_u64),
-            // Active workspace and focus alone do not establish visibility or occlusion.
             visible: None,
             layout: geometry(
                 &window["layout"],
@@ -128,7 +127,6 @@ fn snapshot(
             transform: text(&logical["transform"], 64),
         });
     }
-    // Total bound takes precedence over count. Preserve focus at index zero.
     while serde_json::to_vec(&result)?.len() > jcode_base::protocol::SCREEN_MAX_BYTES {
         if result.windows.len() > 1 {
             result.windows.pop();

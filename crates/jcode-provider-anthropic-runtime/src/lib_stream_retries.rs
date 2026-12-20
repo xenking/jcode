@@ -118,7 +118,6 @@ pub(super) async fn run_stream_with_retries(
             return;
         }
         if attempt > 0 && !direct_transport.tenant && !std::mem::take(&mut switching_to_standard) {
-            // Exponential backoff with jitter: ~1s, ~2s, ~4s
             let delay = jcode_provider_core::retry_after::retry_delay(
                 attempt,
                 RETRY_BASE_DELAY_MS,
@@ -249,7 +248,7 @@ pub(super) async fn run_stream_with_retries(
                         *current = model_name;
                     }
                 }
-                return; // Success
+                return;
             }
             Err(e) => {
                 let Some(saw_output) = attempt_guard
@@ -404,8 +403,6 @@ pub(super) async fn run_stream_with_retries(
                         "Anthropic model '{}' is not available ({}); retrying with fallback '{}'",
                         model_name, e, fallback
                     ));
-                    // Surface the substitution so the user is not silently moved
-                    // to a different model than they selected.
                     let _ = tx
                         .send(Ok(StreamEvent::StatusDetail {
                             detail: format!(
@@ -596,7 +593,6 @@ pub(super) async fn run_stream_with_retries(
                     continue;
                 }
 
-                // Check if this is a transient/retryable error
                 let since_first_failure = first_failure_at
                     .get_or_insert_with(std::time::Instant::now)
                     .elapsed();
@@ -613,9 +609,6 @@ pub(super) async fn run_stream_with_retries(
                         retry_max = TRANSPORT_MAX_RETRIES;
                     }
                     if saw_output {
-                        // The fault hit mid-stream after partial output reached
-                        // the consumer: it discards the attempt and must admit
-                        // the replay.
                         jcode_base::logging::warn(&format!(
                             "Transient error after partial output; rolling back partial attempt and retrying: {}",
                             e
@@ -633,7 +626,6 @@ pub(super) async fn run_stream_with_retries(
                     continue;
                 }
 
-                // Non-retryable or final attempt
                 if !direct_transport.tenant && is_oauth && is_oauth_auth_error(&error_str) {
                     let _ = tx
                         .send(Err(anyhow::anyhow!(
@@ -660,7 +652,6 @@ pub(super) async fn run_stream_with_retries(
         }
     }
 
-    // All retries exhausted
     if let Some(e) = last_error {
         let _ = tx
             .send(Err(anyhow::anyhow!(
@@ -696,7 +687,6 @@ mod transport_retry_tests {
         assert!(needs_http1_retry(
             &anyhow::anyhow!(h2_fault).context(AnthropicSendFailure)
         ));
-        // A body read or server-supplied error with identical text is not a send failure.
         assert!(!needs_http1_retry(&anyhow::anyhow!(h2_fault)));
         for other in [
             "connection reset",

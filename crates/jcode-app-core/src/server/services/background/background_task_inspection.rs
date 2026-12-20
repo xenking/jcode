@@ -120,8 +120,6 @@ async fn is_stalled(manager: &BackgroundTaskManager, task: &TaskStatusFile) -> b
     if task.status != BackgroundTaskStatus::Running {
         return false;
     }
-    // Both files persist the latest activity across restarts. The status mtime
-    // also accounts for the time at which the watchdog was first armed.
     let mut latest = None;
     for path in [
         manager.output_path_for(&task.task_id),
@@ -155,7 +153,6 @@ async fn read_output_tail(path: &Path, limit: u64) -> Option<(String, bool)> {
     let mut bytes = Vec::new();
     file.take(limit).read_to_end(&mut bytes).await.ok()?;
     let first = if start > 0 {
-        // Skip a partial multibyte character, not the rest of a long line.
         bytes
             .iter()
             .position(|b| b & 0b1100_0000 != 0b1000_0000)

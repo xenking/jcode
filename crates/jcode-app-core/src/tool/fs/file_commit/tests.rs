@@ -126,7 +126,6 @@ async fn batch_conflict_on_second_file_does_not_change_any_file() {
         changes.push(snapshot.replace(b"replacement".to_vec()));
     }
     let second = dir.path().join("second");
-    // Exercise the hash, not just a timestamp or length comparison.
     let mtime = fs::metadata(&second).unwrap().modified().unwrap();
     fs::write(&second, "extern").unwrap();
     File::options()

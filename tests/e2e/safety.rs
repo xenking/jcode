@@ -1,7 +1,3 @@
-// =============================================================================
-// Ambient Mode Integration Tests
-// =============================================================================
-
 /// Test safety system: action classification
 #[test]
 fn test_safety_classification() {
@@ -9,7 +5,6 @@ fn test_safety_classification() {
 
     let safety = SafetySystem::new();
 
-    // Tier 1: auto-allowed
     assert!(safety.classify("read") == jcode::safety::ActionTier::AutoAllowed);
     assert!(safety.classify("glob") == jcode::safety::ActionTier::AutoAllowed);
     assert!(safety.classify("grep") == jcode::safety::ActionTier::AutoAllowed);
@@ -26,7 +21,6 @@ fn test_safety_classification() {
     );
     assert!(safety.classify("send_email") == jcode::safety::ActionTier::RequiresPermission);
 
-    // Case insensitive
     assert!(safety.classify("READ") == jcode::safety::ActionTier::AutoAllowed);
     assert!(safety.classify("Bash") == jcode::safety::ActionTier::RequiresPermission);
 }
@@ -38,7 +32,6 @@ fn test_safety_permission_flow() {
 
     let safety = SafetySystem::new();
 
-    // Count existing pending requests (may have leftover state from other tests)
     let baseline = safety.pending_requests().len();
 
     // Queue a permission request
@@ -56,7 +49,6 @@ fn test_safety_permission_flow() {
     let result = safety.request_permission(req);
     assert!(matches!(result, PermissionResult::Queued { .. }));
 
-    // Verify our request was added
     let pending = safety.pending_requests();
     assert_eq!(pending.len(), baseline + 1);
     assert!(
@@ -65,7 +57,6 @@ fn test_safety_permission_flow() {
             .any(|p| p.action == "create_pull_request" && p.id == "test_perm_flow_001")
     );
 
-    // Record an approval decision
     let _ = safety.record_decision(
         "test_perm_flow_001",
         true,
@@ -73,7 +64,6 @@ fn test_safety_permission_flow() {
         Some("looks good".to_string()),
     );
 
-    // Verify our request was removed
     assert_eq!(safety.pending_requests().len(), baseline);
 }
 
@@ -99,7 +89,6 @@ fn test_safety_transcript() {
         conversation: None,
     };
 
-    // Should not panic
     let result = safety.save_transcript(&transcript);
     assert!(result.is_ok());
 }
@@ -111,7 +100,6 @@ fn test_safety_summary_generation() {
 
     let safety = SafetySystem::new();
 
-    // Log some actions
     safety.log_action(ActionLog {
         action_type: "memory_consolidation".to_string(),
         description: "Merged 2 duplicate memories".to_string(),

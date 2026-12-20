@@ -199,7 +199,6 @@ impl Provider for CapabilityRefreshProvider {
 #[test]
 fn model_prefetch_hydrates_capabilities_with_existing_model_names() {
     let _guard = crate::storage::lock_test_env();
-    // Serialize process-wide environment outside the asynchronous runtime.
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -696,7 +695,6 @@ async fn handle_get_history_busy_fresh_session_returns_empty_without_waiting() {
         "fallback must not persist synthetic state"
     );
 
-    // A nonexistent session is not the same as a registered, unsaved one.
     sessions.clear_for_test().await;
     assert!(request(4, false).await.is_err());
     // Publication captures the runtime observer from an idle Agent. Preserve
@@ -972,8 +970,6 @@ async fn assert_history_service_tier_and_pdf_capability(
         live_session,
         None,
     )));
-    // Agent construction persists its session. Force a full snapshot of the
-    // older transcript rather than a metadata-only journal update.
     session.replace_messages(session.cloned_messages());
     session.save().expect("restore persisted history snapshot");
     let busy_guard = if busy { Some(agent.lock().await) } else { None };
@@ -989,8 +985,6 @@ async fn assert_history_service_tier_and_pdf_capability(
     let writer = Arc::new(Mutex::new(writer_a));
 
     if racing_turn {
-        // Reproduce the exact decision/preparation boundary without scheduler
-        // timing: a turn queues after the successful nonblocking acquisition.
         let history_guard = agent.try_lock().expect("idle agent fast path");
         let turn = agent.lock();
         tokio::pin!(turn);

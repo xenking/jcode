@@ -87,8 +87,6 @@ pub(super) fn note_load(elapsed: Duration, bytes: u64) -> LoadLogDecision {
             .last
             .is_some_and(|last| now.duration_since(last) <= BURST_WINDOW);
         if !continues {
-            // The previous run (if any) ended without crossing the threshold,
-            // or ended and was already reported; start a fresh run.
             flush_locked(&mut state);
             state.started = Some(now);
         }
@@ -186,8 +184,6 @@ mod tests {
 
     #[test]
     fn contiguous_loads_are_suppressed_after_the_threshold() {
-        // Run on a dedicated thread so the thread-local burst state is clean
-        // regardless of what other tests in this binary have loaded.
         std::thread::spawn(|| {
             for _ in 0..BURST_THRESHOLD {
                 assert_eq!(

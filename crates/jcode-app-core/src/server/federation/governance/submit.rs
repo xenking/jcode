@@ -221,9 +221,6 @@ impl Governance {
             return Ok(refused_submit(Some(op), Refusal::NotVisible));
         };
         let service = &principal.service;
-        // `submit` checked the claim before it released this gate. Recheck
-        // here so concurrent submits reusing an operation ID cannot both
-        // treat it as absent or overwrite another payload's claim.
         let had_prior = match self.store.claim(service, op)? {
             Some(claim) => {
                 if claim.payload != payload {
@@ -335,8 +332,6 @@ impl Governance {
                     )?;
                     return Ok(SubmitOutcome::Receipt(receipt));
                 }
-                // Do not hold the mutation gate through the federation stop
-                // round trip either.
                 drop(_write);
                 let event = if let Some(event) =
                     crate::server::harness_listener::federation::spawn::stop_response(

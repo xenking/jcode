@@ -146,8 +146,6 @@ async fn reap_stale_socket_removes_dead_socket_pair_and_lock() {
     let debug = temp.path().join("jcode-debug.sock");
     let lock = daemon_lock_path_for(&socket);
 
-    // Simulate the post-upgrade/crash state: socket + debug + lock files left
-    // behind, but no process is listening on the socket.
     std::fs::write(&socket, b"").expect("write stale socket");
     std::fs::write(&debug, b"").expect("write stale debug socket");
     std::fs::write(&lock, b"").expect("write stale lock");
@@ -281,7 +279,6 @@ fn shared_socket_aliases_are_not_custom() {
     crate::env::set_var("JCODE_RUNTIME_DIR", &runtime_dir);
     let shared = runtime_dir.join("jcode.sock");
 
-    // Alias 1: relative spelling, resolved against the current directory.
     std::env::set_current_dir(&runtime_dir).expect("cd into runtime dir");
     crate::env::set_var("JCODE_SOCKET", "jcode.sock");
     assert!(
@@ -303,7 +300,6 @@ fn shared_socket_aliases_are_not_custom() {
         "a path with a cancelling .. segment must not be custom"
     );
 
-    // Alias 3: symlinked parent directory pointing at the runtime dir.
     let link_parent = temp.path().join("link");
     std::os::unix::fs::symlink(&runtime_dir, &link_parent).expect("symlink runtime dir");
     let via_link = link_parent.join("jcode.sock");
@@ -440,7 +436,6 @@ fn daemon_lock_does_not_follow_the_final_socket_symlink() {
     let runtime_dir = std::fs::canonicalize(temp.path()).expect("canonicalize tempdir");
     crate::env::set_var("JCODE_RUNTIME_DIR", &runtime_dir);
 
-    // A stale socket, plus an alias path symlinked onto it.
     let target = runtime_dir.join("target.sock");
     std::fs::write(&target, b"").expect("write stale target socket");
     let alias = runtime_dir.join("alias.sock");
@@ -456,8 +451,6 @@ fn daemon_lock_does_not_follow_the_final_socket_symlink() {
         runtime_dir.join("alias.sock.daemon.lock")
     );
 
-    // Both are custom, and each keeps its own lock, so a server on the target
-    // path is not blocked by a server on the alias path.
     let alias_held = try_acquire_daemon_lock(&daemon_lock_path_for(&alias))
         .expect("acquire alias lock")
         .expect("alias lock should be free");
@@ -511,7 +504,6 @@ fn daemon_lock_is_socket_scoped_for_custom_sockets() {
         .expect("acquire isolated daemon lock")
         .expect("isolated daemon lock should be free while the shared one is held");
 
-    // Within one socket the lock is still exclusive.
     assert!(
         try_acquire_daemon_lock(&isolated_lock)
             .expect("re-acquire isolated daemon lock")
@@ -885,7 +877,6 @@ async fn await_reload_handoff_requires_listener_confirmation_after_marker_transi
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(50)).await;
         write_reload_state("test-request", "test-hash", ReloadPhase::SocketReady, None);
-        // Marker says ready while the OLD image still answers. It is not Ready.
         tokio::time::sleep(Duration::from_millis(150)).await;
         confirm.send(Some("test-request".to_owned())).unwrap();
     });

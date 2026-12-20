@@ -138,7 +138,6 @@ fn uses_hardcoded_credentials_when_env_missing() {
         .expect("should use hardcoded credentials");
     assert!(url.contains("codeassist.google.com%2Fauthcode"));
     assert!(url.contains("code_challenge=challenge-123"));
-    // Should contain the hardcoded client ID
     assert!(
         url.contains("681255809395-oo8ft2oprdrnp9e3aqf6av3hmdib135j.apps.googleusercontent.com")
     );

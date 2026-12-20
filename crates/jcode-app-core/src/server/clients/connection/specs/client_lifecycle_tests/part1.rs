@@ -119,7 +119,6 @@ fn queued_edit_hold_survives_turn_end_and_saves_in_place_once() {
     );
     assert!(prompts[1].editing, "the held item is marked editing");
 
-    // The turn ends while the edit is open: the held prompt stays queued.
     let batch = control.take_user_prompt_batch(false).unwrap();
     assert_eq!(
         batch
@@ -153,7 +152,6 @@ fn queued_edit_hold_survives_turn_end_and_saves_in_place_once() {
     );
     assert!(!prompts[0].editing, "a saved edit releases the hold");
 
-    // The next turn start delivers the edited text exactly once.
     let next = control.take_next_user_prompt(false).unwrap().unwrap();
     assert_eq!(next.content, "text b edited");
     assert!(control.take_next_user_prompt(false).unwrap().is_none());
@@ -624,8 +622,6 @@ fn cancel_aborts_detached_streaming_turn_with_stale_stop_signal() -> anyhow::Res
 
         let (event_tx, mut event_rx) = mpsc::unbounded_channel::<ServerEvent>();
 
-        // Start the turn the way server-initiated paths do: no entry in any
-        // connection's processing-task map.
         let turn_agent = Arc::clone(&agent);
         let turn = tokio::spawn(async move {
             process_message_streaming_mpsc(turn_agent, "stream forever", Vec::new(), None, event_tx)
@@ -865,8 +861,6 @@ fn idle_cancel_does_not_arm_the_signal_for_the_next_turn() -> anyhow::Result<()>
             !stop_signal.is_set(),
             "an idle cancel must not arm the stop signal; the next turn would die instantly"
         );
-        // The client still learns the cancel was handled, so a UI showing
-        // "Interrupting..." resolves rather than hanging.
         match client_event_rx.try_recv() {
             Ok(ServerEvent::Interrupted) => {}
             other => panic!("idle cancel must still report Interrupted, got {other:?}"),
@@ -1103,7 +1097,6 @@ async fn turn_publication_reserves_runtime_until_aborted_or_finished_queue_drain
     drop(reserved);
     for abort in [false, true] {
         let members = Arc::new(RwLock::new(HashMap::new()));
-        // Block delivery so the forbidden handoff is deterministic.
         let blocked_delivery = members.write().await;
         let (tx, mut rx) = mpsc::unbounded_channel();
         let lease = agent.claim_server_turn().unwrap();
@@ -1312,8 +1305,6 @@ async fn terminal_done_then_immediate_message_reconciles_finished_turn() {
         assert_eq!(*state.message_id, Some(id));
 
         if id == 2 {
-            // Delayed duplicates, including errors, must not clear the new
-            // turn's handle or session and must not emit duplicate terminals.
             let stale_owner = tokio::spawn(async {}).id();
             done_tx.send((2, Ok(()), None, stale_owner, None)).unwrap();
             done_tx
@@ -1398,7 +1389,6 @@ async fn terminal_reconciliation_waits_for_terminal_enqueue_for_done_and_error()
             done_tx
                 .send((7, result, None, tokio::task::id(), None))
                 .unwrap();
-            // Deterministically simulate preemption between the two sends.
             release_rx.await.unwrap();
             let terminal = if failed {
                 ServerEvent::Error {

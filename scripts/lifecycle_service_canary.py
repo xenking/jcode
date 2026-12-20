@@ -67,8 +67,6 @@ def status(port, admin):
 
 
 def generation(port, env, workspace, grant, admin, nonce, n):
-    # Forward the real worker upgrade to the real gateway. Instead of a model
-    # turn, put one deterministic Call on the upgraded worker-facing leg.
     with socket.create_server((HOST, 0)) as relay:
         relay.settimeout(8)
         args = ['exec-worker', '--connect', f'{HOST}:{relay.getsockname()[1]}',

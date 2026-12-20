@@ -104,14 +104,12 @@ impl BuildManifest {
 
     /// Check if we should use stable or canary for a given session
     pub fn binary_for_session(&self, session_id: &str) -> BinaryChoice {
-        // If this session is the canary tester, use canary
         if let Some(ref canary_session) = self.canary_session
             && canary_session == session_id
             && let Some(ref canary) = self.canary
         {
             return BinaryChoice::Canary(canary.clone());
         }
-        // Otherwise use stable
         if let Some(ref stable) = self.stable {
             BinaryChoice::Stable(stable.clone())
         } else {
@@ -150,7 +148,7 @@ impl BuildManifest {
         self.last_crash = Some(CrashInfo {
             build_hash: hash.to_string(),
             exit_code,
-            stderr: stderr.chars().take(4096).collect(), // Truncate
+            stderr: stderr.chars().take(4096).collect(),
             crashed_at: Utc::now(),
             diff,
         });
@@ -176,7 +174,6 @@ impl BuildManifest {
 
     /// Add build to history
     pub fn add_to_history(&mut self, info: BuildInfo) -> Result<()> {
-        // Keep last 20 builds
         self.history.insert(0, info);
         self.history.truncate(20);
         self.save()
@@ -234,13 +231,10 @@ pub fn install_binary_at_version(source: &std::path::Path, version: &str) -> Res
 
     let dest = dest_dir.join(binary_name());
 
-    // Remove existing file first to avoid ETXTBSY when replacing a running binary.
     if dest.exists() {
         std::fs::remove_file(&dest)?;
     }
 
-    // Prefer hard link (instant, zero I/O) over copy (71MB+ binary).
-    // Falls back to copy if hard link fails (e.g. cross-filesystem).
     if std::fs::hard_link(source, &dest).is_err() {
         std::fs::copy(source, &dest)?;
     }
@@ -531,9 +525,6 @@ fn smoke_test_server_connect(
 
 #[cfg(unix)]
 fn smoke_test_server_protocol(path: &Path, working_dir: &str) -> Result<()> {
-    // The server handles an initial Ping on a dedicated lightweight-control
-    // connection and closes it after replying, so the subscribed-client probe
-    // must use a fresh socket.
     {
         let mut stream = smoke_test_server_connect(path)?;
         smoke_test_server_request(
@@ -947,7 +938,6 @@ fn shared_server_binary_is_strictly_older_than(
         None => return false,
     };
     if !shared.exists() {
-        // No deliberate pin on disk; safe to point the channel at stable.
         return true;
     }
     match mtime(shared) {

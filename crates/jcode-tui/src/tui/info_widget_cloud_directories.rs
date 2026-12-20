@@ -9,13 +9,11 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 const MAX_ENTRIES: usize = 6;
 
-// Truncate by terminal cells, never by bytes. Strip controls from remote paths.
 fn fit(text: &str, width: usize) -> String {
     let clean: String = text
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
-    // Cut at the widget edge with no ellipsis so every cell carries content.
     let mut used = 0;
     for (idx, c) in clean.char_indices() {
         used += c.width().unwrap_or(0);
@@ -66,8 +64,6 @@ pub(super) fn render_cloud_directories(data: &InfoWidgetData, inner: Rect) -> Fr
         .max(4);
     let suffix_width = agents_width + busy_width + 2;
     let path_width = width.saturating_sub(suffix_width);
-    // Reserve numeric columns before shortening paths. Extremely narrow cards
-    // show compact counts instead of wrapping or silently clipping a count.
     let table_row = |path: &str, agents: &str, busy: &str| -> Line<'static> {
         let text = if path_width > 0 {
             let path = fit(path, path_width);

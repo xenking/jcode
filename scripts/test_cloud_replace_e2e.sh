@@ -43,18 +43,15 @@ run_replace() {
   "$JCODE_BIN" --no-update --no-selfdev cloud replace --host cloud-replace-test \
     --remote-binary /tmp/jcode-replace-test --transport "$W/transport" "$@"
 }
-# Explicit confirmation is required before touching the destination.
 if run_replace --json > "$W/unconfirmed.json" 2> "$W/unconfirmed.err"; then
   echo 'FAIL: replacement without confirmation succeeded' >&2
   exit 1
 fi
 [[ ! -e "$W/cloud/projects/project space" ]]
 
-# Dry-run must leave the destination absent.
 run_replace --dry-run --json > "$W/dry-run.json"
 [[ ! -e "$W/cloud/projects/project space" ]]
 
-# Initial upload preserves local changes without moving a conversation.
 run_replace --yes --json > "$W/initial.json"
 CLOUD_REPO="$W/cloud/projects/project space"
 cmp "$REPO/file.txt" "$CLOUD_REPO/file.txt"
@@ -62,7 +59,6 @@ cmp "$REPO/new.txt" "$CLOUD_REPO/new.txt"
 [[ $(git -C "$REPO" rev-parse HEAD) == $(git -C "$CLOUD_REPO" rev-parse HEAD) ]]
 [[ ! -d "$W/home/.jcode/session_leases" ]]
 
-# Divergent committed, uncommitted, and ignored cloud state all survive in backup.
 printf 'cloud committed\n' > "$CLOUD_REPO/file.txt"
 git -C "$CLOUD_REPO" add file.txt
 git -C "$CLOUD_REPO" commit -qm cloud-only
@@ -91,7 +87,6 @@ PY
 [[ $(cat "$BACKUP/cloud-only.txt") == 'cloud only' ]]
 [[ $(cat "$BACKUP/ignored.txt") == 'cloud ignored' ]]
 
-# A cloud-owned moved session blocks replacement, even if it is idle.
 mkdir -p "$W/cloud/home/.jcode/session_leases"
 printf '{"session_id":"active-cloud","epoch":1,"repo_root":"%s","updated_at":"2026-10-26T00:00:00Z"}\n' "$REPO" \
   > "$W/cloud/home/.jcode/session_leases/active-cloud.json"
@@ -102,7 +97,6 @@ if run_replace --yes --json > "$W/active.json" 2> "$W/active.err"; then
 fi
 [[ $(cat "$CLOUD_REPO/file.txt") == 'active session work' ]]
 rg -q 'active-cloud' "$W/active.err"
-# Unknown lease metadata also fails closed rather than risking another session.
 printf 'invalid lease JSON\n' > "$W/cloud/home/.jcode/session_leases/active-cloud.json"
 if run_replace --yes --json > "$W/corrupt-lease.json" 2> "$W/corrupt-lease.err"; then
   echo 'FAIL: ignored corrupt session ownership metadata' >&2

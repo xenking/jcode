@@ -167,8 +167,6 @@ impl TurnOutcome {
     fn observe(&mut self, event: &ServerEvent, prompt_id: u64) {
         match event {
             ServerEvent::Ack { id } if *id == prompt_id => self.acked = true,
-            // Interrupts read before our prompt was acknowledged are stale
-            // leftovers from an earlier turn, not this prompt's outcome.
             ServerEvent::Interrupted if self.acked => self.interrupted = true,
             ServerEvent::KvCacheRequest { .. } | ServerEvent::RetryRollback { .. } => {
                 self.terminal = None;
@@ -697,8 +695,6 @@ impl AcpRuntime {
         let forked = tokio::task::spawn_blocking(move || {
             let (child_id, _name) =
                 crate::server::fork_session(&session_id, working_dir.as_deref())?;
-            // ACP forks are active on the requesting connection, so the attach below
-            // needs the copy's saved directory when the client omitted `cwd`.
             let cwd = crate::session::Session::load(&child_id)?
                 .working_dir()
                 .map(str::to_owned);
@@ -988,10 +984,6 @@ impl AcpRuntime {
             return Ok(());
         }
 
-        // Explicit client metadata wins. Otherwise resolve `/skill [prompt]`
-        // (or `$skill [prompt]`, as some ACP hosts serialize command names)
-        // against the session's registry. Unknown or path-like slash text is
-        // passed through to the model unchanged.
         let mut text = text;
         let mut skill_arguments = None;
         let skills = session.skills();
@@ -1041,7 +1033,6 @@ impl AcpRuntime {
             )
             .await?;
             if text.trim().is_empty() && images.is_empty() {
-                // Bare `/skill`: select it for the following prompts, like the TUI.
                 session.finish_prompt();
                 self.write_result(rpc_id, prompt_response("end_turn", &TurnUsage::default()))
                     .await?;
@@ -1086,7 +1077,6 @@ impl AcpRuntime {
                 | ServerEvent::ProviderGuardrail { .. } => {}
                 ServerEvent::Error { id, message, .. } if id == prompt_id => {
                     if session.is_cancel_requested() {
-                        // Cancellation-induced failures still complete as cancelled.
                         session.finish_prompt();
                         self.write_result(rpc_id, prompt_response("cancelled", &turn_usage))
                             .await?;
@@ -1356,8 +1346,6 @@ fn compatibility_option_value(
 }
 
 fn initialize_result(params: &Value, profile: AcpProfile) -> Value {
-    // We only speak exactly ACP_PROTOCOL_VERSION; the response pins to our
-    // version regardless of the `protocolVersion` the client requested.
     let _ = params;
     let protocol_version = ACP_PROTOCOL_VERSION;
     let mut agent_capabilities = json!({

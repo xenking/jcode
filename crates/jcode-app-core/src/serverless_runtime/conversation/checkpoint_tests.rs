@@ -61,8 +61,6 @@ fn streamed_tool_echo_keeps_gateway_compaction() {
     let mut baseline = submitted.clone();
     baseline.push(text_message(Role::Assistant, "done".into()));
 
-    // The native checkpoint kept a summary and the last ten messages through
-    // the previous prompt. Its final answer followed a real tool round.
     let mut native = vec![Message::user(
         "## Previous Conversation Summary\n\nearlier\n\n---\n\n",
     )];
@@ -87,8 +85,6 @@ fn streamed_tool_echo_keeps_gateway_compaction() {
     ));
     native.push(Message::assistant_text("done"));
 
-    // Streamed clients persist the receipts with their own timing metadata,
-    // unlike the gateway's text-only baseline for this turn.
     let (assistant, user) = crate::agent::take_relayed_round(
         &mut String::new(),
         &mut vec![call],

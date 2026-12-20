@@ -114,8 +114,6 @@ impl BackgroundTaskManager {
                             }
                         }
                         Ok(BusEvent::BackgroundTaskStalled(event)) if ownership::matches(&initial.session_id, task_id, &event.session_id, &event.task_id) => {
-                            // A stall is always worth returning: the caller
-                            // should decide whether to keep waiting or act.
                             let task = self.status(task_id).await?;
                             return Some(BackgroundTaskWaitResult {
                                 reason: BackgroundTaskWaitReason::Stalled,

@@ -30,8 +30,6 @@ fn mobile_http_startup_probe() {
     }
     let cpu = cpu_ns();
     let wall = Instant::now();
-    // Exactly the old two constructors versus the new OnceLock initializer and
-    // two owned handles. The retained third handle models the static owner.
     let first = reqwest::Client::new();
     let (sync, runner) = if mode == "two" {
         (first.clone(), reqwest::Client::new())

@@ -50,13 +50,12 @@ def check_history_order(history):
     Check that no user text message appears between tool_use and tool_result.
     Returns (is_valid, error_message)
     """
-    waiting_for_results = set()  # tool_use IDs that need results
+    waiting_for_results = set()
 
     for i, msg in enumerate(history):
         role = msg.get('role', '')
         content = msg.get('content', '')
 
-        # Check for tool_use in assistant message
         if role == 'assistant':
             # Look for tool_use patterns like [tool: bash] or tool calls
             tool_matches = re.findall(r'\[tool: (\w+)\]', content)
@@ -64,17 +63,12 @@ def check_history_order(history):
                 for tool_name in tool_matches:
                     waiting_for_results.add(f"tool_{i}_{tool_name}")
 
-        # Check for tool_result
         if role == 'tool' or (role == 'user' and '[result:' in content):
-            # A tool result was found, clear one waiting
             if waiting_for_results:
                 waiting_for_results.pop()
 
-        # Check for user text while waiting for results
         if role == 'user' and waiting_for_results:
-            # Is this a tool result or actual user text?
             if '[result:' not in content and 'tool' not in content.lower():
-                # This is user text between tool_use and tool_result!
                 return False, f"User text '{content[:50]}...' found while waiting for tool_result for: {waiting_for_results}"
 
     return True, None
@@ -89,9 +83,8 @@ def test_injection_with_provider(provider_name, session_id, sock):
         if not result or not result.get('ok'):
             print(f"   Could not switch to OpenAI: {result}")
             print(f"   Skipping OpenAI tests (may not be configured)")
-            return True  # Skip is not failure
+            return True
 
-    # Queue a soft interrupt
     print("1. Queueing soft interrupt...")
     result = send_cmd(sock, "queue_interrupt:This is an interrupt during tools", session_id)
     if not result:
@@ -109,7 +102,6 @@ def test_injection_with_provider(provider_name, session_id, sock):
 
     if not result.get('ok'):
         error = result.get('error', '')
-        # Check for the specific error we're trying to prevent
         if 'tool_use' in error.lower() and 'tool_result' in error.lower():
             print(f"   FAIL: Got tool_use/tool_result pairing error!")
             print(f"   Error: {error}")
@@ -118,7 +110,6 @@ def test_injection_with_provider(provider_name, session_id, sock):
 
     print("   Response received")
 
-    # Check history
     print("3. Checking message history order...")
     result = send_cmd(sock, "history", session_id)
     if not result or not result.get('ok'):
@@ -150,7 +141,6 @@ def test_multiple_tools():
         return False
 
     try:
-        # Create session
         result = send_cmd(sock, "create_session:/tmp/multi-tool-test")
         if not result or not result.get('ok'):
             print(f"Failed to create session: {result}")
@@ -158,11 +148,9 @@ def test_multiple_tools():
         session_id = json.loads(result['output'])['session_id']
         print(f"Session ID: {session_id}")
 
-        # Queue interrupt
         print("\n1. Queueing interrupt before multiple tool calls...")
         send_cmd(sock, "queue_interrupt:Interrupting during multiple tools", session_id)
 
-        # Request multiple tool calls
         print("2. Requesting multiple bash commands...")
         result = send_cmd(sock,
             "message:Please run these bash commands one at a time: echo first, echo second, echo third",
@@ -174,7 +162,6 @@ def test_multiple_tools():
                 print(f"   FAIL: Tool pairing error with multiple tools!")
                 return False
 
-        # Check history
         print("3. Verifying history order...")
         result = send_cmd(sock, "history", session_id)
         if result and result.get('ok'):
@@ -214,11 +201,9 @@ def test_urgent_interrupt():
         session_id = json.loads(result['output'])['session_id']
         print(f"Session ID: {session_id}")
 
-        # Queue URGENT interrupt
         print("\n1. Queueing URGENT interrupt...")
         send_cmd(sock, "queue_interrupt_urgent:STOP! Cancel remaining tools!", session_id)
 
-        # Request tool calls
         print("2. Requesting tool calls...")
         result = send_cmd(sock,
             "message:Run these commands: echo a, echo b, echo c",
@@ -230,7 +215,6 @@ def test_urgent_interrupt():
                 print(f"   FAIL: Tool pairing error with urgent interrupt!")
                 return False
 
-        # Check that skipped tools have results
         print("3. Checking that skipped tools have results...")
         result = send_cmd(sock, "history", session_id)
         if result and result.get('ok'):
@@ -240,7 +224,6 @@ def test_urgent_interrupt():
                 print(f"   FAIL: {error_msg}")
                 return False
 
-            # Look for skip messages
             has_skip = any('skip' in str(msg.get('content', '')).lower() for msg in history)
             if has_skip:
                 print("   ✓ Found skip message (tools were interrupted)")
@@ -303,7 +286,6 @@ def main():
     print(f"Using socket: {SOCKET_PATH}")
     print()
 
-    # Check socket exists
     if not os.path.exists(SOCKET_PATH):
         print(f"ERROR: Socket not found at {SOCKET_PATH}")
         print("Make sure jcode is running with debug control enabled.")
@@ -311,11 +293,9 @@ def main():
 
     all_passed = True
 
-    # Test 1: Multiple tool calls
     if not test_multiple_tools():
         all_passed = False
 
-    # Test 2: Urgent interrupt
     if not test_urgent_interrupt():
         all_passed = False
 

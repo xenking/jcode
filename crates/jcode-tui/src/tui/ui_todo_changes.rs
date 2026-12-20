@@ -331,7 +331,6 @@ pub(super) fn render_todo_change_lines(
         return Vec::new();
     }
 
-    // Form A: collapse to a single line.
     if !diff.is_substantive() {
         if diff.changes.len() == 1 {
             let change = &diff.changes[0];
@@ -350,7 +349,6 @@ pub(super) fn render_todo_change_lines(
         return vec![header_line(&diff, width)];
     }
 
-    // Form B: header plus one line per changed item (capped).
     let mut lines = vec![header_line(&diff, width)];
     let indent = "    ";
     let shown = diff.changes.len().min(MAX_CHANGE_LINES);
@@ -549,7 +547,6 @@ mod tests {
         let diff = compute_diff(Some(&prev), &next);
         assert!(diff.is_substantive());
         let lines = render_todo_change_lines(Some(&prev), &next, 80);
-        // header + 2 item lines
         assert_eq!(lines.len(), 3);
     }
 
@@ -588,7 +585,6 @@ mod tests {
             .map(|i| todo(&i.to_string(), &format!("item {i}"), "pending"))
             .collect();
         let lines = render_todo_change_lines(None, &next, 80);
-        // header + MAX_CHANGE_LINES items + "+N more"
         assert_eq!(lines.len(), 1 + MAX_CHANGE_LINES + 1);
     }
 }

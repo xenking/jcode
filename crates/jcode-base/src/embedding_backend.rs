@@ -94,8 +94,6 @@ impl EmbeddingBackend for LocalOnnxBackend {
     fn embed_raw(&self, text: &str) -> Result<Vec<f32>> {
         crate::embedding::embed(text)
     }
-
-    // MiniLM is symmetric and prefix-free: default identity formatting is correct.
 }
 
 /// A remote OpenAI-compatible embeddings backend (`POST /v1/embeddings`).
@@ -192,8 +190,6 @@ impl OpenAiEmbeddingBackend {
                             .header("Content-Type", "application/json")
                             .json(&body)
                     };
-                    // RequestBuilder owns the serialized bytes. Release the source
-                    // strings before waiting on the network and response body.
                     drop(inputs);
                     let resp = request.send()?;
                     let status = resp.status();
@@ -225,8 +221,6 @@ impl OpenAiEmbeddingBackend {
         if let Some(first) = vectors.first()
             && first.len() != expected_dim
         {
-            // Not fatal (cosine still works), but log so an index/dim mismatch is
-            // visible rather than silently corrupting cross-model gating.
             crate::logging::warn(&format!(
                 "OpenAI embedding dim {} != configured {} for model {}",
                 first.len(),
@@ -507,7 +501,6 @@ mod tests {
         let large = OpenAiEmbeddingBackend::new("text-embedding-3-large", "sk-x", None, None);
         assert_eq!(large.dim(), 3072);
 
-        // Explicit dim override wins (for truncated 3-small/3-large indexes).
         let truncated =
             OpenAiEmbeddingBackend::new("text-embedding-3-large", "sk-x", None, Some(256));
         assert_eq!(truncated.dim(), 256);

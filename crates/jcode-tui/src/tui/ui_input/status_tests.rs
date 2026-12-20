@@ -656,7 +656,6 @@ fn swarm_effort_model_status_uses_shared_label() {
         overscroll_short_reasoning("swarm"),
         Some(crate::tui::app::effort_display_label("swarm"))
     );
-    // Rungs are glyphs on the pinned line; the name lives in /effort and /model.
     assert_eq!(overscroll_short_reasoning(" high "), Some("✶"));
     assert_eq!(overscroll_short_reasoning("max"), Some("✹"));
     assert_eq!(overscroll_short_reasoning("future"), Some("future"));
@@ -689,11 +688,8 @@ fn running_tool_header_emphasizes_detail_over_tool_name() {
 
 #[test]
 fn visual_line_move_follows_soft_wrapped_rows() {
-    // 20 chars, width 10 => two visual rows, no newline in the input.
     let input = "abcdefghijklmnopqrst";
-    // Cursor at col 3 of row 1 (char 13) moving up lands on col 3 of row 0.
     assert_eq!(visual_line_move(input, 13, 10, -1, None), Some((3, 3)));
-    // And back down again.
     assert_eq!(visual_line_move(input, 3, 10, 1, None), Some((13, 3)));
     // Already on the first/last row => None so history recall can take over.
     assert_eq!(visual_line_move(input, 3, 10, -1, None), None);
@@ -703,12 +699,10 @@ fn visual_line_move_follows_soft_wrapped_rows() {
 #[test]
 fn visual_line_move_clamps_to_shorter_target_row() {
     let input = "abcdefghij\nxy";
-    // Cursor at end of the short second row, up goes to col 2 of row 0.
     assert_eq!(
         visual_line_move(input, input.len(), 10, -1, None),
         Some((2, 2))
     );
-    // From far along row 0, down clamps to the end of the short row.
     assert_eq!(
         visual_line_move(input, 8, 10, 1, None),
         Some((input.len(), 8))
@@ -796,7 +790,6 @@ fn command_suggestions_overlay_handles_zero_lines_and_no_space() {
     let input_area = Rect::new(0, 10, 80, 1);
     assert_eq!(command_suggestions_overlay_rect(input_area, 0, frame), None);
 
-    // Input fills the whole frame: nowhere to float, so no popover.
     let full = Rect::new(0, 0, 80, 20);
     assert_eq!(command_suggestions_overlay_rect(full, 3, frame), None);
 }

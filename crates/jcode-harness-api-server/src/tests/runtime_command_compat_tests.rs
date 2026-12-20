@@ -209,7 +209,6 @@ async fn runtime_capability_case(initial_timeout: bool, refreshed_support: Optio
             .await
             .unwrap();
     }
-    // A failed initial probe is retried before the bridge advertises HelloOk.
     if initial_timeout {
         let (retry, _) = listener.accept().await.unwrap();
         let mut retry = BufReader::new(retry);
@@ -319,8 +318,6 @@ async fn runtime_capability_case(initial_timeout: bool, refreshed_support: Optio
     }
     drop(refresh_probe);
 
-    // The same attached native stream is still live, with no duplicate
-    // mutation, subscribe, detach, or model-message request ahead of the ping.
     write_json_line(&mut write, &json!({"v":1,"id":4,"req":"ping"}))
         .await
         .unwrap();

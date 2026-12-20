@@ -162,7 +162,6 @@ pub async fn login_claude(no_browser: bool) -> Result<OAuthTokens> {
         );
     }
 
-    // Try local callback first for a fully automatic flow.
     if let Ok(listener) = bind_callback_listener(0) {
         let port = listener.local_addr()?.port();
 
@@ -233,7 +232,6 @@ pub async fn login_claude(no_browser: bool) -> Result<OAuthTokens> {
         return exchange_claude_code(&verifier, trimmed, &selected_redirect_uri).await;
     }
 
-    // Last-resort manual flow if localhost callback binding is unavailable.
     let auth_url = claude_auth_url(claude::REDIRECT_URI, &challenge, &verifier);
 
     eprintln!("\nOpen this URL in your browser:\n");
@@ -873,8 +871,6 @@ async fn refresh_openai_tokens_at(
                 }
             },
             move |stored: Option<OAuthTokens>| async move {
-                // Prefer the newest stored refresh token over the caller's
-                // possibly stale observation.
                 let token = stored
                     .map(|tokens| tokens.refresh_token)
                     .filter(|token| !token.is_empty())
@@ -899,7 +895,6 @@ async fn request_openai_token_refresh(
     use std::sync::atomic::{AtomicBool, Ordering};
 
     let headers_received = AtomicBool::new(false);
-    // The refresh leaves from the same egress as the account's inference.
     let client = crate::egress::client("openai", label).await?;
     let exchange = async {
         let resp = client
@@ -1260,8 +1255,6 @@ mod device_request_tests {
                 .unwrap();
             (start, poll)
         };
-        // Building serializes synchronously. No source or payload survives here,
-        // and neither request is sent to a network endpoint.
         for (request, expected) in [
             (start, r#"{"client_id":"fake-client"}"#),
             (

@@ -27,7 +27,6 @@ use jcode::memory_graph::MemoryGraph;
 use jcode::session::Session;
 use serde::{Deserialize, Serialize};
 
-// ---- Tunables that mirror production retrieval (memory.rs) ----
 const EMBEDDING_SIMILARITY_THRESHOLD: f32 = 0.5;
 const EMBEDDING_MAX_HITS: usize = 10;
 const GAP_FACTOR: f32 = 0.25;
@@ -35,8 +34,6 @@ const MIN_KEEP: usize = 1;
 // Memory agent context window (memory_prompt.rs constants are private; the
 // production path calls format_context_for_relevance over the full message list).
 
-// Cost accounting for LLM configs, written by the rerank precompute and read
-// when emitting the result JSON. 0 for no-LLM configs.
 static LLM_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static LLM_PROMPT_TOK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static LLM_OUTPUT_TOK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -58,14 +55,10 @@ type ExtractionJob = (String, String, Vec<(String, String)>);
 /// A raw recall result row: (query, ranked (id, score) candidates, hits, total).
 type RecallResultRow = (String, Vec<(String, f32)>, usize, usize);
 
-// ---------------- Corpus ----------------
-
 #[derive(Clone)]
 struct CorpusMemory {
     id: String,
     content: String,
-    // Parsed from the corpus fixture for completeness; not used by the current
-    // recall scoring path.
     #[allow(dead_code)]
     category: String,
     embedding: Option<Vec<f32>>,
@@ -157,8 +150,6 @@ fn load_graph(path: &Path) -> Result<MemoryGraph> {
     Ok(graph)
 }
 
-// ---------------- Retrievers ----------------
-
 /// Faithful re-implementation of MemoryManager::score_and_filter for the dense
 /// (embedding) path, including the score-distribution gap filter.
 fn dense_retrieve(
@@ -211,7 +202,7 @@ fn apply_gap_filter(scored: Vec<(String, f32)>, threshold: f32) -> Vec<(String, 
 /// Simple BM25 lexical retriever over memory content (for hybrid experiments
 /// and to widen the candidate pool so pooled gold labels are less biased).
 struct Bm25 {
-    docs: Vec<(String, Vec<String>)>, // (id, tokens)
+    docs: Vec<(String, Vec<String>)>,
     df: HashMap<String, usize>,
     avgdl: f32,
     n: usize,
@@ -320,7 +311,6 @@ fn focus_query(raw: &str) -> String {
             current_role = "assistant";
             continue;
         }
-        // Drop tool markers and result dumps (noise for intent).
         if trimmed.starts_with("[Tool:")
             || trimmed.starts_with("[Tool error:")
             || trimmed.starts_with("[Result:")
@@ -338,7 +328,6 @@ fn focus_query(raw: &str) -> String {
     }
 
     let mut out = kept.join("\n");
-    // Over-weight the most recent user intent.
     if let Some(u) = last_user {
         out = format!("{u}\n{out}");
     }
@@ -377,7 +366,7 @@ fn rrf(lists: &[Vec<(String, f32)>], k: f32, limit: usize) -> Vec<(String, f32)>
 ///
 /// Returns at least 1 item when the input is non-empty (the top candidate always
 /// clears its own floor), so recall of a present top-1 is never lost.
-#[allow(dead_code)] // Convenience wrapper; bench paths call dynamic_gate_abs directly.
+#[allow(dead_code)]
 fn dynamic_gate(
     ranked: &[(String, f32)],
     rel_floor: f32,
@@ -425,8 +414,6 @@ fn dynamic_gate_abs(
     out
 }
 
-// ---------------- Query generation (replay sessions) ----------------
-
 #[derive(Serialize, Deserialize, Clone)]
 struct QueryRecord {
     qid: String,
@@ -461,7 +448,6 @@ fn cmd_queries(args: &[String]) -> Result<()> {
     let working_dir_filter = opts.get("working_dir").cloned();
 
     let corpus = Corpus::load_graph_file(Path::new(&graph_file))?;
-    // Map source-session -> memory ids, for leakage exclusion.
     let mut by_source: HashMap<String, Vec<String>> = HashMap::new();
     for m in &corpus.memories {
         if let Some(src) = &m.source {
@@ -469,7 +455,6 @@ fn cmd_queries(args: &[String]) -> Result<()> {
         }
     }
 
-    // Pick recent sessions (optionally filtered by working_dir).
     let mut sessions: Vec<(PathBuf, std::time::SystemTime)> = std::fs::read_dir(&sessions_dir)?
         .filter_map(|e| e.ok())
         .map(|e| e.path())
@@ -520,15 +505,11 @@ fn cmd_queries(args: &[String]) -> Result<()> {
         let origin_ids = by_source.get(&sid).cloned().unwrap_or_default();
 
         let messages: Vec<_> = session.iter_messages().map(|m| m.to_message()).collect();
-        // Sample turns: user messages spread through the session.
         let user_turns: Vec<usize> = messages
             .iter()
             .enumerate()
             .filter(|(_, m)| matches!(m.role, jcode::message::Role::User))
             .map(|(i, _)| i)
-            // Skip the first two user turns: they are dominated by the session
-            // bootstrap (system reminder + opening ask) and carry little
-            // working context to retrieve against.
             .skip(2)
             .collect();
         if user_turns.is_empty() {
@@ -575,8 +556,6 @@ fn cmd_queries(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-// ---------------- Pool generation ----------------
-
 #[derive(Serialize, Deserialize)]
 struct PoolRecord {
     qid: String,
@@ -622,7 +601,6 @@ fn cmd_pool(args: &[String]) -> Result<()> {
 
     for q in &queries {
         let q_emb = embedding::embed(&q.query)?;
-        // Multiple diverse retrievers widen the pool (reduces pooling bias).
         let dense = dense_retrieve(&q_emb, &corpus, 0.0, pool_n, false);
         let lexical = bm25.search(&q.query, pool_n);
         let fused = rrf(&[dense.clone(), lexical.clone()], 60.0, pool_n);
@@ -646,7 +624,6 @@ fn cmd_pool(args: &[String]) -> Result<()> {
                 .or_default()
                 .push("rrf".into());
         }
-        // Exclude origin-session memories to avoid extraction leakage.
         let origin: HashSet<&String> = q.origin_memory_ids.iter().collect();
         let candidates: Vec<PoolCandidate> = retrievers_by_id
             .into_iter()
@@ -707,13 +684,11 @@ fn truncate_for_judge(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         return s.to_string();
     }
-    // Keep the TAIL: the most recent context is the most informative for recall.
     let chars: Vec<char> = s.chars().collect();
     chars[chars.len() - max..].iter().collect()
 }
 
 fn parse_judge_response(resp: &str, n: usize) -> Vec<usize> {
-    // Extract the first JSON array of integers from the response.
     let start = resp.find('[');
     let end = resp.rfind(']');
     let (Some(s), Some(e)) = (start, end) else {
@@ -765,13 +740,6 @@ For each candidate, output an integer 0-100: 100 = clearly essential to answer t
 0 = irrelevant, generic, stale, or only shares surface keywords. Use the full range and be calibrated: most candidates in a pool are NOT relevant and should score low. \
 Reply with ONLY a JSON object mapping candidate number to score, e.g. {\"1\":5,\"2\":95,\"3\":0}. Include EVERY candidate. No prose.";
 
-// ---- Synthesis ("fork writes what to inject") experiment -----------------
-//
-// Instead of selecting relevant memories (llm_rerank), the model reads the
-// high-recall pool + focused context and SYNTHESIZES a tight injection note,
-// citing which memory ids it drew from. Faithfulness is constrained: use ONLY
-// the provided memories, invent nothing. We score recall/precision on the cited
-// `used` ids (comparable to llm_rerank) and save the notes for quality review.
 const LLM_SYNTH_SYSTEM: &str = "You prepare a memory context note for an AI coding agent. \
 You are given the CURRENT request and a pool of candidate stored MEMORIES (high recall, mixed relevance). \
 Write a concise note containing ONLY the facts/preferences/corrections from the candidates that are genuinely useful for the current request. \
@@ -876,7 +844,6 @@ fn cmd_judge(args: &[String]) -> Result<()> {
         .get("concurrency")
         .and_then(|s| s.parse().ok())
         .unwrap_or(8);
-    // Backend: explicit --backend, else infer from model name.
     let backend = opts.get("backend").cloned().unwrap_or_else(|| {
         if model.starts_with("gpt") || model.starts_with("o1") || model.starts_with("o3") {
             "openai".to_string()
@@ -930,7 +897,6 @@ fn cmd_judge(args: &[String]) -> Result<()> {
                     let prompt = build_judge_prompt(&input);
                     let n = input.candidates.len();
                     let mut relevant_ids = Vec::new();
-                    // Retry once on transient failure.
                     for attempt in 0..2 {
                         match sidecar.complete(JUDGE_SYSTEM, &prompt).await {
                             Ok(resp) => {
@@ -986,8 +952,6 @@ fn cmd_judge(args: &[String]) -> Result<()> {
     );
     Ok(())
 }
-
-// ---------------- Metrics ----------------
 
 #[derive(Serialize, Deserialize)]
 struct GoldRecord {
@@ -1047,9 +1011,6 @@ fn cmd_metrics(args: &[String]) -> Result<()> {
         None
     };
 
-    // Optional alternative embedder for A/B (e.g. bge-small). When set, we
-    // re-embed the corpus with this model and embed queries with the query
-    // prefix. Used by the *_alt configs.
     let alt_embedder = opts.get("embedder").map(|dir| {
         eprintln!("Loading alt embedder from {dir}");
         jcode::embedding::Embedder::load_from_dir(Path::new(dir)).expect("load alt embedder")
@@ -1135,7 +1096,6 @@ fn cmd_metrics(args: &[String]) -> Result<()> {
         None => Vec::new(),
     };
 
-    // Optional cross-encoder reranker for ce_rerank config.
     let ce_reranker = opts.get("reranker").map(|dir| {
         eprintln!("Loading cross-encoder reranker from {dir}");
         jcode::embedding::CrossEncoder::load_from_dir(Path::new(dir)).expect("load reranker")
@@ -1144,8 +1104,6 @@ fn cmd_metrics(args: &[String]) -> Result<()> {
         .get("rerank_pool")
         .and_then(|s| s.parse().ok())
         .unwrap_or(50);
-    // Dynamic variable-k gate tunables (used by *_dyn configs). These control how
-    // many memories are injected PER QUERY instead of a fixed top-k.
     let gate_floor: f32 = opts
         .get("gate_floor")
         .and_then(|s| s.parse().ok())
@@ -1292,7 +1250,6 @@ fn cmd_metrics(args: &[String]) -> Result<()> {
                             jcode::sidecar::Sidecar::with_claude_model(&model)
                         };
                         let n = cands.len();
-                        // Prompt + system for cost accounting (char proxy for tokens).
                         let (system, prompt) = if synth {
                             (LLM_SYNTH_SYSTEM, build_synth_prompt(&query, &cands))
                         } else if strict {
@@ -1301,10 +1258,6 @@ fn cmd_metrics(args: &[String]) -> Result<()> {
                                 build_rerank_prompt(&query, &cands),
                             )
                         } else if judge_sel {
-                            // Use the EXACT gold-judge prompt as the selector: the
-                            // gold labels were produced by this judge, so this is
-                            // the precision ceiling for an LLM selector (it agrees
-                            // with the labeler by construction up to sampling noise).
                             (JUDGE_SYSTEM, build_rerank_prompt(&query, &cands))
                         } else {
                             (LLM_RERANK_SYSTEM, build_rerank_prompt(&query, &cands))
@@ -1354,9 +1307,6 @@ fn cmd_metrics(args: &[String]) -> Result<()> {
                 .await
         });
 
-        // For synth: save the notes + cost proxy for human review, and report
-        // average prompt/output sizes (the real lever is cost/latency, not the
-        // circular recall score).
         if synth {
             let notes_path = bench_root().join("results/synth_notes.jsonl");
             let mut out = String::new();
@@ -1390,7 +1340,6 @@ fn cmd_metrics(args: &[String]) -> Result<()> {
             );
         }
 
-        // Cost accounting (1 LLM call per judged query). Char proxy / 4 ~= tokens.
         {
             let nq = raw.len().max(1);
             let total_prompt: usize = raw.iter().map(|(_, _, _, p, _)| *p).sum();
@@ -1410,8 +1359,6 @@ fn cmd_metrics(args: &[String]) -> Result<()> {
             .map(|(qid, ids, _, _, _)| (qid, ids))
             .collect()
     } else if config == "llm_cached" {
-        // Replay a previously-saved llm_rerank map (results/llm_rerank_map.json)
-        // so cap/gate sweeps are free (no LLM calls). Written by any llm_* run.
         let path = bench_root().join("results/llm_rerank_map.json");
         let txt = std::fs::read_to_string(&path).with_context(|| {
             format!(
@@ -1423,7 +1370,6 @@ fn cmd_metrics(args: &[String]) -> Result<()> {
     } else {
         HashMap::new()
     };
-    // Persist the freshly-computed map for cheap replay via config=llm_cached.
     if !llm_rerank_map.is_empty() && config != "llm_cached" {
         let path = bench_root().join("results/llm_rerank_map.json");
         if let Some(parent) = path.parent() {
@@ -1559,7 +1505,6 @@ fn cmd_metrics(args: &[String]) -> Result<()> {
                 path.display()
             )
         })?;
-        // Cached llm_scored runs ran the LLM, so report 1 call/turn for cost.
         LLM_CALLS.store(1, std::sync::atomic::Ordering::Relaxed);
         serde_json::from_str(&txt)?
     } else if config == "llm_ensemble" {
@@ -1722,8 +1667,8 @@ fn cmd_metrics(args: &[String]) -> Result<()> {
             | "llm_ensemble"
     );
     let mut empty_q = 0usize;
-    let mut empty_clean = 0usize; // empty-gold queries where we injected 0 (good)
-    let mut empty_injected = 0usize; // total wrongly-injected memories on empty-gold
+    let mut empty_clean = 0usize;
+    let mut empty_injected = 0usize;
     if empty_aware {
         for q in &queries {
             let is_empty = gold.get(&q.qid).map(|r| r.is_empty()).unwrap_or(true);
@@ -1740,7 +1685,7 @@ fn cmd_metrics(args: &[String]) -> Result<()> {
                     let pool = rrf(&[dense, lex], 60.0, 50);
                     dynamic_gate_abs(&pool, gate_floor, gate_drop, gate_max, gate_abs)
                 }
-                "oracle_dyn" => Vec::new(), // gold is empty -> oracle injects nothing
+                "oracle_dyn" => Vec::new(),
                 "llm_scored" | "llm_scored_cached" | "llm_ensemble" => {
                     let mut scored = llm_score_map.get(&q.qid).cloned().unwrap_or_default();
                     scored.sort_by(|a, b| b.1.total_cmp(&a.1));
@@ -1751,9 +1696,6 @@ fn cmd_metrics(args: &[String]) -> Result<()> {
                         .map(|(id, _)| id)
                         .collect()
                 }
-                // LLM keep/drop selectors: not precomputed for empty-gold queries
-                // (the rerank map only covers judged queries), so skip scoring them
-                // here rather than fire extra LLM calls.
                 _ => {
                     empty_q -= 1;
                     continue;
@@ -1835,9 +1777,6 @@ fn cmd_metrics(args: &[String]) -> Result<()> {
                     .collect()
             }
             "ce_rerank" => {
-                // recall-5: hybrid top-N candidate pool, reranked by a local
-                // cross-encoder (--reranker=<dir>). The empirical counterpart to
-                // oracle_rerank.
                 let ce = ce_reranker
                     .as_ref()
                     .expect("--reranker required for ce_rerank");
@@ -1858,9 +1797,6 @@ fn cmd_metrics(args: &[String]) -> Result<()> {
                     .collect()
             }
             "ce_rerank_focused" => {
-                // Same as ce_rerank but feed the cross-encoder the FOCUSED query
-                // (boilerplate/tool-output stripped, latest user intent) since
-                // cross-encoders are trained on short clean queries.
                 let ce = ce_reranker
                     .as_ref()
                     .expect("--reranker required for ce_rerank_focused");
@@ -1876,7 +1812,6 @@ fn cmd_metrics(args: &[String]) -> Result<()> {
                         )
                     })
                     .collect();
-                // Use just the most recent user line as the rerank query.
                 let rq = focus_query(&q.query);
                 let rq = rq.lines().next().unwrap_or(&rq);
                 ce.rerank(rq, &cands)?
@@ -1900,13 +1835,6 @@ fn cmd_metrics(args: &[String]) -> Result<()> {
                 ids.into_iter().take(EMBEDDING_MAX_HITS).collect()
             }
             "oracle_dyn" => {
-                // TRUE CEILING (dynamic-k): inject EXACTLY the relevant memories
-                // present in the hybrid pool, nothing else. This is the oracle for
-                // DYNAMIC injection: a perfect system injects the relevant set and
-                // 0 irrelevant items, so precision == recall == 1.0 whenever the
-                // pool contains all gold (and the only loss is retrieval misses,
-                // not padding). Demonstrates the precision headroom that fixed
-                // top-k structurally throws away.
                 let dense = dense_retrieve(&q_emb, &corpus, 0.0, 50, false);
                 let lex = bm25.search(&q.query, 50);
                 let pool = rrf(&[dense, lex], 60.0, 50);
@@ -1917,10 +1845,6 @@ fn cmd_metrics(args: &[String]) -> Result<()> {
                     .collect()
             }
             "hybrid_dyn" => {
-                // Hybrid retrieval + DYNAMIC variable-k gate (no LLM). Injects a
-                // per-query count (incl. 0/1) by cutting the ranked list at a score
-                // floor / cliff relative to the top score. The shippable no-sidecar
-                // precision improvement. Tune via --gate_floor/--gate_drop/--gate_max.
                 let dense = dense_retrieve(&q_emb, &corpus, 0.0, 50, false);
                 let lex = bm25.search(&q.query, 50);
                 let pool = rrf(&[dense, lex], 60.0, 50);
@@ -1941,9 +1865,6 @@ fn cmd_metrics(args: &[String]) -> Result<()> {
                     .collect()
             }
             "llm_scored" | "llm_scored_cached" | "llm_ensemble" => {
-                // Threshold the cached per-candidate scores: keep score >=
-                // score_threshold, best-first, capped at gate_max. Dynamic count
-                // (incl. 0). Raising --score_threshold trades recall for precision.
                 let mut scored = llm_score_map.get(&q.qid).cloned().unwrap_or_default();
                 scored.sort_by(|a, b| b.1.total_cmp(&a.1));
                 scored
@@ -1984,13 +1905,10 @@ fn cmd_metrics(args: &[String]) -> Result<()> {
                     .collect()
             }
             "hybrid_expand" => {
-                // Hybrid base ranking, then 1-hop graph expansion: each base hit
-                // contributes its graph neighbors with a decayed score, fused in.
                 let dense = dense_retrieve(&q_emb, &corpus, 0.0, 50, false);
                 let lex = bm25.search(&q.query, 50);
                 let base = rrf(&[dense, lex], 60.0, 50);
                 let mut scored: HashMap<String, f32> = base.iter().cloned().collect();
-                // Expansion: add neighbors of the top base hits with 0.5 decay.
                 for (id, score) in base.iter().take(10) {
                     if let Some(neighbors) = corpus.expand_edges.get(id) {
                         for nb in neighbors {
@@ -2094,8 +2012,6 @@ fn cmd_metrics(args: &[String]) -> Result<()> {
         "llm_calls_per_turn": if LLM_CALLS.load(std::sync::atomic::Ordering::Relaxed) > 0 { 1 } else { 0 },
         "llm_prompt_tok": LLM_PROMPT_TOK.load(std::sync::atomic::Ordering::Relaxed),
         "llm_output_tok": LLM_OUTPUT_TOK.load(std::sync::atomic::Ordering::Relaxed),
-        // Bloat metrics on EMPTY-gold queries (should inject 0). Only meaningful
-        // for query-adaptive configs; 0 counts when not measured.
         "empty_gold_queries": empty_q,
         "empty_gold_clean_rate": if empty_q > 0 { empty_clean as f32 / empty_q as f32 } else { 0.0 },
         "empty_gold_avg_injected": if empty_q > 0 { empty_injected as f32 / empty_q as f32 } else { 0.0 },
@@ -2168,8 +2084,6 @@ fn cmd_gate(args: &[String]) -> Result<()> {
         .and_then(|s| s.parse().ok())
         .unwrap_or(60);
     let working_dir_filter = opts.get("working_dir").cloned();
-    // Thresholds to sweep. A turn FIRES the rerank when cosine(current, last_fired)
-    // < threshold (topic moved enough) OR it is the first turn of the session.
     let thresholds: Vec<f32> = opts
         .get("thresholds")
         .map(|s| s.split(',').filter_map(|x| x.trim().parse().ok()).collect())
@@ -2196,7 +2110,6 @@ fn cmd_gate(args: &[String]) -> Result<()> {
         }
         None => None,
     };
-    // Pool-gate tallies.
     let mut pool_fires = 0usize;
     let mut pool_total = 0usize;
     // Novelty-gate tallies: fire only when the top-k hybrid pool contains at
@@ -2240,11 +2153,9 @@ fn cmd_gate(args: &[String]) -> Result<()> {
         .collect();
     sessions.sort_by_key(|s| std::cmp::Reverse(s.1));
 
-    // Per-threshold tallies.
     let mut fires = vec![0usize; thresholds.len()];
     let mut total_turns = 0usize;
     let mut used_sessions = 0usize;
-    // Collect consecutive-turn similarities for a distribution summary.
     let mut consec_sims: Vec<f32> = Vec::new();
 
     for (path, _) in sessions {
@@ -2265,9 +2176,6 @@ fn cmd_gate(args: &[String]) -> Result<()> {
             continue;
         }
         let messages: Vec<_> = session.iter_messages().map(|m| m.to_message()).collect();
-        // Every user turn is a relevance-check opportunity (production runs the
-        // check after each user message). Skip the first two bootstrap turns to
-        // match the query-sampling convention.
         let user_turns: Vec<usize> = messages
             .iter()
             .enumerate()
@@ -2278,7 +2186,6 @@ fn cmd_gate(args: &[String]) -> Result<()> {
         if user_turns.len() < 2 {
             continue;
         }
-        // Cap turns per session to keep CPU-embedding time bounded; sample evenly.
         let max_turns: usize = opts
             .get("max_turns")
             .and_then(|s| s.parse().ok())
@@ -2306,17 +2213,12 @@ fn cmd_gate(args: &[String]) -> Result<()> {
             embs.push(embedding::embed(&query).unwrap_or_default());
         }
 
-        // Consecutive similarity distribution.
         for w in embs.windows(2) {
             if !w[0].is_empty() && !w[1].is_empty() {
                 consec_sims.push(embedding::cosine_similarity(&w[0], &w[1]));
             }
         }
 
-        // Production-faithful gate sim: mirror should_run_rerank over the turn
-        // sequence. turn_count increments each turn; topic_changed compares to
-        // the PREVIOUS turn's embedding (matches prod's last_context_embedding,
-        // which is updated every turn before the gate).
         {
             let mut last_rerank_turn: Option<usize> = None;
             let mut prev_emb: Option<&Vec<f32>> = None;
@@ -2353,7 +2255,6 @@ fn cmd_gate(args: &[String]) -> Result<()> {
             }
         }
 
-        // Simulate the gate per threshold over this session's turn sequence.
         for (ti, &thr) in thresholds.iter().enumerate() {
             let mut last_fired: Option<&Vec<f32>> = None;
             for emb in &embs {
@@ -2370,16 +2271,10 @@ fn cmd_gate(args: &[String]) -> Result<()> {
                 }
             }
         }
-        // Total turns counted once (use first threshold's traversal count basis:
-        // every non-empty embedding is one opportunity).
         total_turns += embs.iter().filter(|e| !e.is_empty()).count();
 
-        // Pool-stability gate: for each turn, retrieve the hybrid top-k pool and
-        // compare its id-set to the last FIRED pool. Fire when Jaccard < pool_thr.
         if let Some((corpus, bm25)) = corpus_pool.as_ref() {
             let mut last_pool: Option<std::collections::HashSet<String>> = None;
-            // Novelty state: ids already surfaced this session, and turns since
-            // the last novelty-fire (for the cadence floor).
             let mut surfaced: std::collections::HashSet<String> = std::collections::HashSet::new();
             let mut since_fire = usize::MAX;
             for (idx, &turn) in user_turns.iter().enumerate() {
@@ -2396,8 +2291,6 @@ fn cmd_gate(args: &[String]) -> Result<()> {
                     pool.into_iter().map(|(id, _)| id).collect();
                 pool_total += 1;
 
-                // Novelty gate: is there any candidate not yet surfaced? Combined
-                // with the cadence floor. Computed before `ids` is moved below.
                 nov_total += 1;
                 let has_new = ids.iter().any(|id| !surfaced.contains(id));
                 let cadence_ok = since_fire == usize::MAX || since_fire >= cadence;
@@ -2488,7 +2381,6 @@ fn cmd_gate(args: &[String]) -> Result<()> {
         );
     }
 
-    // Production-faithful gate result (always printed; needs no corpus).
     if prod_total > 0 {
         let rate = prod_fires as f32 / prod_total as f32;
         println!(

@@ -328,9 +328,6 @@ pub fn json_body<T: serde::Serialize + ?Sized>(
             started.elapsed().as_millis()
         ));
     }
-    // Only sample on eligible endpoints: bandwidth estimates are useless
-    // elsewhere, and keeping other requests on a plain body avoids any
-    // streaming-body quirks with third-party proxies.
     if eligible && mode != CompressionMode::Off && wire.len() >= MIN_SAMPLE_BYTES {
         Ok(sampling_body(builder, wire))
     } else {

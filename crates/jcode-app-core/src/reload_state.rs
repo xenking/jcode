@@ -614,9 +614,6 @@ pub fn send_reload_signal(
     ));
     let target = crate::reload_target::reload_exec_target(prefer_selfdev_binary)
         .ok_or_else(|| anyhow::anyhow!("no selected reload target"))
-        // Admission pins file/payload identity without running a subprocess on
-        // the daemon's control loop. Explicit version selections are resolved
-        // and hash-checked by their caller before send_reload_signal_target.
         .and_then(|(path, _)| jcode_build_support::runtime_generation::pin_path(&path));
     let target = match target {
         Ok(target) => target,
@@ -991,7 +988,6 @@ mod tests {
 
         let current = std::process::id();
 
-        // Foreign pid still in Starting -> stale, must be cleared.
         ReloadState {
             request_id: "req-foreign".to_string(),
             hash: "hash-foreign".to_string(),
@@ -1007,7 +1003,6 @@ mod tests {
             "a foreign Starting marker must be cleared"
         );
 
-        // Own pid but already completed (SocketReady) -> not an in-flight boot.
         ReloadState {
             request_id: "req-ready".to_string(),
             hash: "hash-ready".to_string(),

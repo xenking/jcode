@@ -75,8 +75,6 @@ impl App {
             }
             (accounts, current)
         };
-        // Keep repeated presses moving while a busy daemon is still applying
-        // earlier requests. The visible header remains on confirmed identity.
         let current = self
             .pending_account_switch_target
             .as_ref()

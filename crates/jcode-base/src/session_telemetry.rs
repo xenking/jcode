@@ -41,8 +41,6 @@ fn persist_context(path: &Path, snapshot: &Arc<SessionTelemetry>) -> anyhow::Res
         .ok()
         .and_then(|bytes| serde_json::from_slice::<SessionTelemetry>(&bytes).ok())
     {
-        // Match identical measurements without manufacturing a write solely
-        // for the timestamp. Still refresh age-based quota previews once a minute.
         let elapsed = snapshot.measured_at - previous.measured_at;
         if elapsed >= chrono::TimeDelta::zero() && elapsed < chrono::TimeDelta::minutes(1) {
             previous.measured_at = snapshot.measured_at;

@@ -68,8 +68,6 @@ impl Callbacks {
         );
         let (tx, mut rx) = mpsc::channel(1);
         *slot = Some(tx.downgrade());
-        // While the agent executes a tool it is not polling this stream. Drop
-        // the receiver independently so sender.closed() stops foreground work.
         let waiter = AbortOnDropHandle::new(tokio::spawn(async move {
             tokio::select! {
                 biased;
@@ -96,8 +94,6 @@ pub(crate) async fn infer(
         .context("no attached inference worker for session")?;
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     let callbacks = callbacks.clone();
-    // Capture the request before the first poll. Dropping an unused stream
-    // cancels its exact RPC as well.
     let mut request = client.submit(Frame::Infer {
         id,
         binding: binding.to_owned(),

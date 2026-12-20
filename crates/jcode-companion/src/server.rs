@@ -122,7 +122,6 @@ impl Companion {
         } else {
             None
         };
-        // Repair settings a crashed earlier owner left behind.
         if let Some(lid) = lid.as_mut() {
             lid.recover_stale();
         }
@@ -143,8 +142,6 @@ impl Companion {
     }
 
     pub async fn handle(&self, request: CompanionRequest) -> CompanionResponse {
-        // Disabled features answer as an error, so clients use their local
-        // fallback (open, terminals) or skip the effect (lid).
         let required = match &request {
             CompanionRequest::Status => None,
             CompanionRequest::Open { .. } => Some("open"),
@@ -908,7 +905,6 @@ mod tests {
             .expect("second bind must fail");
         assert!(error.to_string().contains("already running"));
         server.await.unwrap();
-        // A stale socket file (no listener) is replaced.
         drop(bind(&path).unwrap());
     }
 }

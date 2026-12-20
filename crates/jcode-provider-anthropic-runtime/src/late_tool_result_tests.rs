@@ -75,14 +75,12 @@ async fn test_tool_use_answered_later_still_gets_result_immediately_after() {
             );
         }
     }
-    // The real output is not lost.
     let all_text = serde_json::to_string(&formatted).unwrap();
     assert!(
         ["tool_a", "tool_b", "tool_c"]
             .iter()
             .all(|id| all_text.contains(&format!("output of {id}")))
     );
-    // Roles still alternate.
     assert!(formatted.windows(2).all(|w| w[0].role != w[1].role));
 }
 
@@ -162,7 +160,6 @@ async fn test_late_tool_result_moves_with_its_image_and_label() {
         ] if out == "output of tool_a" && l == label),
         "image and label must sit right after the result: {dump}"
     );
-    // Nothing of the tool output is left behind in the later message.
     let later = &formatted[4];
     assert_eq!(later.role, "user");
     assert!(
@@ -204,7 +201,6 @@ async fn test_late_tool_result_moves_with_its_tool_reference() {
         ] if tool_name == "mcp__weather__forecast")),
         "the reference must load at the moved result: {dump}"
     );
-    // The result text moves out beside it, ahead of the later user text.
     assert!(
         matches!(&answer.content[1], ApiContentBlock::Text { text, .. } if text == "output of tool_a"),
         "{dump}"

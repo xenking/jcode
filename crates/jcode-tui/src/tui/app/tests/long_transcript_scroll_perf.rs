@@ -1,5 +1,3 @@
-// Scroll-frame cost over a very long transcript. Run with
-// `-- long_transcript_scroll_perf --ignored --nocapture` to print timings.
 
 fn long_transcript_app(messages: usize) -> crate::tui::app::App {
     let mut app = create_test_app();
@@ -151,7 +149,6 @@ fn long_transcript_streaming_while_scrolled_perf() {
         terminal.draw(|f| crate::tui::ui::draw(f, &app)).unwrap();
         times.push(t.elapsed());
     }
-    // A tool message lands while the reader is parked in history.
     app.replace_streaming_text(String::new());
     app.display_messages.push(DisplayMessage::assistant("done ".repeat(50)));
     app.bump_display_messages_version();
@@ -215,7 +212,6 @@ fn history_prepend_reuses_tail_when_page_lacks_tool_durations() {
     let mut app = long_transcript_app(0);
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40)).unwrap();
     let (mut msgs, start) = window(60);
-    // The live tail learned durations from tool-finish events.
     for msg in msgs.iter_mut().filter(|m| m.role == "tool") {
         msg.duration_secs = Some(1.5);
     }

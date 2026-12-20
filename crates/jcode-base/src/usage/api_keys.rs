@@ -210,7 +210,6 @@ pub(super) fn enqueue_api_key_usage_tasks(
             continue;
         }
 
-        // Labelled keys with no unlabelled key left nothing to report here.
         if configured_key(profile.api_key_env, profile.env_file).is_none() {
             continue;
         }
@@ -376,7 +375,6 @@ async fn fetch_compatible_profile_report_for(
     profile: crate::provider_catalog::OpenAiCompatibleProfile,
     credential: Option<crate::auth::ApiKeyCredential>,
 ) -> ProviderUsage {
-    // A labelled key replaces the unlabelled one for every fetch below.
     let labelled_key = credential
         .as_ref()
         .filter(|credential| credential.account_id.label().is_some());
@@ -388,7 +386,6 @@ async fn fetch_compatible_profile_report_for(
             .clone()
             .or_else(|| configured_key(env_key, env_file))
     };
-    // Balance and quota meters leave from the key's own egress.
     let client = match crate::egress::client(profile.id, label.as_deref()).await {
         Ok(client) => client,
         Err(error) => {
@@ -519,7 +516,6 @@ async fn fetch_compatible_profile_report_for(
         }
     }
 
-    // With several keys, say which account each report is and which one serves.
     let account_id = match labelled_key {
         Some(credential) => Some(credential.account_id.clone()),
         None if crate::auth::api_key_provider_has_labelled_accounts(profile.id) => {
@@ -1138,7 +1134,6 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
 
         let sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
-        // Keys are lowercase: the fixture matches them in a lowercased request.
         let base = serve_usage_by_key(vec![
             ("key-default", Box::leak(usage(10, 1).into_boxed_str())),
             ("key-second", Box::leak(usage(55, 20).into_boxed_str())),
@@ -1298,14 +1293,11 @@ mod tests {
                 .collect()
         };
 
-        // The unassigned key reads its meter directly.
         assert_eq!(percents("OpenCode Go (API key)"), vec![10.0f32, 1.0]);
-        // The assigned key reads it through its proxy, and only that key does.
         assert_eq!(percents("OpenCode Go (API key) [second]"), vec![55.0, 20.0]);
         let through_proxy = proxy.seen();
         assert_eq!(through_proxy.len(), 1, "proxy saw {through_proxy:?}");
         assert!(through_proxy[0].starts_with(&format!("GET {base}/usage ")));
-        // A required proxy that is down reads nothing and says why.
         let third = by_name("OpenCode Go (API key) [third]");
         assert!(third.limits.is_empty());
         assert!(

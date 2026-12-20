@@ -70,12 +70,11 @@ fn macos_notification_script_compiles_as_applescript() {
         Some("Glass"),
         Some("com.apple.Terminal"),
     );
-    // `osacompile` parses without executing, so no notification is posted.
     let output = jcode_env::command("osacompile")
         .args(["-o", "/dev/null", "-e", &script])
         .output();
     let Ok(output) = output else {
-        return; // osacompile unavailable; nothing to assert.
+        return;
     };
     assert!(
         output.status.success(),
@@ -206,11 +205,9 @@ fn test_format_cycle_body_detailed() {
     };
 
     let body = format_cycle_body_detailed(&transcript);
-    // Detailed body SHOULD include the summary
     assert!(body.contains("Cleaned up 3 stale memories."));
     assert!(body.contains("**Memories:** 3"));
     assert!(body.contains("claude"));
-    // Should include conversation transcript
     assert!(body.contains("# Full Transcript"));
     assert!(body.contains("### User"));
     assert!(body.contains("Begin cycle."));
@@ -250,7 +247,6 @@ fn test_priority_values() {
 
 #[test]
 fn test_dispatcher_creation() {
-    // Just verify it doesn't panic
     let cfg = SafetyConfig::default();
     let _dispatcher = NotificationDispatcher::from_config(cfg);
 }

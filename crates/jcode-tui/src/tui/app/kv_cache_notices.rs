@@ -173,8 +173,6 @@ impl App {
                 return false;
             }
         }
-        // Turn-1 sessions have no meaningful warm prefix to lose; mirror the
-        // request-start gate.
         let user_turns = self
             .display_messages
             .iter()
@@ -212,8 +210,6 @@ impl App {
         if age_secs < ttl_secs {
             return false;
         }
-        // Warn at most once per cache write (the baseline's completed_at is
-        // refreshed by every completed call, which re-arms the warning).
         if self.kv_cache.cold_cache_warned_baseline_completed_at == Some(baseline.completed_at) {
             return false;
         }
@@ -238,9 +234,6 @@ impl App {
     }
 
     pub(in super::super) fn record_completed_stream_cache_usage(&mut self) -> bool {
-        // A request boundary intentionally retains the last context counters
-        // until fresh usage arrives. Cancellation before that first report
-        // must not bill or compare those previous-request counters again.
         if self.streaming.streaming_usage_call_reset_pending
             || self.streaming.streaming_context_stale
             || self.cost.remote_call.prompt_invalidated
@@ -373,8 +366,6 @@ impl App {
 
         let token_label = crate::kv_cache_monitor::format_token_count(missed_tokens);
 
-        // Documented invalidation between the baseline and now: expected
-        // resend, attribute instead of alarm.
         let harness_change = matches!(
             reason,
             KvCacheMissReason::HarnessSystemChanged

@@ -264,7 +264,7 @@ def run(binary):
             request_id = open_ask(opener, opened_by)["request_id"]
             local.wait(lambda f: is_ask(f) and f["request_id"] == request_id, "card")
             remote.wait(lambda f: is_ask(f) and f["request_id"] == request_id, "card")
-            opener = None  # dropping the socket disconnects the opener
+            opener = None
             time.sleep(0.5)
             back = opener_client("opener-again")
             listed = back.request("list_client_asks", "client_asks", session_id=session)

@@ -208,7 +208,6 @@ impl Hardware {
     pub(super) fn wrap(&mut self, executor: TurnExecutor) -> TurnExecutor {
         #[cfg(target_os = "linux")]
         {
-            // Host online CPUs, not this process's affinity or container quota.
             self.cores = fs::read_to_string("/proc/stat")
                 .ok()
                 .map(|s| {

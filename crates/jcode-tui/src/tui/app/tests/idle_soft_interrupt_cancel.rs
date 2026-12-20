@@ -79,7 +79,6 @@ fn idle_soft_interrupt_cancel_settles_pre_stream_turn_without_replaying_prompt()
                 1
             );
 
-            // Late background compaction is informational, not a new turn.
             let compaction = serde_json::from_value(serde_json::json!({
                 "type": "compaction", "trigger": "reactive", "pre_tokens": 1000,
                 "post_tokens": 100, "tokens_saved": 900, "duration_ms": 1000,

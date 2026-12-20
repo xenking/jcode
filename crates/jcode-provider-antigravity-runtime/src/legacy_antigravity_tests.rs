@@ -303,8 +303,6 @@ fn catalog_stale_handles_invalid_timestamp() {
 fn resolve_model_for_request_maps_default_alias_to_real_model() {
     let provider = LegacyAntigravityProvider::new();
 
-    // With no backend default and no catalog, the alias resolves to the
-    // hardcoded fallback rather than the literal "default" (which 404s).
     *provider
         .backend_default_model
         .write()
@@ -319,7 +317,6 @@ fn resolve_model_for_request_maps_default_alias_to_real_model() {
         DEFAULT_FALLBACK_MODEL
     );
 
-    // A backend-advertised default takes precedence over the fallback.
     *provider
         .backend_default_model
         .write()
@@ -329,7 +326,6 @@ fn resolve_model_for_request_maps_default_alias_to_real_model() {
         "gemini-3.5-flash-low"
     );
 
-    // Explicit model ids are always passed through untouched.
     assert_eq!(
         provider.resolve_model_for_request("claude-sonnet-4-6"),
         "claude-sonnet-4-6"
@@ -341,7 +337,6 @@ fn resolve_model_for_request_maps_default_alias_to_real_model() {
         provider.resolve_model_for_request("gemini-3.1-pro-high"),
         "gemini-pro-agent"
     );
-    // Its sibling `-low` works as-is and must not be remapped.
     assert_eq!(
         provider.resolve_model_for_request("gemini-3.1-pro-low"),
         "gemini-3.1-pro-low"
@@ -487,7 +482,6 @@ fn flatten_schema_combiners_collapses_anyof_to_first_branch() {
 
     assert!(flattened.get("anyOf").is_none(), "anyOf must be removed");
     assert_eq!(flattened["type"], serde_json::json!("string"));
-    // Sibling metadata is preserved onto the chosen branch.
     assert_eq!(
         flattened["description"],
         serde_json::json!("Status filter string or array.")
@@ -520,7 +514,6 @@ fn flatten_schema_combiners_recurses_into_nested_properties() {
             .get("oneOf")
             .is_none()
     );
-    // Untouched branches are preserved verbatim.
     assert_eq!(
         flattened["properties"]["name"]["type"],
         serde_json::json!("string")
@@ -592,7 +585,6 @@ fn strip_numeric_schema_bounds_drops_array_and_string_and_object_bounds() {
     let tool_calls = &stripped["properties"]["tool_calls"];
     assert!(tool_calls.get("minItems").is_none());
     assert!(tool_calls.get("maxItems").is_none());
-    // Structural keys are preserved.
     assert_eq!(tool_calls["type"], serde_json::json!("array"));
     assert_eq!(tool_calls["items"]["type"], serde_json::json!("object"));
 
@@ -646,7 +638,6 @@ fn antigravity_gemini_uses_the_same_dialect_as_the_native_gemini_provider() {
             .is_none()
     );
 
-    // Everything load-bearing survives: combiner branches, types, bounds.
     assert_eq!(
         out["properties"]["status_filter"],
         schema["properties"]["status_filter"]
@@ -738,7 +729,6 @@ fn is_retryable_empty_turn_detects_malformed_function_call() {
 
 #[test]
 fn is_retryable_empty_turn_ignores_normal_and_productive_turns() {
-    // A normal STOP turn with text is never retried.
     let with_text: CodeAssistGenerateResponse = serde_json::from_value(serde_json::json!({
         "response": {
             "candidates": [{
@@ -750,7 +740,6 @@ fn is_retryable_empty_turn_ignores_normal_and_productive_turns() {
     .expect("decode text response");
     assert!(!is_retryable_empty_turn(&with_text));
 
-    // A turn with a function call is productive even with no text.
     let with_call: CodeAssistGenerateResponse = serde_json::from_value(serde_json::json!({
         "response": {
             "candidates": [{
@@ -762,7 +751,6 @@ fn is_retryable_empty_turn_ignores_normal_and_productive_turns() {
     .expect("decode function call response");
     assert!(!is_retryable_empty_turn(&with_call));
 
-    // An empty STOP turn (legitimately empty answer) is not retried in a loop.
     let empty_stop: CodeAssistGenerateResponse = serde_json::from_value(serde_json::json!({
         "response": {
             "candidates": [{ "content": {}, "finishReason": "STOP" }]
@@ -931,8 +919,6 @@ fn antigravity_reasoning_effort_switches_sibling_models_and_supports_swarm() {
     assert_eq!(provider.model(), "gemini-4-neon-xhigh");
     assert_eq!(provider.reasoning_effort().as_deref(), Some("xhigh"));
 
-    // Swarm mode preserves sentinel in reasoning_effort() and routes requests
-    // to the configured root effort sibling.
     provider.set_reasoning_effort("swarm").unwrap();
     assert_eq!(provider.reasoning_effort().as_deref(), Some("swarm"));
     assert_eq!(provider.model(), "gemini-4-neon-xhigh");
@@ -941,26 +927,22 @@ fn antigravity_reasoning_effort_switches_sibling_models_and_supports_swarm() {
         "gemini-4-neon-low"
     );
 
-    // Forking inherits swarm state independently.
     let forked = provider.fork();
     assert_eq!(forked.reasoning_effort().as_deref(), Some("swarm"));
     forked.set_reasoning_effort("medium").unwrap();
     assert_eq!(forked.model(), "gemini-4-neon-medium");
     assert_eq!(provider.reasoning_effort().as_deref(), Some("swarm"));
 
-    // Explicit set_model clears swarm mode and reflects the chosen tier.
     provider.set_model("gemini-4-hydrogen-tiered-high").unwrap();
     assert_eq!(provider.available_efforts(), vec!["high", "xhigh", "swarm"]);
     assert_eq!(provider.reasoning_effort().as_deref(), Some("high"));
     assert!(provider.set_reasoning_effort("low").is_err());
 
-    // Discovered future models absent from fallback arrays still get dynamic effort switching.
     provider.set_model("gemini-5-future-low").unwrap();
     assert_eq!(provider.available_efforts(), vec!["low", "xhigh", "swarm"]);
     provider.set_reasoning_effort("xhigh").unwrap();
     assert_eq!(provider.model(), "gemini-5-future-xhigh");
 
-    // Non-effort and single-variant models do not advertise bogus effort ladders.
     provider.set_model("gemini-3-flash").unwrap();
     assert!(provider.available_efforts().is_empty());
     assert_eq!(provider.reasoning_effort(), None);
@@ -1046,7 +1028,6 @@ fn antigravity_streams_gemini_thoughts_live_over_sse() {
                 .unwrap();
             stream.flush().await.unwrap();
 
-            // Do not send chunk 2 until client receives chunk 1 live!
             release_chunk2_rx.await.unwrap();
 
             stream

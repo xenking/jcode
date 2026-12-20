@@ -4,12 +4,10 @@ use super::strip_terminal_control_sequences;
 #[test]
 fn strips_escape_and_bare_report_remnants() {
     for (input, expected) in [
-        // Full mouse report, and the bare tail left by a torn read.
         ("\x1b[<65;50;24M", ""),
         ("[<65;50;24M", ""),
         ("hi[<65;50;24Mthere", "hithere"),
         ("[<65;50;24m", ""),
-        // Bracketed paste markers and cursor/focus reports.
         ("[200~", ""),
         ("[201~", ""),
         ("[12;40R", ""),
@@ -17,10 +15,8 @@ fn strips_escape_and_bare_report_remnants() {
         ("[1O", ""),
         // 8-bit CSI introducer.
         ("\u{9b}[<65;50;24M", ""),
-        // Stray C0 controls, but tabs and newlines survive.
         ("a\x07b", "ab"),
         ("a\tb\nc", "a\tb\nc"),
-        // Truncated escape with no final byte: drop the remnant.
         ("\x1b[<65;5", ""),
     ] {
         assert_eq!(
@@ -79,17 +75,13 @@ fn strips_late_osc_color_replies() {
     );
     assert_eq!(strip("11;rgba:ffff/ffff/ffff/ffff").as_deref(), Some(""));
 
-    // Half-arrived replies are left alone until the last component is
-    // complete, so no tail is stranded.
     for partial in ["11;rgb:", "11;rgb:3030/34", "11;rgb:3030/3434/46"] {
         assert_eq!(strip(partial), None, "{partial:?}");
     }
-    // Ordinary text survives.
     for text in ["rgb:3030/3434/4646", "111;rgb:30/34/46", "use rgb(1,2,3)"] {
         assert_eq!(strip(text), None, "{text:?}");
     }
 
-    // A cursor in the middle of the draft is remapped across the removal.
     let input = "ab11;rgb:30/34/46cd";
     assert_eq!(
         strip_osc_color_replies(input, input.len() - 2),

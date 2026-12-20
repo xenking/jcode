@@ -25,7 +25,6 @@ if [ -n "$GEOMETRY" ]; then
     grim -g "$GEOMETRY" "$OUTPUT_PATH"
     echo "✅ Saved to: $OUTPUT_PATH"
 
-    # Show the image dimensions
     if command -v file &>/dev/null; then
         file "$OUTPUT_PATH"
     fi

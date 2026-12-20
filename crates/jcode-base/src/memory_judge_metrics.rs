@@ -254,7 +254,6 @@ mod tests {
 
     #[test]
     fn all_array_matches_enum_and_indices() {
-        // ALL is complete and indices are unique + in range.
         assert_eq!(JudgeDecision::ALL.len(), 7);
         let mut seen = [false; 7];
         for d in JudgeDecision::ALL {
@@ -267,13 +266,11 @@ mod tests {
 
     #[test]
     fn classification_is_consistent() {
-        // JudgeRan is the only non-conversion.
         assert!(!JudgeDecision::JudgeRan.is_no_llm());
         for d in JudgeDecision::ALL {
             if d != JudgeDecision::JudgeRan {
                 assert!(d.is_no_llm(), "{:?} should be a conversion", d);
             }
-            // Degradation implies conversion.
             if d.is_degradation() {
                 assert!(d.is_no_llm());
             }
@@ -281,7 +278,6 @@ mod tests {
         // Intended conversions are opt-out and cadence carry only.
         assert!(!JudgeDecision::OptedOut.is_degradation());
         assert!(!JudgeDecision::CadenceCarry.is_degradation());
-        // The four degradations we drive to zero.
         for d in [
             JudgeDecision::NoBackend,
             JudgeDecision::AllJudgesFailed,
@@ -297,8 +293,8 @@ mod tests {
         reset();
         record(JudgeDecision::JudgeRan, "s", 5);
         record(JudgeDecision::JudgeRan, "s", 5);
-        record(JudgeDecision::OptedOut, "s", 3); // intended conversion
-        record(JudgeDecision::NoBackend, "s", 4); // degradation
+        record(JudgeDecision::OptedOut, "s", 3);
+        record(JudgeDecision::NoBackend, "s", 4);
         let snap = snapshot();
         assert_eq!(snap.total, 4);
         assert_eq!(snap.judge_ran, 2);

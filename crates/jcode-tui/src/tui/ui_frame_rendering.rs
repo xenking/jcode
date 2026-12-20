@@ -93,8 +93,6 @@ pub fn draw(frame: &mut Frame, app: &dyn TuiState) {
                 row,
             );
         }
-        // In particular do not send deferred Kitty deletions while the frozen
-        // screen still shows those images. Normal rendering drains them on wake.
         if visual_debug::is_enabled() {
             let area = frame.area();
             let mut capture = FrameCaptureBuilder::new(area.width, area.height);
@@ -114,8 +112,6 @@ pub fn draw(frame: &mut Frame, app: &dyn TuiState) {
     if !secondary_render_active() {
         crate::tui::app::client_observation::begin_frame();
     }
-    // Suggestions are read many times while composing one frame. Bump the
-    // epoch here so the memo is scoped to exactly this frame.
     app.advance_command_suggestions_epoch();
     crate::tui::mermaid::begin_terminal_image_frame();
     match jcode_tui_style::catch_recoverable_panic(|| {
@@ -129,10 +125,6 @@ pub fn draw(frame: &mut Frame, app: &dyn TuiState) {
             render_recovered_panic_frame(frame, &payload);
         }
     }
-    // Adapt the finished frame at buffer level so every widget and overlay
-    // follows the same policy. User-configured colors remain exact.
-    // Attribute explicit palette overrides before light-theme contrast repair
-    // can make distinct muted source grays converge to the same rendered ink.
     jcode_tui_style::adapt_buffer_for_display(frame.buffer_mut());
     adapt_buffer_for_emoji_preference(frame.buffer_mut());
     // Classic Kitty placements must follow all text writes. Unlike Unicode

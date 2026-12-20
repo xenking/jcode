@@ -307,7 +307,6 @@ fn benchmark_reusable_transcript_search() {
     std::fs::write(&path, record.repeat(1000)).unwrap();
     let cancel = AtomicBool::new(false);
     let paths = vec![path];
-    // Absent terms force a complete scan rather than a lucky early match.
     let cold = Instant::now();
     assert!(!paths_match_mode(
         &paths,
@@ -617,7 +616,6 @@ fn fuzzy_metadata_matching_runs_on_worker_not_on_keystroke() {
     let mut picker = SessionPicker::new(vec![session]);
     picker.search_query = "conifg".into();
     picker.rebuild_items();
-    // The row on screen is the held pre-query list, not a match.
     assert!(picker.search_selection.holding());
     assert!(!picker.transcript_search.has_results());
     assert!(picker.transcript_search.receiver.is_none());
@@ -678,7 +676,6 @@ fn large_history_defers_even_literal_metadata_matching() {
     picker.rebuild_items();
     assert!(picker.transcript_search.defers_metadata());
     assert!(picker.search_selection.holding());
-    // Candidate selection reads every index, so it is left to the worker.
     assert!(picker.transcript_search.candidates.is_empty());
     assert!(picker.transcript_search.pending());
     wait_for_search(&mut picker);
@@ -776,7 +773,6 @@ fn native_picker_finds_middle_omitted_from_real_list_index() {
     super::super::loading::invalidate_session_list_cache();
     let id = "session_middleprobe_1770000000000_aaaaaaaaaaaaaaaa";
     let mut session = crate::session::Session::create_with_id(id.into(), None, None);
-    // Place the needle outside both the per-message and per-session samples.
     let text = format!(
         "{} nativesearchmiddleplatypus {}",
         "head ".repeat(30_000),
@@ -960,7 +956,6 @@ fn typing_keeps_previous_rows_until_results_arrive_then_releases_them() {
     assert!(!picker.search_selection.holding());
     assert_eq!(picker.visible_sessions.len(), 1);
     assert_eq!(picker.selected_session().unwrap().id, "keep");
-    // A query nothing matches ends with an empty list, not stale rows.
     picker.search_query = "zzzzqqqq".into();
     picker.rebuild_items();
     assert_eq!(picker.visible_sessions.len(), 1);

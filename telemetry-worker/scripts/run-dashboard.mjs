@@ -33,7 +33,6 @@ if (positionals.length !== 1) {
 const [file] = positionals;
 
 function queryRows(sql) {
-  // A `-- db: <name>` line picks the database (e.g. jcode-telemetry-bulk).
   const db = sql.match(/^--\s*db:\s*(\S+)/m)?.[1] ?? "jcode-telemetry";
   const raw = execFileSync(
     "npx",
@@ -90,7 +89,6 @@ const widths = columns.map((column) =>
   Math.max(column.length, ...results.map((row) => format(row[column]).length)),
 );
 
-// Right-align numbers, left-align labels, matching the column's dominant type.
 const numeric = columns.map((column) =>
   results.every((row) => row[column] === null || typeof row[column] === "number"),
 );

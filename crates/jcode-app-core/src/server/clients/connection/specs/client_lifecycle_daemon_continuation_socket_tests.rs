@@ -354,7 +354,6 @@ async fn continuation_socket_workflow(disable_from_observer: bool) {
         (task, BufReader::new(reader), writer)
     };
     let (task, mut reader, mut writer) = connect();
-    // Deliberately omit supports_runtime_continuation and all special capabilities.
     send(
         &mut writer,
         json!({"type":"subscribe","id":1,"working_dir":home._home.path()}),

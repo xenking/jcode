@@ -265,7 +265,6 @@ semantic_state! {
     IntentUnderstanding {
         Uncertain = "uncertain", score: 40,
         Partial = "partial", score: 80,
-        // Saved plans written before `Complete` was folded into `Clear` still say "complete".
         Clear = "clear" | "complete", score: 100,
     }
 }
@@ -778,7 +777,6 @@ impl Serialize for TodoGoal {
 
 impl<'de> Deserialize<'de> for TodoGoal {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        // Inspect the old labels before the field deserializer collapses them.
         let raw = serde_json::Value::deserialize(deserializer)?;
         let legacy_checked = |v: &serde_json::Value| {
             v.as_str()

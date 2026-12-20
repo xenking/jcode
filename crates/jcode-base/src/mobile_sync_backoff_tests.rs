@@ -64,7 +64,6 @@ async fn failed_uploads_skip_unchanged_reloads_but_retry_changes_deadlines_and_g
     let _lock = storage::lock_test_env();
     let _real_session = storage::RealSessionSemantics::pin();
     let home = tempfile::tempdir().unwrap();
-    // A closed local port fails immediately without contacting any real service.
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     drop(listener);
@@ -122,7 +121,6 @@ async fn failed_uploads_skip_unchanged_reloads_but_retry_changes_deadlines_and_g
     // Same revision, but a durable-save hint must bypass the failure deadline.
     notify_session_persisted("failing");
     assert_eq!(sync_pass(&client, false).await.unwrap().errors, 1);
-    // Cross-process changes have no dirty hint and must also bypass backoff.
     session.set_custom_title_for_tests(Some("changed revision".into()));
     session.save().unwrap();
     drop(take_dirty());
@@ -143,8 +141,6 @@ async fn failed_uploads_skip_unchanged_reloads_but_retry_changes_deadlines_and_g
     );
     // Successful/empty sessions must still advance independently of failures.
     let empty = Session::create_with_id("empty".into(), None, None);
-    // Persistence intentionally skips empty sessions, so seed a valid snapshot
-    // directly to exercise sync's successful empty/debug fast path.
     std::fs::write(
         home.path().join("sessions/empty.json"),
         serde_json::to_vec(&empty).unwrap(),

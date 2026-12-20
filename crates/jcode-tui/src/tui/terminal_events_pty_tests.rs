@@ -31,8 +31,6 @@ fn pty_child() {
         .unwrap();
     runtime.block_on(async {
         if buffered {
-            // Simulate a reply queued during app setup. Synchronize on input
-            // readiness instead of sleeping or consuming the first event.
             assert!(crossterm::event::poll(Duration::from_secs(5)).unwrap());
         }
         let mut events = EventStream::new();
@@ -62,8 +60,6 @@ fn pty_child() {
                 KeyModifiers::NONE
             ))
         );
-        // The next reply is only sent when the periodic query appears, while
-        // the process is otherwise idle. No user message or redraw is needed.
         assert!(matches!(
             next_event(&mut events).await,
             Event::Resize(80, 24)

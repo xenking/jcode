@@ -1015,7 +1015,6 @@ fn render_agentgrep_output_body_caps_huge_output() {
         .collect::<Vec<_>>()
         .join("\n");
     let lines = super::super::render_agentgrep_output_body(&content, 120);
-    // 400-line cap plus a single truncation summary line.
     assert_eq!(lines.len(), 401, "should cap the body and add a summary");
     let last = extract_line_text(&lines[lines.len() - 1]);
     assert!(last.contains("more lines"), "last={last}");
@@ -1057,7 +1056,6 @@ fn render_assistant_message_plan_card_wraps_instead_of_truncating() {
                 "width {width}: plan card lost trailing content {phrase:?}\n{squashed}"
             );
         }
-        // Card borders stay intact.
         for line in lines
             .iter()
             .map(extract_line_text)

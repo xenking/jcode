@@ -309,7 +309,6 @@ async fn judge_suggests_after_three_turns_then_dismiss_and_accept_follow_the_nor
         "dismissed skill is no candidate"
     );
 
-    // Accept: the daemon runs the skill for this task and starts the turn.
     let before = h.request_count();
     let accepted = h.client.accept(40, &second).await;
     assert_eq!(accepted["data"]["changed"], true);
@@ -327,7 +326,6 @@ async fn judge_suggests_after_three_turns_then_dismiss_and_accept_follow_the_nor
     assert_eq!(ran[0].matches("Write the missing tests.").count(), 1);
     assert!(!ran[0].contains("Use /test-helper for the current task."));
 
-    // The same id again is stale: nothing changes and no turn starts.
     let stale = h.client.accept(41, &second).await;
     assert_eq!(stale["data"]["changed"], false);
     assert!(stale["data"].get("started").is_none());
@@ -366,7 +364,6 @@ async fn accepting_inside_a_pinned_mode_keeps_the_mode_and_its_state() {
     assert_eq!(advice["suggestion"]["skill"], "review-helper");
     assert_eq!(advice["mode_states"], flow_state);
 
-    // A plain skill runs once for this task; the mode stays pinned.
     let before = h.request_count();
     let accepted = h.client.accept(20, &advice["suggestion"]).await;
     assert_eq!(accepted["data"]["changed"], true);
@@ -389,7 +386,6 @@ async fn accepting_inside_a_pinned_mode_keeps_the_mode_and_its_state() {
     assert_eq!(skills["data"]["pinned_skills"], json!(["flow-mode"]));
     assert_eq!(skills["data"]["skill_advice"]["mode_states"], flow_state);
 
-    // Run only applies the selected skill to one turn, even if it supports pinning.
     h.client.turn(24, "One more").await;
     let advice = h.client.next_suggestion().await;
     assert_eq!(advice["suggestion"]["skill"], "lint-mode");

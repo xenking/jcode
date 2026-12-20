@@ -69,7 +69,6 @@ fn fast_mode_maps_to_the_cursor_fast_param() {
     assert_eq!(provider.service_tier(), None);
     provider.set_service_tier("priority").unwrap();
     assert_eq!(provider.service_tier().as_deref(), Some("priority"));
-    // The override survives a fork (subagents, swarm workers).
     assert_eq!(provider.fork().service_tier().as_deref(), Some("priority"));
 
     assert!(provider.set_service_tier("flex").is_err());
@@ -224,10 +223,9 @@ fn test_encode_mcp_tools() {
     let mcp_tools_bytes = wire::encode_mcp_tools(&tools).expect("encode_mcp_tools");
     assert!(!mcp_tools_bytes.is_empty());
 
-    // Inspect decoded McpTools message
     let mut definitions = Vec::new();
     for field in wire::iter_fields(&mcp_tools_bytes) {
-        assert_eq!(field.field, 1); // repeated McpToolDefinition mcp_tools = 1
+        assert_eq!(field.field, 1);
         assert_eq!(field.wire, 2);
 
         let mut name = None;
@@ -263,7 +261,6 @@ fn test_encode_mcp_tools() {
     assert_eq!(schema.as_ref().unwrap()["type"], "object");
     assert_eq!(schema.as_ref().unwrap()["required"][0], "command");
 
-    // Verify tool 2: read_file
     let (name, desc, schema, prov, bare) = &definitions[1];
     assert_eq!(name.as_deref(), Some("cc_read_file"));
     assert_eq!(desc.as_deref(), Some("Read contents of a local file"));
@@ -471,7 +468,6 @@ fn test_google_protobuf_value_roundtrip() {
 
 #[test]
 fn test_google_protobuf_value_bounds() {
-    // 1. Test recursion depth exceeding MAX_VALUE_DEPTH (32)
     let mut deep_val = serde_json::json!("deepest");
     for _ in 0..=35 {
         deep_val = serde_json::json!({ "child": deep_val });
@@ -488,7 +484,6 @@ fn test_google_protobuf_value_bounds() {
         "Error must report depth limit, got: {err_str}"
     );
 
-    // 2. Test byte size limit exceeding MAX_VALUE_BYTES
     let oversized_bytes = vec![0u8; wire::MAX_VALUE_BYTES + 1024];
     let decode_err = wire::decode_google_protobuf_value(&oversized_bytes, 0);
     assert!(
@@ -527,7 +522,6 @@ fn test_decode_mcp_args_payload() {
     mcp_args_payload.extend(wire::field_str(4, provider_identifier));
     mcp_args_payload.extend(wire::field_str(5, tool_name));
 
-    // Wrap in ExecServerMessage (id=101, exec_id="exec_999", mcp_args=11)
     let mut exec_msg_bytes = wire::field_varint(1, 101);
     exec_msg_bytes.extend(wire::field_str(15, "exec_999"));
     exec_msg_bytes.extend(wire::field_ld(11, &mcp_args_payload));
@@ -561,7 +555,6 @@ fn test_bidi_exec_codecs() {
         bytes
     }
 
-    // 1. ShellArgs (2)
     let mut shell_data = wire::field_str(1, "echo hi");
     shell_data.extend(wire::field_str(2, "/tmp"));
     let msg =
@@ -574,7 +567,6 @@ fn test_bidi_exec_codecs() {
         })
     );
 
-    // 2. WriteArgs (3)
     let mut write_data = wire::field_str(1, "foo.txt");
     write_data.extend(wire::field_str(2, "content"));
     let msg =
@@ -588,7 +580,6 @@ fn test_bidi_exec_codecs() {
         })
     );
 
-    // 3. DeleteArgs (4)
     let del_data = wire::field_str(1, "bar.txt");
     let msg =
         wire::decode_exec_server_message(&make_exec_server_msg(3, "e3", 4, &del_data)).unwrap();
@@ -599,7 +590,6 @@ fn test_bidi_exec_codecs() {
         })
     );
 
-    // 4. GrepArgs (5)
     let mut grep_data = wire::field_str(1, "fn main");
     grep_data.extend(wire::field_str(2, "src"));
     let msg =
@@ -614,7 +604,6 @@ fn test_bidi_exec_codecs() {
         })
     );
 
-    // 5. ReadArgs (7)
     let read_data = wire::field_str(1, "README.md");
     let msg =
         wire::decode_exec_server_message(&make_exec_server_msg(5, "e5", 7, &read_data)).unwrap();
@@ -625,7 +614,6 @@ fn test_bidi_exec_codecs() {
         })
     );
 
-    // 6. LsArgs (8)
     let ls_data = wire::field_str(1, "/home/user");
     let msg =
         wire::decode_exec_server_message(&make_exec_server_msg(6, "e6", 8, &ls_data)).unwrap();
@@ -636,7 +624,6 @@ fn test_bidi_exec_codecs() {
         })
     );
 
-    // 7. DiagnosticsArgs (9)
     let diag_data = wire::field_str(1, "main.rs");
     let msg =
         wire::decode_exec_server_message(&make_exec_server_msg(7, "e7", 9, &diag_data)).unwrap();
@@ -647,14 +634,12 @@ fn test_bidi_exec_codecs() {
         })
     );
 
-    // 8. RequestContextArgs (10)
     let msg = wire::decode_exec_server_message(&make_exec_server_msg(8, "e8", 10, &[])).unwrap();
     assert_eq!(
         msg.variant,
         wire::ExecServerMessageVariant::RequestContext(wire::RequestContextArgs {})
     );
 
-    // 9. FetchArgs (20)
     let mut fetch_data = wire::field_str(1, "https://api.example.com");
     fetch_data.extend(wire::field_str(2, "call_fetch_01"));
     let msg =
@@ -667,7 +652,6 @@ fn test_bidi_exec_codecs() {
         })
     );
 
-    // 10. WriteShellStdinArgs (23)
     let mut stdin_data = wire::field_varint(1, 42);
     stdin_data.extend(wire::field_str(2, "yes\n"));
     let msg = wire::decode_exec_server_message(&make_exec_server_msg(10, "e10", 23, &stdin_data))
@@ -680,22 +664,20 @@ fn test_bidi_exec_codecs() {
         })
     );
 
-    // Verify client framing
     let client_exec = wire::encode_agent_client_exec_message(&[1, 2, 3]);
     let mut fields = wire::iter_fields(&client_exec);
     let f = fields.next().unwrap();
-    assert_eq!(f.field, 2); // ExecClientMessage = field 2 in AgentClientMessage
+    assert_eq!(f.field, 2);
     assert_eq!(f.data, &[1, 2, 3]);
 
     let client_close = wire::encode_agent_client_stream_close(99);
     let mut fields = wire::iter_fields(&client_close);
     let f = fields.next().unwrap();
-    assert_eq!(f.field, 5); // ExecClientControlMessage = field 5 in AgentClientMessage
+    assert_eq!(f.field, 5);
 }
 
 #[test]
 fn test_rejection_encoders() {
-    // Ensure all rejection functions return their matching response oneof (CURS-03)
     let cases: Vec<(Vec<u8>, u64, &str)> = vec![
         (
             wire::reject_shell_exec(1, "e1", "rm -rf /", "/tmp", "denied"),
@@ -782,7 +764,6 @@ fn test_rejection_encoders() {
             "Missing exec_id for {name}"
         );
 
-        // Must contain expected oneof field
         assert!(
             fields.iter().any(|f| f.field == expected_field),
             "{name} must encode response oneof field {expected_field}"
@@ -1002,8 +983,6 @@ async fn test_tool_result_multiplexer_concurrent_dispatch() {
         "output 1 after drop".to_string(),
     );
     assert!(mux.dispatch(res1_after).is_err());
-    // After dropping _guard1, rx1 channel sender is dropped or removed from routes.
-    // Since tx1 was moved into _guard1/routes, rx1 will see channel close (Ok(None)).
     let got1_none = tokio::time::timeout(std::time::Duration::from_millis(100), rx1.recv())
         .await
         .unwrap();
@@ -1068,14 +1047,12 @@ fn mcp_state_request_decodes_and_reports_bridge_tools_ready() {
     let reply = wire::encode_mcp_state_result(7, "exec-state", &args, &tools)
         .expect("encode mcp_state result");
 
-    // ExecClientMessage: id=1, exec_id=15, mcp_state_exec_result=36
     let fields: Vec<_> = wire::iter_fields(&reply).collect();
     assert!(fields.iter().any(|f| f.field == 1 && f.varint == 7));
     let result = fields
         .iter()
         .find(|f| f.field == 36)
         .expect("mcp_state_exec_result field 36");
-    // McpStateExecResult.success(1) -> McpStateSuccess.servers(1) -> McpStateServer
     let success = wire::iter_fields(result.data)
         .find(|f| f.field == 1)
         .expect("success case");
@@ -1166,7 +1143,6 @@ fn model_routes_collapse_reasoning_variants_into_one_row_per_model() {
         deepseek[0].reasoning_efforts.as_deref(),
         Some(&["none", "low", "medium", "high", "max"].map(String::from)[..])
     );
-    // `-fast` stays its own row, and a lone level is not a choice.
     let grok: Vec<_> = routes
         .iter()
         .map(|route| route.model.as_str())
@@ -1187,7 +1163,6 @@ fn the_chosen_level_routes_to_the_matching_concrete_id() {
     let provider = grouped_provider();
     provider.set_model("deepseek-v4.1-flash-1017").unwrap();
     assert_eq!(provider.available_efforts().first(), Some(&"none"));
-    // Unset reads as the default level.
     assert_eq!(provider.reasoning_effort().as_deref(), Some("high"));
     assert_eq!(provider.concrete_model(), "deepseek-v4.1-flash-1017-high");
 
@@ -1234,12 +1209,10 @@ fn the_chosen_level_survives_a_re_pick_and_clears_on_default_or_another_model() 
     assert_eq!(provider.reasoning_effort().as_deref(), Some("low"));
     assert_eq!(provider.concrete_model(), "grok-4.7-low");
 
-    // Another grouped model that offers `low` keeps the level.
     provider.set_model("m").unwrap();
     assert_eq!(provider.reasoning_effort().as_deref(), Some("low"));
     provider.set_reasoning_effort("max").unwrap();
     provider.set_model("grok-4.7").unwrap();
-    // `max` is not offered by grok-4.7: fall back to its default.
     assert_eq!(provider.reasoning_effort().as_deref(), Some("high"));
 
     provider.set_reasoning_effort("low").unwrap();
@@ -1247,7 +1220,6 @@ fn the_chosen_level_survives_a_re_pick_and_clears_on_default_or_another_model() 
     assert_eq!(provider.reasoning_effort().as_deref(), Some("high"));
     assert_eq!(provider.concrete_model(), "grok-4.7-high");
 
-    // A bare id beside its levels is one row, not two.
     let routes = provider.model_routes();
     assert_eq!(
         routes

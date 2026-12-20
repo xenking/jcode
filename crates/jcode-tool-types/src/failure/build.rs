@@ -98,8 +98,6 @@ impl<'a> BuildTail<'a> {
             return Some(format!("formatting differs: {location}"));
         }
         let verdict = self.verdict?;
-        // Preserve more informative verdicts like a killed compiler, an
-        // interrupted run or an environmental failure instead of its log ID.
         let id = self.log?;
         if verdict.starts_with("justrust: FAILED to compile (") && !verdict.contains("[not ") {
             return Some(match self.package {

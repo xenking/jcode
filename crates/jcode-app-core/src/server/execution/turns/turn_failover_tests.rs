@@ -411,7 +411,6 @@ async fn check_cold_route_switch(
 #[test]
 fn usage_limit_switches_pool_account_and_retries_same_turn() {
     let _guard = crate::storage::lock_test_env();
-    // Serialize process-wide environment outside the asynchronous runtime.
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -526,7 +525,6 @@ fn usage_limit_switches_pool_account_and_retries_same_turn() {
 #[test]
 fn server_initiated_turns_always_use_account_router() {
     let _guard = crate::storage::lock_test_env();
-    // Serialize process-wide environment outside the asynchronous runtime.
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -1344,7 +1342,6 @@ fn rejected_fallback_switch_does_not_consume_the_next_candidate() {
 #[test]
 fn disabled_clients_keep_the_original_error() {
     let _guard = crate::storage::lock_test_env();
-    // Serialize process-wide environment outside the asynchronous runtime.
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -1365,7 +1362,6 @@ fn disabled_clients_keep_the_original_error() {
 
 #[test]
 fn context_and_generic_errors_do_not_switch_accounts() {
-    // Context overflows are handled by compaction, not account switching.
     assert!(!error_wants_failover("context length exceeded"));
     assert!(!error_wants_failover("stream closed unexpectedly"));
 }

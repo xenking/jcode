@@ -31,7 +31,6 @@ struct Entry {
 fn load(file: &File, now: SystemTime) -> io::Result<Vec<Entry>> {
     let mut data = Vec::new();
     file.take(1024 * 1024).read_to_end(&mut data)?;
-    // A new feed starts empty. A corrupt feed is disposable, not a delivery failure.
     let Ok(mut entries) = serde_json::from_slice::<Vec<Entry>>(&data) else {
         if !data.is_empty() {
             crate::logging::debug("Ignoring invalid swarm traffic metadata");

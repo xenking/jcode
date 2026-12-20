@@ -34,10 +34,6 @@ pub fn select_reload_target(
     is_selfdev_session: bool,
     current_exe: Option<&Path>,
 ) -> Option<(PathBuf, &'static str)> {
-    // A managed Jcode Cloud daemon runs from an immutable release directory and
-    // its runtime is selected by the root-owned updater through one launcher
-    // link. That selection is authoritative (a pin may deliberately downgrade),
-    // so reload follows it instead of the self-dev/stable channels in ~/.jcode.
     if let Some(target) = managed_cloud_reload_target(current_exe) {
         eprintln!(
             "{MANAGED_CLOUD_LIVE_RELOAD_MARKER}: exec target {:?}",
@@ -135,8 +131,6 @@ fn managed_cloud_reload_target_in(
     if !running.starts_with(releases_prefix) {
         return None;
     }
-    // Exec the resolved release, not the link, so the new process pins the
-    // runtime it actually started from even if the link moves again.
     let target = std::fs::canonicalize(launcher).ok()?;
     target.is_file().then_some((target, "managed-cloud"))
 }
@@ -222,15 +216,12 @@ fn guarded_reload_target(
     current_mtime: Option<std::time::SystemTime>,
     candidate_mtime: Option<std::time::SystemTime>,
 ) -> ReloadTargetDecision {
-    // Reloading into the same binary is always fine; no version question.
     if current_canonical == Some(candidate_canonical) {
         return ReloadTargetDecision::UseCandidate(candidate);
     }
 
     let candidate_is_strictly_older = match (current_mtime, candidate_mtime) {
         (Some(current), Some(cand)) => cand < current,
-        // Unknown mtimes: be conservative and treat as a potential downgrade so
-        // we never silently swap to an unverifiable binary on a forced reload.
         _ => true,
     };
 
@@ -260,7 +251,6 @@ pub fn newer_binary_available(
     };
 
     candidates.into_iter().any(|(candidate, candidate_mtime)| {
-        // Reloading into ourselves is never an "update".
         if current_canonical == Some(candidate.as_path()) {
             return false;
         }
@@ -360,7 +350,6 @@ mod managed_cloud_target_tests {
             managed_cloud_reload_target_in(Some(&running), &launcher, &prefix).unwrap();
         assert_eq!(target, std::fs::canonicalize(&new).unwrap());
         assert_eq!(label, "managed-cloud");
-        // Repointing to an older pinned release is still followed.
         std::fs::remove_file(&launcher).unwrap();
         std::os::unix::fs::symlink(&old, &launcher).unwrap();
         let (target, _) =
@@ -434,7 +423,6 @@ mod reload_target_tests {
 
     #[test]
     fn equal_mtime_candidate_is_used() {
-        // Same mtime is not a downgrade.
         let decision = guarded_reload_target(
             candidate("/x/shared-server/jcode"),
             Path::new("/x/builds/versions/same/jcode"),
@@ -485,8 +473,6 @@ mod reload_target_tests {
 
     #[test]
     fn downgrade_without_current_exe_falls_back_to_candidate() {
-        // If we cannot identify the running exe we cannot re-exec it, so we have
-        // to proceed with the candidate rather than refuse to reload entirely.
         let decision = guarded_reload_target(
             candidate("/x/shared-server/jcode"),
             Path::new("/x/builds/versions/old/jcode"),

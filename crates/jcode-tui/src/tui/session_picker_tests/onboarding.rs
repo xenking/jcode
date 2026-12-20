@@ -90,7 +90,6 @@ fn onboarding_banner_offers_review_then_new_session() {
     let mut picker = SessionPicker::new(Vec::new());
     picker.activate_onboarding_banner(vec![Line::from("welcome")]);
 
-    // The suggested review is the default top action.
     let action = picker
         .handle_overlay_key(KeyCode::Enter, KeyModifiers::empty())
         .expect("overlay key");
@@ -99,7 +98,6 @@ fn onboarding_banner_offers_review_then_new_session() {
         OverlayAction::Selected(PickerResult::ReviewRecentProject)
     ));
 
-    // Any non-submit key rotates between the two choices.
     picker
         .handle_overlay_key(KeyCode::Char('x'), KeyModifiers::empty())
         .expect("ordinary key");
@@ -109,7 +107,6 @@ fn onboarding_banner_offers_review_then_new_session() {
         .expect("ordinary key");
     assert!(picker.onboarding_review_recent_project_highlighted());
 
-    // Keys that normally close the full picker rotate on this action-only page.
     picker
         .handle_overlay_key(KeyCode::Esc, KeyModifiers::empty())
         .expect("escape key");
@@ -119,7 +116,6 @@ fn onboarding_banner_offers_review_then_new_session() {
         .expect("control-c");
     assert!(picker.onboarding_review_recent_project_highlighted());
 
-    // Arrow keys use the same rotation behavior.
     picker
         .handle_overlay_key(KeyCode::Down, KeyModifiers::empty())
         .expect("down arrow");
@@ -132,7 +128,6 @@ fn onboarding_banner_offers_review_then_new_session() {
         OverlayAction::Selected(PickerResult::StartNewSession)
     ));
 
-    // There is no session list below the two actions.
     picker.next();
     assert!(picker.onboarding_start_new_highlighted());
     picker

@@ -190,7 +190,6 @@ async fn follow(
         Ok(Err(other)) => ClientAskResolution::Withdrawn {
             reason: other.to_string(),
         },
-        // The registry dropped the entry without an answer: its session stopped.
         Err(_) => ClientAskResolution::SessionGone,
     };
     interactive::tell_session(

@@ -82,8 +82,6 @@ final class Delegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
                 return
             }
             log("posted: \(post.title)")
-            // Stay alive so a click is delivered in-process. Exit eventually so
-            // we never leak a resident helper.
             DispatchQueue.main.asyncAfter(deadline: .now() + residentSecondsAfterPost) {
                 exit(0)
             }

@@ -340,7 +340,6 @@ impl Events {
         self.context.remember(caption.id, &caption.text);
     }
     fn push(&mut self, event: ContinuousEvent) {
-        // Coalesce visual telemetry. Bound even when the consumer stops polling.
         match &event {
             ContinuousEvent::Level(_) => self
                 .queue
@@ -682,7 +681,7 @@ const COMMIT_GRACE_MS: usize = 600;
 const HARD_LIMIT_MS: usize = 20_000;
 const BASE_SPEECH_RMS: f32 = 0.018;
 const MAX_ACTIVE_NOISE_FLOOR: f32 = 0.05;
-const RESUME_VOICED_SAMPLES: usize = 960; // 60ms at 16kHz; ignore brief clicks during trailing silence
+const RESUME_VOICED_SAMPLES: usize = 960;
 
 #[derive(Default)]
 struct Segmenter {

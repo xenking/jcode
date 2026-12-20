@@ -397,11 +397,8 @@ mod tests {
         let fingerprint = refresh_token_fingerprint(token);
         assert!(!fingerprint.contains("secret"));
         assert!(!token.contains(&fingerprint));
-        // Stable across calls, and distinct per token, so a re-login mints a
-        // different fingerprint and refresh resumes with nothing to clear.
         assert_eq!(fingerprint, refresh_token_fingerprint(token));
         assert_ne!(fingerprint, refresh_token_fingerprint("sk-ant-ort01-other"));
-        // An empty token is never "known rejected"; there is nothing to skip.
         assert!(!refresh_token_is_known_rejected("claude", ""));
     }
 
@@ -433,7 +430,6 @@ mod tests {
             "suppression must not leak across providers"
         );
 
-        // The token itself is never persisted, only its fingerprint.
         let raw = std::fs::read_to_string(status_path().expect("status path"))
             .expect("refresh state should be written");
         assert!(!raw.contains(dead), "refresh token must never be persisted");
@@ -451,15 +447,12 @@ mod tests {
 
         let token = "openai-refresh-token";
 
-        // Nothing recorded at all.
         assert_eq!(cred_state("openai", Some(token)), CredState::Absent);
 
-        // A success makes it verified and usable.
         record_success("openai").expect("record success");
         assert_eq!(cred_state("openai", Some(token)), CredState::Verified);
         assert!(cred_state("openai", Some(token)).is_retryable());
 
-        // A transient failure is stale: still worth retrying.
         record_failure("openai", "connection reset").expect("record failure");
         assert_eq!(cred_state("openai", Some(token)), CredState::Stale);
         assert!(cred_state("openai", Some(token)).is_retryable());
@@ -558,7 +551,6 @@ mod tests {
         record_refresh_outcome("gemini", token, &permanent);
         assert_eq!(cred_state("gemini", Some(token)), CredState::Rejected);
 
-        // Success after a re-login clears the terminal state.
         let ok: Result<()> = Ok(());
         record_refresh_outcome("gemini", "new-token", &ok);
         assert_eq!(cred_state("gemini", Some("new-token")), CredState::Verified);

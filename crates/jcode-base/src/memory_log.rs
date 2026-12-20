@@ -467,7 +467,6 @@ mod tests {
         let old = write("memory-events-2000-01-01.jsonl", 20);
         // 10 days old: within the window -> kept.
         let recent = write("memory-events-2000-02-01.jsonl", 10);
-        // Old, but not a memory-events file -> must be left alone here.
         let other = write("jcode-2000-01-01.log", 20);
 
         cleanup_old_memory_logs_in(&dir, Local::now());

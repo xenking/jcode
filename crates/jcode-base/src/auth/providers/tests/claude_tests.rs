@@ -298,7 +298,6 @@ fn update_account_profile_sets_email() {
 
 #[test]
 fn is_max_subscription_pro_is_false() {
-    // This tests the logic directly since we can't mock the file
     let sub_type = Some("pro".to_string());
     let is_max = match sub_type {
         Some(t) => t != "pro",

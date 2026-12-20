@@ -93,7 +93,6 @@ impl Tool for WriteTool {
         let (added, removed) =
             super::edit_stats::line_delta(old_content.as_deref().unwrap_or(""), &params.content);
 
-        // Publish file touch event for swarm coordination
         Bus::global().publish(BusEvent::FileTouch(FileTouch {
             session_id: ctx.session_id.clone(),
             path: path.to_path_buf(),
@@ -121,7 +120,6 @@ impl Tool for WriteTool {
                 diff
             )
         } else {
-            // For new files, show all lines as additions
             let diff = generate_diff_summary("", &params.content);
             format!(
                 "Created {} ({} lines):\n{}",
@@ -140,7 +138,6 @@ impl Tool for WriteTool {
         );
 
         let output = ToolOutput::new(body).with_title(params.file_path.clone());
-        // Do not claim an authoritative diff when the old file was unreadable.
         Ok(if !existed || old_content.is_some() {
             super::file_diff::attach(
                 output,
@@ -248,7 +245,6 @@ mod tests {
         let new = "hello rust";
         let diff = generate_diff_summary(old, new);
 
-        // Compact format: "1- content" / "1+ content"
         assert!(diff.contains("1- hello world"), "Should show deleted line");
         assert!(diff.contains("1+ hello rust"), "Should show added line");
     }
@@ -261,7 +257,6 @@ mod tests {
 
         assert!(diff.contains("2- line two"), "Should show deleted line");
         assert!(diff.contains("2+ changed two"), "Should show added line");
-        // Equal lines should not appear
         assert!(
             !diff.contains("line one"),
             "Should not show unchanged lines"
@@ -281,7 +276,6 @@ mod tests {
 
     #[test]
     fn test_generate_diff_summary_truncation() {
-        // Create old and new with more than 20 changed lines
         let old = (1..=25)
             .map(|i| format!("old line {}", i))
             .collect::<Vec<_>>()
@@ -301,7 +295,6 @@ mod tests {
         let new = "new";
         let diff = generate_diff_summary(old, new);
 
-        // Compact format: no padding
         assert!(
             diff.contains("1- old"),
             "Should have line number directly before minus"

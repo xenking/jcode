@@ -85,7 +85,6 @@ pub(super) fn expanded_diff_row(
         Span::styled(format!("{sign} "), Style::default().fg(color)),
     ];
     let gutter_width = number_width + 5;
-    // Leave room for a wide source character even on very narrow terminals.
     if width < gutter_width + 2 {
         return vec![super::super::truncate_line_with_ellipsis_to_width(
             &Line::from(gutter),
@@ -96,7 +95,6 @@ pub(super) fn expanded_diff_row(
     let mut rows = Vec::new();
     let mut spans = gutter;
     let mut used = 0;
-    // Expand tabs in source-column coordinates, independent of the gutter.
     let mut column = 0usize;
     let mut source = String::new();
     for ch in line.content.chars() {
@@ -143,7 +141,6 @@ pub(super) fn compact_failure_line(summary: &str, width: usize, indent: usize) -
     });
     let summary = summary.split_whitespace().collect::<Vec<_>>().join(" ");
     let summary = crate::message::redact_preview_secrets(&summary);
-    // Preserve the cause after long paths, not just the directory prefix.
     let summary =
         jcode_tui_tool_display::truncate_middle_display(&summary, width.saturating_sub(indent + 2));
     super::super::truncate_line_with_ellipsis_to_width(

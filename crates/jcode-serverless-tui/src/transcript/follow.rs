@@ -114,7 +114,7 @@ mod tests {
             ..Default::default()
         }});
         let convert = |v: &Value| source.to_session(v, "test", &info).unwrap();
-        let initial = convert(&json!({})); // attached, but no view or transcript yet
+        let initial = convert(&json!({}));
         assert_eq!(initial, convert(&json!({})));
         let mut frames = vec![convert(&saved)];
         saved["client_view"]["actions"] = json!([{"at_unix_s":10,"action":{"command":"/help"}}]);

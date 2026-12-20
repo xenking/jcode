@@ -5,7 +5,6 @@
 //! crate plus a binary relink instead of rebuilding the base -> app-core ->
 //! tui spine. The binary's composition root registers a parameterized factory
 //! with `jcode_base::provider::external::register_openrouter_factory`.
-// Tests hold the std env/home serialization lock across awaits on purpose.
 #![cfg_attr(test, allow(clippy::await_holding_lock))]
 
 //! OpenRouter API provider
@@ -1216,8 +1215,6 @@ impl OpenRouterProvider {
         if profile_id != Some("venice") {
             return extra;
         }
-        // Venice prepends its own system prompt unless told not to, which
-        // would compete with jcode's agent instructions.
         let mut merged = extra.unwrap_or_default();
         let params = merged
             .entry("venice_parameters")
@@ -2331,7 +2328,6 @@ impl OpenRouterProvider {
 
         let model = self.model.try_read().ok()?.clone();
 
-        // Check pin first
         let pin = self
             .provider_pin
             .lock()
@@ -2342,7 +2338,6 @@ impl OpenRouterProvider {
             return Some(pin.provider.clone());
         }
 
-        // Check explicit routing
         if let Ok(routing) = self.provider_routing.try_read()
             && let Some(ref order) = routing.order
             && let Some(first) = order.first()
@@ -2350,7 +2345,6 @@ impl OpenRouterProvider {
             return Some(first.clone());
         }
 
-        // Fall back to ranked endpoint data
         let endpoints = load_endpoints_disk_cache(&model).or_else(|| {
             self.endpoints_cache
                 .try_read()
@@ -2366,7 +2360,6 @@ impl OpenRouterProvider {
             }
         }
 
-        // For Kimi models, use the hardcoded fallback order
         if Self::is_kimi_model(&model) {
             return KIMI_FALLBACK_PROVIDERS.first().map(|s| s.to_string());
         }
@@ -2418,7 +2411,6 @@ impl OpenRouterProvider {
             return Vec::new();
         }
 
-        // Try endpoints disk cache first (has pricing, uptime, cache info)
         if let Some(endpoints) = load_endpoints_disk_cache(model) {
             if let Some((_, age)) = load_endpoints_disk_cache_public(model) {
                 self.maybe_schedule_endpoint_refresh(
@@ -2434,7 +2426,6 @@ impl OpenRouterProvider {
                 .collect();
         }
 
-        // Try in-memory endpoints cache
         if let Ok(cache) = self.endpoints_cache.try_read()
             && let Some((_, endpoints)) = cache.get(model)
         {
@@ -2685,7 +2676,6 @@ impl OpenRouterProvider {
             return Ok(Vec::new());
         }
 
-        // Check in-memory cache first
         {
             let cache = self.models_cache.read().await;
             if cache.fetched {
@@ -2699,7 +2689,6 @@ impl OpenRouterProvider {
             }
         }
 
-        // Check disk cache
         if let Some(cache_entry) = self.load_usable_model_disk_cache_entry() {
             let cache_age = current_unix_secs()
                 .map(|now| now.saturating_sub(cache_entry.cached_at))
@@ -2751,7 +2740,6 @@ impl OpenRouterProvider {
             .map(|d| d.as_secs())
             .unwrap_or(0);
 
-        // Check in-memory cache
         {
             let cache = self.endpoints_cache.read().await;
             if let Some((cached_at, endpoints)) = cache.get(model)
@@ -2761,7 +2749,6 @@ impl OpenRouterProvider {
             }
         }
 
-        // Check disk cache
         if let Some(endpoints) = load_endpoints_disk_cache(model) {
             let mut cache = self.endpoints_cache.write().await;
             cache.insert(model.to_string(), (now, endpoints.clone()));
@@ -2801,10 +2788,8 @@ impl OpenRouterProvider {
 
         let endpoints = resp.data.endpoints;
 
-        // Save to disk cache
         save_endpoints_disk_cache(model, &endpoints);
 
-        // Update in-memory cache
         {
             let mut cache = self.endpoints_cache.write().await;
             cache.insert(model.to_string(), (now, endpoints.clone()));
@@ -2913,7 +2898,6 @@ impl OpenRouterProvider {
     }
 
     async fn model_supports_cache(&self, model_id: &str) -> bool {
-        // Check model-level pricing first
         if let Some(pricing) = self.model_pricing(model_id).await {
             let has_cache_read = pricing
                 .input_cache_read

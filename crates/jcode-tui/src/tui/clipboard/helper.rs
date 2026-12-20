@@ -42,13 +42,9 @@ pub(crate) fn copy_via_clipboard_helper(program: &str, args: &[&str], text: &str
     loop {
         match child.try_wait() {
             Ok(Some(status)) if status.success() => return true,
-            // Exited nonzero (e.g. xclip with no DISPLAY): let the next
-            // fallback try.
             Ok(Some(_)) => return false,
             Ok(None) => {
                 if std::time::Instant::now() >= deadline {
-                    // Still running: the helper became the selection owner,
-                    // which is the success case.
                     std::thread::spawn(move || {
                         let _ = child.wait();
                     });

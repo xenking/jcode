@@ -346,7 +346,6 @@ mod tests {
         store.assign("s1", Some(&research)).unwrap();
         store.assign("s2", Some(&research)).unwrap();
         assert_eq!(store.count(&research), 2);
-        // Moving takes the session out of its previous collection.
         store.assign("s1", Some(&client)).unwrap();
         assert_eq!(store.count(&research), 1);
         assert_eq!(store.collection_of("s1").unwrap().id, client);
@@ -415,10 +414,8 @@ mod tests {
         let loaded = load_from(&path).unwrap();
         assert_eq!(loaded.version, 1);
         assert_eq!(loaded.collection_of("s1").unwrap().name, "Notes");
-        // Failed changes leave the file untouched.
         assert!(update_at(&path, |store| store.create("notes", None, None)).is_err());
         assert_eq!(load_from(&path).unwrap(), loaded);
-        // Dangling memberships are dropped on load.
         fs::write(
             &path,
             r#"{"collections":[],"members":{"s9":"collection_missing"}}"#,

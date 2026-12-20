@@ -878,9 +878,6 @@ impl Transcript {
             let saved_emitted = floor.emitted;
             let saved_evicted = floor.evicted;
             let saved_lost = floor.lost.clone();
-            // The saved checkpoint is durable. If the journal lost a tail, the
-            // missing positions stay claimed so new records continue after
-            // them and a subscriber resuming earlier receives a gap.
             floor.emitted = saved_emitted.max(last);
             floor.evicted = floor.evicted.max(first.saturating_sub(1));
             if saved_emitted > last {

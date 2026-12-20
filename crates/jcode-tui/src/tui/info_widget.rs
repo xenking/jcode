@@ -140,7 +140,7 @@ impl WidgetKind {
     /// Priority for display (lower = higher priority)
     pub fn priority(self) -> u8 {
         match self {
-            WidgetKind::Diagrams => 0, // Highest priority - user explicitly wants to see it
+            WidgetKind::Diagrams => 0,
             WidgetKind::WorkspaceMap => 1,
             WidgetKind::Overview => 2,
             WidgetKind::UsageLimits => 5, // Bumped up - important when near limits
@@ -153,16 +153,16 @@ impl WidgetKind {
             WidgetKind::CloudVm => 12,
             WidgetKind::CloudDirectories => 12,
             WidgetKind::Commits => 12,
-            WidgetKind::SwarmStatus => 12, // Session list - lower priority
-            WidgetKind::AmbientMode => 13, // Scheduled agent - lower priority
-            WidgetKind::Tips => 14,        // Did you know - lowest
+            WidgetKind::SwarmStatus => 12,
+            WidgetKind::AmbientMode => 13,
+            WidgetKind::Tips => 14,
         }
     }
 
     /// Preferred side for this widget
     pub fn preferred_side(self) -> Side {
         match self {
-            WidgetKind::Diagrams => Side::Right, // Diagrams on right
+            WidgetKind::Diagrams => Side::Right,
             WidgetKind::WorkspaceMap => Side::Right,
             WidgetKind::Overview => Side::Right,
             WidgetKind::MemoryActivity => Side::Right,
@@ -184,7 +184,7 @@ impl WidgetKind {
     /// Minimum height needed for this widget
     pub fn min_height(self) -> u16 {
         match self {
-            WidgetKind::Diagrams => 10, // Diagrams need more space
+            WidgetKind::Diagrams => 10,
             WidgetKind::WorkspaceMap => 1,
             WidgetKind::Overview => 8,
             WidgetKind::MemoryActivity => 3,
@@ -845,7 +845,6 @@ impl InfoWidgetData {
                 if self.cloud_info.is_some() {
                     sections += 1;
                 }
-                // Only useful as a "join" mode when there are multiple sections.
                 sections >= 2
             }
             WidgetKind::MemoryActivity => self
@@ -853,8 +852,6 @@ impl InfoWidgetData {
                 .as_ref()
                 .map(MemoryInfo::should_render)
                 .unwrap_or(false),
-            // The pinned progress view already presents managed agents.
-            // Do not duplicate that information in the margin HUD.
             WidgetKind::SwarmStatus => false,
             WidgetKind::BackgroundTasks => self
                 .background_info
@@ -909,9 +906,9 @@ impl InfoWidgetData {
                     .map(|u| u.max_usage_pct())
                     .unwrap_or(0);
                 if max_pct >= 80 {
-                    1 // Very high - right after diagrams
+                    1
                 } else if max_pct >= 50 {
-                    3 // Elevated - after overview
+                    3
                 } else {
                     kind.priority()
                 }
@@ -929,9 +926,6 @@ impl InfoWidgetData {
                 }
             }
             WidgetKind::SwarmStatus => {
-                // A session actively managing agents wants them visible: the
-                // dock is the cockpit for the swarm, so rank it just under
-                // other widgets while any managed agent is still live.
                 let managing = self
                     .swarm_info
                     .as_ref()
@@ -998,14 +992,12 @@ fn tight_rects(rect: Rect, inner: Rect, body_lines: usize) -> (Rect, Rect) {
 fn render_single_widget(frame: &mut Frame, placement: &WidgetPlacement, data: &InfoWidgetData) {
     let rect = placement.rect;
 
-    // Semi-transparent looking border (using dim colors)
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(rgb(70, 70, 80)).dim());
     let inner = block.inner(rect);
 
-    // Diagrams need special handling - render image instead of text
     if placement.kind == WidgetKind::Diagrams {
         let chrome = Framed::default()
             .title(frame::label("◇ Diagram"))
@@ -1135,12 +1127,8 @@ fn render_diagrams_widget(frame: &mut Frame, inner: Rect, data: &InfoWidgetData)
         return;
     }
 
-    // For now, just render the first/most recent diagram
-    // Could add pagination later for multiple diagrams
     let diagram = &data.diagrams[0];
 
-    // Scale up as well as down so margin diagrams use the whole widget instead
-    // of appearing as a small top-left crop in a large panel.
     super::mermaid::render_image_widget_scale(diagram.hash, inner, frame.buffer_mut(), false);
 }
 
@@ -1152,16 +1140,11 @@ fn render_overview_framed(data: &InfoWidgetData, inner: Rect) -> Option<Framed> 
     }
 
     let mut overview = data.clone();
-    // Keep memory graph and diagram visuals in dedicated widgets.
     overview.memory_info = None;
     overview.diagrams.clear();
 
     let mut layout = compute_page_layout(&overview, inner.width as usize, inner.height);
     if layout.pages.is_empty() {
-        // The slot is shorter than even the compact page (its content grew
-        // after placement and there was no room to grow the slot). Show the
-        // compact page truncated rather than nothing: an anchored widget that
-        // renders empty also keeps its slot, so it would stay invisible.
         let full = compute_page_layout(&overview, inner.width as usize, u16::MAX);
         if let Some(compact) = full
             .pages
@@ -1203,7 +1186,6 @@ fn render_overview_framed(data: &InfoWidgetData, inner: Rect) -> Option<Framed> 
     let page = layout.pages[page_index];
     let mut lines = render_page(page.kind, &overview, inner);
 
-    // If the page rendered no content, bail out to avoid an empty box
     if lines.is_empty() {
         return None;
     }
@@ -1214,8 +1196,6 @@ fn render_overview_framed(data: &InfoWidgetData, inner: Rect) -> Option<Framed> 
         InfoPageKind::MemoryExpanded => "Overview · memory",
     };
     let mut framed = Framed::body(lines).title(frame::label(title));
-    // The Changes section marks agent-edited files; explain the dot here since
-    // compact sections have no border of their own. Page dots keep the right.
     if let Some(legend) = changes_legend(data, inner.height) {
         framed = framed.footer(legend);
     }
@@ -1268,7 +1248,6 @@ fn render_ambient_widget(data: &InfoWidgetData, inner: Rect) -> Framed {
     let schedule_in_footer = budget.is_none();
     let last_run_in_footer = schedule_in_footer && next_due.is_none();
 
-    // Status line with icon
     let (icon, status_text, status_color) = match &info.status {
         AmbientStatus::Idle => ("○", "Idle".to_string(), rgb(120, 120, 130)),
         AmbientStatus::Running { detail } => {
@@ -1293,13 +1272,11 @@ fn render_ambient_widget(data: &InfoWidgetData, inner: Rect) -> Framed {
         AmbientStatus::Disabled => ("○", "Not running".to_string(), dim),
     };
 
-    // Status is the headline: it lives on the top border.
     let title = Line::from(vec![
         Span::styled(format!("{} ", icon), Style::default().fg(status_color)),
         Span::styled(status_text, Style::default().fg(rgb(180, 180, 190)).bold()),
     ]);
 
-    // Scheduled tasks count
     let queue_count = if matches!(info.status, AmbientStatus::Disabled) && info.reminder_count > 0 {
         info.reminder_count
     } else {
@@ -1335,7 +1312,6 @@ fn render_ambient_widget(data: &InfoWidgetData, inner: Rect) -> Framed {
         lines.push(Line::from(spans));
     }
 
-    // Last run
     if let Some(ref ago) = info.last_run_ago {
         let mut spans = if last_run_in_footer {
             Vec::new()
@@ -1370,7 +1346,6 @@ fn render_ambient_widget(data: &InfoWidgetData, inner: Rect) -> Framed {
         }
     }
 
-    // Next scheduled run
     if let Some(next) = next_due.filter(|_| !schedule_in_footer) {
         let prefix = if matches!(info.status, AmbientStatus::Disabled) && info.reminder_count > 0 {
             "Next scheduled task"
@@ -1385,7 +1360,6 @@ fn render_ambient_widget(data: &InfoWidgetData, inner: Rect) -> Framed {
 
     let mut framed = Framed::body(lines).title(title);
 
-    // Budget meter rides the bottom border.
     if let Some(budget) = budget {
         let pct = (budget * 100.0).round().clamp(0.0, 100.0) as u8;
         framed = framed.footer_right(render_usage_limit_bar(
@@ -1411,13 +1385,11 @@ fn render_ambient_widget(data: &InfoWidgetData, inner: Rect) -> Framed {
 /// Renders the first available widget at the given rect
 #[deprecated(note = "Use render_all instead")]
 pub fn render(frame: &mut Frame, rect: Rect, data: &InfoWidgetData) {
-    // Just render as the first available widget type
     let available = data.available_widgets();
     if available.is_empty() {
         return;
     }
 
-    // Create a temporary placement for the first widget
     let placement = WidgetPlacement {
         kind: available[0],
         rect,
@@ -1466,7 +1438,6 @@ fn render_sections(
     // the overscroll status line and are never repeated here.
     lines.extend(render_model_info(data, inner));
 
-    // Memory info
     if let Some(info) = &data.memory_info
         && info.has_content()
     {
@@ -1477,14 +1448,12 @@ fn render_sections(
         }
     }
 
-    // Background tasks info
     if let Some(info) = &data.background_info
         && info.has_content()
     {
         lines.extend(render_background_compact(info, inner.width as usize));
     }
 
-    // Usage info (subscription limits)
     lines.extend(overview::render_overview_usage(data, inner.width));
 
     // Changed files (the detail behind the line's git counts).
@@ -1495,10 +1464,6 @@ fn render_sections(
     lines.extend(cloud::render_cloud_summary(data, inner.width));
     lines
 }
-
-// ---------------------------------------------------------------------------
-// Tips widget - rotating helpful tips and keyboard shortcuts
-// ---------------------------------------------------------------------------
 
 #[cfg(test)]
 #[path = "info_widget_cloud_reflow_tests.rs"]

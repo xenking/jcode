@@ -232,7 +232,6 @@ fn test_estimate_source_update_duration_prefers_history() {
 #[test]
 fn test_content_range_total_parses_total() {
     use reqwest::header::{HeaderMap, HeaderValue};
-    // Build a Response is awkward; test the parser via a header map directly.
     let mut headers = HeaderMap::new();
     headers.insert(
         reqwest::header::CONTENT_RANGE,
@@ -283,14 +282,12 @@ fn test_download_asset_with_resume_recovers_from_dropped_connection() {
     let request_count_server = Arc::clone(&request_count);
 
     let handle = std::thread::spawn(move || {
-        // Serve exactly two connections: first truncated, second resumed.
         for _ in 0..2 {
             let Ok((mut stream, _)) = listener.accept() else {
                 break;
             };
             let n = request_count_server.fetch_add(1, Ordering::SeqCst);
 
-            // Parse request headers; look for a Range header.
             let mut range_start = 0usize;
             {
                 let mut reader = BufReader::new(stream.try_clone().expect("clone"));
@@ -313,8 +310,6 @@ fn test_download_asset_with_resume_recovers_from_dropped_connection() {
             }
 
             if n == 0 {
-                // First attempt: 200 OK, but only send the first half, then
-                // close mid-stream to simulate a stalled/dropped connection.
                 let header = format!(
                     "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\n\r\n",
                     total
@@ -322,9 +317,7 @@ fn test_download_asset_with_resume_recovers_from_dropped_connection() {
                 let _ = stream.write_all(header.as_bytes());
                 let _ = stream.write_all(&payload_for_server[..split]);
                 let _ = stream.flush();
-                // Drop connection without finishing the body.
             } else {
-                // Resumed attempt: serve 206 with the remaining bytes.
                 let remaining = &payload_for_server[range_start..];
                 let header = format!(
                     "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {}-{}/{}\r\n\r\n",
@@ -429,7 +422,6 @@ fn test_download_asset_with_resume_tolerates_many_progressing_drops() {
             let _ = stream.write_all(header.as_bytes());
             let _ = stream.write_all(body);
             let _ = stream.flush();
-            // Drop after a partial chunk unless we've reached the end.
             if end >= total {
                 break;
             }
@@ -527,7 +519,6 @@ fn test_download_asset_with_resume_unknown_total_and_monotonic_progress() {
             let _ = stream.write_all(header.as_bytes());
             let _ = stream.write_all(body);
             let _ = stream.flush();
-            // Drop after a partial chunk unless we've reached the end.
             if end >= total {
                 break;
             }

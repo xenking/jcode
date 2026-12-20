@@ -203,7 +203,6 @@ pub enum MemoryEventKind {
     ToolListed { count: usize },
 }
 
-// Persistent memory model and pure search helpers.
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -377,11 +376,9 @@ impl MemoryEntry {
             MemoryCategory::Preference => 90.0,
             MemoryCategory::Fact => 30.0,
             MemoryCategory::Entity => 60.0,
-            MemoryCategory::Custom(_) => 45.0, // Default for custom categories
+            MemoryCategory::Custom(_) => 45.0,
         };
 
-        // Exponential decay: confidence * e^(-age/half_life * ln(2))
-        // Also boost slightly for access count
         let decay = (-age_days / half_life * 0.693).exp();
         let access_boost = 1.0 + 0.1 * (self.access_count as f32 + 1.0).ln();
 

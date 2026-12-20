@@ -18,7 +18,6 @@ pub(super) fn redact_shared_content(content: &mut SharedContent) {
     if changes.is_empty() {
         return;
     }
-    // Exactly one COW detach, after we know the output differs.
     let blocks = content.as_mut_slice();
     for (index, field) in changes {
         match (&mut blocks[index], field) {
@@ -115,7 +114,6 @@ fn redacted_json_value(value: &serde_json::Value) -> Option<serde_json::Value> {
     }
 }
 
-// The original eager implementation remains the independent test oracle.
 #[cfg(test)]
 pub(super) fn redact_json_value(value: &mut serde_json::Value) {
     match value {

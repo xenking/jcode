@@ -110,7 +110,6 @@ fn subagent_roster_survives_across_prompt_mappers() {
     let mapper = || subagent_mapper().with_activity(activity.clone());
     let event = || swarm_status(vec![member("child", Some("root"), "running")]);
     assert_eq!(mapper().map_event_routed(event()).len(), 1);
-    // A later prompt (or the idle drain) must not announce the child again.
     assert!(mapper().map_event_routed(event()).is_empty());
 }
 
@@ -153,7 +152,6 @@ fn reasoning_and_todos_map_to_thoughts_and_plan() {
             ],
         })]
     );
-    // Another session's todos (for example a worker's) are not this plan.
     assert!(
         mapper
             .map_event(ServerEvent::Todos {

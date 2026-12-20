@@ -448,7 +448,6 @@ pub(super) async fn register(
     let entry = Entry {
         request_id: request_id.clone(),
         generation,
-        // A client ask outlives the request that opened it.
         withdraw_on_drop: !deferred && opener.is_none(),
         remote: false,
     };
@@ -548,7 +547,6 @@ pub(super) async fn wait_for_answer(
                 answer = &mut answer_rx => return answer.map_err(|_| AskFailure::Withdrawn)?,
                 _ = tokio::time::sleep(bound) => {}
             }
-            // An entry that is gone was answered or withdrawn: its waiter says which.
             let unshown = state()
                 .pending
                 .get(&entry.request_id)
@@ -755,7 +753,6 @@ fn update_owned(
                 client_by_id(&state, *id).and_then(|client| client.events.as_ref())
                 && events.send(pending.snapshot(session)).is_err()
             {
-                // The client went away; the ask stays pending for the next one.
                 continue;
             }
         }
@@ -912,8 +909,6 @@ impl Scope {
                     crate::storage::write_bytes(&path, &serde_json::to_vec(&grants)?)?;
                 }
             }
-            // A server-gated call is never freed for good: the server keeps the
-            // last word in every later session.
             ApprovalChoice::AlwaysAllowTool | ApprovalChoice::AlwaysAllowServer
                 if self.server_gated => {}
             ApprovalChoice::AlwaysAllowTool | ApprovalChoice::AlwaysAllowServer => {
@@ -983,8 +978,6 @@ pub(super) fn apply_saved_grant(
         return (response, None);
     };
     let choice = grant.choice();
-    // A server-gated card offers no "always allow": such an answer saves
-    // nothing and covers no other card (the call itself is denied later).
     if scope.server_gated && choice != ApprovalChoice::AllowForSession {
         return (response, None);
     }
@@ -1066,7 +1059,6 @@ pub(super) struct Decision {
 pub(super) struct ParkedCard {
     generation: u64,
     decision: Decision,
-    // A checkpoint detaches the current waiter without withdrawing the card.
     checkpointed: bool,
     attached: bool,
 }

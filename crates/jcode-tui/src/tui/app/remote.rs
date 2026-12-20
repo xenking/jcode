@@ -79,7 +79,6 @@ use session_persistence::{
 };
 use workspace::{handle_workspace_command, handle_workspace_navigation_key};
 
-// Re-export remote input dispatch helpers for sibling modules/tests.
 #[allow(unused_imports)]
 pub(super) use input_dispatch::{
     begin_remote_send, begin_remote_send_with_origin, begin_remote_split_launch,
@@ -146,8 +145,6 @@ async fn forward_pending_reasoning_effort(app: &mut App, remote: &mut RemoteConn
         .await
     {
         Ok(()) => {
-            // Optimistically track the requested effort so the widget/header
-            // reflect the picker choice; ReasoningEffortChanged confirms it.
             app.remote_reasoning_effort = Some(effort);
             app.suppress_next_reasoning_effort_message = true;
         }
@@ -212,7 +209,6 @@ async fn apply_terminal_event<B: Backend>(
         }
         Some(Ok(Event::Key(key))) => {
             let key = jcode_tui_core::korean_input::normalize_key_event(key);
-            // Start key-to-paint timing at the key read, not at dispatch.
             crate::tui::ui::note_key_event_read();
             input_attribution.event = Some(if app.remote_login.is_some() {
                 "ssh_login_key".to_string()
@@ -234,9 +230,6 @@ async fn apply_terminal_event<B: Backend>(
                     app.pending_model_switch = None;
                     match remote.set_route_selection(selection.clone()).await {
                         Ok(id) => {
-                            // Manual fallback offers use unrestricted SetRoute,
-                            // but need the same exact acknowledgement fence as
-                            // automatic failover before releasing their resend.
                             if app.pending_fallback_resend.is_some() {
                                 app.pending_automatic_failover_route = Some(selection);
                                 app.pending_automatic_failover_request_id = Some(id);
@@ -459,8 +452,6 @@ pub(super) async fn handle_bus_event(
             super::voice_input::VoicePoll::Idle => false,
             super::voice_input::VoicePoll::Changed => true,
             super::voice_input::VoicePoll::Transcript(text) => {
-                // Voice is an input method: only an explicit `mode = "send"`
-                // submits, everything else lands in this composer for editing.
                 let mode = voice_transcript_mode();
                 if mode != crate::protocol::TranscriptMode::Send {
                     apply_voice_transcript(app, &text, mode);
@@ -549,7 +540,6 @@ where
             needs_redraw = app.should_redraw_after_resize();
         }
         None => {
-            // Exit orphaned clients when input closes and the terminal is gone.
             if super::terminal_liveness::terminal_abandoned() {
                 crate::logging::warn(
                     "Terminal input closed and controlling terminal is gone while disconnected; exiting orphaned client",
@@ -759,10 +749,6 @@ pub(super) fn handle_disconnect(
             "RECOVERY_MODEL_SWITCH_STOPPED",
             "disconnected_before_confirmation",
         );
-        // Manual switches have no automatic-failover request ID. Their
-        // acknowledgement is just as connection-scoped: keeping this flag
-        // would park every later prompt forever after reconnect. Do not send
-        // a prompt intended for a route whose switch was never confirmed.
         app.remote_model_switch_in_flight = false;
         restore_unconfirmed_model_switch_prompts(app);
         app.push_display_message(DisplayMessage::error(
@@ -886,15 +872,10 @@ async fn recover_stuck_remote_history(app: &mut App, remote: &mut RemoteConnecti
         return false;
     }
 
-    // A pending server reload intentionally leaves history unloaded until the
-    // reload fires (see `process_remote_followups`); don't fight that path.
     if app.pending_server_reload {
         return false;
     }
 
-    // Only meaningful for an established remote client connection. During the
-    // initial connect/reconnect handshake the run loop drives history loading
-    // directly, and there is no point re-requesting before we've attached.
     if !app.is_remote {
         return false;
     }
@@ -903,8 +884,6 @@ async fn recover_stuck_remote_history(app: &mut App, remote: &mut RemoteConnecti
     let waited = match app.remote_history_wait_started {
         Some(started) => now.saturating_duration_since(started),
         None => {
-            // Begin tracking from the first tick that observes unloaded history
-            // on a live connection.
             app.remote_history_wait_started = Some(now);
             return false;
         }
@@ -934,8 +913,6 @@ async fn recover_stuck_remote_history(app: &mut App, remote: &mut RemoteConnecti
     }
 
     if app.remote_history_recovery_attempts >= REMOTE_HISTORY_RECOVERY_MAX_ATTEMPTS {
-        // We've exhausted re-requests. Surface a one-time actionable hint so the
-        // user isn't stuck on a silent "loading session…" forever.
         if app.remote_history_recovery_last_attempt.is_some() {
             crate::logging::warn(
                 "Remote history never loaded after repeated re-requests; session is stuck on \
@@ -948,15 +925,12 @@ async fn recover_stuck_remote_history(app: &mut App, remote: &mut RemoteConnecti
             ));
             app.set_status_notice("Session history not loading - try /restart");
             app.stop_waiting_for_local_history();
-            // Clear last_attempt so we don't repeat the message every tick, but
-            // keep attempts at max so we don't re-enter the retry path.
             app.remote_history_recovery_last_attempt = None;
             return true;
         }
         return false;
     }
 
-    // Rate-limit re-requests so we don't flood the server.
     if let Some(last) = app.remote_history_recovery_last_attempt
         && now.saturating_duration_since(last) < REMOTE_HISTORY_RECOVERY_RETRY_INTERVAL
     {
@@ -1014,7 +988,6 @@ fn hosted_reload_delay(app: &App, remote: &RemoteConnection) -> Option<Duration>
         crate::logging::debug(&format!("Hosted reload marker is in the future: {err}"));
         Duration::ZERO
     });
-    // The daemon rejects up to and including the age limit.
     Some(RELOAD_MARKER_MAX_AGE.checked_sub(age)? + Duration::from_millis(100))
 }
 
@@ -1539,8 +1512,6 @@ fn handle_disconnected_key_internal(
                 app.paste_from_clipboard();
                 return Ok(());
             }
-            // Cmd+L mirrors Ctrl+L: terminal-style clear (blank spacer
-            // pushes the transcript up into scrollback).
             KeyCode::Char('l') => {
                 app.clear_view_terminal_style();
                 return Ok(());
@@ -1573,8 +1544,6 @@ fn handle_disconnected_key_internal(
         return Ok(());
     }
 
-    // Never fall through and insert literal text for unhandled Ctrl+key chords. This stays after
-    // text_input so Ctrl+Alt/AltGr symbols delivered as final printable text still work.
     if modifiers.contains(KeyModifiers::CONTROL) {
         return Ok(());
     }

@@ -110,10 +110,6 @@ pub(super) async fn send_request_with_timeout(
     let mut reader = BufReader::new(reader);
     let mut line = String::new();
 
-    // Read lines until we find the terminal response for our request ID.
-    // Skip: ack events, notification events, swarm_status broadcasts, etc.
-    // Terminal events: done, error, comm_spawn_response, comm_await_members_response,
-    //                  and any other typed response with matching id.
     loop {
         line.clear();
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -159,9 +155,7 @@ pub(super) async fn send_request_with_timeout(
         }
 
         match event_type {
-            // Skip ack — not a response
             "ack" => continue,
-            // Skip broadcast/async events that are not tied to our request
             "swarm_status"
             | "swarm_plan"
             | "swarm_plan_proposal"
@@ -184,7 +178,6 @@ pub(super) async fn send_request_with_timeout(
             | "side_panel_state"
             | "transcript"
             | "interrupted" => continue,
-            // Terminal responses and typed request responses with matching ids.
             _ => return Ok(serde_json::from_value(value)?),
         }
     }

@@ -2,8 +2,6 @@ use super::*;
 use jcode_serverless::TenantStore;
 use sha2::{Digest, Sha256};
 
-// Probe the gateway's v1 account locks from a separate file description.
-// Empty markers survive the turn, so their presence alone proves nothing.
 fn assert_reservations(store: &TenantStore, expected: &[&str]) -> Result<()> {
     let provider = "anthropic";
     for key in ["claude:a", "claude:b", "claude:c"] {
@@ -98,7 +96,6 @@ async fn automatic_fork_reserves_exhausted_source_and_serving_alternate() -> Res
     assert_eq!(fork.serving_account_key().as_deref(), Some("claude:b"));
     drop(fork);
     drop(provider);
-    // The turn's original clone still needs the source's failover consent.
     assert_reservations(&store, &["claude:a", "claude:b"])?;
     drop(ctx);
     assert_reservations(&store, &[])
@@ -224,8 +221,6 @@ async fn byok_gateway_renews_claude_in_place_before_first_inference() -> Result<
                 503,
                 "credential refresh unavailable".into(),
             ),
-            // Confirm this slot still belongs to the requested login, then
-            // simulate one poll before the client's sync is visible.
             ("get /v1/vault/routing ", 200, routing_response()),
             ("get /v1/vault/routing ", 200, routing_response()),
             ("get /v1/vault/routing ", 200, fresh.to_string()),

@@ -114,7 +114,6 @@ fn startup_pool_tiers_override_last_account_then_fall_back_when_exhausted() {
         let runtime = enter_test_runtime();
         let _guard = runtime.enter();
         let mut pool = startup_pool_fixture();
-        // Last-used work login is first in the old saved order, but lower tier.
         pool.members = vec!["openai:openai-fox".into(), "openai:openai-otter".into()];
         pool.set_priority("openai:openai-fox", 1);
         pool.set_priority("openai:openai-otter", 0);
@@ -208,7 +207,6 @@ fn startup_pool_saved_account_does_not_pin_new_sessions() {
             Some("openai-oauth"),
         )
         .unwrap();
-        // Keep the configured account behind the pool head intentionally.
         pool.save().unwrap();
         let config_before = crate::config::Config::load().provider;
         let router = MultiProvider::new_fast();
@@ -509,7 +507,6 @@ id = "claude-opus-4-6"
             .unwrap();
             crate::config::invalidate_config_cache();
             crate::config::Config::set_default_model(Some(model), hint).unwrap();
-            // Restore pool order after saving a deliberate default.
             pool.save().unwrap();
             let router = MultiProvider::new_fast();
             let native = name == "openai" && hint.is_none();

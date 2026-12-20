@@ -85,7 +85,6 @@ fn read_secret_over_pty(typed: &str) -> (String, String) {
 
         let mut master = std::fs::File::from_raw_fd(master_fd);
 
-        // Let the child enter raw mode before typing at it.
         std::thread::sleep(Duration::from_millis(150));
         let mut echoed = Vec::new();
         for ch in typed.chars() {

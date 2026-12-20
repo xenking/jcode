@@ -4,8 +4,6 @@
 
 use std::time::Duration;
 
-// Benchmarks and other isolated sessions often run the real client binary,
-// not a Rust test harness. Match the session marker's false values.
 fn test_session(value: &str) -> bool {
     let value = value.trim();
     !value.is_empty() && value != "0" && !value.eq_ignore_ascii_case("false")
@@ -51,7 +49,6 @@ pub fn spawn_if_needed(native_ssh: bool) {
                 crate::logging::warn(&format!("companion autostart failed: {error:#}"));
             } else {
                 crate::logging::info("companion autostart: launched jcode companion");
-                // Give it a moment, so the first open/spawn request finds it.
                 std::thread::sleep(Duration::from_millis(200));
             }
         })
@@ -71,7 +68,6 @@ fn spawn_detached() -> anyhow::Result<()> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    // Outlive this client: own session, not killed with the terminal.
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;

@@ -1,4 +1,3 @@
-// Synthetic loopback regressions. No live account, model, or transcript data.
 #[tokio::test]
 async fn persistent_cancellation_completed_unseen_tool_forces_full_replay() {
     let _env_lock = jcode_base::storage::lock_test_env();
@@ -224,8 +223,6 @@ async fn interrupted_continuation(stale: bool) {
         .await
         .unwrap();
         cancel_rx.await.unwrap();
-        // These outputs are never delivered to the caller and must not enter
-        // the next response's implicit context or become executable tools.
         for event in [
             serde_json::json!({"type":"response.output_item.done","output_index":0,
                 "item":{"type":"function_call","id":"fc_unseen","call_id":"call_unseen",
@@ -236,8 +233,6 @@ async fn interrupted_continuation(stale: bool) {
         ] {
             ws.send(WsMessage::Text(event.to_string())).await.unwrap();
         }
-        // Resume after the confirmed answer, excluding everything generated
-        // by the cancelled attempt, including its unseen tool call.
         let replay: Value =
             serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
         assert_eq!(replay["previous_response_id"], "resp_previous");
@@ -383,7 +378,6 @@ async fn persistent_cancellation_public_drop_releases_chain_and_reconnects() {
             .await
             .unwrap();
         accepted_tx.send(()).unwrap();
-        // Retain the socket without returning an event or closing it.
         let (tcp, _) = listener.accept().await.unwrap();
         let mut fresh = tokio_tungstenite::accept_async(tcp).await.unwrap();
         let request: Value =

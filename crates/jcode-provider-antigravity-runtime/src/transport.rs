@@ -74,7 +74,6 @@ impl Agent {
             cwd.is_dir(),
             "Antigravity agent working directory is not a directory"
         );
-        // Resolve before current_dir changes the subprocess's relative path base.
         let executable = std::path::Path::new(command.as_std().get_program())
             .canonicalize()
             .context("Resolve official Antigravity executable scope")?;
@@ -224,8 +223,6 @@ impl Agent {
         let stop = result["stopReason"]
             .as_str()
             .context("ACP prompt omitted stopReason")?;
-        // Some ACP agents report optional per-turn counters. Never derive them
-        // from usage_update, which measures occupied context instead.
         let usage = &result["usage"];
         let input_tokens = usage["inputTokens"].as_u64();
         let output_tokens = usage["outputTokens"].as_u64();
@@ -406,8 +403,6 @@ impl<R: tokio::io::AsyncRead + Unpin, W: tokio::io::AsyncWrite + Unpin> Rpc<R, W
                     && message["params"]["sessionId"].as_str() == session
                 {
                     let update = &message["params"]["update"];
-                    // ACP reports occupied context, not billable input/output tokens.
-                    // Keep it separate from TokenUsage and account quota.
                     if update["sessionUpdate"] == "usage_update"
                         && let (Some(tx), Some(used), Some(size)) =
                             (tx, update["used"].as_u64(), update["size"].as_u64())

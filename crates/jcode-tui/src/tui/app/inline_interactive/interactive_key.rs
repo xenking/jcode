@@ -17,8 +17,6 @@ impl App {
             self.edit_selected_account_priority(code)?;
             return Ok(());
         }
-        // `/agents` pickers: Ctrl+G switches between editing this session and
-        // the global default, then reopens the same view in the other scope.
         if modifiers.contains(KeyModifiers::CONTROL)
             && key_char_eq_ignore_ascii_case(code, 'g')
             && let Some(view) = self
@@ -391,10 +389,6 @@ impl App {
                         self.inline_interactive_state = None;
                         let spec = (!clear_override).then(|| model_entry_saved_spec(&entry));
                         let result = if self.is_remote {
-                            // The server owns both scopes in remote mode: global
-                            // defaults go to its config, not this client's. Only
-                            // AgentModelsChanged confirms persistence. Generic Ack
-                            // is sent by the server before request dispatch.
                             self.set_status_notice(if self.agent_models_global_scope {
                                 "Applying agent model [global]…"
                             } else {
@@ -505,8 +499,6 @@ impl App {
                             self.set_status_notice("Model unavailable");
                             return Ok(());
                         }
-                        // Step one of two: a model whose route accepts reasoning
-                        // levels opens its level list instead of switching.
                         if model_picker_stage::opens_effort_step(&entry) {
                             self.open_model_picker_effort_step(&entry);
                             return Ok(());
@@ -658,7 +650,6 @@ impl App {
                         } else {
                             format!("{} · {}", notice, route_detail)
                         });
-                        // First-run onboarding: a model choice advances the flow.
                         self.onboarding_after_model_select();
                     }
                 }
@@ -672,10 +663,6 @@ impl App {
             }
             KeyCode::Char(c) => {
                 if let Some(ref mut picker) = self.inline_interactive_state
-                    // Spaces separate independently matched search terms. The
-                    // token matcher already permits those terms to appear in
-                    // any order, so dropping whitespace here made that
-                    // capability impossible to use from the picker.
                     && (!c.is_whitespace()
                         || (!picker.filter.is_empty() && !picker.filter.ends_with(' ')))
                 {

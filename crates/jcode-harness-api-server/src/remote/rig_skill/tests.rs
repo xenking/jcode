@@ -15,7 +15,6 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let temp = tempfile::tempdir().unwrap();
-        // The grant names the canonical root, as the operator writes it.
         let root = std::fs::canonicalize(temp.path()).unwrap().join("seat");
         std::fs::create_dir(&root).unwrap();
         Self { _temp: temp, root }
@@ -130,7 +129,6 @@ fn a_failed_publish_leaves_no_skill_and_no_stage() {
     let fixture = Fixture::new();
     let skills = fixture.root.join(".jcode/skills");
     std::fs::create_dir_all(&skills).unwrap();
-    // Every file stages, then the publishing rename into `skills` fails.
     std::fs::set_permissions(&skills, std::fs::Permissions::from_mode(0o555)).unwrap();
     let refused = reply(
         &fixture.access(PEER),
@@ -144,8 +142,6 @@ fn a_failed_publish_leaves_no_skill_and_no_stage() {
 #[test]
 fn only_the_exact_grant_for_the_transport_peer_installs() {
     let fixture = Fixture::new();
-    // The peer comes from the access, so a request naming the right seat on
-    // the wrong connection is still refused.
     let stranger = reply(
         &fixture.access("peer-b"),
         request(&fixture.root, "probe", marker_files()),
@@ -274,7 +270,6 @@ fn existing_user_data_and_other_content_are_never_overwritten() {
         &reply(&access, request(&fixture.root, "probe", changed)),
         "invalid_request",
     );
-    // A locally edited file stops even the identical request.
     let skill = fixture.skill_dir("probe").join("SKILL.md");
     std::fs::write(&skill, "edited\n").unwrap();
     assert_refused(
@@ -338,7 +333,6 @@ async fn the_gate_answers_installs_itself_and_advertises_the_capability() {
         gate_bridge,
         Arc::new(fixture.access(PEER)),
     ));
-    // A bridge that answers the hello, then echoes what reaches it.
     let bridge = tokio::spawn(async move {
         use tokio::io::AsyncBufReadExt;
         let (read, mut write) = tokio::io::split(bridge_end);

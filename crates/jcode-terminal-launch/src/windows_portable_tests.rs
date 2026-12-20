@@ -26,8 +26,6 @@ fn windows_command_line_quotes_a_resume_invocation_on_every_platform() {
         "session_penguin_123".to_string(),
     ]);
 
-    // The exe path contains a space, so it must be quoted or cmd.exe would
-    // treat "C:\Program" as the program.
     assert!(
         line.contains(r#""C:\Program Files\jcode\jcode.exe""#),
         "unquoted program path would break on a default Windows install: {line}"

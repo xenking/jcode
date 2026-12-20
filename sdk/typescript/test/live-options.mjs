@@ -16,8 +16,6 @@ import os from "node:os";
 import path from "node:path";
 
 const binary = process.argv[2] ?? "jcode";
-// A binary that ignores its arguments and never opens a socket, for the
-// startup-timeout check.
 const slowBinary = path.join(os.tmpdir(), `jcode-slow-${process.pid}.sh`);
 fs.writeFileSync(slowBinary, "#!/usr/bin/env bash\nsleep 60\n", { mode: 0o755 });
 process.once("exit", () => fs.rmSync(slowBinary, { force: true }));
@@ -33,7 +31,6 @@ const step = async (name, fn) => {
   }
 };
 
-// Every option the README documents should do what it says.
 await step("jcodeHome keeps state at a fixed path across runs", async () => {
   const home = path.join(os.tmpdir(), "jcode-sdk-option-home");
   fs.rmSync(home, { recursive: true, force: true });
@@ -44,8 +41,6 @@ await step("jcodeHome keeps state at a fixed path across runs", async () => {
   await a.close();
   if (!fs.existsSync(home)) throw new Error("a named home must survive close()");
 
-  // listSessions() reports what the daemon announced to this connection, not
-  // what is on disk, so a reused home is read back by id via peekSession.
   const b = await JcodeClient.launch({ binary, jcodeHome: home, workingDir: process.cwd() });
   const seen = await b.peekSession(s.session_id, 5);
   await b.close();

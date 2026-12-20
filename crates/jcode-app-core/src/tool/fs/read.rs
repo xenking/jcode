@@ -349,7 +349,6 @@ impl Tool for ReadTool {
             let image = tokio::task::spawn_blocking(move || {
                 let local = crate::session::image_catalog::read_local(&session_id, &selector);
                 if selector.starts_with("img_") {
-                    // Preserve old occurrence aliases in the current session.
                     match local {
                         Ok(Some(image)) => return Ok(image),
                         Ok(None) => {}
@@ -376,9 +375,7 @@ Image #{ordinal}"
 
         let path = ctx.resolve_path(Path::new(&params.file_path));
 
-        // Check if file exists
         if !path.exists() {
-            // Try to find similar files
             let suggestions = find_similar_files(&path);
             if suggestions.is_empty() {
                 return Err(anyhow::anyhow!("File not found: {}", params.file_path));
@@ -399,17 +396,14 @@ Image #{ordinal}"
             );
         }
 
-        // Check for image files and display in terminal if supported
         if is_image_file(&path) {
             return handle_image_file(&path, &params.file_path);
         }
 
-        // Check for PDF files and extract text
         if is_pdf_file(&path) {
             return handle_pdf_file(&path, &params.file_path);
         }
 
-        // Check for binary files
         if is_binary_file(&path) {
             return Ok(ToolOutput::new(format!(
                 "Binary file detected: {}\nUse appropriate tools to handle binary files.",
@@ -433,7 +427,6 @@ Image #{ordinal}"
         } = window;
         let end = next_line.unwrap_or_else(|| range.next_offset().min(total_lines));
 
-        // Publish file touch event for swarm coordination
         Bus::global().publish(BusEvent::FileTouch(FileTouch {
             session_id: ctx.session_id.clone(),
             path: path.to_path_buf(),
@@ -467,7 +460,6 @@ Image #{ordinal}"
             ));
         }
 
-        // Add metadata
         if end < total_lines || more_unscanned {
             let continuation_hint = match range.style {
                 ReadRangeStyle::OffsetLimit => format!("offset={end}"),
@@ -507,7 +499,6 @@ Image #{ordinal}"
             );
             output.push_str(&tags);
         }
-        // Reading an installed skill's instructions by path is using it.
         if path.file_name().is_some_and(|name| name == "SKILL.md") {
             let registry = crate::skill::SkillRegistry::effective_for_working_dir(
                 &crate::skill::SkillRegistry::shared_snapshot(),
@@ -528,7 +519,6 @@ Image #{ordinal}"
 mod tests;
 
 fn is_binary_file(path: &Path) -> bool {
-    // Check by extension first (no I/O needed)
     if let Some(ext) = path.extension() {
         let ext = ext.to_string_lossy().to_lowercase();
         let binary_exts = [
@@ -566,7 +556,6 @@ fn find_similar_files(path: &Path) -> Vec<String> {
         for entry in entries.filter_map(|e| e.ok()) {
             let name = entry.file_name().to_string_lossy().to_lowercase();
             if let Some(ref target) = filename {
-                // Simple similarity check
                 let target_str: &str = target.as_ref();
                 if name.contains(target_str) || target_str.contains(&name as &str) {
                     suggestions.push(entry.path().display().to_string());
@@ -626,8 +615,6 @@ fn handle_image_file(path: &Path, file_path: &str) -> Result<ToolOutput> {
                     .converted_from
                     .map(|format| format!("Converted from {format} to PNG. "))
                     .unwrap_or_default();
-                // The session resends this image on every later request, so it
-                // is stored at the size the model reads, not the file's.
                 let fitted = crate::image_normalize::fit_image_for_model(image);
                 let scaled_note = fitted
                     .scaled
@@ -669,7 +656,6 @@ fn get_image_dimensions_from_data(data: &[u8]) -> Option<(u32, u32)> {
         return Some((width, height));
     }
 
-    // JPEG: look for SOF0/SOF2 markers
     if data.len() > 2 && data[0] == 0xFF && data[1] == 0xD8 {
         let mut i = 2;
         while i + 9 < data.len() {
@@ -678,13 +664,11 @@ fn get_image_dimensions_from_data(data: &[u8]) -> Option<(u32, u32)> {
                 continue;
             }
             let marker = data[i + 1];
-            // SOF0 (baseline) or SOF2 (progressive)
             if marker == 0xC0 || marker == 0xC2 {
                 let height = u16::from_be_bytes([data[i + 5], data[i + 6]]) as u32;
                 let width = u16::from_be_bytes([data[i + 7], data[i + 8]]) as u32;
                 return Some((width, height));
             }
-            // Skip to next marker
             if i + 3 < data.len() {
                 let len = u16::from_be_bytes([data[i + 2], data[i + 3]]) as usize;
                 i += 2 + len;
@@ -694,7 +678,6 @@ fn get_image_dimensions_from_data(data: &[u8]) -> Option<(u32, u32)> {
         }
     }
 
-    // GIF: parse header
     if data.len() > 10 && (&data[0..6] == b"GIF87a" || &data[0..6] == b"GIF89a") {
         let width = u16::from_le_bytes([data[6], data[7]]) as u32;
         let height = u16::from_le_bytes([data[8], data[9]]) as u32;
@@ -716,7 +699,6 @@ fn is_pdf_file(path: &Path) -> bool {
 /// Handle reading a PDF file - extract text content
 #[cfg(feature = "pdf")]
 fn handle_pdf_file(path: &Path, file_path: &str) -> Result<ToolOutput> {
-    // Get file metadata
     let metadata = std::fs::metadata(path)?;
     let file_size = metadata.len();
 
@@ -728,7 +710,6 @@ fn handle_pdf_file(path: &Path, file_path: &str) -> Result<ToolOutput> {
         format!("{:.1} MB", file_size as f64 / 1024.0 / 1024.0)
     };
 
-    // Extract text from PDF
     match jcode_pdf::extract_text(path) {
         Ok(text) => {
             let mut output = String::new();
@@ -745,7 +726,6 @@ fn handle_pdf_file(path: &Path, file_path: &str) -> Result<ToolOutput> {
                 let page_text = page.trim();
                 if !page_text.is_empty() {
                     output.push_str(&format!("--- Page {} ---\n", i + 1));
-                    // Limit each page to reasonable length
                     if page_text.len() > 10000 {
                         output.push_str(crate::util::truncate_str(page_text, 10000));
                         output.push_str("\n... (page truncated)\n");

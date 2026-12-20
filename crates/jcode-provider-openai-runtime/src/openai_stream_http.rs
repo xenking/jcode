@@ -94,9 +94,6 @@ pub(crate) async fn stream_response_explicit(
                 return Ok(());
             }
             fallback.apply(current.to_mut());
-            // The rejected request did not write a cache entry. Replace its
-            // observation with the actual retry, which strips timing items and
-            // changes the tool list. Only this exceptional path needs to rehash.
             if tenant_endpoint.is_none()
                 && video.is_none()
                 && let Some(input) = current["input"].as_array()
@@ -408,14 +405,10 @@ async fn stream_one(
             ));
         }
 
-        // Check if we need to refresh token
         if !tenant && !speed_denial && should_refresh_token(status, &body) {
             if tx.is_closed() {
                 return Ok(());
             }
-            // The server rejected our access token (401/403). Proactively
-            // refresh it in place so the retry loop reconnects with a fresh
-            // token instead of surfacing a raw "Token refresh needed" error.
             let refresh_token = {
                 let creds = credentials.read().await;
                 creds.refresh_token.clone()
@@ -435,8 +428,6 @@ async fn stream_one(
                     jcode_base::logging::info(
                         "OpenAI access token rejected; refreshed credentials and will retry",
                     );
-                    // Surface a retryable error so the retry loop reconnects
-                    // with the freshly refreshed token.
                     return Err(OpenAIStreamFailure::Other(anyhow::anyhow!(
                         "openai token refreshed, retrying: {}",
                         body
@@ -450,7 +441,6 @@ async fn stream_one(
             }
         }
 
-        // For rate limits, format structured payloads into a readable message.
         let msg = if status == StatusCode::TOO_MANY_REQUESTS {
             let detail = format_rate_limit_error(&body, retry_after.map(|hint| hint.remaining()));
             // Formatting a structured response can discard the only evidence
@@ -502,7 +492,6 @@ async fn stream_one(
         return Ok(());
     }
 
-    // Stream the response
     let mut stream = OpenAIResponsesStream::new(response.bytes_stream())
         .with_persistent_reasoning(persistent_reasoning::enabled(request));
     if round.video.is_some() {
@@ -528,11 +517,8 @@ async fn stream_one(
         };
         let result = match next {
             Ok(Some(result)) => result,
-            Ok(None) => break, // stream ended normally
+            Ok(None) => break,
             Err(_) => {
-                // next() may consume comments or unhandled status events without
-                // yielding. They still prove the transport is alive. Do not
-                // cancel a live response just because it has no visible output.
                 if stream.transport_idle_for() < idle_timeout {
                     continue;
                 }
@@ -570,8 +556,6 @@ async fn stream_one(
                     saw_message_end = true;
                 }
                 if let StreamEvent::Error { message, .. } = &event {
-                    // An error frame ends the response. Do not wait for EOF
-                    // or turn a terminal failure into a second timeout error.
                     if jcode_provider_core::recovery::turn_stop(message).is_some() {
                         return Err(OpenAIStreamFailure::Other(anyhow::Error::msg(
                             message.clone(),
@@ -622,7 +606,6 @@ async fn stream_one(
                 if let Some(exchange) = round.video.as_deref_mut() {
                     exchange.observe(&mut event);
                     if saw_message_end && exchange.needs_read(stream.take_completed_output()) {
-                        // Internal continuation, not the end of the agent's turn.
                         break;
                     }
                 }
@@ -636,7 +619,6 @@ async fn stream_one(
                     return Ok(());
                 }
                 if tx.send(Ok(event)).await.is_err() {
-                    // Receiver dropped, stop streaming
                     log_openai_stream_lifecycle(
                         jcode_base::logging::LogLevel::Warn,
                         "consumer_dropped",

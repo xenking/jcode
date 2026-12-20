@@ -24,8 +24,6 @@ impl TaskStatusFile {
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty());
-        // These are transport failures, not failures of a command quoted in
-        // partial output. Other consumers also rely on the marker at byte 0.
         if let Some(error) = error
             && (self.outcome_unknown() || error.starts_with("Task orphaned:"))
         {
@@ -49,8 +47,6 @@ impl TaskStatusFile {
             return clipped(output);
         };
         let reason = redact_preview_secrets(reason.trim());
-        // Keep the reason marked even when combining a panic location with
-        // its next line, or when the only evidence came from the status file.
         let summary = format!("Error: {reason}");
         if summary.len() > PREVIEW_BYTES {
             let half = (PREVIEW_BYTES - '…'.len_utf8()) / 2;

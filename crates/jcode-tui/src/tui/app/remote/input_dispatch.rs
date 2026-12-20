@@ -344,14 +344,10 @@ async fn submit_prepared_input(
     }
 
     app.commit_pending_streaming_assistant_message();
-    // This typed turn supersedes any voice reply that is still being prepared.
     if crate::tui::jarvis::always_on() {
         app.cancel_jarvis_speech();
     }
-    // The user chose to continue differently, superseding any post-error fallback.
     app.clear_pending_fallback_offer();
-    // Remember the typed prompt so we can restore it to the input box if this turn
-    // fails (e.g. "token refresh needed"), instead of dropping it.
     app.last_submitted_input = Some(prepared.recovery_text().to_owned());
     app.automatic_failover_targets.clear();
     app.automatic_failover_stopped = false;
@@ -363,9 +359,6 @@ async fn submit_prepared_input(
         &prepared.pasted_contents,
         remote.supports_file_attachments(),
     );
-    // Keyboard dispatch propagates Err to the TUI event loop. A failed write
-    // is recoverable: keep the consumed composer (including attachments) and
-    // report it here rather than exiting the client or claiming delivery.
     if let Err(error) = begin_remote_send_with_attachments(
         app,
         remote,
@@ -406,7 +399,6 @@ async fn submit_prepared_input(
         app.set_status_notice("Message not sent; draft restored");
         return Ok(());
     }
-    // Origin: restore a stashed draft once the send succeeded.
     app.restore_stash_after_send();
     Ok(())
 }

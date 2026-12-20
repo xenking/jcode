@@ -50,7 +50,6 @@ impl App {
 
         if let Some(page) = self.side_panel.focused_page() {
             let title = page.title.clone();
-            // Alt+M cycle: split -> fullscreen -> hidden -> split.
             if !self.side_panel_fullscreen {
                 self.side_panel_fullscreen = true;
                 self.sync_diagram_fit_context();

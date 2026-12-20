@@ -69,7 +69,6 @@ fn set_in(
     if let Some((initial, started_at)) = worker {
         register(&tx, session, initial, started_at, now)?;
         let mut budget = load(&tx, session)?.context("worker budget ledger unavailable")?;
-        // The wait for a pending decision ends with this edit and does not count.
         budget.settle(now);
         budget.remember_pending_baseline(now);
         budget.limits.tool_calls = grant.tool_calls;

@@ -363,8 +363,6 @@ fn merge_pool(source: &str, destination: Option<&str>) -> Result<String, RouterT
         }
     }
     for (key, priority) in destination.priorities {
-        // Source-owned accounts use the source override (or its automatic
-        // default). Only preserve overrides for accounts local to destination.
         if !source.members.contains(&key) && !source.excluded.contains(&key) {
             merged.priorities.entry(key).or_insert(priority);
         }

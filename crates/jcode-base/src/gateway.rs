@@ -78,10 +78,6 @@ fn harness_connection_limit(configured: usize) -> usize {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Gateway listener
-// ---------------------------------------------------------------------------
-
 /// Run the WebSocket gateway. Called from Server::run() as a spawned task.
 ///
 /// For each incoming WebSocket connection:
@@ -257,7 +253,6 @@ async fn handle_ws_connection(
                     "Harness requires Bearer authorization",
                 ));
             }
-            // Reload from disk to pick up newly paired or revoked devices.
             let registry = DeviceRegistry::load();
             let device = authorize_ws_device(&registry, &ws_auth.token)?;
             let expected = if harness {
@@ -280,7 +275,6 @@ async fn handle_ws_connection(
                 let permit = Arc::clone(&harness_slots)
                     .try_acquire_owned()
                     .map_err(|_| {
-                        // The reason's first words are what clients match on.
                         let reason = format!(
                             "Harness connection limit reached: all {harness_limit} in use. \
                              Wait for a connection slot or raise [gateway] max_harness_connections"
@@ -368,7 +362,6 @@ async fn handle_ws_connection(
     let (server_stream, bridge_stream) = crate::transport::stream_pair()
         .map_err(|e| anyhow::anyhow!("Failed to create socket pair: {}", e))?;
 
-    // Send the server-side stream to the main server loop for handle_client
     let harness_task = if let GatewayMode::Harness(bridge) = mode {
         Some(tokio::spawn(run_harness_bridge(
             bridge,
@@ -454,7 +447,7 @@ async fn handle_ws_connection(
         loop {
             line.clear();
             match bridge_reader.read_line(&mut line).await {
-                Ok(0) => break, // EOF
+                Ok(0) => break,
                 Ok(_) => {
                     let trimmed = line.trim_end();
                     if !trimmed.is_empty() {
@@ -470,7 +463,6 @@ async fn handle_ws_connection(
         }
     });
 
-    // Wait for either direction to finish
     tokio::pin!(ws_to_unix);
     tokio::pin!(unix_to_ws);
     tokio::pin!(keepalive);
@@ -608,7 +600,6 @@ async fn handle_http(
         anyhow::bail!("HTTP connection closed before headers from {}", peer_addr);
     };
 
-    // Read the remaining body bytes per Content-Length, if any.
     let headers_text = String::from_utf8_lossy(&buf[..header_end]).to_string();
     let content_length = headers_text
         .lines()
@@ -645,7 +636,6 @@ async fn handle_http(
         }
     };
 
-    // Strip query params from path for matching
     let path_base = path.split('?').next().unwrap_or(path);
 
     logging::info(&format!(
@@ -666,7 +656,6 @@ async fn handle_http(
         }
 
         ("POST", "/pair") => {
-            // Extract JSON body (after \r\n\r\n)
             let body_str = request.split("\r\n\r\n").nth(1).unwrap_or("");
             handle_pair_request(body_str, &registry, harness_enabled, &pair_attempts).await
         }
@@ -796,10 +785,6 @@ async fn handle_pair_request(
     });
     http_response(200, "OK", &body.to_string())
 }
-
-// ---------------------------------------------------------------------------
-// Reachable-host resolution
-// ---------------------------------------------------------------------------
 
 /// Placeholder returned when no reachable host name can be determined.
 pub const UNKNOWN_CONNECT_HOST: &str = "<this-machine>";

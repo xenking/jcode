@@ -16,7 +16,6 @@ impl BridgeState {
         if kind == "runtime_command_result" {
             return self.translate_runtime_command_result(event);
         }
-        // Filter stale owner callbacks before updating any turn/text state.
         if kind == "tool_call"
             && (self.session_id.is_none()
                 || event["session_id"].as_str() != self.session_id.as_deref())
@@ -128,8 +127,6 @@ impl BridgeState {
                 vec![ServerFrame::reply(api_id, reply)]
             }
             "tool_call" => {
-                // A custom call is an execution request, not a tool-start update.
-                // Do not manufacture empty identifiers from malformed events.
                 let (Some(call_id), Some(name), Some(input), Some(session_id)) = (
                     event["call_id"].as_str(),
                     event["name"].as_str(),
@@ -154,13 +151,6 @@ impl BridgeState {
 
             "session" => {
                 let session_id = event["session_id"].as_str().unwrap_or("").to_string();
-                // `session` is a broadcast lifecycle notification. The daemon
-                // sends it for other live sessions too, so it cannot identify
-                // which session this connection is attached to. Attachment
-                // identity comes from the correlated `state` reply below.
-                // Treating this broadcast as connection state made a panel for
-                // session A start rejecting its own commands after session B
-                // announced itself.
                 vec![ServerFrame::event(ApiEvent::SessionStatus {
                     session_id,
                     status: "attached".into(),
@@ -222,7 +212,6 @@ impl BridgeState {
                             event["is_processing"].as_bool().unwrap_or(false);
                     }
                     let metadata = Self::resolve_session_metadata(&session_id);
-                    // New sessions persist nothing until the first prompt.
                     let working_dir = metadata
                         .as_ref()
                         .and_then(|metadata| metadata.working_dir.clone())
@@ -381,7 +370,6 @@ impl BridgeState {
                 target: event["target"].as_str().map(str::to_string),
                 message: event["message"].as_str().unwrap_or("").to_string(),
             })],
-            // Argument streaming is not an assistant-message boundary.
             "routing_decision" => vec![ServerFrame::event(ApiEvent::RoutingDecision {
                 session_id: self.event_session_id(),
                 account: event["account"].as_str().unwrap_or("").to_string(),
@@ -436,7 +424,6 @@ impl BridgeState {
             }
             "ask_user_request" => {
                 match serde_json::from_value(event["questions"].clone()).and_then(|questions| {
-                    // Absent means a plain question; an unknown kind is an error, never a downgrade.
                     let kind = event
                         .get("kind")
                         .cloned()
@@ -754,9 +741,6 @@ impl BridgeState {
                     self.text_attempt.clear();
                     return vec![ServerFrame::reply(api_id, ApiEvent::Ok)];
                 }
-                // Subscribe and controls also emit `done`. Exclude their ids,
-                // but retain session-scoped completions fanned out by another
-                // attachment or a server-initiated turn (whose id is zero).
                 let completed_message = self.pending_message_id == Some(id);
                 let completed_idle_interrupt = self.pending_soft_interrupt_ids.contains(&id);
                 let control_done = self.pending_control_done_ids.remove(&id);
@@ -1059,12 +1043,7 @@ impl BridgeState {
             }
             "history" => {
                 let id = event["id"].as_u64().unwrap_or(0);
-                // The daemon volunteers the full session set on `history`,
-                // which is the only place it appears: remember it so
-                // `list_sessions` can answer with more than this connection.
                 self.note_sessions(event);
-                // A session that just sent its history is one whose transcript
-                // the user is about to search, so index it now.
                 self.note_session_transcript(event["session_id"].as_str().unwrap_or(""));
                 if let Some(api_id) = self.take_simple(id, SimpleKind::OkOnHistory) {
                     return vec![ServerFrame::reply(api_id, ApiEvent::Ok)];
@@ -1102,8 +1081,6 @@ impl BridgeState {
                         ServerFrame::event(self.runtime_info()),
                     ];
                 }
-                // A `list_models` that arrived before the catalog did: the
-                // client asked too early, so answer it now that it is here.
                 if let Some(api_id) = self.take_simple(id, SimpleKind::Models) {
                     self.note_models(event);
                     return vec![ServerFrame::reply(
@@ -1126,8 +1103,6 @@ impl BridgeState {
                     .as_array()
                     .map(|messages| messages.iter().map(Self::history_message).collect())
                     .unwrap_or_default();
-                // A stored terminal-looking row can still belong to a running
-                // turn (e.g. an automatic continuation). Do not show a footer yet.
                 if history_activity == Some(true) {
                     let start = messages.iter().rposition(|m| m.role == "user").unwrap_or(0);
                     for message in &mut messages[start..] {
@@ -1158,8 +1133,6 @@ impl BridgeState {
                         pending_soft_interrupts: None,
                     }));
                 }
-                // Correlation establishes ownership, but reject a conflicting
-                // explicit session id rather than hydrating the wrong panel.
                 if event["session_id"]
                     .as_str()
                     .is_none_or(|sid| Some(sid) == self.session_id.as_deref())
@@ -1214,8 +1187,6 @@ impl BridgeState {
             }
             "model_change_pending" => {
                 let id = event["id"].as_u64().unwrap_or(0);
-                // The switch is accepted, so the request is answered now
-                // instead of timing out behind the running turn.
                 let reply_to = self.take_simple(id, SimpleKind::Model);
                 self.pending_model_switch = Some(id);
                 let queued = ApiEvent::ModelSwitch {
@@ -1225,9 +1196,6 @@ impl BridgeState {
                     error: None,
                 };
                 let mut frames = vec![ServerFrame::event(queued.clone())];
-                // The caller learns the switch is queued from its own reply,
-                // so it does not apply an effort or speed meant for the new
-                // model to the one that is still running.
                 if let Some(api_id) = reply_to {
                     frames.push(ServerFrame::reply(api_id, queued));
                 }
@@ -1260,10 +1228,6 @@ impl BridgeState {
                 if settles_pending {
                     self.pending_model_switch = None;
                 }
-                // The daemon reports a rejected switch in-band, as an `error`
-                // field on the success event rather than as an error frame.
-                // Relayed as a real error so a client sees a failed request
-                // instead of a silent no-op that leaves the picker wrong.
                 if let Some(error) = event["error"].as_str() {
                     let frame = ApiEvent::Error {
                         code: ErrorCode::InvalidRequest,
@@ -1295,9 +1259,6 @@ impl BridgeState {
                     self.note_provider(provider);
                 }
                 self.note_credential(event);
-                // Newer daemons report the effort the switched-to model runs
-                // with (`null` when the switch cleared it). Older ones omit
-                // the key, so the cached value is kept as before.
                 self.note_effort(event);
                 let info = ApiEvent::ModelInfo {
                     session_id: session(self),
@@ -1308,9 +1269,6 @@ impl BridgeState {
                     account_label: self.current_account.clone(),
                     account_masked_email: self.current_account_masked_email.clone(),
                 };
-                // Both a reply and a broadcast: the caller needs its request
-                // resolved, and every other client watching the session needs
-                // to know the model moved under them.
                 let mut frames = vec![ServerFrame::event(info)];
                 if settles_pending {
                     frames.push(ServerFrame::event(ApiEvent::ModelSwitch {
@@ -1428,9 +1386,6 @@ impl BridgeState {
                     self.remember_effort();
                     moved
                 };
-                // A successful change is also broadcast as identity, mirroring
-                // model_changed: every attached client needs to know the
-                // effort moved under it, not only the one that asked.
                 let info = changed.then(|| {
                     ServerFrame::event(ApiEvent::ModelInfo {
                         session_id: session(self),
@@ -1476,8 +1431,6 @@ impl BridgeState {
                 })]
             }
             "skill_advice" => {
-                // Display-only like memory activity: a malformed snapshot is
-                // dropped rather than reported.
                 let Ok(advice) = serde_json::from_value(event.clone()) else {
                     return vec![];
                 };
@@ -1511,8 +1464,6 @@ impl BridgeState {
                     post_tokens: event["post_tokens"].as_u64(),
                 })]
             }
-            // The summary is being generated. Clients show the running divider
-            // instead of leaving the transcript looking idle.
             "compaction_started" => {
                 let trigger = event["trigger"].as_str().map(str::to_string);
                 let pre_tokens = event["pre_tokens"].as_u64().filter(|tokens| *tokens > 0);
@@ -1647,7 +1598,6 @@ impl BridgeState {
                         None => vec![],
                     };
                 }
-                // Background-task traffic still arrives as rendered Markdown.
                 match parse_background_notification(message) {
                     Some(mut progress) => {
                         progress.session_id = session(self);
@@ -1693,7 +1643,6 @@ impl BridgeState {
                             configured,
                         },
                     )],
-                    // Acks are not terminal replies for richer request kinds.
                     other => {
                         self.pending_simple.push((id, api_id, other));
                         vec![]
@@ -1742,10 +1691,6 @@ impl BridgeState {
                 self.pending_soft_interrupt_ids
                     .retain(|pending_id| *pending_id != id);
                 let message = event["message"].as_str().unwrap_or("").to_string();
-                // A turn that fails ends with `error` *instead of* `done`, so
-                // the turn is over: forget the pending message, or a later
-                // unrelated `done` carrying the same id would be reported as
-                // this turn finishing.
                 let failed_message = self.pending_message_id == Some(id);
                 if failed_message {
                     self.pending_message_id = None;
@@ -1764,7 +1709,6 @@ impl BridgeState {
                 if fork_api_id.is_some() {
                     self.pending_fork_id = None;
                 }
-                // Route to a pending request when possible, else stream it.
                 let reply_to = no_reply_api_id
                     .or(fork_api_id)
                     .or_else(|| {
@@ -1799,7 +1743,6 @@ impl BridgeState {
             | "queued_prompt_removed"
             | "queued_prompt_edited" => self.translate_prompt_queue_event(kind, event, session),
             "soft_interrupt_injected" => {
-                // Injections without client IDs also mark a response boundary.
                 let client_ids: Vec<String> = event["client_ids"]
                     .as_array()
                     .map(|ids| {
@@ -1808,8 +1751,6 @@ impl BridgeState {
                             .collect()
                     })
                     .unwrap_or_default();
-                // Injection precedes the response that sees it: whatever text
-                // was open belongs to the previous response.
                 let mut frames = self.finish_text();
                 self.observed_turn_active = true;
                 self.activity_version += 1;
@@ -1880,7 +1821,6 @@ impl BridgeState {
     ) -> Vec<ServerFrame> {
         let stop_reason = self.turn_stop_reason.take().or(fallback);
         self.pending_message_id = None;
-        // Queued soft interrupts joined this turn and will not emit their own done.
         self.pending_soft_interrupt_ids.clear();
         let mut frames = self.finish_text();
         self.text_attempt.clear();

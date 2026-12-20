@@ -157,9 +157,6 @@ fn confirm_reconnect(socket: &Path, candidate: &Path, timeout: Duration) -> io::
     while Instant::now() < deadline {
         let left = deadline.saturating_duration_since(Instant::now());
         match request(socket, candidate, left.min(NEGOTIATION_TIMEOUT)) {
-            // The new daemon independently re-probes the candidate and confirms
-            // its running update version is at least as new. Connect/EOF alone
-            // cannot establish that exec succeeded or the runtime is ready.
             Ok(Outcome::Unchanged) => return Ok(()),
             Ok(Outcome::Deferred(message)) => return Err(io::Error::other(message)),
             _ => {}

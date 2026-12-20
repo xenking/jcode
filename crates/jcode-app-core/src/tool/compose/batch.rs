@@ -120,14 +120,9 @@ impl Tool for BatchTool {
             .registry
             .upgrade()
             .ok_or_else(|| anyhow::anyhow!("Batch tool registry is no longer available"))?;
-        // A batch-level opt-in covers the calls it contains. Without this, a model
-        // that accepted the cost once was still refused by every sub-call, and
-        // only a flag typed inside an individual entry (or a repeat after a
-        // refusal) had any effect.
         let batch_opt_in = accepts_large_output(&input);
         let params = BatchInput::for_session(input, registry.as_ref(), &ctx.session_id).await?;
 
-        // Check for disallowed tools
         for tc in &params.tool_calls {
             if resolve_tool_name_for_session(&ctx.session_id, &tc.tool) == "batch" {
                 return Err(anyhow::anyhow!("Cannot batch the 'batch' tool"));
@@ -272,10 +267,8 @@ impl Tool for BatchTool {
             ));
             results.push((i, tool_name, result));
         }
-        // Restore original order
         results.sort_by_key(|(i, _, _)| *i);
 
-        // Format results
         let mut output = String::new();
         let mut images = Vec::new();
         let mut success_count = 0;

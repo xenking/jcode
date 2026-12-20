@@ -119,7 +119,6 @@ fn pending_of(decision: &Decision) -> Option<&str> {
     }
 }
 
-// Rule 1: the same session moves for free once its cache is cold.
 #[test]
 fn cold_seam_moves_for_free() {
     let policy = policy(OnLimit::Switch);
@@ -127,7 +126,6 @@ fn cold_seam_moves_for_free() {
     let b = id("claude:b");
     let steps = [
         (NOW, Seam::Warm, "claude:b"),
-        // The TTL expired between turns.
         (NOW + HOUR + 1, Seam::Cold, "claude:a"),
     ];
     for (now, seam, expected) in steps {
@@ -142,7 +140,6 @@ fn cold_seam_moves_for_free() {
     }
 }
 
-// Rule 2: a person's switch moves a warm session even when staying is cheaper.
 #[test]
 fn a_switch_moves_a_warm_session_at_once() {
     let policy = policy(OnLimit::Switch);
@@ -162,9 +159,6 @@ fn a_switch_moves_a_warm_session_at_once() {
     assert_eq!(account_of(&decision), "claude:a");
 }
 
-// Order of choice and rule 4: an account behind its pace line ranks first, but
-// a warm session on an account that still serves keeps its cache and takes the
-// move at its next cold seam.
 #[test]
 fn warm_session_on_a_serving_account_ignores_a_cheaper_target() {
     let policy = policy(OnLimit::Switch);
@@ -237,8 +231,6 @@ fn a_compaction_is_planned_only_when_it_can_run() {
     ));
 }
 
-// Rule 3: a short rate limit keeps the session on its account; exhausted
-// quota evicts at once and the warm session moves immediately.
 #[test]
 fn short_limit_stays_and_exhausted_quota_moves_at_once() {
     let policy = policy(OnLimit::Switch);
@@ -257,11 +249,9 @@ fn short_limit_stays_and_exhausted_quota_moves_at_once() {
     };
 
     let mut health = HealthTracker::new();
-    // A 429 with a short retry-after counts toward `evict_after` (3).
     let short = health.on_failure(NOW, policy.evict_after, policy.evict_for_secs);
     assert_eq!(account_of(&run(short)), "claude:b");
 
-    // Definitive exhaustion evicts on the first failure.
     let mut health = HealthTracker::new();
     let exhausted = health.on_failure(NOW, 1, policy.evict_for_secs);
     assert_eq!(account_of(&run(exhausted)), "claude:a");
@@ -357,7 +347,6 @@ fn wall_offers_redeem_and_compact_switch_in_the_gate() {
         ),
         Decision::Block { .. }
     ));
-    // With `switch` the subagent takes the cheapest automatic way out.
     assert!(matches!(
         decide(
             &policy(OnLimit::Switch),
@@ -435,8 +424,6 @@ fn sweep_redeems_ten_minutes_before_expiry() {
     }
 }
 
-// Rule 7: a child starts on its parent's account when it can serve, and on
-// the best account otherwise.
 #[test]
 fn children_start_on_the_parent_account() {
     let policy = policy(OnLimit::Switch);
@@ -455,7 +442,6 @@ fn children_start_on_the_parent_account() {
         NOW,
     );
     assert_eq!(account_of(&shared), "claude:b");
-    // The subagent reserve puts 92% past its ceiling (95 - 5).
     let spent = decide(
         &policy,
         &snapshot(state(30.0, vec![]), state(92.0, vec![])),
@@ -464,7 +450,6 @@ fn children_start_on_the_parent_account() {
         NOW,
     );
     assert_eq!(account_of(&spent), "claude:a");
-    // Only a child's first turn follows the parent.
     let later = decide(
         &policy,
         &snapshot(state(30.0, vec![]), state(50.0, vec![])),
@@ -478,10 +463,6 @@ fn children_start_on_the_parent_account() {
     assert_eq!(account_of(&later), "claude:a");
 }
 
-// Pools: two credit grants, $600 resetting on the 15th and $150 on the 1st,
-// at the same priority. Demand is 10% above their combined pace. Each grant
-// gets load at its own pace and is spent by its reset, losing at most one
-// step of demand.
 #[test]
 fn two_credit_grants_are_each_spent_by_their_own_reset() {
     const MONTH: i64 = 30 * DAY;
@@ -506,7 +487,6 @@ fn two_credit_grants_are_each_spent_by_their_own_reset() {
         resets_at: i64,
         steps: u32,
     }
-    // Start on each pace line: big is 20 days into its month, small 6.
     let mut grants = [
         Grant {
             id: id("openai:big"),
@@ -585,7 +565,6 @@ fn two_credit_grants_are_each_spent_by_their_own_reset() {
         }
         now += STEP;
     }
-    // Both grants reset at least twice within the 60 days.
     assert!(resets >= 4, "{resets} resets");
 }
 
@@ -627,12 +606,9 @@ fn fresh() -> Request<'static> {
     }
 }
 
-// Order of choice, step 1: a lower-priority credit grant behind its pace line
-// wins over a higher-priority one; ahead of its line it does not.
 #[test]
 fn a_credit_grant_behind_pace_beats_priority() {
     let policy = credits_policy([1, 2]);
-    // Half the month gone; `a` is ahead of its line at 70%.
     let behind = snapshot(
         credit_grant(420.0, 600.0, 0.5),
         credit_grant(40.0, 150.0, 0.5),
@@ -647,12 +623,9 @@ fn a_credit_grant_behind_pace_beats_priority() {
     assert_eq!(account_of(&decision), "claude:a");
 }
 
-// Order of choice, step 1: of two pools behind pace, the sooner reset drains
-// first, whatever the priority.
 #[test]
 fn the_sooner_reset_drains_first() {
     let policy = credits_policy([1, 2]);
-    // `a` resets in 15 days, `b` in 3; both are behind their lines.
     let snap = snapshot(
         credit_grant(100.0, 600.0, 0.5),
         credit_grant(100.0, 150.0, 0.9),
@@ -661,8 +634,6 @@ fn the_sooner_reset_drains_first() {
     assert_eq!(account_of(&decision), "claude:b");
 }
 
-// Order of choice, step 3: within one priority the lowest λ wins at a cold
-// seam, even over the current account.
 #[test]
 fn lowest_price_wins_within_a_priority() {
     let routing = RoutingConfig {
@@ -674,7 +645,6 @@ fn lowest_price_wins_within_a_priority() {
     };
     let policy = Policy::from_config(&routing, &BTreeMap::new()).expect("valid policy");
     let b = id("claude:b");
-    // λa = 1.071, λb = 1.714: both ahead of pace.
     let decision = decide(
         &policy,
         &snapshot(state(20.0, vec![]), state(50.0, vec![])),

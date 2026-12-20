@@ -48,7 +48,6 @@ fn source_keys_map_to_exact_routing_accounts() {
         ("claude:api-key", Some("claude")),
         ("openai:api-key", Some("openai")),
         ("openrouter", Some("openrouter")),
-        // Already an account id: kept exactly.
         ("opencode-go:second", Some("opencode-go:second")),
         // OAuth logins are not API-key spend and have no account id shape.
         ("claude:oauth:work", None),
@@ -72,7 +71,6 @@ fn priced_spend_reaches_both_the_activity_totals_and_the_routing_ledger() {
 
     record_priced_spend("openai-compatible:huggingface", "meta/llama", 1.25, 900);
     record_priced_spend("openai-compatible:huggingface", "meta/llama", 0.75, 100);
-    // A free call adds tokens to the ledger but no dollars and no activity spend.
     record_priced_spend("openai-compatible:huggingface", "meta/llama", 0.0, 100);
     record_priced_spend("claude:api-key", "claude-x", 3.0, 10);
 
@@ -91,7 +89,6 @@ fn priced_spend_reaches_both_the_activity_totals_and_the_routing_ledger() {
         ledger.sum(&claude, Unit::Usd, now - 60, now + 60),
         Some(3.0)
     );
-    // The existing per-source totals keep working.
     let spend = crate::provider_activity::spend_snapshot("openai-compatible:huggingface").unwrap();
     assert!((spend.all_time_usd - 2.0).abs() < 1e-9);
 }
@@ -152,7 +149,6 @@ fn snapshot_joins_published_meters_and_the_ledger_for_the_engine() {
     assert!(!snapshot.accounts.contains_key(&hf), "no meter, no entry");
     assert_eq!(snapshot.ledger["hf-snapshot-test"], 0.0);
 
-    // A failed fetch forgets the numbers rather than keeping them as current.
     crate::usage::publish_opencode_limits(&key, &[]);
     SNAPSHOTS.invalidate();
     assert!(!super::snapshot(&policy, now).accounts.contains_key(&key));

@@ -53,8 +53,6 @@ impl ReturnPaths {
     ) -> Result<()> {
         let mut requests = NativeToolRequests::default();
         let mut ended = false;
-        // Capture the accepted transport once per RPC. The active selection
-        // may change before the stream is drained, including on another fork.
         let includes_cache = jcode_provider_core::input_includes_cache(provider.name());
         while let Some(event) = stream.next().await {
             let event = event?;

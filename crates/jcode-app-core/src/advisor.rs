@@ -72,7 +72,6 @@ pub fn parse_verdict(reply: &str) -> Verdict {
     let has_protocol_line =
         head.starts_with("BLOCKER") || head.starts_with("CONCERN") || head.starts_with("NOTE");
     let advice = if has_protocol_line {
-        // Text after the keyword on the same line belongs to the advice.
         let keyword_len = level.as_str().len();
         let rest_of_first = first
             .trim()
@@ -255,9 +254,6 @@ pub fn build_digest(
     }
     head.push_str("\n# Session (oldest first; tool output is summarized)\n");
 
-    // Keep the newest steps that fit; the most recent work is what the agent
-    // asks about.
-    // Reserve room for the omission marker.
     let mut remaining = budget.saturating_sub(head.len() + 64);
     let mut kept = Vec::new();
     for step in steps.iter().rev() {

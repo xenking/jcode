@@ -165,7 +165,6 @@ fn benchmark_resume_experience_matrix() {
         json!({"terminal":[120,40],"boundary":"first loading frame only, excludes list scan and command dispatch"}),
         json!({"first_frame":distribution_ms(&placeholder)}),
     );
-    // List scalability, independent of transcript rendering and loader cost.
     for count in [100, 1000, 5000] {
         let mut construction = Vec::new();
         let mut navigation = Vec::new();
@@ -240,9 +239,6 @@ fn benchmark_resume_experience_matrix() {
             );
         }
     }
-    // Retention boundary and rapid navigation: distinguish one frame per input
-    // from coalesced events followed by a final frame. Neither simulates key
-    // repeat timing or scheduler queue delay, which live diagnostics measure.
     let mut eviction = Vec::new();
     let mut every_event = Vec::new();
     let mut coalesced = Vec::new();

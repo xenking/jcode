@@ -105,8 +105,6 @@ pub(super) async fn assert_desktop_capability_contract(
             if supported {
                 assert!(result.is_ok(), "{name}: {result:?}");
                 if name == "user_response" {
-                    // Desktop renders the input; the model gets a receipt.
-                    // Without Desktop the Markdown comes back for a text reply.
                     let output = result.unwrap().output;
                     assert_eq!(output.contains("# Hello"), !capability, "{output}");
                 }

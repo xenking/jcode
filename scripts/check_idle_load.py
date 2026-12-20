@@ -75,7 +75,7 @@ def state_snapshot(home):
     for directory, dirs, names in os.walk(home):
         directory = Path(directory)
         if directory == home and "logs" in dirs:
-            dirs.remove("logs")  # Count log volume separately, not appends as state rewrites.
+            dirs.remove("logs")
         for name in names:
             path = directory / name
             try:
@@ -123,7 +123,6 @@ def log_delta(start, end):
                 template = re.sub(rb"^\[\d{4}-\d{2}-\d{2} [^\]]+\] ", b"", line.rstrip()).decode(errors="replace")
                 if ACCEPT_LINE.fullmatch(template):
                     stats.accepts += 1
-                # Fold session IDs, durations and sizes to show the repeated offender.
                 template = re.sub(r"\bsession_\w+_\d{6,}[\w-]*", "<session>", template)
                 template = re.sub(r"\b\d+(?:\.\d+)?", "#", template)
                 stats.templates[template[:160]] += len(line)
@@ -320,7 +319,6 @@ def run(binary, root, seconds):
     home, runtime = root / "jcode", root / "run"
     for directory in (home, runtime, root / "os-home"):
         directory.mkdir()
-    # Match a running-but-not-due ambient scheduler without generating any model work.
     (home / "config.toml").write_text("[ambient]\nenabled = true\npause_on_active_session = false\n")
     (home / "ambient").mkdir()
     next_wake = datetime.now(timezone.utc) + timedelta(seconds=seconds + 3600)

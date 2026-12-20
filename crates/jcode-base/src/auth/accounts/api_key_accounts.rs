@@ -88,8 +88,6 @@ impl<'a> Provider<'a> {
         let provider = provider.trim();
         AccountId::parse(provider).filter(|id| id.label().is_none())?;
         if let Some(profile) = openai_compatible_profile_by_id(provider) {
-            // The generic profile's id is the ledger prefix, and the Muse
-            // subscription logs in by device code, so neither takes labels.
             if profile.id == OPENAI_COMPAT_PROFILE.id || profile.id == MUSE_SUBSCRIPTION_PROFILE.id
             {
                 return None;
@@ -182,10 +180,6 @@ fn named_provider_static_key(config: &NamedProviderConfig) -> Option<String> {
     })
 }
 
-// ---------------------------------------------------------------------------
-// Private store
-// ---------------------------------------------------------------------------
-
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 struct Store {
     #[serde(default)]
@@ -242,10 +236,6 @@ fn valid_label(provider: &str, label: &str) -> Result<()> {
     );
     Ok(())
 }
-
-// ---------------------------------------------------------------------------
-// key_command
-// ---------------------------------------------------------------------------
 
 type KeyCommandCache = Mutex<BTreeMap<Vec<String>, String>>;
 static KEY_COMMAND_CACHE: LazyLock<KeyCommandCache> = LazyLock::new(Default::default);
@@ -366,10 +356,6 @@ fn run_key_command(account: &str, argv: &[String], timeout: Option<u64>) -> Resu
         .insert(argv.to_vec(), key.clone());
     Ok(key)
 }
-
-// ---------------------------------------------------------------------------
-// Resolution
-// ---------------------------------------------------------------------------
 
 fn merged_headers(
     provider: &Provider<'_>,
@@ -767,10 +753,6 @@ pub fn labelled_account_display_name(ledger_key: &str) -> Option<String> {
     };
     Some(format!("{name} [{label}]"))
 }
-
-// ---------------------------------------------------------------------------
-// Login, remove, switch
-// ---------------------------------------------------------------------------
 
 /// Save a labelled key. The first labelled key of a provider with no
 /// unlabelled key becomes active, so `login --account` alone yields a working

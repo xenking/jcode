@@ -57,7 +57,6 @@ async def read_line(r, chunk):
         buf += data
         i = buf.find(b"\n")
         if i >= 0:
-            # push back the remainder
             r._buffer[0:0] = buf[i + 1:]
             return bytes(buf[: i + 1])
         await asyncio.sleep(0)

@@ -139,10 +139,7 @@ impl Stream {
         match poll {
             Poll::Ready(Ok(())) => {}
             Poll::Ready(Err(e)) => return Err(e),
-            Poll::Pending => {
-                // Should not happen since the client already connected.
-                // Drop the future and proceed - the pipe is still usable.
-            }
+            Poll::Pending => {}
         }
 
         Ok((Stream::Server(server), Stream::Client(client)))
@@ -293,7 +290,6 @@ pub struct SyncStream {
 
 struct SyncPipe {
     handle: std::fs::File,
-    // Only submission and shutdown are serialized, never completion waits.
     state: std::sync::Mutex<SyncPipeState>,
 }
 

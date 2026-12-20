@@ -50,7 +50,6 @@ fn file_is_expired(path: &Path, now: SystemTime) -> bool {
     };
     match now.duration_since(modified) {
         Ok(age) => age >= RELOAD_HANDOFF_MAX_AGE,
-        // A future timestamp is fresh, not expired.
         Err(_) => false,
     }
 }
@@ -290,7 +289,6 @@ mod tests {
         assert!(!session_exists(&session.id));
         assert!(has_reload_handoff(&session.id));
 
-        // Once a real visible message arrives, durable save writes sessions/ and removes handoff.
         resumed.add_message(
             Role::User,
             vec![ContentBlock::Text {

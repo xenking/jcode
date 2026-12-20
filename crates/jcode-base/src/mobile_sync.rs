@@ -74,8 +74,6 @@ impl Drop for SyncTiming {
 pub const SYNC_INTERVAL: Duration = Duration::from_secs(20);
 const MAX_MESSAGES_PER_UPLOAD: usize = 200;
 const MAX_UPLOAD_BYTES: usize = 4 * 1024 * 1024;
-// The 3 MiB message budget leaves room for four JSON-escaped metadata
-// fields (up to six bytes per input byte), todos, delimiters and counters.
 const MAX_METADATA_FIELD_BYTES: usize = 16 * 1024;
 const MAX_TOOL_RESULT_CHARS: usize = 4_000;
 const MAX_TEXT_CHARS: usize = 100_000;
@@ -83,8 +81,6 @@ const MAX_STRUCTURED_TOOLS: usize = 32;
 const MAX_TOOL_INPUT_BYTES: usize = 8 * 1024;
 const MAX_TOOL_ID_BYTES: usize = 256;
 const MAX_STRUCTURED_BYTES: usize = 240 * 1024;
-// Bump when existing cloud rows need replaying, even if snapshot bytes and
-// visible-message fingerprints are unchanged. Missing versions deserialize as 0.
 const WIRE_VERSION: u32 = 3;
 /// Only sessions touched within this window are synced on enable.
 const BACKFILL_WINDOW: Duration = Duration::from_secs(14 * 24 * 3600);
@@ -508,8 +504,6 @@ impl BoundedText {
         if self.truncated {
             return;
         }
-        // Byte length is an inexpensive upper bound on the scalar count. Most
-        // small blocks fit immediately, without a scalar-by-scalar walk.
         if text.len() <= self.remaining {
             self.remaining -= text.chars().count();
             self.text.push_str(text);
@@ -660,8 +654,6 @@ fn structured_tools(
             ContentBlock::ToolUse {
                 id, name, input, ..
             } => {
-                // Fall back to the existing summaries as a whole if identities
-                // cannot be represented safely. Never truncate IDs into aliases.
                 if calls.len() == MAX_STRUCTURED_TOOLS
                     || id.is_empty()
                     || id.len() > MAX_TOOL_ID_BYTES

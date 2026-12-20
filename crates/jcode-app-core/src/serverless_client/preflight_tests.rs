@@ -271,7 +271,6 @@ async fn prolonged_gateway_outage_rechecks_health_before_one_native_submission()
     ];
     timeout(Duration::from_secs(180), async {
         let mut turn = Preflight::start(session, &messages).await;
-        // Lose the first health response, then outlast a short retry budget.
         drop(turn.health().await);
         for seconds in [2, 4, 8, 16, 20] {
             reject_health(

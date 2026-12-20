@@ -237,7 +237,6 @@ fn onboarding_golden_walks_every_phase() {
                 && text.contains("\u{25D6} Skip \u{25D7}"),
             "4-option login lozenge pills: {text}"
         );
-        // Narrow 40-column terminals split into two balanced rows without clipping.
         let narrow = render_onboarding_text(&app, 40, height);
         assert!(
             narrow.contains("OpenAI")
@@ -261,9 +260,6 @@ fn onboarding_golden_walks_every_phase() {
         );
     }
 
-    // 2. Login with detected imports: the default SUMMARY screen. It lists
-    // everything we detected read-only and lands focus on a preselected
-    // Continue action with Import less beside it.
     {
         let review = ImportReview::new(vec![
             ExternalAuthReviewCandidate::fixture("OpenAI/Codex", "Codex auth.json"),
@@ -275,17 +271,14 @@ fn onboarding_golden_walks_every_phase() {
         });
         let text = render_onboarding_text(&app, width, height);
         dump("Login (import summary, 2 logins)", &text);
-        // The headline states how many logins were found.
         assert!(
             text.contains("We found 2 existing logins:"),
             "summary headline: {text}"
         );
-        // Every detected login is listed with a checkmark (read-only summary).
         assert!(text.contains("OpenAI/Codex"), "provider 1: {text}");
         assert!(text.contains("Codex auth.json"), "source 1: {text}");
         assert!(text.contains("Claude"), "provider 2: {text}");
         assert!(text.contains('✓'), "detected checkmark: {text}");
-        // The primary action is import. The Jcode subscription is not offered.
         assert!(text.contains("Continue"), "continue pill label: {text}");
         assert!(
             !text.contains("Jcode subscription"),
@@ -299,12 +292,9 @@ fn onboarding_golden_walks_every_phase() {
             text.contains('\u{25D6}') && text.contains('\u{25D7}'),
             "pill rounded end caps: {text}"
         );
-        // The summary is read-only: no per-row choice circles yet.
         assert!(!text.contains('●'), "no choice circles on summary: {text}");
     }
 
-    // 2b. Choose mode: the per-login checkbox list (opened via the "Choose
-    // what to import" pill) still renders the labeled two-column list.
     {
         let mut review = ImportReview::new(vec![
             ExternalAuthReviewCandidate::fixture("OpenAI/Codex", "Codex auth.json"),
@@ -318,15 +308,10 @@ fn onboarding_golden_walks_every_phase() {
         let text = render_onboarding_text(&app, width, height);
         dump("Login (import choose mode, 2 logins)", &text);
         assert!(!text.contains("Esc to skip"), "{text}");
-        // The section is labeled "Import:" (lean header; the list itself shows
-        // how many and which logins were found).
         assert!(text.contains("Import:"), "import label: {text}");
-        // Both logins are listed at once, each with a Yes/No choice.
         assert!(text.contains("OpenAI/Codex"), "provider 1: {text}");
         assert!(text.contains("Codex auth.json"), "source 1: {text}");
         assert!(text.contains("Claude"), "provider 2: {text}");
-        // A Yes/No header sits above the per-login circle columns, with the
-        // filled circle marking the current (pre-selected: Yes) choice.
         assert!(
             text.contains("Yes") && text.contains("No"),
             "yes/no header: {text}"
@@ -344,7 +329,6 @@ fn onboarding_golden_walks_every_phase() {
         );
     }
 
-    // 2c. A single detected login still renders the summary + one row.
     {
         let review = ImportReview::new(vec![ExternalAuthReviewCandidate::fixture(
             "Cursor", "Cursor",
@@ -390,7 +374,6 @@ fn onboarding_golden_walks_every_phase() {
         );
     }
 
-    // 5. Suggestions (resting state).
     {
         let app = app_in_phase(OnboardingPhase::Suggestions);
         let text = render_onboarding_text(&app, width, height);
@@ -426,7 +409,6 @@ fn onboarding_golden_walks_failure_and_async_states() {
         );
     };
 
-    // (a) Import committed, async LoginCompleted not yet arrived: progress card.
     {
         let mut app = app_in_phase(OnboardingPhase::Login { import: None });
         app.onboarding_import_in_progress = Some(std::time::Instant::now());
@@ -445,7 +427,6 @@ fn onboarding_golden_walks_failure_and_async_states() {
         assert_guided_polish("Login (importing in progress)", &text);
     }
 
-    // (b) Import failed: failure-aware recovery card with reason + next step.
     {
         let mut app = app_in_phase(OnboardingPhase::Login { import: None });
         app.onboarding_import_error = Some("the saved credential was rejected".to_string());
@@ -470,7 +451,6 @@ fn onboarding_golden_walks_failure_and_async_states() {
         assert_guided_polish("Login (import failed, recovery)", &text);
     }
 
-    // Check each welcome screen, including the account chooser.
     for (label, phase) in all_onboarding_phases() {
         if classify_phase_surface(&phase) == ScreenSurface::WelcomeBody {
             let text = render_onboarding_text(&app_in_phase(phase), width, height);
@@ -500,7 +480,6 @@ fn onboarding_golden_telemetry_settings_page() {
         "{text}"
     );
     assert!(text.contains("Continue"), "Continue button: {text}");
-    // The import summary is hidden while the sub-page is open.
     assert!(
         !text.contains("We found 1 existing login"),
         "summary hidden: {text}"
@@ -554,7 +533,6 @@ fn onboarding_import_happy_path_images() {
         ]
     };
 
-    // ---- login_openai: fresh install, nothing importable detected ----
     {
         let app = app_in_phase(OnboardingPhase::LoginOpenAi {
             choice: crate::tui::OnboardingLoginChoice::OpenAi,
@@ -562,7 +540,6 @@ fn onboarding_import_happy_path_images() {
         write_onboarding_svg(&output_dir, "login-openai.svg", &app, width, height);
     }
 
-    // ---- login_import: detected-logins summary, Import preselected ----
     {
         let review = ImportReview::new(many_candidates()).unwrap();
         let app = app_in_phase(OnboardingPhase::Login {
@@ -571,7 +548,6 @@ fn onboarding_import_happy_path_images() {
         write_onboarding_svg(&output_dir, "login-import.svg", &app, width, height);
     }
 
-    // ---- login_import (choose mode): per-login yes/no checkbox list ----
     {
         let mut review = ImportReview::new(many_candidates()).unwrap();
         review.enter_choose_mode();
@@ -597,7 +573,6 @@ fn onboarding_import_happy_path_images() {
         );
     }
 
-    // ---- import committed, async import running (transient progress card) ----
     {
         let mut app = app_in_phase(OnboardingPhase::Login { import: None });
         app.onboarding_import_in_progress = Some(std::time::Instant::now());
@@ -610,7 +585,6 @@ fn onboarding_import_happy_path_images() {
         write_onboarding_svg(&output_dir, "login-recovery.svg", &app, width, height);
     }
 
-    // ---- login_failed: classified failure with actionable recovery ----
     {
         let mut app = app_in_phase(OnboardingPhase::Login { import: None });
         app.onboarding_import_error = Some("the OAuth flow did not complete".to_string());
@@ -634,7 +608,6 @@ fn onboarding_import_happy_path_images() {
         write_onboarding_svg(&output_dir, "continue-prompt.svg", &app, width, height);
     }
 
-    // ---- start_choice: the action-only picker overlay (full frame) ----
     {
         let mut app = create_test_app();
         app.onboarding_preview_mode = true;
@@ -662,7 +635,6 @@ fn onboarding_import_happy_path_images() {
         write_full_frame_svg(&output_dir, "suggestions.svg", &app, width, height);
     }
 
-    // ---- done (review turn): the suggested architecture review accepted ----
     {
         let _lock = crate::tui::ui::render_state_test_lock();
         // The full frame includes the "Updates" box when the machine running

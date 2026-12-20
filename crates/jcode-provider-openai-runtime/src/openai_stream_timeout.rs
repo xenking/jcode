@@ -139,8 +139,6 @@ mod tests {
 
     #[test]
     fn reasoning_payload_always_requests_summaries() {
-        // Regression guard: dropping `summary` reintroduces silent streams that
-        // trip the idle timeout on high reasoning efforts.
         for effort in ["low", "high", "xhigh", "max"] {
             let payload = reasoning_payload(effort);
             assert_eq!(payload["effort"], serde_json::json!(effort));
@@ -175,7 +173,6 @@ mod tests {
         let base = effective_ws_completion_timeout_secs(&serde_json::json!({"model": "gpt-5.6"}));
         assert!(base > 0);
 
-        // A request with an ordinary effort keeps the base budget.
         assert_eq!(
             effective_ws_completion_timeout_secs(
                 &serde_json::json!({"reasoning": {"effort": "low", "summary": "auto"}})

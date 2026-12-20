@@ -244,7 +244,6 @@ fn blocked_http_does_not_block_enqueue_cancel_or_drop() {
         let mut buf = [0; 4096];
         assert!(socket.read(&mut buf).unwrap() > 0);
         tx.send(()).unwrap();
-        // Wait for cancellation to close the request, not for a 30-second timeout.
         loop {
             if socket.read(&mut buf).unwrap() == 0 {
                 break;

@@ -93,7 +93,6 @@ fn guards_and_timing() {
             Decision::Stop,
         ),
         (
-            // A $4.50 tail makes each ping $4.95 and a rebuild $13.50.
             "expensive tail over three pings",
             defaults.clone(),
             Cache {

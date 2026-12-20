@@ -26,12 +26,10 @@ impl App {
     /// Skipped entirely while the user has scrolled up (their reading position
     /// must not shift).
     pub(in super::super) fn gc_offscreen_reasoning_traces(&mut self) -> bool {
-        // Only the traces *before* the most recent one are stale.
         if self.turn_reasoning_traces.len() < 2 {
             return false;
         }
         if self.auto_scroll_paused {
-            // User is reading history; never remove anything they might see.
             return false;
         }
         let total = crate::tui::ui::last_total_wrapped_lines();
@@ -57,7 +55,6 @@ impl App {
         }
         let removed = self.remove_reasoning_trace_messages(stale.iter().copied());
         if removed > 0 {
-            // Re-track surviving traces with adjusted display indices.
             self.turn_reasoning_traces.retain_mut(|t| {
                 if stale.contains(&t.display_index) {
                     return false;
@@ -134,7 +131,6 @@ impl App {
         self.reasoning_streaming = false;
         self.reasoning_pending_line.clear();
         self.reasoning_partial_len = 0;
-        // The stream (and any block offset into it) is gone.
         self.reasoning_block_start = None;
         self.refresh_split_view_if_needed();
         self.streaming_md_renderer.borrow_mut().reset();
@@ -178,12 +174,6 @@ impl App {
         self.thinking_prefix_emitted = false;
         self.thinking_buffer.clear();
         self.thinking_start = None;
-        // Assistant text committed to the transcript during this attempt (a
-        // ToolStart boundary commits the pending streamed text) must also go;
-        // the retry re-streams the entire response. `push_display_message`
-        // counts the trailing run of assistant messages and resets on any
-        // user/tool/system fence, so this removes exactly the current
-        // attempt's committed segments and never touches earlier turns.
         let to_remove = self.attempt_committed_assistant_messages;
         for _ in 0..to_remove {
             if self.display_messages.last().is_some_and(|m| {
@@ -229,8 +219,6 @@ impl App {
         let content = self.take_streaming_text();
         let content = self.collapse_reasoning_for_commit(content);
         if content.trim().is_empty() {
-            // Nothing left after collapsing reasoning-only content; same
-            // tool-only situation as above, keep the trace readable.
             self.stream_buffer.clear();
             return false;
         }

@@ -8,7 +8,6 @@ pub fn clear_area(frame: &mut Frame, area: Rect) {
         return;
     }
     let width = usize::from(area.width);
-    // Full-width areas are one contiguous run of cells.
     if area.left() == buffer.area.left() && area.width == buffer.area.width {
         let start = buffer.index_of(area.left(), area.top());
         buffer.reset_range(start..start + width * usize::from(area.height));
@@ -116,10 +115,8 @@ mod clear_area_tests {
                 for x in 0..54 {
                     frame.buffer_mut()[(x, 0)].set_symbol("x");
                 }
-                // Entirely below the buffer: the reported panic was (1, 1) in 54x1.
                 clear_area(frame, Rect::new(1, 1, 53, 3));
                 assert_eq!(frame.buffer_mut()[(1, 0)].symbol(), "x");
-                // Partly inside: only the visible cells are cleared.
                 clear_area(frame, Rect::new(1, 0, 10, 5));
                 clear_area(frame, Rect::new(50, 0, 40, 1));
             })

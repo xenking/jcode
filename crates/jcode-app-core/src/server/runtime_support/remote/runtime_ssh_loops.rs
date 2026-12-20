@@ -505,8 +505,6 @@ pub(super) async fn execute(
         }
         return update_state(&session_id, |state| {
             state.poke_enabled = true;
-            // /poke is an explicit restart, not an implicit budget reset after
-            // every model turn. Circuit breakers survive ordinary turns/reload.
             state.policy = todo::followup::FollowUpPolicy::new(true);
             state.last_notice = None;
             if let Some(workflow) = state.workflow.as_mut() {
@@ -613,7 +611,6 @@ pub(super) fn recent_sync_wait<'a>(
         if let Some(before) = previous {
             let gap = (at - before).num_milliseconds().max(0) as u64;
             let tool_ms = message.tool_duration_ms.unwrap_or(0);
-            // A long foreground tool is work time even past the idle cap.
             sample.active_ms += gap.min(SYNC_WAIT_IDLE_GAP_MS.max(tool_ms));
         }
         previous = Some(at);
@@ -775,7 +772,6 @@ fn next_followup_after_turn(
         }
     }
     let decision = if let Some(notice) = suppression_notice {
-        // A standing reason is announced once, not after every turn.
         todo::followup::Decision {
             notice: (state.last_notice.as_deref() != Some(notice.as_str())).then_some(notice),
             ..Default::default()
@@ -786,8 +782,6 @@ fn next_followup_after_turn(
             .decide_with_reminder_queue(snapshot, true, awaiting_delivery)
     };
     state.turns += u64::from(decision.follow_up.is_some());
-    // A quiet turn keeps the last announcement so a standing reason is not
-    // announced again when it recurs.
     if let Some(notice) = decision
         .follow_up
         .as_ref()

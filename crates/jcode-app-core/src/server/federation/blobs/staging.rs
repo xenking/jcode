@@ -65,7 +65,6 @@ impl PartialBlob {
     }
 
     pub fn prefix(&self) -> u32 {
-        // The manifest is validated before staging and bounds this count.
         self.prefix as u32
     }
 

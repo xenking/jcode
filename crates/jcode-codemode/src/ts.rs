@@ -100,7 +100,6 @@ fn render(schema: &Value, root: &Value, depth: usize) -> String {
         };
     };
     if let Some(reference) = obj.get("$ref").and_then(Value::as_str) {
-        // Recursive schemas run into MAX_DEPTH and end in `unknown`.
         return resolve_ref(root, reference)
             .map(|target| render(target, root, depth + 1))
             .unwrap_or_else(|| "unknown".into());

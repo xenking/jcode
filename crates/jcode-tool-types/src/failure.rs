@@ -20,7 +20,6 @@ impl ToolFailureSummary {
     }
 }
 
-// An unparseable marker in printed output is not evidence of a process exit.
 fn parse_status(number: &str) -> Option<i32> {
     let Ok(code) = number.parse() else {
         return None;
@@ -173,8 +172,6 @@ fn parse_failure(content: &str, known_failed: bool) -> Option<ToolFailureSummary
     let mut code = None;
     let mut cause_chain = false;
     let mut panic_location = None;
-    // Most results are plain text. Only decode and copy a whole tool output
-    // if it actually contains an escape sequence.
     let stripped = content
         .contains([
             '\x1b', '\u{9b}', '\u{9d}', '\u{90}', '\u{98}', '\u{9e}', '\u{9f}',
@@ -193,7 +190,6 @@ fn parse_failure(content: &str, known_failed: bool) -> Option<ToolFailureSummary
             exit_code: None,
         });
     }
-    // `bg output` and `bg tail` put the result in a single bracketed line.
     if header.starts_with("[task ") && header.contains(" · status: failed") {
         code = header
             .split_once(" · exit: ")
@@ -291,8 +287,6 @@ fn parse_failure(content: &str, known_failed: bool) -> Option<ToolFailureSummary
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_')
         {
-            // A subprocess exception repeats the command and exit code.
-            // Keep the child's actual error, even if it came earlier.
             if kind == "subprocess.CalledProcessError"
                 && let Some((_, status)) = detail.rsplit_once(" returned non-zero exit status ")
                 && let Ok(status) = status.trim_end_matches('.').parse::<i32>()
@@ -342,8 +336,6 @@ fn parse_failure(content: &str, known_failed: bool) -> Option<ToolFailureSummary
             }
         }
     }
-    // Unmarked stderr and compiler output are useful *reasons*, not evidence
-    // that a read, search or a successful command itself failed.
     if !known_failed && best.is_none() && code.is_none() {
         return None;
     }

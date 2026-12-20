@@ -40,8 +40,6 @@ def violations(root: Path) -> list[str]:
     errors = []
     targets = functions.get("catalog_targets")
     if targets is None:
-        # Also understand the real pre-extraction implementation, so historical
-        # failure names the missing endpoint map, not a newly introduced file.
         old = functions.get("refresh_catalogs", entry.get("prefetch_models", ""))
         seen = set(SELF_FIELD.findall(old))
         for name in fields:

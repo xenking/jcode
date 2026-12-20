@@ -19,11 +19,8 @@ fn verdict(fixture: &Fixture, command: &str) -> GateOutcome {
 fn wrapped_words_do_not_keep_their_meaning() {
     let fixture = Fixture::new();
     for command in [
-        // `command -v` describes `cd`, it never runs it.
         "command -v cd /tmp && rm -rf .ssh",
-        // `builtin source` runs the file, so `cd` may not be `cd` afterwards.
         "builtin source /tmp/setup.sh; cd /tmp && rm -rf .ssh",
-        // `-p` is an option of `command`, not the program it runs.
         "HOME=/tmp/x; command -p export HOME=/root; rm -rf \"$HOME/.ssh\"",
     ] {
         let outcome = verdict(&fixture, command);
@@ -33,8 +30,6 @@ fn wrapped_words_do_not_keep_their_meaning() {
             fixture.verdict(command).1
         );
     }
-    // The last one is not merely unconfirmed: the target resolves to the real
-    // home, so it is refused outright.
     assert!(matches!(
         verdict(
             &fixture,

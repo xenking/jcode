@@ -113,8 +113,6 @@ impl Registry {
         if enabled_count > 0 {
             crate::logging::info(&format!("MCP: Found {} server(s) in config", enabled_count));
 
-            // Send immediate "connecting" status so the TUI shows loading state
-            // Server names with count 0 means "connecting..."
             if let Some(ref tx) = event_tx {
                 let server_names: Vec<String> = {
                     let manager = mcp_manager.read().await;
@@ -174,8 +172,6 @@ impl Registry {
                 }
             }
 
-            // Publish each completed connection independently. A slow handshake
-            // must not hide an already-connected peer until an entire batch ends.
             let registry = self.clone();
             tokio::spawn(async move {
                 use futures::StreamExt;
@@ -224,8 +220,6 @@ impl Registry {
                         &defs,
                         Arc::clone(&mcp_manager),
                     );
-                    // Servers with no tools are not listed, matching the
-                    // previous count-by-tool-identity status.
                     if tools.is_empty() {
                         server_counts.remove(&name);
                     } else {

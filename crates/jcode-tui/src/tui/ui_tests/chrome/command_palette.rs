@@ -79,7 +79,6 @@ fn cell_of(line: &str, needle: &str) -> Option<usize> {
 
 #[test]
 fn skill_rows_form_one_aligned_grid_at_every_width() {
-    // The first word of each row's description, after its mode tag.
     let first_words = ["active mode", "mode", "mode", "Design", "poteto's"];
     for width in [30u16, 48, 80, 120] {
         for selected in [0, 3] {
@@ -133,7 +132,6 @@ fn modes_are_marked_and_the_active_one_is_distinct() {
         lines[3]
     );
     assert!(!lines[3].contains("mode ·"), "{:?}", lines[3]);
-    // Multi-line descriptions collapse onto the row.
     assert!(lines[2].contains("Coordinate workers"), "{:?}", lines[2]);
 }
 

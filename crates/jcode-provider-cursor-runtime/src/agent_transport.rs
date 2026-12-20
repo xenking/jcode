@@ -387,8 +387,6 @@ pub(crate) fn resolve_model_id_with_catalog(
     name = name.strip_prefix("cursor:").unwrap_or(name);
     let in_catalog = |id: &str| catalog.iter().any(|entry| entry == id);
 
-    // 1. Exact catalog id: send verbatim, honoring /fast by switching to the
-    //    sibling `-fast` variant when one exists.
     if in_catalog(name) {
         let (_, suffix_fast, _) = split_model_suffixes(name);
         let mut id = name.to_string();
@@ -453,7 +451,6 @@ pub(crate) fn resolve_model_id_with_catalog(
         }
     }
 
-    // 3. No catalog match: known offline aliases, then the base id.
     if let Some((_, alias)) = OFFLINE_CATALOG_ALIASES
         .iter()
         .find(|(bare, _)| *bare == base)
@@ -512,8 +509,6 @@ fn build_run_frames(
     let conv = Uuid::new_v4().to_string();
     let msg = Uuid::new_v4().to_string();
 
-    // frame 0: field 1 = RunRequest
-    // messages: f2 { f1 { f1 { f1:prompt, f2:msg_id, f3:selected_context, f4:1 } } }
     let mut inner = field_str(1, prompt);
     inner.extend(field_str(2, &msg));
     inner.extend(field_ld(3, &encode_selected_context(images)));
@@ -530,9 +525,6 @@ fn build_run_frames(
     // leave AgentService at HTTP 200 with only heartbeats instead of starting
     // the turn.
     let selected_model = encode_model_meta(model, fast);
-    // ModelDetails (f3) carries the canonical/display model identity used by the
-    // current AgentService model resolver. The server accepts the request without
-    // it, but may leave the stream pending while resolving the model.
     let mut model_details = field_str(1, model);
     model_details.extend(field_str(3, model));
     model_details.extend(field_str(4, model));
@@ -555,10 +547,6 @@ fn heartbeat_frame() -> Vec<u8> {
     connect_frame(&field_ld(7, &[]))
 }
 
-// --------------------------------------------------------------------------
-// Response parsing
-// --------------------------------------------------------------------------
-
 /// Incrementally decode Connect frames from a byte buffer, returning
 /// `(flag, payload, consumed)` for the next complete frame or `Ok(None)`.
 /// Malformed compressed frames are rejected instead of being passed to the
@@ -578,7 +566,6 @@ fn next_frame(buf: &[u8]) -> Result<Option<(u8, Vec<u8>, usize)>> {
     }
     let mut payload = buf[5..end].to_vec();
     if flag & 0x01 != 0 {
-        // gzip-compressed payload
         let mut decoded = Vec::new();
         GzDecoder::new(&payload[..])
             .read_to_end(&mut decoded)

@@ -54,7 +54,6 @@ fn resize_keeps_the_anchored_message_under_a_paused_reader() {
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
     render_and_snap(&app, &mut terminal);
 
-    // Park the reader in history so the `↓` overflow indicator shows.
     app.scroll_up(20);
     render_and_snap(&app, &mut terminal);
     let before_scroll = crate::tui::ui::last_resolved_chat_scroll();
@@ -79,8 +78,6 @@ fn resize_keeps_the_anchored_message_under_a_paused_reader() {
         "the message under the reader must survive the reflow"
     );
 
-    // The app adopts the resolved row on the next tick, after which the anchor
-    // is dropped and the position is stored as the resolved index.
     assert!(app.reconcile_resize_anchor());
     assert!(app.pending_resize_anchor.is_none());
     render_and_snap(&app, &mut narrow);
@@ -108,7 +105,6 @@ fn resize_back_to_the_original_width_returns_to_the_same_message() {
     render_and_snap(&app, &mut narrow);
     assert!(app.reconcile_resize_anchor());
 
-    // Clear the resize debounce so the second resize commits immediately.
     app.last_resize_redraw = Some(std::time::Instant::now() - std::time::Duration::from_millis(40));
     let mut wide_again =
         ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
@@ -124,8 +120,6 @@ fn resize_back_to_the_original_width_returns_to_the_same_message() {
 
 #[test]
 fn tail_following_resize_captures_no_anchor() {
-    // While following the tail there is no reading position to preserve: the
-    // resize is left to the tail path, and nothing is captured here.
     let _lock = scroll_render_test_lock();
     crate::perf::pin_full_profile_for_tests();
 
@@ -278,11 +272,9 @@ fn resize_during_a_pending_prepend_keeps_the_same_message() {
     render_and_snap(&app, &mut wide);
     let before = top_message_hash().expect("a message under the reader");
 
-    // Older history is queued (its anchor is a row distance at 100 columns).
     app.capture_history_anchor(0);
     assert!(app.pending_history_anchor.is_some());
 
-    // Then the terminal is resized.
     assert!(app.should_redraw_after_resize());
     let mut narrow = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 30)).unwrap();
     render_and_snap(&app, &mut narrow);
@@ -332,7 +324,6 @@ fn resize_then_prepend_of_a_duplicate_does_not_teleport_the_reader() {
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
     render_and_snap(&app, &mut terminal);
 
-    // Park the reader with TARGET at the top of the viewport.
     let target_row = {
         let frame = crate::tui::ui::last_chat_frame().expect("frame");
         (0..frame.total_wrapped_lines())
@@ -352,7 +343,6 @@ fn resize_then_prepend_of_a_duplicate_does_not_teleport_the_reader() {
         "fixture must park the reader on TARGET without clamping"
     );
 
-    // Resize: captures a resize anchor naming TARGET.
     assert!(app.should_redraw_after_resize());
     assert!(app.pending_resize_anchor.is_some());
     let mut narrow = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 30)).unwrap();
@@ -360,7 +350,6 @@ fn resize_then_prepend_of_a_duplicate_does_not_teleport_the_reader() {
     // What the tick loop would have adopted before the prepend lands.
     app.scroll_offset = crate::tui::ui::last_resolved_chat_scroll();
 
-    // Older history containing an identical duplicate of TARGET is prepended.
     let mut older: Vec<DisplayMessage> = vec![resize_anchor_filler(100)];
     older.push(DisplayMessage::assistant(target_body.clone()));
     older.extend(visible.iter().cloned());

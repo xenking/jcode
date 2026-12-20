@@ -78,7 +78,6 @@ pub(super) fn state_hash(hash: u64, fit: Option<(u16, u16)>, font: (u16, u16)) -
 }
 
 fn delete_placement(payload: &mut String, image: u32, placement: u32) {
-    // Lowercase d=i removes the placement, retaining cached pixel data.
     let _ = write!(payload, "\x1b_Ga=d,d=i,i={image},p={placement},q=2\x1b\\");
 }
 
@@ -94,9 +93,6 @@ pub fn begin_terminal_image_frame() {
     frame.pending.clear();
     drop(frame);
     if abandoned {
-        // A caller abandoned the preceding frame before finalizing it. Its
-        // one-shot uploads were consumed but never written. Invalidate the
-        // cache rather than silently reusing terminal image ids that do not exist.
         if let Ok(mut cache) = KITTY_VIEWPORT_STATE.lock() {
             cache.clear();
         }
@@ -147,7 +143,6 @@ pub(super) fn render_crop(hash: u64, area: Rect, buf: &mut Buffer, crop: PixelCr
     if w == 0 || h == 0 {
         return true;
     }
-    // Take the frame lock before consuming the one-shot upload.
     let Ok(mut frame) = FRAME.lock() else {
         return false;
     };
@@ -156,9 +151,6 @@ pub(super) fn render_crop(hash: u64, area: Rect, buf: &mut Buffer, crop: PixelCr
     };
     drop(cache);
     let placement_id = frame.pending.len() as u32 + 1;
-    // Internal markers are removed before the backend sees the frame. Checking
-    // every cell prevents a later modal or recovered panic frame from being
-    // covered by a classic placement rendered earlier in the frame.
     let marker = format!("\x1b]777;jcode-image={placement_id}\x07 ");
     for y in clipped.top()..clipped.bottom() {
         for x in clipped.left()..clipped.right() {
@@ -230,8 +222,6 @@ pub fn finish_terminal_image_frame(buf: &mut Buffer) -> bool {
     if buf.area().is_empty() || buf.content.iter().all(|cell| cell.skip) {
         return false;
     }
-    // Drain deletions before observing live ids. An eviction after this point
-    // remains queued for the next frame, never before its deferred upload.
     let pending_deletes = viewport_render::take_kitty_delete_payloads();
     let live_ids: std::collections::HashSet<_> = KITTY_VIEWPORT_STATE
         .lock()
@@ -330,8 +320,6 @@ pub fn finish_terminal_image_frame(buf: &mut Buffer) -> bool {
     let cell = buf.cell_mut(position).expect("carrier belongs to buffer");
     let mut symbol = cell.symbol().to_string();
     symbol.push_str("\x1b[s");
-    // Force a changed carrier on identical frames too: text repaint/ED2 can
-    // erase classic placements even when the image geometry did not change.
     if frame.generation & 1 != 0 {
         symbol.push_str("\x1b[u\x1b[s");
     }

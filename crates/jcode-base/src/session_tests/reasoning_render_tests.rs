@@ -77,7 +77,6 @@ fn test_render_messages_renders_persisted_reasoning() {
     let rendered = render_messages(&session);
     assert_eq!(rendered.len(), 1);
     let content = &rendered[0].content;
-    // Reasoning lines are rendered as dim/italic markup with the sentinel.
     assert!(
         content.contains(&format!("*{0}step one{0}*", REASONING_SENTINEL)),
         "expected reasoning markup, got: {content:?}"
@@ -86,7 +85,6 @@ fn test_render_messages_renders_persisted_reasoning() {
         content.contains(&format!("*{0}step two{0}*", REASONING_SENTINEL)),
         "expected reasoning markup, got: {content:?}"
     );
-    // Answer text follows the reasoning block.
     assert!(content.contains("Here is the answer."));
     let reasoning_end = content.find("step two").unwrap();
     let answer_start = content.find("Here is the answer.").unwrap();
@@ -171,7 +169,6 @@ fn test_render_messages_hides_persisted_reasoning_in_current_mode() {
             && !content.contains("thought"),
         "individual reasoning lines/trace must not be replayed in current mode: {content:?}"
     );
-    // The answer text is preserved.
     assert!(content.contains("Here is the answer."));
 }
 

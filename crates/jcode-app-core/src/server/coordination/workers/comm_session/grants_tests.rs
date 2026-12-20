@@ -478,8 +478,6 @@ async fn judge(
     admitted: Result<Option<SpawnGrant>>,
 ) -> Option<String> {
     if matches!(field, Field::Agents | Field::Depth) {
-        // A spawn right: omitted at the parent means no right to spawn,
-        // omitted elsewhere adds nothing; zero refuses the spawn for good.
         let refused = value == Value::Zero || (source == Source::Parent && value == Value::Omitted);
         return match admitted {
             Err(error) if refused => {

@@ -5,16 +5,13 @@ use tokio_tungstenite::tungstenite::handshake::server::Request;
 fn test_device_registry_pairing() {
     let mut registry = DeviceRegistry::default();
 
-    // Generate pairing code
     let code = registry.generate_pairing_code();
     assert_eq!(code.len(), 6);
     assert_eq!(registry.pending_codes.len(), 1);
 
-    // Validate correct code
     assert!(registry.validate_code(&code));
-    assert_eq!(registry.pending_codes.len(), 0); // consumed
+    assert_eq!(registry.pending_codes.len(), 0);
 
-    // Validate again should fail (consumed)
     assert!(!registry.validate_code(&code));
 }
 
@@ -22,16 +19,13 @@ fn test_device_registry_pairing() {
 fn test_device_registry_token_auth() {
     let mut registry = DeviceRegistry::default();
 
-    // Pair a device
     let token = registry.pair_device("test-device-1".to_string(), "Test iPhone".to_string(), None);
 
-    // Validate correct token
     assert!(registry.validate_token(&token).is_some());
     let device = registry.validate_token(&token).unwrap();
     assert_eq!(device.name, "Test iPhone");
     assert_eq!(device.id, "test-device-1");
 
-    // Validate wrong token
     assert!(registry.validate_token("wrong-token").is_none());
 
     // Token hash should be stored, not raw token
@@ -42,17 +36,13 @@ fn test_device_registry_token_auth() {
 fn test_device_re_pairing() {
     let mut registry = DeviceRegistry::default();
 
-    // Pair same device twice
     let token1 = registry.pair_device("device-1".to_string(), "iPhone v1".to_string(), None);
     let token2 = registry.pair_device("device-1".to_string(), "iPhone v2".to_string(), None);
 
-    // Only one device entry (old one replaced)
     assert_eq!(registry.devices.len(), 1);
     assert_eq!(registry.devices[0].name, "iPhone v2");
 
-    // Old token should be invalid
     assert!(registry.validate_token(&token1).is_none());
-    // New token should be valid
     assert!(registry.validate_token(&token2).is_some());
 }
 
@@ -149,7 +139,6 @@ fn test_authorize_ws_device_rejects_unknown_and_revoked_with_401() {
     let mut registry = DeviceRegistry::default();
     let token = registry.pair_device("dev-1".to_string(), "iPhone".to_string(), None);
 
-    // Unknown token -> 401 at handshake time.
     let unknown = "a".repeat(64);
     let err =
         auth::authorize_ws_device(&registry, &unknown).expect_err("unknown token must be rejected");
@@ -162,7 +151,6 @@ fn test_authorize_ws_device_rejects_unknown_and_revoked_with_401() {
         "401 body should tell the client to re-pair"
     );
 
-    // Revoked device -> same 401 path.
     registry.devices.retain(|d| d.id != "dev-1");
     let err =
         auth::authorize_ws_device(&registry, &token).expect_err("revoked token must be rejected");
@@ -191,7 +179,6 @@ fn a_paired_device_never_receives_the_full_login_email() {
             .unwrap()
             .contains('@')
     );
-    // Events without the field pass through byte for byte.
     let other = r#"{"type":"text_delta","text":"provider_oauth_email"}"#;
     assert!(super::mask_identity(other).is_none());
 }

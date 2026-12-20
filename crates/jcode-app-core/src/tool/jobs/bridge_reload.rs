@@ -51,7 +51,6 @@ pub(crate) fn parse_cmdline(raw: &[u8], exe: Option<PathBuf>) -> Option<BridgeLa
         .map(|part| String::from_utf8_lossy(part).into_owned());
     let argv0 = parts.next()?;
     let exe = exe.map(|path| {
-        // A rebuilt binary replaced on disk shows up as "<path> (deleted)".
         let text = path.to_string_lossy();
         PathBuf::from(text.strip_suffix(" (deleted)").unwrap_or(&text))
     });
@@ -240,8 +239,6 @@ async fn wait_for_socket(socket: &Path, timeout: Duration, bridge: Option<&Spawn
 }
 
 async fn preflight(launch: &BridgeLaunch) -> Result<()> {
-    // A binary that ignores `--help` may start serving instead of exiting.
-    // Bound the probe and kill it rather than hanging the reload forever.
     let probe = jcode_env::tokio_command(&launch.program)
         .args(&launch.args)
         .arg("--help")
@@ -515,7 +512,6 @@ mod tests {
         assert_ne!(second, first as i32);
         assert!(!process_alive(first as i32));
 
-        // `--help` succeeds, so preflight passes, but the bridge exits at once.
         let result = restart_bridge(
             python(&["broken"]),
             socket.clone(),

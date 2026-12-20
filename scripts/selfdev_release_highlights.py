@@ -18,12 +18,10 @@ def truncate_plain(text, limit=MAX_ITEM_CHARS):
     if len(text) <= limit:
         return text
     prefix = text[:limit - 1]
-    # Prefer a word boundary in the second half so words and tokens are not cut in half.
     if ' ' in prefix:
         last_space = prefix.rfind(' ')
         if last_space >= limit // 2:
             prefix = prefix[:last_space]
-    # Never leave an unclosed inline-code backtick span.
     if prefix.count('`') % 2 == 1:
         last_tick = prefix.rfind('`')
         if last_tick > 0:
@@ -43,7 +41,6 @@ def bullets(text, limit=MAX_ITEMS):
         if not plain:
             continue
         plain = truncate_plain(plain, MAX_ITEM_CHARS)
-        # Treat each entry as text, not authored markup or an active mention.
         plain = html.escape(plain, quote=False).replace('@', '＠')
         plain = re.sub(r'([\\`*_\[\]~|])', r'\\\1', plain)
         plain = re.sub(r'^([#+=-]|\d+[.)])(?=\s|$)', lambda m: m[0][:-1] + '\\' + m[0][-1], plain)

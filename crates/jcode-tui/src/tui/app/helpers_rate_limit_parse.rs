@@ -133,8 +133,6 @@ pub(crate) fn parse_rate_limit_error(error: &str) -> Option<Duration> {
     // A compact JSON object is one whitespace token. Scanning its digits can
     // miss retry_after_seconds entirely or accidentally pick max_rpm instead.
     if error.contains("\"retry_after_seconds\"") {
-        // Invalid structured delays stay invalid rather than falling through
-        // to a loose numeric scan, which could mistake -1 for one second.
         return structured_retry_after_seconds(error)
             .map(|secs| Duration::from_secs(secs.min(MAX_TURN_HOLD_SECS)));
     }
@@ -191,7 +189,6 @@ mod rate_limit_parse_tests {
 
     #[test]
     fn usage_limit_reset_in_days_does_not_schedule_bogus_short_retry() {
-        // "30d" must not be misread as 30 seconds.
         let err = "Rate limited: The usage limit has been reached. Plan: team. \
                    Resets in 30d 4h 29m (2026-08-21 04:31 UTC).";
         assert_eq!(parse_rate_limit_error(err), None);

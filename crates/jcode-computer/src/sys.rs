@@ -8,7 +8,6 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 pub fn get_clipboard() -> Result<ToolOutput> {
-    // pbpaste is the most reliable text read.
     let out = jcode_env::command("/usr/bin/pbpaste")
         .output()
         .map_err(|e| anyhow::anyhow!("failed to run pbpaste: {e}"))?;
@@ -71,8 +70,6 @@ pub fn notify(text: &str, title: Option<&str>) -> Result<ToolOutput> {
 pub fn wait_for(app: &str, contains: &str, timeout_ms: u64) -> Result<ToolOutput> {
     let total = Duration::from_millis(timeout_ms.min(60_000));
     let deadline = Instant::now() + total;
-    // Keep each poll bounded by the per-poll timeout below so it returns even on
-    // big apps. Depth 8 captures most visible labels/values while staying cheap.
     let script = format!(
         r#"
 using terms from application "System Events"
@@ -108,8 +105,6 @@ end tell
         app = osa::as_quote(app)
     );
     loop {
-        // Bound each poll by the time left so the whole call honors timeout_ms,
-        // and never let a single poll exceed ~3s.
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             bail!("wait_for timed out after {timeout_ms}ms (no '{contains}' in {app})");
@@ -149,7 +144,6 @@ pub fn system_state() -> Result<ToolOutput> {
 /// this is best-effort.
 pub fn set_brightness(level: f64) -> Result<ToolOutput> {
     let level = level.clamp(0.0, 1.0);
-    // Try the `brightness` homebrew tool first.
     for path in ["/opt/homebrew/bin/brightness", "/usr/local/bin/brightness"] {
         if std::path::Path::new(path).exists() {
             let ok = jcode_env::command(path)

@@ -118,7 +118,6 @@ test("cache reads are not double charged for OpenAI-style providers", () => {
     cacheWrite: 6.25,
     inputIncludesCacheRead: 1,
   });
-  // 1M prompt tokens of which 900k were cache hits, plus 10k output.
   insertSession(db, {
     model: "gpt-5.6-sol", provider: "OpenAI",
     input: 1_000_000,
@@ -127,8 +126,6 @@ test("cache reads are not double charged for OpenAI-style providers", () => {
   });
 
   const row = modelRows(runDashboard(db))[0];
-  // 100k fresh input @ $5 = $0.50, 900k cache read @ $0.50 = $0.45,
-  // 10k output @ $30 = $0.30. Total $1.25.
   assert.equal(row.usd_value, 1.25);
   assert.equal(row.input_tokens, 100_000, "cached portion must leave the input bucket");
 });
@@ -152,8 +149,6 @@ test("Anthropic-style disjoint buckets keep their full input count", () => {
   });
 
   const row = modelRows(runDashboard(db))[0];
-  // 100k input @ $5 = $0.50, 900k cache read @ $0.50 = $0.45,
-  // 10k output @ $25 = $0.25. Total $1.20.
   assert.equal(row.usd_value, 1.2);
   assert.equal(row.input_tokens, 100_000, "disjoint input must not be reduced");
 });
@@ -283,12 +278,8 @@ test("the run rate is the 7-day mean and the projection is 30x it", () => {
 });
 
 test("the 7-day window is a rolling 168 hours, not 8 calendar days", () => {
-  // Regression: a `day >= date('now','-7 days')` filter includes both the
-  // boundary day and today, so it spans 8 partial calendar days. Dividing that
-  // by 7 overstates the run rate, and the monthly projection inherits it.
   const db = makeDb();
   insertPrice(db, { model: "m", input: 7, output: 0, cacheRead: 0 });
-  // One session per day for the last 10 days, $7 of usage each.
   for (let daysAgo = 0; daysAgo < 10; daysAgo += 1) {
     db.prepare(
       `INSERT INTO events (event, created_at, model_end, provider_end, input_tokens, total_tokens)
@@ -306,8 +297,6 @@ test("the 7-day window is a rolling 168 hours, not 8 calendar days", () => {
   const modelTotal = modelRows(rows).reduce((sum, r) => sum + r.usd_value, 0);
   assert.equal(modelTotal, 49);
 });
-
-// --- token-value-daily.sql: the plain per-day time series -------------------
 
 function runDaily(db) {
   return db.prepare(DAILY_SQL).all();
@@ -354,7 +343,6 @@ test("neither an unrelated label flag nor a final route can price ambiguous usag
     db.exec("UPDATE events SET provider_switches = 1 WHERE rowid = last_insert_rowid()");
     insertSession(db, { ...counts, provider: "claude" });
     db.exec("UPDATE events SET model_switches = 1 WHERE rowid = last_insert_rowid()");
-    // Both corrected and old double-counted gross totals are recognizable.
     insertSession(db, { ...counts, provider: "openai", total: 1_000_000 });
     insertSession(db, { ...counts, provider: "openai" });
     for (const row of [runDaily(db)[0], summary(runDashboard(db), "last_24h")]) {
@@ -389,7 +377,6 @@ test("the daily series returns one row per day in date order", () => {
 test("the daily series counts distinct users", () => {
   const db = makeDb();
   insertPrice(db, { model: "m", input: 10, output: 0, cacheRead: 0 });
-  // Three sessions from two distinct users.
   insertSession(db, { model: "m", input: 1_000_000, user: "a" });
   insertSession(db, { model: "m", input: 1_000_000, user: "a" });
   insertSession(db, { model: "m", input: 1_000_000, user: "b" });
@@ -398,7 +385,6 @@ test("the daily series counts distinct users", () => {
   assert.equal(row.usd, 30);
   assert.equal(row.sessions, 3);
   assert.equal(row.users, 2);
-  // Deliberately no per-user dollar column: it duplicated tokens-per-user.
   assert.equal(row.usd_per_user, undefined);
 });
 
@@ -567,7 +553,7 @@ test("native price sync replaces guessed rates and all dashboards use only cover
   }
   const panels = runDashboard(db);
   const modelUsd = name => modelRows(panels).find(row => row.bucket.startsWith(name)).usd_value;
-  assert.equal(modelUsd("gpt-6.3-astra"), 2.12); // 0.1 * 8 + 0.8 * 0.4 + 0.1 * 10
+  assert.equal(modelUsd("gpt-6.3-astra"), 2.12);
   assert.equal(modelUsd("explicit-zero"), 0);
   assert.equal(modelUsd("missing-write"), null);
   assert.equal(modelUsd("future-model-2"), null, "family estimates are not exact prices");

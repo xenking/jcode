@@ -157,7 +157,6 @@ impl App {
         }
         self.idle_hibernation.pending = false;
         let Some(frame) = previous_frame.filter(|frame| frame_can_be_frozen(frame)) else {
-            // Do not retry an oversized frame on every deep-idle tick.
             self.idle_hibernation.last_busy = Instant::now();
             return;
         };
@@ -244,8 +243,6 @@ impl App {
             }
             crate::logging::info(&format!("TUI hibernation wake: {reason}"));
             self.idle_hibernation.notice.clear();
-            // Images and prepared frames were discarded, so repaint all cells
-            // once, without an intervening terminal clear/flicker.
             self.force_full_repaint = true;
         }
         self.idle_hibernation.pending = false;
@@ -406,7 +403,6 @@ mod tests {
             let now = expire_idle_timer(&mut app);
             assert!(app.poll_idle_hibernation_at(now, 1800));
             set_busy(&mut app);
-            // Work arriving after the timer but before the paint is protected.
             app.enter_idle_hibernation(Some(&Buffer::empty(Rect::new(0, 0, 80, 24))));
             assert!(app.hibernation_frame().is_none(), "guard {index}");
             assert!(!app.poll_idle_hibernation_at(now, 1800), "guard {index}");
@@ -544,7 +540,6 @@ mod tests {
             && let Some(anon) = os.pss_anon_bytes
         {
             let measured = private_memory_bytes().unwrap();
-            // Same metric, sampled moments apart.
             assert!(measured.abs_diff(anon) < 64 << 20);
         }
     }

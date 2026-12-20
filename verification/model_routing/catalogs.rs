@@ -1,5 +1,3 @@
-// Independent expected labels: versions are fixed by the generated test data,
-// never computed using the production parser or comparison implementation.
 struct Candidate {
     id: String,
     release: Option<u16>,
@@ -80,7 +78,6 @@ fn main() {
                 }
             }
         }
-        // Include older curated and unknown cheap entries as distractors.
         pool.push(Candidate {
             id: if prefix == "gpt" {
                 provider::ALL_OPENAI_MODELS[0]
@@ -95,7 +92,6 @@ fn main() {
             release: None,
         });
         for provider in providers {
-            // All ordered catalogs of length 1..=3, repetitions included.
             for a in 0..pool.len() {
                 verify_catalog(provider, &pool, &[a]);
                 checked += 1;

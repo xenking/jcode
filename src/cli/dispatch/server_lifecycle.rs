@@ -209,7 +209,6 @@ pub(super) fn try_acquire_spawn_lock(path: &std::path::Path) -> Result<Option<Sp
     use std::fs::OpenOptions;
     use std::os::fd::AsRawFd;
 
-    // The client acquires this lock before the daemon creates its socket directory.
     if let Some(parent) = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -685,8 +684,6 @@ pub(super) async fn run_server_keepalive(
                         continue;
                     }
                 } else if unhealthy_server_hold_skip {
-                    // Give the unresponsive server one full interval with no
-                    // hold so it can idle-exit before we probe it again.
                     unhealthy_server_hold_skip = false;
                     continue;
                 }

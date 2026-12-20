@@ -431,7 +431,6 @@ async fn reload_mid_tool_with_prefix(compacted: bool) {
         resumed.set_pinned_skill(Some("reload-probe")).unwrap();
         resumed.seed_compaction_from_session();
     }
-    // The request that was in flight before the restart.
     let (tx, _rx) = tokio_mpsc::unbounded_channel();
     let batcher = crate::stream_batching::BatchingSender::new(tx.clone(), session_id.clone());
     let (_, _, pre_reload) = resumed
@@ -445,8 +444,6 @@ async fn reload_mid_tool_with_prefix(compacted: bool) {
         pre_reload
     };
 
-    // The model's response carried a tool request alongside its text. The
-    // process died before the harness persisted any result for it.
     resumed.session.add_message(
         Role::Assistant,
         vec![
@@ -858,7 +855,6 @@ async fn reload_while_idle_injects_nothing() {
         crate::session::Session::load(&session_id).unwrap(),
         None,
     );
-    // No durable obligation exists for a finished turn, so nothing is resumed.
     assert_eq!(agent.reload_resume_plan(false), ResumePlan::Nothing);
     let lease = agent.claim_server_turn().unwrap();
     let (tx, _rx) = tokio_mpsc::unbounded_channel();

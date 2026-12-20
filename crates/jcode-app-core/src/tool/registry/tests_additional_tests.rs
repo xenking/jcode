@@ -102,8 +102,6 @@ async fn mcp_list_remains_available_while_background_connect_is_handshaking() {
         .register_mcp_tools_for_dir(None, None, None, Some(working_dir.path().to_path_buf()))
         .await;
 
-    // Let the background connection task acquire its read guard and enter the
-    // slow initialize handshake before asking the management tool to list.
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     let output = tokio::time::timeout(
         std::time::Duration::from_millis(500),

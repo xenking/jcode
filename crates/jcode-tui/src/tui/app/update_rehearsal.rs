@@ -179,7 +179,6 @@ mod tests {
             KeyCode::Char('u'),
             KeyModifiers::ALT | KeyModifiers::SHIFT
         ));
-        // Plain Alt+U is page-up and must not be stolen.
         assert!(!is_update_rehearsal_key(
             KeyCode::Char('u'),
             KeyModifiers::ALT
@@ -214,8 +213,6 @@ mod tests {
 
     #[test]
     fn gate_accepts_repo_clients_without_canary_flag() {
-        // Regression: a client started from the jcode checkout reports
-        // self-dev via subscribe metadata but its session is not canary.
         assert!(rehearsal_allowed(false, Some(true)));
         assert!(rehearsal_allowed(true, None));
         assert!(!rehearsal_allowed(false, None));

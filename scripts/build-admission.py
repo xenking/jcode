@@ -369,7 +369,6 @@ def live_user(scope):
                 return f"{words[1]} (pid {words[0]})"
     if not builders:
         return None
-    # Never emit this output. Only matched process identities leave this probe.
     result = subprocess.run(["ps", "eww", "-p", ",".join(builders), "-o", "pid=,args="],
                             stdin=subprocess.DEVNULL, capture_output=True, timeout=5, check=False)
     if result.stderr or result.returncode not in (0, 1):
@@ -596,7 +595,6 @@ def dependency_cache_path(home):
 
 
 def dependency_cache_cap(free):
-    # justrust interprets 0 as unlimited, not disabled.
     return max(GIB, min(150 * GIB, free // 4))
 
 
@@ -803,8 +801,6 @@ def package_target_units(targets, selectors, workload):
 
     units = set()
     tests = workload == "test"
-    # No selector on test also builds doctests and compile-only examples.
-    # There is no reusable test executable for doctests.
     if not selectors:
         if tests and any(t.get("doctest", True) for k, _, t in entries if k == "lib"):
             return None
@@ -1011,8 +1007,6 @@ def warm_context(cargo, args, metadata, state, command):
                 continue
             if len(data) > 1024 * 1024:
                 return None
-            # Relative custom compilers/targets and nested config includes
-            # could pick inputs we did not fingerprint. Do not guess their identity.
             if path in configs:
                 try:
                     import tomllib
@@ -1071,8 +1065,6 @@ def warm_context(cargo, args, metadata, state, command):
 
 
 def warm_files(files):
-    # Bind the receipt to the artifact identities, not just the words that
-    # were built. A replaced fingerprint, even under the same name, is cold.
     result = []
     for path in files:
         info = path.stat()
@@ -1186,7 +1178,6 @@ def demands(paths, auxiliary, policy, kind, units, state, dry_run, agent=False):
     result = {}
     mount_session = None
     if sys.platform == "darwin":
-        # Refresh diskutil's container answer when this boot's mounts change.
         boot = bounded_output(["/usr/sbin/sysctl", "-n", "kern.boottime"])
         stable_boot = boot.split(b"}", 1)[0]
         mounts = bounded_output(["/sbin/mount"])
@@ -1428,7 +1419,6 @@ def main(argv=None, free_space=available, now=time.time, roots=None):
             proxy_local = (os.environ.get("JUSTRUST_REMOTE") == "off" or
                            os.environ.get("JUSTRUST_CARGO_ROUTE") in ("0", "off", "false", "no"))
             if cargo_proxy(command[0]) and not proxy_local and not args.dry_run:
-                # The proxy admits its local path after routing, before it seeds slots.
                 execute(command)
             if args.kind == "dev" and any(word in ("-r", "--release", "--profile=release", "release",
                                                     "--profile=release-lto", "release-lto")

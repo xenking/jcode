@@ -204,7 +204,6 @@ impl Listener {
                     }
                 }
             }
-            // Dropping the JoinSet disconnects peers on child EOF or shutdown.
         }))
     }
 }

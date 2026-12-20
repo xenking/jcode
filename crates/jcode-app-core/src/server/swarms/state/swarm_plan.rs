@@ -229,9 +229,6 @@ pub(super) async fn broadcast_swarm_plan_with_previous(
     let members = swarm_members.read().await;
     let participant_count = participants.len();
     let mut delivered_count = 0usize;
-    // The coordinator's session todos are the user-facing view of this plan;
-    // keep them in sync on every broadcast so all completion paths (turn
-    // end, report, manual status) reach the pinned todo band.
     let coordinator_ids: Vec<String> = participants
         .iter()
         .filter(|sid| {

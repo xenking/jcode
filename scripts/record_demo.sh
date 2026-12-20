@@ -47,14 +47,12 @@ echo "[2/5] Found window ID: $DEMO_WIN_ID"
 niri msg action focus-window --id "$DEMO_WIN_ID"
 sleep 0.5
 
-# Step 3: Start recording
 echo "[3/5] Starting recording..."
 RECORDING_FILE="$OUTPUT_DIR/${DEMO_NAME}.mp4"
 wf-recorder -f "$RECORDING_FILE" &
 RECORDER_PID=$!
 sleep 1
 
-# Step 4: Type the prompt into jcode
 echo "[4/5] Sending prompt..."
 # Find the kitty window id
 KITTY_WIN_ID=$(kitten @ --to unix:$SOCK ls 2>/dev/null | python3 -c "
@@ -69,10 +67,8 @@ for os_win in data:
 ")
 
 if [ -n "$KITTY_WIN_ID" ]; then
-    # Type the prompt character by character with small delay for visual effect
     kitten @ --to unix:$SOCK send-text --match "id:$KITTY_WIN_ID" "$PROMPT"
     sleep 0.5
-    # Press Enter
     kitten @ --to unix:$SOCK send-text --match "id:$KITTY_WIN_ID" $'\r'
 else
     echo "WARNING: Could not find kitty window, trying by title match..."
@@ -84,12 +80,8 @@ fi
 echo "Prompt sent. Waiting for completion..."
 echo "(Press Ctrl+C to stop recording early, or wait for auto-detection)"
 
-# Step 5: Wait and then stop recording
-# Poll for completion - check if jcode is still processing
-# Simple approach: wait for a fixed time or manual Ctrl+C
 trap 'echo "Stopping..."; kill $RECORDER_PID 2>/dev/null; wait $RECORDER_PID 2>/dev/null; echo "Recording saved: $RECORDING_FILE"' INT
 
-# Wait for the agent to finish (poll the debug socket)
 MAX_WAIT=180  # 3 minutes max
 ELAPSED=0
 while [ $ELAPSED -lt $MAX_WAIT ]; do
@@ -114,7 +106,6 @@ done
 # Add a small pause at the end so viewer can see the result
 sleep 3
 
-# Stop recording
 kill $RECORDER_PID 2>/dev/null
 wait $RECORDER_PID 2>/dev/null
 

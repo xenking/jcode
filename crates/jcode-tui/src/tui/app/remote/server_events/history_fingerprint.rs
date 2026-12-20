@@ -35,9 +35,6 @@ pub(super) fn record_applied_history_fingerprint(
     fingerprint: u64,
 ) {
     if let Ok(mut map) = LAST_APPLIED_HISTORY.lock() {
-        // Bound growth from short-lived test/replay Apps; one entry per live
-        // client is the steady state, so clearing is harmless (worst case one
-        // extra full re-apply per client).
         if !map.contains_key(instance_id) && map.len() >= 64 {
             map.clear();
         }

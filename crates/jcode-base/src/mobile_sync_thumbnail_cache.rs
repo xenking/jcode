@@ -13,8 +13,6 @@ static CACHE: Mutex<ThumbnailCache> = Mutex::new(ThumbnailCache::new());
 struct ThumbnailCache {
     entries: VecDeque<([u8; 32], Option<WireImage>)>,
     bytes: usize,
-    // Fixed-size, content-free frequency history. Four independent rows limit
-    // collisions without retaining rejected keys or attachment data.
     frequency: [[u8; 128]; 4],
     observations: usize,
     consecutive_hits: usize,
@@ -56,7 +54,6 @@ impl ThumbnailCache {
             .unwrap_or(0)
     }
 
-    // Return the touched entry's new position without copying its image.
     fn touch(&mut self, key: &[u8; 32]) -> Option<usize> {
         let index = self.entries.iter().position(|entry| &entry.0 == key)?;
         self.consecutive_hits = (self.consecutive_hits + 1).min(MAX_ENTRIES * 2);
@@ -227,7 +224,6 @@ mod tests {
         cache.insert([1; 32], image(1_000_000));
         cache.insert([2; 32], image(1_000_000));
         cache.insert([3; 32], image(1_000_000));
-        // Second victim is hotter than the candidate, first victim is colder.
         cache.observe(&[2; 32]);
         cache.observe(&[2; 32]);
         cache.observe(&[4; 32]);
@@ -361,7 +357,6 @@ mod tests {
             match name {
                 "fits32" => assert_eq!(admission, lru),
                 "cycle40" | "hot8_scan64" => assert!(admission > lru),
-                // A new phase after a stable all-hit run must not add decodes.
                 "phase_shift" => assert_eq!(admission, lru),
                 _ => unreachable!(),
             }

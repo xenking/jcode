@@ -120,7 +120,6 @@ fn dynamic_body_refresh_matches_full_for_cards_and_expansion() {
         state.swarm_members[0].status = "done".into();
         state.swarm_members[0].friendly_name = Some("fox".into());
         assert_live_body(&state, width);
-        // A duplicate label removes the fallback card but not the exact one.
         state.swarm_members.push(chat_swarm_member("other"));
         assert_live_body(&state, width);
         state.swarm_members.pop();
@@ -132,7 +131,6 @@ fn dynamic_body_refresh_matches_full_for_cards_and_expansion() {
         assert_live_body(&state, width);
         state.swarm_members.clear();
         assert_live_body(&state, width);
-        // Pending prompts change the baked-in rainbow prompt numbers.
         state.swarm_members.push(chat_swarm_member("visible"));
         state.queued_messages.push("queued prompt".into());
         assert_live_body(&state, width);

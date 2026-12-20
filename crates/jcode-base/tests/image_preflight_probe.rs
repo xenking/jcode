@@ -68,8 +68,6 @@ fn isolated_probe() {
                 counts.0, counts.1
             );
         }
-        // Counter disabled during CPU samples. Reverse order each round to
-        // reduce systematic cache/frequency/order bias. Fixtures are outside.
         for round in 0..6 {
             for baseline in if round % 2 == 0 {
                 [true, false]

@@ -7,8 +7,6 @@ use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-// Non-rollout installers publish the binary before promoting its channel and
-// do not take the executor lock. Leave recently written binaries alone.
 const PUBLISH_GRACE: Duration = Duration::from_secs(3600);
 
 pub(super) fn sweep(builds: &Path, journal: Option<&Journal>) -> Result<()> {
@@ -222,7 +220,6 @@ mod tests {
         let running = version(builds, "abcdef001", now);
         let retired = version(builds, "abcdef002", now);
         fs::copy("/bin/sleep", &running).unwrap();
-        // Advance the cutoff instead of changing the copied executable.
         let after_publish = SystemTime::now() + PUBLISH_GRACE + Duration::from_secs(10);
         let mut child = std::process::Command::new(&running)
             .arg("60")

@@ -10,7 +10,6 @@ pub(crate) fn measure_allocations<T>(f: impl FnOnce() -> T) -> (T, (usize, usize
     (result, (c.calls as usize, c.bytes as usize))
 }
 
-// Frozen original request builder from d521b8240, before moving owned input.
 #[expect(clippy::too_many_arguments)]
 fn original(
     model_id: &str,
@@ -139,7 +138,6 @@ fn owned_request_matches_frozen_oracle_and_retains_input_storage() {
                         threshold,
                     );
                     assert_eq!(borrowed, expected, "borrowed users remain supported");
-                    // Canonical logging and continuation see exactly the same full items.
                     assert_eq!(actual["input"], json!(input));
                     assert_eq!(
                         persistent_ws_input_item_hashes(actual["input"].as_array().unwrap()),
@@ -216,7 +214,6 @@ fn owned_request_alternating_thread_cpu_probe() {
             } else {
                 [true, false]
             } {
-                // Both complete paths already own their input. Prepare it outside measured work.
                 let batches: Vec<_> = (0..iterations).map(|_| input.clone()).collect();
                 let (_, allocations) = measure_allocations(|| {
                     for history in batches {

@@ -195,7 +195,6 @@ pub(super) fn assign_gateway_icons(
                 agent.gateway_icon = icon;
             }
         } else {
-            // A display-only owner, not evidence of running work.
             agents.push(TodoCardAgent {
                 session_id: id.into(),
                 gateway_icon: icon,
@@ -229,7 +228,6 @@ pub(crate) fn agent_roster_spans(
     agents: &[TodoCardAgent],
 ) -> Vec<Span<'static>> {
     if crate::todo::stages::has_stages(todos.iter().copied()) {
-        // The lane headings already identify all owners.
         return Vec::new();
     }
     let mut order: Vec<(String, String)> = Vec::new();
@@ -484,8 +482,6 @@ pub(super) fn push_layout_pips(
         }
     }
 
-    // Proportionally compress pips per stage so each stage keeps its status
-    // ratio in dots instead of collapsing to done/total numbers.
     let labels: Vec<String> = stages
         .iter()
         .map(|stage| match stage.number {
@@ -931,8 +927,6 @@ const MIN_TITLE_CELLS: usize = 8;
 fn lane_titles_spans(lane_todos: &[&crate::todo::TodoItem], width: usize) -> Vec<Span<'static>> {
     let comma = || Span::styled(", ", Style::default().fg(rgb(105, 100, 135)));
     let title = |todo: &crate::todo::TodoItem| -> Span<'static> {
-        // Index 2 is the title. Trailing spans (blocker suffix) are shown in
-        // the blocked footer; budgets below are sized from the title width.
         todo_card_item_spans(todo, false)
             .into_iter()
             .nth(2)
@@ -990,7 +984,6 @@ fn lane_titles_spans(lane_todos: &[&crate::todo::TodoItem], width: usize) -> Vec
             return spans;
         }
     }
-    // Still too narrow: show the active-most tail and cut it.
     let spans = fit(&lane_todos[max_skip..max_skip + 1])
         .unwrap_or_else(|| vec![title(lane_todos[max_skip])]);
     super::truncate_line_with_ellipsis_to_width(&Line::from(spans), width).spans
@@ -1136,8 +1129,6 @@ fn push_lane_status_lines_inner(
                 live.stop_reason = agent.activity.clone();
             }
         }
-        // The lane heading already identifies the worker. Transport diagnostics
-        // belong in its opened view, not repeated under every pinned lane.
         live.connection_type = None;
         if matches!(
             live.phase.as_str(),

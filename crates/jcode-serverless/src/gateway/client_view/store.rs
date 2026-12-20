@@ -15,7 +15,6 @@ const MAX_WRITERS: usize = 8;
 struct Entry {
     session: String,
     view: ClientView,
-    // Most recent attachments' (nonce, frame revision, action count).
     cursors: Vec<(u64, u64, u64)>,
 }
 

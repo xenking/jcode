@@ -14,13 +14,10 @@ fn test_center_aligned_wrap_balances_lines() {
 fn test_lazy_rendering_visible_range() {
     let md = "```rust\nfn main() {\n    println!(\"hello\");\n}\n```\n\nSome text\n\n```python\nprint('hi')\n```";
 
-    // Render with full visibility
     let lines_full = render_markdown_lazy(md, Some(80), 0..100);
 
-    // Render with partial visibility (only first code block visible)
     let lines_partial = render_markdown_lazy(md, Some(80), 0..5);
 
-    // Both should produce output
     assert!(!lines_full.is_empty());
     assert!(!lines_partial.is_empty());
 }
@@ -44,17 +41,15 @@ fn test_ranges_overlap() {
     assert!(ranges_overlap(5..15, 0..10));
     assert!(!ranges_overlap(0..5, 10..15));
     assert!(!ranges_overlap(10..15, 0..5));
-    assert!(ranges_overlap(0..10, 0..10)); // Same range
-    assert!(ranges_overlap(0..10, 5..6)); // Contained
+    assert!(ranges_overlap(0..10, 0..10));
+    assert!(ranges_overlap(0..10, 5..6));
 }
 
 #[test]
 fn test_highlight_cache_performance() {
-    // First call should cache
     let code = "fn main() {\n    println!(\"hello\");\n}";
     let lines1 = highlight_code_cached(code, Some("rust"));
 
-    // Second call should hit cache
     let lines2 = highlight_code_cached(code, Some("rust"));
 
     assert_eq!(lines1.len(), lines2.len());
@@ -231,20 +226,16 @@ fn test_prose_before_line_oriented_tool_transcript_gets_blank_line() {
 
 #[test]
 fn wrap_keeps_word_intact_across_span_boundary() {
-    // Regression: a word split across multiple styled spans (e.g. smart-quote
-    // tokenization turning "there's" into "there" + "’" + "s") must not be
-    // broken mid-word at the span boundary when wrapping left-aligned text.
     use ratatui::style::{Color, Style};
     let spans = vec![
         Span::styled("or if there".to_string(), Style::default()),
         Span::styled("\u{2019}".to_string(), Style::default().fg(Color::Red)),
         Span::styled("s something about the".to_string(), Style::default()),
     ];
-    let line = Line::from(spans); // left aligned (default)
+    let line = Line::from(spans);
     let wrapped = wrap_line(line, 13);
     let rendered: Vec<String> = wrapped.iter().map(line_to_string).collect();
 
-    // "there’s" must appear intact on a single rendered line.
     assert!(
         rendered.iter().any(|l| l.contains("there\u{2019}s")),
         "expected word to stay intact, got {rendered:?}"

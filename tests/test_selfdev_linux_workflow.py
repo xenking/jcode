@@ -97,7 +97,6 @@ esac
             with self.subTest(sha=invalid):
                 self.assertNotEqual(self.step(VERIFY, SHA=invalid), 0, self.diagnostics)
         self.assertEqual(self.step(VERIFY), 0, self.diagnostics)
-        # An exact existing tag is valid for the interrupted-draft retry path.
         self.git('tag', self.tag, self.sha)
         self.assertEqual(self.step(VERIFY), 0, self.diagnostics)
 

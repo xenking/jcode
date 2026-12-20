@@ -28,7 +28,6 @@ async fn keep_alive_fixture() -> KeepAliveFixture {
                     stream.set_nodelay(true).unwrap();
                     count.fetch_add(1, Ordering::SeqCst);
                     clients.spawn(async move {
-                        // Controlled connection setup cost, not a WAN measurement.
                         tokio::time::sleep(Duration::from_millis(30)).await;
                         let mut buffered = Vec::new();
                         loop {
@@ -57,7 +56,6 @@ async fn keep_alive_fixture() -> KeepAliveFixture {
                             if stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 16\r\nConnection: keep-alive\r\n\r\n").await.is_err() {
                                 return;
                             }
-                            // Ensure success headers and body arrive separately.
                             tokio::time::sleep(Duration::from_millis(8)).await;
                             if stream.write_all(b"{\"success\":true}").await.is_err() {
                                 return;
@@ -162,7 +160,6 @@ async fn body_fixture(
         stream.write_all(response.as_bytes()).await.unwrap();
         stream.write_all(&bytes).await.unwrap();
         if keep_open {
-            // Much longer than the drain budget. The caller aborts this task.
             tokio::time::sleep(Duration::from_secs(30)).await;
         }
     });

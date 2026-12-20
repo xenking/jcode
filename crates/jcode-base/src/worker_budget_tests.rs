@@ -95,7 +95,6 @@ fn requests_resume_only_after_a_grant_and_stay_granted_across_reopen() {
 fn denied_requests_do_not_dispatch_or_request_again() {
     let mut db = db();
     register_running(&db, "worker", requests(1), 0).unwrap();
-    // A worker already at its limit before upgrading still needs a grant.
     assert_eq!(
         reserve_in(&mut db, "worker", 1).unwrap(),
         ProviderRequest::Exhausted { used: 1, limit: 1 }
@@ -520,14 +519,12 @@ fn a_killed_daemon_costs_the_worker_at_most_the_last_tick() {
     register_running(&db, "worker", runtime(600), 0).unwrap();
     update_clock_in(&mut db, "worker", 10_000, |_| {}).unwrap();
     update_clock_in(&mut db, "worker", 20_000, |_| {}).unwrap();
-    // The daemon is killed 7 s after its last heartbeat. A new one starts 8 h on.
     let restart_ms = 8 * 3600 * 1000;
     assert_eq!(
         reset_after_restart_in(&mut db, restart_ms, owner(1, 1), |_| false).unwrap(),
         1
     );
     assert_eq!(used_secs(&db, "worker", restart_ms / 1000 + 60), 20);
-    // The resumed turn counts from the restart, not from the old tick.
     update_clock_in(&mut db, "worker", restart_ms + 1_000, |clock| {
         clock.running = true;
     })
@@ -611,9 +608,7 @@ fn a_turn_ending_within_the_second_it_started_counts_only_its_own_milliseconds()
         .unwrap();
     let state = load(&db, "worker").unwrap().unwrap().clock.unwrap();
     assert_eq!(ended.used_secs, 10);
-    // 10.8 s from the registration tick, then 100 ms: never 900 on top of that.
     assert_eq!(state.active_ms, 10_900);
-    // A whole-second decision between two heartbeats adds nothing either.
     update_clock_in(&mut db, "worker", 11_000, |clock| clock.running = true).unwrap();
     let mut budget = load(&db, "worker").unwrap().unwrap();
     budget.settle(11);
@@ -637,9 +632,7 @@ fn a_restart_clears_only_the_clocks_of_images_that_are_gone() {
         register_running(&db, worker, runtime(600), 0).unwrap();
     }
     for (worker, who) in [
-        // The same pid, before a reload exec.
         ("previous", owner(10, 1)),
-        // A turn this image started before the reset ran.
         ("current", owner(10, 2)),
         ("alive", owner(20, 7)),
         ("dead", owner(30, 7)),
@@ -680,7 +673,6 @@ fn a_runtime_only_row_does_not_take_over_tool_call_admission() {
         admit(&mut db, "adopted", true, 5).unwrap(),
         ToolBudget::RuntimeOnly
     );
-    // The runtime limit is still the ledger's.
     let mut spent = load(&db, "adopted").unwrap().unwrap();
     spent.clock.as_mut().unwrap().active_ms = 601_000;
     store(&db, "adopted", &spent).unwrap();

@@ -565,8 +565,6 @@ fn jcode_index_candidates(
     let specs: Vec<IndexFileSpec> = files
         .iter()
         .map(|file| {
-            // Journals grow after the snapshot is written, so identity covers
-            // both files.
             let (snap_mtime, snap_size) = session_search_index::stat_ms_size(&file.snapshot_path);
             let (journal_mtime, journal_size) =
                 session_search_index::stat_ms_size(&file.journal_path);

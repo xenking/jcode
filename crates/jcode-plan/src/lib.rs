@@ -863,7 +863,6 @@ mod tests {
                 "halted".to_string()
             ]
         );
-        // Terminal covers both success and failure; failed is the non-success subset.
         assert_eq!(
             summary.terminal_ids,
             vec![
@@ -1050,18 +1049,15 @@ mod tests {
     fn stranded_runnable_item_requires_dead_assignee_and_respects_reclaim_cap() {
         let dead = |session: &str| session == "dead-session";
 
-        // Ready but unassigned: not stranded (normal path handles it).
         let mut plan = VersionedPlan {
             items: vec![item("a", "queued", &[])],
             ..VersionedPlan::new()
         };
         assert_eq!(next_stranded_runnable_item_id(&plan, &dead), None);
 
-        // Assigned to a live session: not stranded.
         plan.items[0].assigned_to = Some("live-session".to_string());
         assert_eq!(next_stranded_runnable_item_id(&plan, &dead), None);
 
-        // Assigned to a dead session: stranded.
         plan.items[0].assigned_to = Some("dead-session".to_string());
         assert_eq!(
             next_stranded_runnable_item_id(&plan, &dead),
@@ -1125,13 +1121,11 @@ mod tests {
         );
         assert_eq!(plan.version, version_before + 1, "version bump for pollers");
 
-        // The reclaimed item is now visible to the normal unassigned picker.
         assert_eq!(
             next_unassigned_runnable_item_id(&plan),
             Some("a".to_string())
         );
 
-        // Reclaiming an unassigned item is a no-op failure, not a counter bump.
         assert!(!reclaim_stranded_assignment(&mut plan, "a"));
         assert_eq!(
             plan.task_progress.get("a").unwrap().dead_assignee_reclaims,

@@ -106,8 +106,6 @@ pub fn analyze(todos: &[TodoItem]) -> PlanThroughput {
         );
     }
 
-    // Longest path by memoized DFS. A cycle (only possible through malformed
-    // blocked_by edges) is cut at the revisited node instead of looping.
     let mut finish: Vec<Option<usize>> = vec![None; todos.len()];
     let mut visiting = vec![false; todos.len()];
     fn longest(
@@ -261,14 +259,11 @@ mod tests {
             todo("d2", "d", 2, "pending"),
             todo("d3", "d", 2, "pending"),
         ];
-        // Barrier: phase 2 waits for phase 1, chain = 1 + 2.
         assert_eq!(analyze(&todos).longest_chain, 3);
-        // lane_after lets lane d skip the barrier beyond a1 only; still 3.
         for item in todos.iter_mut().filter(|t| t.group.as_deref() == Some("d")) {
             item.lane_after = Some(vec!["a1".into()]);
         }
         assert_eq!(analyze(&todos).longest_chain, 3);
-        // Finishing phase 1 removes its cost from every chain.
         todos[0].status = "completed".into();
         todos[1].status = "completed".into();
         assert_eq!(analyze(&todos).longest_chain, 2);

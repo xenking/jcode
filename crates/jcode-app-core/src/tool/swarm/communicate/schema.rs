@@ -30,8 +30,6 @@ pub(in crate::tool) fn canonical_swarm_action(action: &str) -> &str {
     match action.trim().to_ascii_lowercase().as_str() {
         "inbox" | "messages" | "check_messages" | "read_messages" | "read_inbox" => "read",
         "send" | "msg" | "send_message" => "message",
-        // `dm` was its own action; `message` with `to_session` is identical,
-        // so route it there (one way to talk to an agent).
         "dm" | "dm_session" | "direct_message" | "whisper" => "message",
         "broadcast_all" | "announce" => "broadcast",
         "agents" | "members" | "list_agents" | "list_members" | "roster" => "list",

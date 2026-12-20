@@ -26,10 +26,6 @@ pub(super) fn rank_fields(fields: [&str; 6], cloud: bool, tokens: &[String]) -> 
     if tokens.is_empty() {
         return (false, false, false);
     }
-    // A generated conversation title is topical evidence, not a structured
-    // identity. Including it here made any title substring outrank even strong
-    // user-prompt evidence before SearchRank was ever compared. Title matches
-    // remain searchable and ranked by the normal metadata scorer.
     let [id, name, _title, label, directory, server] = fields.map(lowercase_field);
     let fields = [&id, &name, &label, &directory, &server];
     let complete = tokens.iter().all(|token| {
@@ -38,9 +34,6 @@ pub(super) fn rank_fields(fields: [&str; 6], cloud: bool, tokens: &[String]) -> 
     if !complete {
         return (false, false, false);
     }
-    // Keep substring hits searchable, but only an explicit identifier
-    // should jump ahead of real prompts. A project path often contains
-    // common query terms unrelated to the request.
     let exact_name = tokens
         .iter()
         .any(|token| token == name.as_ref() || token == id.as_ref() || token == server.as_ref())

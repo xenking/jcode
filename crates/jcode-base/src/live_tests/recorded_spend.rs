@@ -115,7 +115,6 @@ impl LiveCoverageRecordedSpend {
             self.metered_cost_nanos = Some(sum);
             self.unpriced_calls = self.unpriced_calls.saturating_add(unpriced);
         } else {
-            // A missing or overflowing receipt is not a zero-dollar estimate.
             self.unpriced_calls = self.unpriced_calls.saturating_add(metered);
         }
     }

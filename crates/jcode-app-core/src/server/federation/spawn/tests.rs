@@ -62,7 +62,7 @@ fn lost_commit_reply_and_same_op_retry_give_one_session() {
         jcode_federation_types::spawn::SpawnReply::Receipt(_)
     ));
     let first = host.handle(R, commit_cmd(2, seat, 1));
-    drop(first); // the reply is lost on the way back to R
+    drop(first);
     let retry = host.handle(R, commit_cmd(2, seat, 1));
     let jcode_federation_types::spawn::SpawnReply::Receipt(receipt) = retry else {
         panic!("same-op retry must return the stored receipt");
@@ -114,7 +114,6 @@ fn new_attempt_does_not_inherit_the_fence_of_the_old_one() {
         panic!();
     };
     assert_ne!(one.session, two.session);
-    // A message fenced to attempt 1 is refused after attempt 2 committed.
     let stale = host
         .check_message_attempt(AttemptId::new(seat, 1), &one.session)
         .unwrap_err();
@@ -220,7 +219,6 @@ fn unenrolled_peer_and_workspaces_outside_roots_are_refused() {
     let runtime = Arc::new(FakeRuntime::default());
     let host = Hosted::new(home_w.clone(), runtime);
     let seat = SeatId(OpId::from_bytes([6; 16]));
-    // Not enrolled: refused on prepare.
     let refused = host.handle(R, prepare_cmd(1, seat, 1));
     let jcode_federation_types::spawn::SpawnReply::Refused(refusal) = refused else {
         panic!("unenrolled prepare must be refused");
@@ -232,7 +230,6 @@ fn unenrolled_peer_and_workspaces_outside_roots_are_refused() {
         refusal.detail
     );
 
-    // Enrolled with one root; a path outside it is refused.
     let root = home_w.join("root");
     let outside = home_w.join("outside");
     std::fs::create_dir_all(&root).unwrap();
@@ -287,9 +284,7 @@ fn unenrolling_refuses_the_next_prepare_and_the_next_lease_challenge() {
         jcode_federation_types::spawn::SpawnReply::Receipt(_)
     ));
     let attempt = AttemptId::new(seat, 1);
-    // While enrolled a lease challenge is issued.
     assert!(host.begin_challenge(attempt, Duration::ZERO).is_some());
-    // Un-enrolling refuses the next prepare and the next lease challenge.
     assert!(enroll::unenroll(&home_w, R).unwrap());
     let refused = host.handle(R, prepare_cmd(3, SeatId(OpId::from_bytes([4; 16])), 1));
     assert!(matches!(
@@ -302,7 +297,6 @@ fn unenrolling_refuses_the_next_prepare_and_the_next_lease_challenge() {
             .is_none(),
         "no challenge means the lease runs out and the worker parks"
     );
-    // The gate expires at challenge_start + L, so the running worker parks.
     let answer = jcode_federation_types::spawn::LeaseAnswer {
         attempt,
         nonce: 1,
@@ -482,14 +476,12 @@ async fn stop_without_proof_becomes_unconfirmed_after_the_lease_bound_and_late_p
         "{}",
         pending.message
     );
-    // Before the lease bound it is still pending.
     let still = coord.settle_stops(now + 5_000).await.unwrap();
     assert!(
         still.message.starts_with("Stop pending"),
         "{}",
         still.message
     );
-    // After last lease answer + L it is StopUnconfirmed, never Stopped.
     let late = now + jcode_federation_types::spawn::LEASE_LENGTH_MS + 1;
     let unconfirmed = coord.settle_stops(late).await.unwrap();
     assert!(!unconfirmed.stopped);
@@ -508,7 +500,6 @@ async fn stop_without_proof_becomes_unconfirmed_after_the_lease_bound_and_late_p
         seats.values().next().unwrap().state,
         RemoteState::StopUnconfirmed
     );
-    // R refuses lease answers while StopPending/StopUnconfirmed.
     let refused = coord.lease_answer(
         W,
         &LeaseChallenge {
@@ -518,7 +509,6 @@ async fn stop_without_proof_becomes_unconfirmed_after_the_lease_bound_and_late_p
         late,
     );
     assert!(matches!(refused, Reply::Refused(_)));
-    // A late proof moves it to Stopped (best effort).
     transport.restore();
     let stopped = coord.retry_stops(late + 1).await.unwrap();
     assert!(stopped.stopped, "{}", stopped.message);
@@ -667,7 +657,6 @@ async fn restart_redrives_preparing_prepared_and_stop_pending_with_the_same_op()
         requests: 5,
         ..Envelope::ZERO
     };
-    // Preparing: re-drives prepare and commit with the stored op IDs.
     let preparing = coord
         .spawn(spec("session_root", "p1", W, budget))
         .await
@@ -683,10 +672,8 @@ async fn restart_redrives_preparing_prepared_and_stop_pending_with_the_same_op()
     assert_eq!(after.state, RemoteState::Committed);
     assert_eq!(after.prepare_op, committed.prepare_op);
     assert_eq!(after.commit_op, committed.commit_op);
-    // W returns its stored receipts for those same ops (one session).
     assert_eq!(runtime.created.lock().unwrap().len(), 1);
 
-    // Prepared: re-drives commit with the stored op ID.
     let prepared = coord
         .spawn(spec("session_root", "p2", W, budget))
         .await
@@ -701,7 +688,6 @@ async fn restart_redrives_preparing_prepared_and_stop_pending_with_the_same_op()
     assert_eq!(after.state, RemoteState::Committed);
     assert_eq!(after.commit_op, committed2.commit_op);
 
-    // StopPending: re-drives stop with the stored op ID and records proof.
     let stopping = coord
         .spawn(spec("session_root", "p3", W, budget))
         .await

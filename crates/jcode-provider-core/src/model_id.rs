@@ -119,7 +119,6 @@ mod tests {
         let known = ["gpt-5.3-codex", "claude-opus-4-6[1m]"];
         assert!(matches_known_model("GPT-5.3-Codex", &known));
         assert!(matches_known_model("claude-opus-4-6[1m]", &known));
-        // probe with [1m] matches the bare known id too
         assert!(matches_known_model("gpt-5.3-codex[1m]", &known));
         assert!(!matches_known_model("gpt-4o", &known));
     }

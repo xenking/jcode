@@ -43,16 +43,12 @@ pub(super) fn prints_data(command: &str) -> bool {
     let Some(tokens) = shell_tokens(command) else {
         return false;
     };
-    // A directory guard is common. A build piped into tail is not a pure
-    // inspection, however: without a terminal status its diagnostics matter.
     let mut start = 0;
     let mut inspection_pipeline = true;
     for (i, token) in tokens.iter().enumerate().filter(|(_, t)| t.is_operator) {
         let part = &tokens[start..i];
         match token.text.as_str() {
             "\n" if part.is_empty() => {}
-            // A new, independent pipeline. Keep the older last-command rule
-            // for scripts that prepare a workspace and then read a log.
             ";" | "\n" if !part.first().is_some_and(changes_control_flow) => {
                 inspection_pipeline = true;
             }

@@ -21,7 +21,7 @@ impl Provider for WriteToolProvider {
         let events: Vec<Result<StreamEvent>> = if step == 0 {
             if let Some(gate) = &self.first_tool {
                 gate.wait().await; // The turn has been admitted.
-                gate.wait().await; // The old gateway is draining.
+                gate.wait().await;
             }
             vec![
                 Ok(StreamEvent::ToolUseStart {
@@ -85,7 +85,6 @@ async fn gateway_turn_routes_agent_tools_over_reverse_connected_worker() {
     .await
     .unwrap();
 
-    // 1. Local machine connects outbound to the remote gateway as the exec-worker.
     let gw_addr = gw.addr().to_string();
     let grant_str = grant.expose().to_string();
     let ws_path = local_workspace.path().to_path_buf();
@@ -102,7 +101,6 @@ async fn gateway_turn_routes_agent_tools_over_reverse_connected_worker() {
         .await;
     });
 
-    // Wait briefly for the reverse worker handshake to register.
     let scoped = scoped_session_id(&tenant, "s-reverse");
     for _ in 0..50 {
         if remote_exec::has_remote_worker(&scoped) {
@@ -115,7 +113,6 @@ async fn gateway_turn_routes_agent_tools_over_reverse_connected_worker() {
         "reverse worker did not attach"
     );
 
-    // 2. Send a live turn to /v1/sessions/s-reverse/turn.
     let body = serde_json::json!({
         "prompt": "create marker.txt", "provider": "anthropic",
         "context": { "submitting_client_env": client_env.to_string() }
@@ -142,12 +139,9 @@ async fn gateway_turn_routes_agent_tools_over_reverse_connected_worker() {
         "expected agent reply in response: {resp}"
     );
 
-    // 3. Verify the tool actually ran on the local machine's workspace!
     let written = std::fs::read_to_string(local_workspace.path().join("marker.txt")).unwrap();
     assert_eq!(written, "hello from reverse worker");
 
-    // The worker handshake and submitting turn agree. The gateway records the
-    // selected worker as local without exposing the tag in the tenant reply.
     assert!(!resp.contains("execution_env_local"));
     let record = std::fs::read_dir(storage_dir.path().join("gateway-session-usage"))
         .unwrap()

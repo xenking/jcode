@@ -676,7 +676,6 @@ fn run_cloud_sessions_sync(request: CloudSessionsSyncRequest) -> Result<()> {
         candidates.retain(|candidate| candidate.modified_unix.map(|m| m >= cutoff).unwrap_or(true));
     }
 
-    // Newest first so --max keeps the most recent sessions.
     candidates.sort_by(|a, b| b.modified_unix.cmp(&a.modified_unix));
 
     let mut report = CloudSessionsSyncReport {
@@ -771,9 +770,6 @@ fn run_cloud_sessions_sync(request: CloudSessionsSyncRequest) -> Result<()> {
         }
     }
 
-    // Record completion time for non-dry runs (even if nothing changed) so
-    // --min-interval-mins throttling works for schedulers, and persist any
-    // newly uploaded session records.
     if !request.dry_run {
         state.last_sync_at = Some(chrono::Utc::now().to_rfc3339());
         save_cloud_sessions_sync_state(&state)?;
@@ -957,7 +953,6 @@ fn render_cloud_sessions_dashboard_html(
             .or(item.short_name.as_deref())
             .unwrap_or("(untitled)");
         let uploaded = item.uploaded_at.as_deref().unwrap_or("-");
-        // When a local per-session viewer was generated, link the session id to it.
         let id_cell = match item.session_id.as_deref().and_then(|id| view_links.get(id)) {
             Some(link) => format!(
                 "<a href='{}'>{}</a>",
@@ -1030,8 +1025,6 @@ fn run_cloud_sessions_dashboard(request: CloudSessionsDashboardRequest) -> Resul
         std::fs::create_dir_all(parent)?;
     }
 
-    // Optionally download each session and render a local per-session viewer,
-    // then link the dashboard rows to those files (relative to the dashboard).
     let mut view_links: std::collections::BTreeMap<String, String> =
         std::collections::BTreeMap::new();
     if request.with_view {
@@ -1764,7 +1757,6 @@ pub async fn run_browser(action: &str, requested: Option<&str>) -> Result<()> {
                 if status.compatible {
                     "ok"
                 } else if !status.responding {
-                    // Nothing answered, so there is no extension to compare.
                     "unknown (bridge not responding)"
                 } else {
                     "extension/bridge mismatch"
@@ -2037,16 +2029,12 @@ async fn run_server_reload_command_to(
         } else if !report.detail.is_empty() {
             writeln!(stdout, "{}", report.detail)?;
         }
-        // Keep printing the report above the status check so --json output is
-        // byte-identical for callers that parse it.
         outcome
     };
 
     // No server? Nothing to reload. This is a success so an installer can call
     // `jcode server reload` unconditionally after swapping the binary.
     if !crate::server::has_live_listener(&socket).await {
-        // Reap a stale socket left by a crashed daemon so the next launch binds
-        // cleanly instead of wedging in a connect-retry loop.
         let reaped = crate::server::reap_stale_socket_if_dead(&socket).await;
         let detail = if reaped {
             "No running jcode server found; cleared a stale socket.".to_string()
@@ -2104,9 +2092,6 @@ async fn run_server_reload_command_to(
     let mut reloading = false;
     let mut skipped = false;
 
-    // Drive the request to a terminal state. On a real reload the old server
-    // exec's a new process, which drops this connection after it sends Done;
-    // we treat a disconnect after observing Reloading as the expected handoff.
     loop {
         match client.read_event().await.map(unwrap_turn_event) {
             Ok(ServerEvent::Ack { id }) if id == request_id => {}
@@ -2134,8 +2119,6 @@ async fn run_server_reload_command_to(
             }
             Ok(_) => {}
             Err(e) => {
-                // A disconnect mid-reload is the expected handoff; otherwise it
-                // is a genuine failure.
                 if reloading {
                     break;
                 }
@@ -2157,8 +2140,6 @@ async fn run_server_reload_command_to(
         });
     }
 
-    // Wait (bounded) for the freshly exec'd server to take over the socket so
-    // callers know the upgrade actually landed.
     let handoff_ready = matches!(
         crate::server::await_reload_handoff(&socket, Duration::from_secs(30)).await,
         crate::server::ReloadWaitStatus::Ready
@@ -2265,10 +2246,6 @@ Re-run with `--force` if you really want to stop the server.";
             detail = format!("Registered jcode server (pid {pid}) is not running.");
         }
     } else if had_listener {
-        // A listener answers but no registry entry maps to it. We deliberately
-        // do not guess a pid; just reap the socket below once the listener is
-        // gone. (This is rare: a daemon that bound the socket but never wrote a
-        // registry entry.)
         detail = "Found a live server socket with no registry entry.".to_string();
     } else {
         detail = "No running jcode server found.".to_string();
@@ -2307,8 +2284,6 @@ Re-run with `--force` if you really want to stop the server.";
         stopped = true;
     }
 
-    // Reap any stale socket the (now-dead) daemon left behind so the next launch
-    // binds cleanly instead of wedging in a connect-retry loop.
     let reaped = crate::server::reap_stale_socket_if_dead(&socket).await;
 
     if emit_json {
@@ -2328,7 +2303,6 @@ Re-run with `--force` if you really want to stop the server.";
         if stopped && signaled_pid.is_some() {
             println!("jcode server stopped.");
         } else if stopped && !had_listener && signaled_pid.is_none() {
-            // Nothing was running; this is still a success for an installer.
         } else if !stopped {
             println!(
                 "jcode server did not exit cleanly; it may still be shutting down. Re-run if needed."
@@ -2960,7 +2934,6 @@ async fn run_single_message_command_ndjson(
             result = Err(err);
             break;
         }
-        // A turn answered by a shown `user_response` streams no text.
         if let Some(answer) = agent.iter_messages_since(messages_before).and_then(|new| {
             jcode_session_types::assistant_text::shown_user_response(new.as_slice())
         }) {

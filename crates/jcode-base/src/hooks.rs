@@ -607,7 +607,6 @@ pub async fn run_pre_tool_gate_with_budget(
     let mut outcome = GateOutcome::allow();
     let mut current_input = tool_input_json.to_string();
     for command_line in hook_commands("pre_tool", Some(tool_name)) {
-        // Avoid enforcing the retired per-worker budget twice during rollout.
         if budget.owns_tool_calls()
             && command_line.trim() == concat!("~/.", "jcode", "/hooks/worker-budget")
         {
@@ -625,7 +624,6 @@ pub async fn run_pre_tool_gate_with_budget(
         }
         let verdict = run_pre_tool_command(&command_line, &event, tool_name, &current_input).await;
         if let Some(reason) = verdict.block {
-            // A hard block overrides an earlier ask and wins over any later one.
             if !matches!(outcome.decision, GateDecision::Block { .. }) {
                 outcome.decision = GateDecision::Block { reason };
             }

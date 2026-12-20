@@ -125,8 +125,6 @@ impl Provider for CopilotApiProvider {
         }
         let mut current = self.selection.write().unwrap_or_else(|p| p.into_inner());
         if matches!(&*current, ModelSelection::Pinned(id) if id == model) {
-            // Session restoration sets the model first, then restores its intent.
-            // A current environment pin still wins over a saved automatic choice.
             *current = match ModelSelection::from_env() {
                 pin @ ModelSelection::Pinned(_) => pin,
                 _ => self

@@ -737,7 +737,6 @@ async fn ordinary_session_registers_followups_without_client_opt_in() {
     assert_eq!(crate::server::reminders::deadline(&session_id), None);
 
     todo::save_todos(&session_id, &open_snapshot().todos).unwrap();
-    // Arming needs no Agent lock and does not launch an overlapping turn.
     assert!(
         control_for_turn(&session_id, "poke", &[], false)
             .unwrap()
@@ -789,8 +788,6 @@ async fn legacy_related_directions_do_not_dispatch_a_review_across_daemon_reload
     initialize_remote_session(&session, true).unwrap();
     run_followups(&mut agent, tx.clone()).await.unwrap();
     assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
-    // A changed assessment resets the final-response latch, but must not
-    // turn a historical direction into a fresh model request.
     s.plan.title = Some("Updated".into());
     todo::save_plan(&session, &s.plan).unwrap();
     initialize_remote_session(&session, true).unwrap();
@@ -938,8 +935,6 @@ async fn remote_loop_runtime_executes_turns_persists_controls_and_recovers_actua
     let session_id = agent.session_id().to_string();
     let (tx, _rx) = mpsc::unbounded_channel();
     *provider.progress_session.lock().unwrap() = Some(session_id.clone());
-    // Ordinary sessions now delegate to the daemon without a special subscribe.
-    // Disable explicitly here so the workflow assertions below start fresh.
     control(&session_id, "poke", &["off".into()])
         .unwrap()
         .unwrap();
@@ -966,7 +961,6 @@ async fn remote_loop_runtime_executes_turns_persists_controls_and_recovers_actua
     )
     .await
     .unwrap();
-    // The explicit launch is urgent; its todo follow-up waits for the timer.
     assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
     assert!(crate::server::reminders::deadline(&session_id).is_some());
     run_followups(&mut agent, tx.clone()).await.unwrap();
@@ -1044,8 +1038,6 @@ async fn remote_loop_runtime_executes_turns_persists_controls_and_recovers_actua
     assert!(execute(&mut guard, "poke", &["typo".into()]).await.is_err());
     assert!(execute(&mut guard, "fix", &["wipe".into()]).await.is_err());
 
-    // /fix performs real tool-pair repair, preserves session and history, and
-    // does not ask the model to pretend to recover runtime state.
     guard.add_message(
         Role::Assistant,
         vec![ContentBlock::ToolUse {
@@ -1076,7 +1068,6 @@ async fn remote_loop_runtime_executes_turns_persists_controls_and_recovers_actua
 fn live_background_merge_keeps_running_await_dependencies() {
     let mut snapshot = open_snapshot();
     snapshot.todos[0].waiting_on = vec!["await-swarm-1".into()];
-    // load_snapshot already resolved the durable await as running.
     snapshot.running_background_tasks = vec!["await-swarm-1".into()];
     merge_live_background_tasks(&mut snapshot, vec!["bg-other".into()]);
     assert!(
@@ -1238,7 +1229,6 @@ fn poke_pause_rearms_on_next_user_turn_while_explicit_off_stays_off() {
             .poke_enabled
     );
 
-    // Escape pauses auto-poke for the cancelled turn and records pause metadata.
     let (paused, _) = control(session_id, "poke", &["pause".into()])
         .unwrap()
         .unwrap();
@@ -1293,7 +1283,6 @@ fn poke_pause_rearms_on_next_user_turn_while_explicit_off_stays_off() {
     assert!(!state.rearm_on_user_turn);
     assert!(!state.user_prompt_since_pause);
 
-    // Explicit /poke off stays off even after user prompt and timeout.
     control(session_id, "poke", &["on".into()])
         .unwrap()
         .unwrap();
@@ -1306,7 +1295,6 @@ fn poke_pause_rearms_on_next_user_turn_while_explicit_off_stays_off() {
     assert!(!state.poke_enabled);
     assert!(!state.rearm_on_user_turn);
 
-    // Pausing when already off does not arm re-enable.
     control(session_id, "poke", &["pause".into()])
         .unwrap()
         .unwrap();
@@ -1317,7 +1305,6 @@ fn poke_pause_rearms_on_next_user_turn_while_explicit_off_stays_off() {
             .poke_enabled
     );
 
-    // Todo update after Escape re-arms immediately regardless of timeout.
     control(session_id, "poke", &["on".into()])
         .unwrap()
         .unwrap();

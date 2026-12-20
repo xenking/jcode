@@ -94,7 +94,6 @@ async fn remote_status_changes_reach_the_stream_and_resume_without_loss_or_repea
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());
 
-    // The status changes again while no client is connected.
     fixture
         .roster
         .ingest(
@@ -126,7 +125,6 @@ async fn remote_status_changes_reach_the_stream_and_resume_without_loss_or_repea
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());
 
-    // A cursor after the change replays nothing for that seat.
     let (mut live, task) = stream(
         &fixture.gov,
         CLIENT,
@@ -172,7 +170,6 @@ async fn remote_unreachable_and_back_reaches_the_stream() {
         },
     )
     .await;
-    // The roster link deadline is four seconds of silence.
     tokio::time::sleep(Duration::from_millis(4300)).await;
     let (_, seat, status, remote) = next_status(&mut live).await;
     assert_eq!(seat, fixture.remote_seat);
@@ -247,7 +244,6 @@ async fn remote_stop_reports_pending_then_stopped_and_other_scopes_are_refused()
         refused_for(&send, Refusal::NotVisible)
     );
 
-    // Host proof reaches the coordinator roster; the next stop reports it.
     fixture
         .roster
         .ingest(

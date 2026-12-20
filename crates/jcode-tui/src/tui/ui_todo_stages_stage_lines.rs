@@ -178,8 +178,6 @@ pub(crate) fn push_ordered_stage_lines(
             || current.is_some_and(|current| phase > current),
             |(complete, total)| complete < total,
         );
-        // Explicit prerequisites replace the phase barrier. Keep a ready
-        // later-phase lane bright even while unrelated earlier work runs.
         let lane_style = if prerequisites.is_some() && !later && items.iter().any(|t| !is_done(t)) {
             Style::default()
                 .fg(asap_color())
@@ -217,11 +215,6 @@ pub(crate) fn push_ordered_stage_lines(
             push_lane_status_lines_below_rows(lines, &items, agents, base_indent, inner_width);
             continue;
         }
-        // All remaining lane forms contribute exactly one row. Preserve the
-        // hidden count but skip title fitting, live text and span allocation.
-        // Prerequisite notes and multi-row waiting lanes were counted above.
-        // The pinned cache key includes the budget, so expansion or resizing
-        // never exposes a placeholder.
         if overflow_budget.is_some_and(|budget| lines.len() >= budget.saturating_sub(1)) {
             lines.push(Line::default());
             continue;
@@ -280,7 +273,6 @@ pub(crate) fn push_ordered_stage_lines(
                     Style::default().fg(todo_meta_color()),
                 ));
             }
-            // Live activity owns the remaining width instead of repeating task titles.
             let status =
                 super::super::truncate_line_with_ellipsis_to_width(&Line::from(status), room);
             row.extend(status.spans);
@@ -301,9 +293,6 @@ pub(crate) fn push_ordered_stage_lines(
             row.push(Span::raw(" ".repeat(pad)));
         }
         let room = inner_width.saturating_sub(width_of(&row));
-        // The live note (intent, liveness) gets up to a third of the row so it
-        // is not always crowded out by titles; titles take the rest. On narrow
-        // rows the note is dropped entirely rather than wrapping.
         let note = lane_note_spans(&items, agents);
         let note_width = width_of(&note);
         let note_budget = if note.is_empty() || room < 40 {

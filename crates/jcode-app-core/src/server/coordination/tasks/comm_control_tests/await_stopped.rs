@@ -154,7 +154,6 @@ async fn swarm_stop_seals_the_spawn_tree_before_acknowledging() {
     .await
     .unwrap();
 
-    // The stopped roster row can expire before the coordinator retries.
     members.write().await.remove(worker);
     swarms.write().await.get_mut(swarm).unwrap().remove(worker);
     stop(18, owner, worker).await;

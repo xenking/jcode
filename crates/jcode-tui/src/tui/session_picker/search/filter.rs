@@ -172,8 +172,6 @@ impl SessionPicker {
             return self.all_session_refs();
         }
 
-        // Only consume worker evidence here. Metadata and structured identity
-        // matching run on the worker, regardless of history size.
         let candidates = self.all_session_refs();
         let matches = candidates
             .into_iter()
@@ -183,8 +181,6 @@ impl SessionPicker {
             })
             .collect::<Vec<_>>();
 
-        // Until the worker reports for this query, keep the rows already on
-        // screen instead of blanking the list or showing a partial one.
         let hold = self.search_selection.holding()
             && self.transcript_search.pending()
             && !self.transcript_search.has_results()
@@ -260,7 +256,6 @@ impl SessionPicker {
             })
             .collect::<Vec<_>>();
         if self.search_selection.holding() {
-            // Held rows keep the order they were last displayed in.
             return filtered;
         }
 
@@ -297,9 +292,6 @@ impl SessionPicker {
             });
         }
         if filter_mode == SessionFilterMode::Active && self.search_query.trim().is_empty() {
-            // Triage order for the active sessions manager: sessions that are
-            // ready for input (done streaming) float above ones still working,
-            // each group keeping the recency order from the sort above.
             filtered.sort_by_key(|session_ref| {
                 self.session_by_ref(*session_ref)
                     .map(|session| self.session_is_streaming(session))
@@ -449,8 +441,6 @@ impl SessionPicker {
         self.search_selection = selection;
         let was_holding = self.search_selection.holding();
         let search_matches = self.search_matched_session_refs(&search_query);
-        // Focus the best match while following the query, and when held rows
-        // give way to real results. Held rows themselves keep the selection.
         let holding = self.search_selection.holding();
         let focus_best = !holding
             && (self.search_selection.following()
@@ -462,8 +452,6 @@ impl SessionPicker {
         self.visible_sessions.clear();
         self.item_to_session.clear();
 
-        // Search is one globally ranked list. Saved/server sections otherwise
-        // promote weak matches over better hits and defeat the relevance sort.
         if filter_mode != SessionFilterMode::All || !search_query.trim().is_empty() {
             for session_ref in filtered_refs {
                 self.push_visible_session(session_ref);
@@ -535,11 +523,6 @@ impl SessionPicker {
         }
 
         if !self.all_server_groups.is_empty() {
-            // Partition the filtered refs by group in a single pass instead of
-            // rescanning every filtered ref once per group. The previous code
-            // was O(groups * filtered_refs); with many remote/server groups and
-            // many sessions this scaled poorly on every search keystroke. One
-            // bucketing pass is O(filtered_refs), then emitting is O(groups).
             let mut group_buckets: Vec<Vec<SessionRef>> =
                 vec![Vec::new(); self.all_server_groups.len()];
             for session_ref in filtered_refs.iter().copied() {
@@ -559,8 +542,6 @@ impl SessionPicker {
 
             let mut grouped_sections: Vec<(String, String, String, Vec<SessionRef>)> = Vec::new();
             for (group_idx, group) in self.all_server_groups.iter().enumerate() {
-                // Cloud lease groups describe storage ownership, not a live
-                // server. Keep them in the chronological history below.
                 if group.icon == "☁" && !group.is_running {
                     continue;
                 }

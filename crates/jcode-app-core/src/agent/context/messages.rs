@@ -474,7 +474,6 @@ impl Agent {
                         } else {
                             "Result"
                         };
-                        // Truncate very long results
                         let display = if content.len() > 2000 {
                             format!(
                                 "{}... (truncated, {} chars total)",
@@ -520,15 +519,7 @@ impl Agent {
                 ContentBlock::Text { text, .. } => {
                     let trimmed = text.trim();
                     trimmed.starts_with("<system-reminder>")
-                        // The empty-post-tool continuation is itself a
-                        // User-role `<system-reminder>`. Counting it would let the
-                        // injected instruction keep this predicate true on its own,
-                        // so every later whitespace-only response appends another
-                        // continuation and spends another call, with no tool result
-                        // anywhere near.
-                        && !trimmed.starts_with(
-                            Self::EMPTY_POST_TOOL_CONTINUATION_PREFIX
-                        )
+                        && !trimmed.starts_with(Self::EMPTY_POST_TOOL_CONTINUATION_PREFIX)
                 }
                 _ => false,
             })

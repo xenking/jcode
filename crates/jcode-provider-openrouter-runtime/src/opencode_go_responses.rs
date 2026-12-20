@@ -721,8 +721,6 @@ mod tests {
                 .map(|event| format!("data: {event}{newline}{newline}"))
                 .collect::<String>()
                 .into_bytes();
-            // Include empty chunks at either end, every two-chunk split, and
-            // one-byte chunks that split all multibyte characters repeatedly.
             let chunkings = (0..=payload.len())
                 .map(|split| {
                     vec![

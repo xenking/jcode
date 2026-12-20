@@ -125,7 +125,6 @@ fn main() {
         &render_swarm_gallery(&many, 120, &tight, Some(header)),
     );
 
-    // ---- New list+detail panel ----
     let gm = |name: &str, role: Option<&str>, status: &str, body: &[&str]| GalleryMember {
         label: name.to_string(),
         icon: None,
@@ -183,7 +182,6 @@ fn main() {
         &render_swarm_panel(&panel_members, 2, true, 44, 12),
     );
 
-    // ---- New compact strip (above status line) ----
     let hints = vec![
         SwarmStripHint {
             key: "alt+↑/↓".into(),
@@ -224,7 +222,6 @@ fn main() {
         &render_swarm_strip(&panel_members, 0, true, &hints, None, 5, 54, 12),
     );
 
-    // ---- Vertical strip (default layout: one agent per row) ----
     let mut vert_members = panel_members.clone();
     for (m, icon) in vert_members.iter_mut().zip(["🦊", "🐝", "🐅", "🦉"]) {
         m.icon = Some(icon.to_string());
@@ -277,7 +274,6 @@ fn main() {
         ),
     );
 
-    // ---- Dock (vertical agent list for the info-widget margins) ----
     print_lines(
         "DOCK: 4 agents, selected #0, unfocused @ width 34 h 12",
         &render_swarm_dock(&panel_members, 0, false, Some((3, 7)), 0, 34, 12),
@@ -291,7 +287,6 @@ fn main() {
         &render_swarm_dock(&panel_members, 2, false, None, 0, 24, 8),
     );
 
-    // ---- Compact summary (two lines: tally + plan bar) ----
     print_lines(
         "COMPACT: 4 agents, nodes 5/12 (3 running) @ width 34",
         &render_swarm_compact(&panel_members, Some((5, 3, 12)), 34, 2),

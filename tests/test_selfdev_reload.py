@@ -57,7 +57,6 @@ def test_selfdev_status():
         return False
 
     try:
-        # Create a test session
         result = send_cmd(sock, "create_session:selfdev:/home/jeremy/jcode")
         if not result or not result.get('ok'):
             print(f"Failed to create session: {result}")
@@ -65,13 +64,11 @@ def test_selfdev_status():
         session_id = json.loads(result['output'])['session_id']
         print(f"   Session ID: {session_id}")
 
-        # Check state to verify selfdev is available
         result = send_cmd(sock, "state", session_id)
         if result and result.get('ok'):
             state = json.loads(result['output'])
             print(f"   Is canary: {state.get('is_canary', False)}")
 
-        # Call selfdev status
         print("\n1. Calling selfdev status...")
         result = send_cmd(sock, 'tool:selfdev {"action":"status"}', session_id, timeout=30)
 
@@ -91,12 +88,11 @@ def test_selfdev_status():
             if 'selfdev' in error.lower() and 'not available' in error.lower():
                 print(f"   SKIP: selfdev not available (not in self-dev mode)")
                 send_cmd(sock, f"destroy_session:{session_id}")
-                return True  # Skip is not a failure
+                return True
             print(f"   Error: {error}")
             send_cmd(sock, f"destroy_session:{session_id}")
             return False
 
-        # Cleanup
         send_cmd(sock, f"destroy_session:{session_id}")
 
         print("\n" + "=" * 60)
@@ -126,7 +122,6 @@ def test_selfdev_socket_info():
             return False
         session_id = json.loads(result['output'])['session_id']
 
-        # Call selfdev socket-info
         print("1. Calling selfdev socket-info...")
         result = send_cmd(sock, 'tool:selfdev {"action":"socket-info"}', session_id, timeout=30)
 
@@ -140,7 +135,6 @@ def test_selfdev_socket_info():
             for line in output.split('\n')[:5]:
                 print(f"     {line}")
 
-            # Verify it contains expected info
             if 'debug_socket' in output.lower() or 'socket' in output.lower():
                 print("   ✓ Contains socket info")
             else:
@@ -177,7 +171,6 @@ def test_reload_context():
     if os.path.exists(legacy_context_path):
         context_candidates.append(legacy_context_path)
 
-    # Check if there's an existing context file
     if context_candidates:
         context_path = context_candidates[0]
         print(f"1. Found existing reload context at {context_path}")
@@ -186,7 +179,6 @@ def test_reload_context():
                 ctx = json.load(f)
             print(f"   Fields: {list(ctx.keys())}")
 
-            # Verify expected fields
             expected = ['task_context', 'version_before', 'version_after', 'session_id', 'timestamp']
             missing = [f for f in expected if f not in ctx]
             if missing:
@@ -218,15 +210,12 @@ def main():
 
     all_passed = True
 
-    # Test 1: selfdev status
     if not test_selfdev_status():
         all_passed = False
 
-    # Test 2: selfdev socket-info
     if not test_selfdev_socket_info():
         all_passed = False
 
-    # Test 3: Reload context format
     if not test_reload_context():
         all_passed = False
 

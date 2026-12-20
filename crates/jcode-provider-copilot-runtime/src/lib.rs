@@ -65,8 +65,6 @@ pub struct CopilotApiProvider {
     created_at: std::time::Instant,
 }
 
-// Diagnostics borrow the exact request tree that is subsequently moved to the stream.
-// Responses fingerprints instructions as a string, chat fingerprints the system message.
 fn canonical_diagnostic_parts(
     payload: &Value,
     responses: bool,
@@ -393,7 +391,6 @@ impl CopilotApiProvider {
             }
         }
 
-        // Need to refresh
         let new_token =
             copilot_auth::exchange_github_token(&self.client, &self.github_token).await?;
         let token_str = new_token.token.clone();
@@ -602,7 +599,6 @@ impl CopilotApiProvider {
                 return;
             }
 
-            // Send connection type event
             let _ = tx
                 .send(Ok(StreamEvent::ConnectionType {
                     connection: format!("copilot-api ({})", model),
@@ -639,8 +635,6 @@ impl CopilotApiProvider {
             };
             match stream_result {
                 Ok(()) => {
-                    // The attempt completed successfully. Only retry paths
-                    // need the replay-output flag returned by the guard.
                     attempt_guard.finish().await;
                     return;
                 }
@@ -657,8 +651,6 @@ impl CopilotApiProvider {
                     let error_str = format!("{e:#}").to_lowercase();
                     if is_retryable_error(&error_str) && attempt + 1 < MAX_RETRIES {
                         if saw_output {
-                            // Partial output already reached the consumer: it
-                            // discards the attempt and must admit the replay.
                             jcode_base::logging::warn(&format!(
                                 "Copilot stream failed after partial output (attempt {}/{}); rolling back partial attempt and retrying: {}",
                                 attempt + 1,
@@ -685,7 +677,6 @@ impl CopilotApiProvider {
             }
         }
 
-        // All retries exhausted
         if let Some(e) = last_error {
             let _ = tx
                 .send(Err(anyhow::anyhow!(
@@ -770,7 +761,7 @@ impl CopilotApiProvider {
                 Ok(Some(Err(e))) => {
                     anyhow::bail!("Stream error: {}", e);
                 }
-                Ok(None) => break, // stream ended normally
+                Ok(None) => break,
                 Err(_) => {
                     jcode_base::logging::warn(&format!(
                         "Copilot SSE stream timed out (no data for {}s, saw_data={})",
@@ -798,7 +789,6 @@ impl CopilotApiProvider {
 
                 if let Some(data) = jcode_base::util::sse_data_line(&line) {
                     if data.trim() == "[DONE]" {
-                        // Send usage info before done
                         if input_tokens > 0 || output_tokens > 0 {
                             let _ = tx
                                 .send(Ok(StreamEvent::TokenUsage {
@@ -838,7 +828,6 @@ impl CopilotApiProvider {
                         anyhow::bail!("Copilot API error: {message}");
                     }
 
-                    // Extract usage if present
                     if let Some(usage) = parsed.get("usage") {
                         input_tokens = usage
                             .get("prompt_tokens")
@@ -850,7 +839,6 @@ impl CopilotApiProvider {
                             .unwrap_or(0);
                     }
 
-                    // Process choices
                     if let Some(choices) = parsed.get("choices").and_then(|c| c.as_array()) {
                         for choice in choices {
                             let delta = match choice.get("delta") {
@@ -858,7 +846,6 @@ impl CopilotApiProvider {
                                 None => continue,
                             };
 
-                            // Text content
                             if let Some(content) = delta.get("content").and_then(|c| c.as_str())
                                 && !content.is_empty()
                             {
@@ -867,14 +854,11 @@ impl CopilotApiProvider {
                                     .await;
                             }
 
-                            // Tool calls
                             if let Some(tool_calls) =
                                 delta.get("tool_calls").and_then(|t| t.as_array())
                             {
                                 for tc in tool_calls {
-                                    // New tool call start
                                     if let Some(id) = tc.get("id").and_then(|i| i.as_str()) {
-                                        // Flush previous tool call if any
                                         if !current_tool_id.is_empty() {
                                             let _ = tx.send(Ok(StreamEvent::ToolUseEnd)).await;
                                         }
@@ -895,7 +879,6 @@ impl CopilotApiProvider {
                                             .await;
                                     }
 
-                                    // Accumulate arguments
                                     if let Some(args) = tc
                                         .get("function")
                                         .and_then(|f| f.get("arguments"))
@@ -909,11 +892,9 @@ impl CopilotApiProvider {
                                 }
                             }
 
-                            // Finish reason
                             if let Some(finish) =
                                 choice.get("finish_reason").and_then(|f| f.as_str())
                             {
-                                // Flush last tool call
                                 if !current_tool_id.is_empty() {
                                     let _ = tx.send(Ok(StreamEvent::ToolUseEnd)).await;
                                     current_tool_id.clear();
@@ -939,7 +920,6 @@ impl CopilotApiProvider {
             }
         }
 
-        // Stream ended without [DONE]
         let _ = tx
             .send(Ok(StreamEvent::MessageEnd { stop_reason: None }))
             .await;

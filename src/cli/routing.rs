@@ -132,7 +132,6 @@ fn status(json: bool, now: i64) -> Result<()> {
     let mut state = crate::routing_state::load();
     state.prune(now);
     let manual = !crate::auth::account_pool::AccountPool::load().auto_switch();
-    // Retired keys are ignored; this output and the daemon log are where they are named.
     let notes: Vec<String> = config
         .routing
         .retired_keys()
@@ -216,7 +215,6 @@ fn status(json: bool, now: i64) -> Result<()> {
             priority_text(&account.priority),
             account.on_limit
         );
-        // Lowercase the words, never the account name the user typed.
         let line_head = format!("  {}{}", named(&account.id), title);
         line = format!("{line_head}{}", line[line_head.len()..].to_lowercase());
         if !account.models.is_empty() {

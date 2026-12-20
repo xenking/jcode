@@ -24,16 +24,12 @@ fn keybinding_edit_applies_to_the_next_key_press() {
         "initial config should bind the bookmark key to Ctrl+G"
     );
 
-    // Rebind on disk. Length differs as well as mtime so the config
-    // fingerprint notices the edit on coarse-timestamp filesystems.
     std::fs::write(
         &config_path,
         "[keybindings]\nscroll_bookmark = \"ctrl+y\"\n# edited\n",
     )
     .expect("rewrite config");
 
-    // The config cache re-stats the file on a 500ms throttle, so wait past it
-    // to model a user who edits the file and then reaches for the keyboard.
     std::thread::sleep(std::time::Duration::from_millis(600));
 
     // The very next key press must already see the new binding.

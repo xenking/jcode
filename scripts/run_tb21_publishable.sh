@@ -25,7 +25,6 @@ MODEL=${JCODE_TB_MODEL:-anthropic-api/claude-opus-4-8}
 
 mkdir -p "$JOBS_DIR"
 
-# Provenance manifest.
 {
   echo "# jcode Terminal-Bench 2.1 publishable run"
   echo "timestamp_utc: $(date -u +%Y-%m-%dT%H:%M:%SZ)"

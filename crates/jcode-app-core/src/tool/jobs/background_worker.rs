@@ -115,8 +115,6 @@ pub(crate) async fn start(
             .append(true)
             .open(&info.output_file)?,
     );
-    // The worker waits for EOF before doing anything. Cancelling registration
-    // kills it, rather than starting an invisible command with no task record.
     let mut child = PendingChild(crate::platform::spawn_detached(&mut command)?);
     manager
         .register_detached_task(

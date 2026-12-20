@@ -66,9 +66,6 @@ async fn await_stream_start(mut stream: EventStream) -> Result<EventStream> {
             break;
         }
     }
-    // Only transport startup is buffered. Once headers are accepted, keep
-    // streaming normally, including long silent reasoning and partial-output
-    // rollback behavior. Never replay content already delivered to the agent.
     Ok(Box::pin(
         futures::stream::iter(startup_events).chain(stream),
     ))

@@ -267,7 +267,6 @@ fn candidate_content_decodes_without_role() {
 
 #[test]
 fn candidate_content_decodes_without_parts() {
-    // A bare `content: {}` (no `role`, no `parts`) must not abort the decode.
     let raw = json!({
         "response": {
             "candidates": [{ "content": {}, "finishReason": "STOP" }]

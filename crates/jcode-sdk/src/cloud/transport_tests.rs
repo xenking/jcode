@@ -74,7 +74,6 @@ fn control_plane_reuses_socket_without_retaining_authorization() {
         "second-fixture-key",
         "first-fixture-key",
     ] {
-        // The production mobile path constructs a client for each operation.
         let cloud = CloudClient::new("socket-reuse-fixture").with_api_base(&base);
         assert_eq!(
             cloud

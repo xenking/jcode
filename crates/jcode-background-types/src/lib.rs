@@ -86,9 +86,6 @@ impl BackgroundTaskProgress {
         if let (Some(current), Some(total)) = (self.current, self.total)
             && total > 0
         {
-            // Counts are the directly measurable work units, so they are the
-            // source of truth when a producer also supplies a percentage. This
-            // prevents contradictory updates such as `2/10` paired with 80%.
             let computed = (current as f64 / total as f64) * 100.0;
             self.percent = Some(((computed * 100.0).round() / 100.0) as f32);
         }

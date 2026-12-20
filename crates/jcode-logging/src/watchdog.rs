@@ -286,8 +286,6 @@ fn monitor_loop(stall: Duration, heartbeat: Duration) {
                 ],
             );
             stall_reported_at = Some(since_beat);
-            // Back off so a long hang produces a few informative dumps rather
-            // than a log full of identical ones.
             next_stall_report = since_beat.saturating_mul(2).max(stall);
             continue;
         }

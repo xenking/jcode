@@ -75,8 +75,6 @@ impl GitLineCache {
             entry.seen = true;
             return entry.lines;
         }
-        // Cache binary/oversized results too, otherwise each refresh rereads
-        // binaries just to discover the same NUL again.
         let lines = if meta.len() > 2 * 1024 * 1024 {
             None
         } else {
@@ -299,8 +297,6 @@ mod tests {
         let uncached_total: usize = paths
             .iter()
             .map(|path| {
-                // The old path statted once for the size limit and again for
-                // display mtime, then reread every file on each refresh.
                 let meta = std::fs::metadata(path).unwrap();
                 assert!(meta.is_file() && meta.len() <= 2 * 1024 * 1024);
                 let bytes = std::fs::read(path).unwrap();
@@ -355,7 +351,6 @@ mod tests {
         let original = std::fs::symlink_metadata(&path).unwrap();
         let mut cache = GitLineCache::default();
         assert_eq!(cache.count(&path, &original), Some(1));
-        // Give ctime a distinguishable value even on coarse filesystems.
         std::thread::sleep(std::time::Duration::from_millis(20));
         std::fs::write(&path, "a\nb\n").unwrap();
         std::fs::File::options()

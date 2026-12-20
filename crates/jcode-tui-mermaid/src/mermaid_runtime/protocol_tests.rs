@@ -27,7 +27,6 @@ fn evicted_external_image_is_rediscovered_from_its_remembered_path() {
         "registration should populate the render cache"
     );
 
-    // Simulate LRU eviction of the render-cache entry.
     {
         let mut cache = RENDER_CACHE
             .lock()
@@ -78,7 +77,6 @@ fn infer_protocol_detects_kitty_family() {
         infer_protocol_from_env(None, Some("HandTerm"), None, None),
         Some(ProtocolType::Kitty)
     );
-    // KITTY_WINDOW_ID present is sufficient.
     assert_eq!(
         infer_protocol_from_env(Some("xterm-256color"), None, None, Some("3")),
         Some(ProtocolType::Kitty)
@@ -104,7 +102,6 @@ fn infer_protocol_detects_iterm_and_sixel() {
         infer_protocol_from_env(Some("foot"), Some("foot"), None, None),
         Some(ProtocolType::Sixel)
     );
-    // foot sets TERM=foot but no TERM_PROGRAM.
     assert_eq!(
         infer_protocol_from_env(Some("foot"), None, None, None),
         Some(ProtocolType::Sixel)
@@ -219,7 +216,6 @@ fn zellij_preserves_classic_kitty_unless_explicitly_disabled() {
         adjust_protocol_for_multiplexer(ProtocolType::Kitty, Multiplexer::Zellij, true),
         ProtocolType::Kitty
     );
-    // Zellij's Sixel passthrough and other multiplexers are untouched.
     assert_eq!(
         adjust_protocol_for_multiplexer(ProtocolType::Sixel, Multiplexer::Zellij, false),
         ProtocolType::Sixel
@@ -244,7 +240,6 @@ fn decide_mode_respects_explicit_override() {
         ),
         PickerInitMode::Probe
     );
-    // Force-off never probes, even on an env miss inside a multiplexer.
     assert_eq!(
         decide_picker_init_mode(Some(false), None, Multiplexer::Herdr, None),
         PickerInitMode::Fast
@@ -292,7 +287,6 @@ fn decide_mode_probes_rex_outside_multiplexers() {
 
 #[test]
 fn decide_mode_defaults_to_fast_path() {
-    // Env already identified a graphics terminal: stay fast.
     assert_eq!(
         decide_picker_init_mode(None, Some(ProtocolType::Kitty), Multiplexer::None, None),
         PickerInitMode::Fast
@@ -349,13 +343,11 @@ fn decide_mode_keeps_orca_multiplexers_fast_unless_forced() {
 
 #[test]
 fn probe_env_helper_back_compat() {
-    // Unset / disabled keeps the historical fast default.
     assert_eq!(picker_init_mode_from_probe_env(None), PickerInitMode::Fast);
     assert_eq!(
         picker_init_mode_from_probe_env(Some("0")),
         PickerInitMode::Fast
     );
-    // Explicit enable still probes.
     assert_eq!(
         picker_init_mode_from_probe_env(Some("1")),
         PickerInitMode::Probe

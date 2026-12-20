@@ -52,7 +52,6 @@ fn route_method_display_with_icon(
     let Some(label) = jcode_provider_core::oauth_account_label(&route.api_method) else {
         return api_method_display(&route.api_method);
     };
-    // Only the catalog identity prefix is authoritative, not later diagnostics.
     let identity = jcode_provider_core::parse_route_account_identity(&route.detail)
         .filter(|identity| identity.label == label);
     // The account's icon leads wherever the account is named. The daemon's
@@ -67,8 +66,6 @@ fn route_method_display_with_icon(
         })
         .map(|icon| format!("{icon} "))
         .unwrap_or_default();
-    // The user's name for the login (`team · Max 20x`), else its email. The
-    // internal label is the last resort.
     match identity.and_then(|identity| identity.display_name.or(identity.email())) {
         Some(name) => format!("{icon}oauth · {name}"),
         None => format!("{icon}oauth · {label}"),
@@ -240,9 +237,6 @@ fn model_picker_top_hint(picker: &crate::tui::InlineInteractiveState) -> Option<
         });
     }
 
-    // The favorite/default hotkeys now work in both the focused picker and the
-    // as-you-type preview, so the hint is shown whenever this is a runtime model
-    // picker (i.e. it has selectable model rows).
     let is_runtime_model_picker = picker.kind == crate::tui::PickerKind::Model
         && picker
             .entries
@@ -680,8 +674,6 @@ pub(super) fn draw_inline_interactive(frame: &mut Frame, app: &dyn TuiState, are
         0
     };
 
-    // Hotkey hint sits ABOVE the picker box (outside its border) so the
-    // shortcuts are always visible without competing with the column headers.
     let keybind_hint = model_picker_top_hint(picker);
     let hint_rows: u16 = if keybind_hint.is_some() && area.height > 3 {
         1
@@ -689,9 +681,6 @@ pub(super) fn draw_inline_interactive(frame: &mut Frame, app: &dyn TuiState, are
         0
     };
     if let Some(hint) = keybind_hint.filter(|_| hint_rows == 1) {
-        // The hint lives outside the box, so it may use the full available
-        // width rather than the (often narrow) intrinsic box width. This keeps
-        // the favorites/default shortcuts visible even for short model lists.
         let hint_area = Rect {
             x: area.x,
             y: area.y,
@@ -1039,7 +1028,6 @@ pub(super) fn draw_inline_interactive(frame: &mut Frame, app: &dyn TuiState, are
         let match_positions = if !picker.filter.is_empty() {
             let raw = fuzzy_match_positions(&picker.filter, display_name.as_str());
             if is_preview && !raw.is_empty() {
-                // Account for the single leading space in the preview model column.
                 raw.into_iter().map(|p| p + 1).collect()
             } else {
                 raw

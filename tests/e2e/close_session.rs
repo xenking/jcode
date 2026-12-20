@@ -121,7 +121,6 @@ async fn close_session_stops_tool_drops_queue_and_reattaches() -> Result<()> {
         let attached = until(&mut reader, |frame| frame["ev"] == "attached").await?;
         let session = attached["session"]["session_id"].as_str().context("session id")?.to_owned();
 
-        // Unknown id: same error as attach_session gives.
         send(
             &mut writer,
             json!({"v":1,"id":3,"req":"close_session","session_id":"missing-close-session"}),
@@ -142,7 +141,6 @@ async fn close_session_stops_tool_drops_queue_and_reattaches() -> Result<()> {
         assert_eq!(close_unknown["message"], attach_unknown["message"]);
         drop(writer_b);
 
-        // Start a turn that runs a slow tool, then queue two more prompts.
         send(
             &mut writer,
             json!({"v":1,"id":10,"req":"queue_prompt","session_id":session,"client_id":"turn-1","content":"run slow tool","mode":"after_yield"}),
@@ -179,7 +177,6 @@ async fn close_session_stops_tool_drops_queue_and_reattaches() -> Result<()> {
         assert_eq!(closed["dropped_queued_prompts"], 2);
         assert!(started.elapsed() < Duration::from_secs(5), "close waited for the slow tool");
 
-        // The tool was cancelled, no queued prompt or summary model call started.
         tokio::time::sleep(Duration::from_millis(2300)).await;
         let marker_text = std::fs::read_to_string(&marker).unwrap_or_default();
         assert!(marker_text.contains("started"), "tool never started: {marker_text:?}");
@@ -195,7 +192,6 @@ async fn close_session_stops_tool_drops_queue_and_reattaches() -> Result<()> {
             "session is still loaded after close: {state:?}"
         );
 
-        // Closing an already closed session succeeds with the same reply.
         send(
             &mut writer,
             json!({"v":1,"id":21,"req":"close_session","session_id":session}),
@@ -206,7 +202,6 @@ async fn close_session_stops_tool_drops_queue_and_reattaches() -> Result<()> {
         assert_eq!(closed_again["session_id"], session);
         assert_eq!(closed_again["dropped_queued_prompts"], 0);
 
-        // A prompt after close is refused and starts no turn.
         send(
             &mut writer,
             json!({"v":1,"id":22,"req":"queue_prompt","session_id":session,"client_id":"after-close","content":"must be refused","mode":"after_yield"}),
@@ -217,7 +212,6 @@ async fn close_session_stops_tool_drops_queue_and_reattaches() -> Result<()> {
         assert_eq!(refused["code"], "unknown_session");
         assert_eq!(mock.captured_models.lock().unwrap().len(), 1);
 
-        // Attaching reopens the persisted history, and the session runs again.
         send(
             &mut writer,
             json!({"v":1,"id":30,"req":"attach_session","session_id":session}),

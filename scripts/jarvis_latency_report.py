@@ -9,7 +9,6 @@ from pathlib import Path
 import re
 import sys
 
-# Only trust actual INFO records, not marker-looking strings embedded in other logs.
 LINE = re.compile(r'^\[([\d-]+ [\d:.]+)\] \[INFO\] JARVIS_(CAPTURE|DISPATCH|PLAYBACK) (.*)$')
 CLOCK_NOTE = ('Intervals use the shared process monotonic clock when both markers carry it, otherwise local log timestamps. '
               'endpoint_to_first_send_ms is signed: negative means local submission preceded the VAD endpoint. '
@@ -57,8 +56,6 @@ def summarize(lines, session=None):
     groups = defaultdict(list)
     for key, rec in records(lines):
         groups[key].append(rec)
-    # Capture runs before the UI knows the session. Its process-randomized u64
-    # is carried unchanged into dispatch. Never guess between conflicting owners.
     owners = defaultdict(set)
     for sid, uid in groups:
         if sid is not None:

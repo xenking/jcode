@@ -50,8 +50,6 @@ struct Definition {
 
 pub(super) fn builtin_definition(tool: &dyn Tool, name: &str) -> Value {
     if name == "selfdev" {
-        // Self-development sessions get the expanded action list. The tool
-        // itself still checks the session before any action that needs it.
         jcode_tool_core::ensure_intent_in_schema(super::selfdev::SelfDevTool::schema_for(true))
     } else {
         tool.to_definition().input_schema
@@ -87,8 +85,6 @@ impl Validators {
             let mut cache = self.0.lock().unwrap_or_else(|error| error.into_inner());
             Arc::clone(cache.entry(definition).or_default())
         };
-        // Compile outside the map lock. The same definition still builds and
-        // logs at most once across concurrent subcalls or failed compilations.
         let validator = cached.get_or_init(|| {
             let mut schema = schema.as_ref().clone();
             prepare(&mut schema, name, contract);

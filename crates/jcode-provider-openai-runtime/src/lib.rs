@@ -8,7 +8,6 @@
 //! Model-catalog/account-availability state stays in `jcode_base::provider`
 //! (it is shared vocabulary for routing), as does the pure request shaping in
 //! `jcode_base::provider::openai_request`.
-// Tests hold the std env/home serialization lock across awaits on purpose.
 #![cfg_attr(test, allow(clippy::await_holding_lock))]
 
 use anyhow::{Context, Result};
@@ -418,7 +417,6 @@ fn persistent_request_options(request: &Value) -> Value {
 }
 
 fn cache_request_options_hash(request: &Value) -> u64 {
-    // System/tools are compared independently; do not encode them twice.
     let settings: serde_json::Map<_, _> = request
         .as_object()
         .into_iter()
@@ -961,7 +959,6 @@ impl OpenAIProvider {
             }
         };
 
-        // Check for model override from environment
         let catalog_scope = Self::catalog_scope_for(&credentials);
         let mut model = if browser_only {
             CHATGPT_WEB_MODEL.to_string()
@@ -1280,10 +1277,6 @@ impl OpenAIProvider {
             return None;
         }
         match value.as_str() {
-            // `swarm` is a UI sentinel meaning "configured root effort + use the swarm tool".
-            // We keep it stored so the UI/session reflect it and the agent appends
-            // the swarm reminder to user messages; it is translated to a real
-            // effort at request time by `api_reasoning_effort`.
             "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "persistent"
             | "swarm" => Some(value),
             other => {
@@ -1316,7 +1309,6 @@ impl OpenAIProvider {
         jcode_provider_core::reasoning::openai_model_efforts(&model, advertised.map(Vec::as_slice))
     }
 
-    // Resolve defaults on use, never storing them as user choices across model changes.
     fn effective_effort_for_model(&self, model: &str) -> Option<String> {
         let selected = self
             .reasoning_effort
@@ -1383,9 +1375,6 @@ impl OpenAIProvider {
         let available = self.available_efforts();
         let ladder = jcode_provider_core::OPENAI_SELECTABLE_EFFORTS;
         let requested = ladder.iter().position(|e| *e == resolved)?;
-        // Preserve the old strongest-advertised mapping for max. For lower
-        // configured levels prefer the closest supported level at or below it,
-        // falling back to the minimum on models with a restricted ladder.
         ladder[..=requested]
             .iter()
             .rev()
@@ -1589,11 +1578,6 @@ impl OpenAIProvider {
                         let creds = self.credentials.read().await;
                         Self::is_chatgpt_mode(&creds)
                     };
-                    // Go through the expiry-aware helper so a token that is
-                    // about to (or already did) expire gets refreshed before
-                    // the catalog request instead of guaranteeing a 401. Fall
-                    // back to the raw snapshot if refresh fails; the fetch
-                    // will then fail and finish the in-flight marker.
                     let token =
                         match openai_access_token(self.refresh_account_label(), &self.credentials)
                             .await

@@ -115,7 +115,6 @@ async fn queue_restart(mode: &str) {
     .await;
     until(&mut reader, |e| matches!(e, ServerEvent::Ack { id: 6 })).await;
     until(&mut peer_reader, |e| matches!(e, ServerEvent::QueuedPrompts { id: 0, prompts } if prompts.iter().map(|p| p.client_id.as_str()).collect::<Vec<_>>() == ["c", "a", "b"])).await;
-    // Hold and edit the middle prompt in place, preserving its slot and mode.
     send(
         &mut writer,
         json!({"type":"set_queued_prompt_editing","id":60,"client_id":"test","prompt_id":"a","editing":true}),
@@ -157,8 +156,6 @@ async fn queue_restart(mode: &str) {
     })
     .await;
     until(&mut peer_reader, |e| matches!(e, ServerEvent::QueuedPrompts { id: 0, prompts } if prompts.iter().map(|p| p.client_id.as_str()).collect::<Vec<_>>() == ["c", "b"])).await;
-    // Do not let the retiring connection deliver the queue. Release Stop
-    // after it retires, since restoring a queue is itself a delivery admission.
     let admission = crate::turn_activity::global();
     let stop = admission.stop(&session_id).unwrap();
     drop(peer_writer);
@@ -391,7 +388,6 @@ async fn after_yield_queue_runs_when_a_server_owned_turn_yields() {
         .unwrap()
         .clone();
 
-    // A wake turn the daemon starts on its own, like a swarm report.
     let swarm = crate::server::live_turn::LiveTurnSwarmContext::new(
         &server.handles.swarm_state.members,
         &server.handles.swarm_state.swarms_by_id,
@@ -422,7 +418,6 @@ async fn after_yield_queue_runs_when_a_server_owned_turn_yields() {
     }
     provider.finish_first.notify_one();
 
-    // The wake turn yields: the held prompts run as the next turn, alone.
     tokio::time::timeout(Duration::from_secs(10), async {
         while provider.calls.load(Ordering::SeqCst) < 2 {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -438,7 +433,6 @@ async fn after_yield_queue_runs_when_a_server_owned_turn_yields() {
     .await
     .unwrap();
 
-    // A brand-new prompt sent now must run without the old ones.
     send(&mut writer, json!({"type":"queue_prompt","id":5,"client_id":"fresh","content":"fresh prompt","mode":"after_yield"})).await;
     send(
         &mut writer,
@@ -457,7 +451,6 @@ async fn after_yield_queue_runs_when_a_server_owned_turn_yields() {
     assert_eq!(count(&messages[1], "held one"), 1, "{messages:?}");
     assert_eq!(count(&messages[1], "held two"), 1, "{messages:?}");
     assert_eq!(count(&messages[1], "fresh prompt"), 0, "{messages:?}");
-    // The third request repeats history, so the held prompts appear once each.
     assert_eq!(count(&messages[2], "held one"), 1, "{messages:?}");
     assert_eq!(count(&messages[2], "fresh prompt"), 1, "{messages:?}");
     drop(writer);
@@ -903,7 +896,6 @@ async fn daemon_restart_restores_and_delivers_pending_prompt_once() {
         .await
         .unwrap();
     handle.await.unwrap();
-    // Simulate process exit by dropping the old turn without consuming its queue.
     for signal in crate::turn_cancel_registry::active_turn_signals(&session_id) {
         signal.fire();
     }

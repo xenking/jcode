@@ -23,8 +23,6 @@ fn cache_timer_snapshots_retention_at_request_start() {
         .unwrap()
         .cache_ttl_secs;
     assert_eq!(requested_ttl, Some(3600));
-    // Model a preference change in flight. It cannot extend or shorten the
-    // request that already selected its cache-control policy.
     crate::provider::anthropic::set_cache_ttl_1h(false);
     app.streaming.streaming_input_tokens = 42_000;
     assert!(record_reported_test_cache_usage(&mut app));
@@ -255,7 +253,6 @@ fn cache_miss_requires_explicit_read_telemetry_even_with_writes() {
                 .any(|m| m.content.contains("KV cache miss"))
         );
     }
-    // An explicitly reported zero remains meaningful and is not suppressed.
     app.kv_cache.kv_cache_baseline = Some(baseline);
     app.begin_kv_cache_request(&messages, &[], "changed system", "");
     app.streaming.streaming_input_tokens = 42_000;

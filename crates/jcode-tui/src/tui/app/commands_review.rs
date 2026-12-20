@@ -317,10 +317,6 @@ pub(super) fn reset_current_session(app: &mut App) {
     let _ = app.session.save();
     app.clear_provider_messages();
     app.clear_display_messages();
-    // A streaming mermaid preview (STREAMING_PREVIEW_DIAGRAM) belongs to the
-    // transcript being discarded; clear it with the rest of the streaming
-    // render state so it cannot outlive the reset (remote /clear at
-    // remote/key_handling.rs does the same).
     app.clear_streaming_render_state();
     app.reset_session_usage();
     // The WHOLE transcript is discarded, so every entry in the process-global
@@ -742,9 +738,6 @@ pub(super) fn clone_session_for_prompt(app: &App) -> anyhow::Result<(String, Str
     );
     child.tool_allowlist = app.session.tool_allowlist.clone();
     child.mark_closed_unregistered();
-    // The parent agent keeps ownership of any in-flight request; tell the
-    // forked agent so it treats the next prompt as fresh work instead of
-    // continuing (and duplicating) the parent's current turn.
     crate::todo::save_session_fork(&mut child, &parent_session_id, app.session.display_name())?;
     Ok((child.id().to_owned(), child.display_name().to_string()))
 }

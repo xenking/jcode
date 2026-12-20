@@ -262,7 +262,6 @@ async fn account_report(socket: &Path, kind: &str) -> Result<Value> {
     write_json_line(&mut stream, &serde_json::json!({"type": kind, "id": 1})).await?;
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
-    // Native lightweight requests send one receipt before their asynchronous report.
     for frame in 0..2 {
         anyhow::ensure!(
             read_frame(&mut reader, &mut line).await? > 0,

@@ -131,8 +131,6 @@ struct StopHandle {
 impl StopHandle {
     fn stop(&self) {
         self.flag.store(true, Ordering::SeqCst);
-        // The capture loop parks between checks. Waking it here makes release
-        // take effect now rather than on the next poll.
         if let Some(thread) = &self.thread {
             thread.unpark();
         }
@@ -242,7 +240,6 @@ impl Chunker {
             return;
         }
         let chunk = std::mem::replace(&mut self.chunk, Vec::with_capacity(1602));
-        // Never block an audio callback. Fail closed rather than silently lose audio.
         if self.tx.try_send(chunk).is_err() {
             self.failed = true;
         }
@@ -285,7 +282,6 @@ fn capture(
     stop: Arc<AtomicBool>,
     level: Arc<AtomicU32>,
 ) -> Result<(), VoiceError> {
-    // Declared before the stream so teardown completes before the final reset.
     struct ResetLevel(Arc<AtomicU32>);
     impl Drop for ResetLevel {
         fn drop(&mut self) {
@@ -382,7 +378,6 @@ fn capture(
                 break;
             }
         }
-        // Parked, not slept: stop() unparks so release is seen immediately.
         thread::park_timeout(Duration::from_millis(10));
     }
     super::timing::mark("capture saw stop");
@@ -540,7 +535,6 @@ async fn stream_resilient(
                 failed_in_a_row = 0;
                 committed = join_text(&committed, &segment.text);
                 sink(NariEvent::Transcript(committed.clone()));
-                // Nothing more to say: do not open a session just to close it.
                 if !segment.more || audio_finished(&pcm) {
                     return Ok(Streamed {
                         text: committed,
@@ -550,7 +544,6 @@ async fn stream_resilient(
             }
             Err(VoiceError::Cancelled) => return Err(VoiceError::Cancelled),
             Err(error) => {
-                // The session died. Its latest revision is the best text there is.
                 if !live.trim().is_empty() {
                     committed = join_text(&committed, &live);
                     sink(NariEvent::Transcript(committed.clone()));
@@ -645,14 +638,12 @@ impl Events {
     fn lock(events: &Mutex<Self>) -> std::sync::MutexGuard<'_, Self> {
         events.lock().unwrap_or_else(|poisoned| {
             eprintln!("Voice event state was poisoned, recovering pending events and wakeup");
-            // Queue and Notify remain structurally valid after interrupted mutation.
             events.clear_poison();
             poisoned.into_inner()
         })
     }
 
     fn push(&mut self, event: NariEvent) {
-        // Stores a permit when nobody waits, so a wakeup is never lost.
         self.ready.notify_one();
         if matches!(event, NariEvent::Finished(_)) {
             self.finished = true;
@@ -675,7 +666,6 @@ pub struct NariRecording {
     stop: Arc<AtomicBool>,
     events: Arc<Mutex<Events>>,
     worker: thread::JoinHandle<()>,
-    // Set once the native stream exists. Reads zero until then.
     level: Arc<std::sync::OnceLock<Arc<AtomicU32>>>,
     // Microphone release signal once capture exists. The mutex orders it
     // against stop() so a release during setup is never lost.
@@ -954,7 +944,6 @@ impl NariRecording {
                             };
                             l.set(mic.level.clone()).map_err(|_| VoiceError::CaptureFailed)?;
                             super::timing::mark("microphone capturing");
-                            // Release reaches the microphone even while connecting.
                             let mut slot = m.lock().map_err(|_| VoiceError::CaptureFailed)?;
                             let handle = mic.stop_handle();
                             if s.load(Ordering::SeqCst) {
@@ -978,7 +967,6 @@ impl NariRecording {
                             }
                         };
                         let (mic, pcm) = microphone.await?;
-                        // Audio goes to disk as well, so a failure keeps it.
                         let (pcm, spill) = match tuning.recovery_dir.as_deref() {
                             Some(dir) => match super::recovery::tee(pcm, dir) {
                                 Ok((pcm, spill)) => (pcm, Some(spill)),
@@ -1033,7 +1021,6 @@ impl NariRecording {
                         };
                         super::timing::mark("nari stream finished");
                         mic.stop();
-                        // Native stream is owned by its capture thread, never the UI.
                         let capture = mic.finish();
                         super::timing::mark("capture joined");
                         let outcome = match (result, capture) {
@@ -1051,7 +1038,6 @@ impl NariRecording {
                             (Ok(_), Err(err)) => Err(named(err)),
                             (Ok(text), Ok(())) => Ok(text),
                         };
-                        // Only a dictation that delivered everything deletes its audio.
                         if let Some(spill) = spill {
                             let failed = matches!(&outcome, Err(e) if *e != VoiceError::Cancelled);
                             spill.finish(kept || failed).await;

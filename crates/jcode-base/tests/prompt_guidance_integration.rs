@@ -29,8 +29,6 @@ fn public_prompt_builders_deduplicate_home_and_aliases_but_preserve_distinct_fil
     std::os::unix::fs::symlink(home.join("AGENTS.md"), alias.join("AGENTS.md")).unwrap();
 
     for (case, cwd) in [("home", &home), ("alias", &alias), ("distinct", &distinct)] {
-        // Fresh processes also exercise working_dir=None and avoid races with
-        // other tests that consult HOME or cache configuration.
         let output = jcode_env::command(std::env::current_exe().unwrap())
             .args([
                 "--exact",
@@ -41,9 +39,6 @@ fn public_prompt_builders_deduplicate_home_and_aliases_but_preserve_distinct_fil
             .current_dir(cwd)
             .env("HOME", &home)
             .env_remove("JCODE_HOME")
-            // The child is a test binary too, so its home resolution is isolated
-            // away from $HOME by default. Pin the home under test; the cases then
-            // still exercise deduplication by real path via cwd.
             .env("JCODE_TEST_ISOLATED_HOME", home.join(".jcode"))
             .env("XDG_CONFIG_HOME", home.join(".config"))
             .env("XDG_CACHE_HOME", home.join(".cache"))

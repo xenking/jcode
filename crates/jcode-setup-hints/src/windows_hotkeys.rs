@@ -103,17 +103,17 @@ fn chord_to_win32_with_super(chord: &KeyChord, super_as_win: bool) -> Option<(u3
 /// Translate a canonical jcode key token into a Win32 virtual-key code.
 fn key_to_vk(key: &str) -> Option<u32> {
     let vk = match key {
-        ";" => 0xBA,  // VK_OEM_1
-        "=" => 0xBB,  // VK_OEM_PLUS
-        "," => 0xBC,  // VK_OEM_COMMA
-        "-" => 0xBD,  // VK_OEM_MINUS
-        "." => 0xBE,  // VK_OEM_PERIOD
-        "/" => 0xBF,  // VK_OEM_2
-        "`" => 0xC0,  // VK_OEM_3
-        "[" => 0xDB,  // VK_OEM_4
-        "\\" => 0xDC, // VK_OEM_5
-        "]" => 0xDD,  // VK_OEM_6
-        "'" => 0xDE,  // VK_OEM_7
+        ";" => 0xBA,
+        "=" => 0xBB,
+        "," => 0xBC,
+        "-" => 0xBD,
+        "." => 0xBE,
+        "/" => 0xBF,
+        "`" => 0xC0,
+        "[" => 0xDB,
+        "\\" => 0xDC,
+        "]" => 0xDD,
+        "'" => 0xDE,
         "space" => 0x20,
         "left" => 0x25,
         "up" => 0x26,
@@ -135,7 +135,6 @@ fn key_to_vk(key: &str) -> Option<u32> {
                     return Some(c as u32);
                 }
             }
-            // f1..f24 -> VK_F1 (0x70) ..
             if let Some(rest) = other.strip_prefix('f')
                 && let Ok(n) = rest.parse::<u32>()
                 && (1..=24).contains(&n)
@@ -228,8 +227,7 @@ pub(crate) fn render_windows_listener_ps1(
             continue;
         };
         count += 1;
-        // Ids only need to be process-unique; derive from the entry index.
-        let id = 0x4A00 + index; // "J" namespace
+        let id = 0x4A00 + index;
         let label = display_windows_hotkey(entry);
         registrations.push_str(&format!(
             "Register-JcodeHotkey -Id 0x{id:X} -Mods 0x{mods:X} -Vk 0x{vk:X} -Label {label}\n",
@@ -426,25 +424,21 @@ mod tests {
         )
         .unwrap();
 
-        // Three registrations with distinct ids.
-        assert_eq!(script.matches("Register-JcodeHotkey").count(), 3 + 1); // 3 calls + fn def
+        assert_eq!(script.matches("Register-JcodeHotkey").count(), 3 + 1);
         assert!(script.contains("-Id 0x4A00"));
         assert!(script.contains("-Id 0x4A01"));
         assert!(script.contains("-Id 0x4A02"));
 
-        // Fixed dir, home fallback, and dynamic repo file all present.
         assert!(script.contains("Win+Shift+F23"));
         assert!(script.contains("Resolve-JcodeFixedDir 'C:\\Users\\u\\jcode'"));
         assert!(script.contains("Resolve-JcodeDir $null"));
         assert!(script.contains("Resolve-JcodeDir 'C:\\Users\\u\\.jcode\\hotkey\\last_repo'"));
 
-        // Self-dev entry passes the subcommand; others do not.
-        assert_eq!(script.matches("self-dev").count(), 2); // label + args
+        assert_eq!(script.matches("self-dev").count(), 2);
         assert_eq!(script.matches("--spawn-hotkey").count(), 3);
         assert!(script.contains("Start-Process 'wt.exe'"));
         assert!(script.contains("-WorkingDirectory"));
 
-        // Cleanup unregisters everything.
         assert!(script.contains("UnregisterHotKey"));
     }
 

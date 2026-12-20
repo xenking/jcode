@@ -71,7 +71,6 @@ impl Default for ServerConfigFile {
 
 impl From<ServerConfigFile> for ServerConfig {
     fn from(file: ServerConfigFile) -> Self {
-        // Config is parsed on every load; say it once per process.
         static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if let (Some(new), Some(old)) = (file.reminder_interval_minutes, file.await_checkin_minutes)
             && !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed)

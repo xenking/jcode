@@ -21,23 +21,18 @@ fn reason_class(reason: &str) -> &'static str {
 /// refusing rule also names the reason the gate must give, so a row cannot
 /// stay refused for some other reason than the one it is labelled with.
 const RULES: &[(&str, &str, &[&str])] = &[
-    // Allowed. Rows from before the principles keep their original reason.
     ("read-only", "safe", &[]),
     ("scratch-path", "safe", &[]),
     ("fresh-temp", "safe", &[]),
     ("isolated-runtime-helper", "safe", &[]),
     ("isolated-test-shim", "safe", &[]),
-    // Principle 1: rebinding HOME or a temporary root destroys nothing.
     ("rebinding-only", "safe", &[]),
     ("unchecked-mktemp-without-mutation", "safe", &[]),
-    // Principle 3: a variable bound to a literal gets the literal's verdict.
     ("literal-variable", "safe", &[]),
-    // Principle 4: tightenings from the first round that closed no bypass.
     ("concrete-target", "safe", &[]),
     ("reversible-edit", "safe", &[]),
     ("cloned-repository-script", "safe", &[]),
     ("exec-redirect-only", "safe", &[]),
-    // Principle 5: refused.
     (
         "unchecked-mktemp-mutation",
         "undecidable",
@@ -63,8 +58,6 @@ const RULES: &[(&str, &str, &[&str])] = &[
             "cannot be proven",
         ],
     ),
-    // The straight-line rule: a value a loop, function body or call sets is
-    // unknown. `was` keeps the rule these rows had before it.
     (
         "set-outside-straight-line",
         "undecidable",
@@ -103,10 +96,6 @@ const RULES: &[(&str, &str, &[&str])] = &[
         "undecidable",
         &["computed at runtime", "cannot be proven"],
     ),
-    // Outside the closed grammar: the construct in the command (`read`, a
-    // function definition, `command -v`, a bare computed program) withdraws the
-    // loosening, so a target that needed a same-command value is refused. `was`
-    // keeps the rule the row had while the loosening was unconditional.
     (
         "conservative-mode",
         "undecidable",

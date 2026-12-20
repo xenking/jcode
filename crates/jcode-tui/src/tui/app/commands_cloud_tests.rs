@@ -1246,7 +1246,6 @@ fn queued_system_reminders_reach_agent_before_handoff() {
         .push("bg task done".into());
     handle_cloud_command(&mut app, "/local", &session);
     assert!(app.pending_cloud_handoff.is_some());
-    // Reminders still dispatch while the handoff waits.
     assert!(!app.cloud_handoff_blocks_work());
     assert!(app.poll_cloud_job());
     assert!(app.pending_queued_dispatch);
@@ -1257,7 +1256,6 @@ fn queued_system_reminders_reach_agent_before_handoff() {
     );
     assert!(app.pending_cloud_handoff.is_some());
 
-    // Once delivered, the handoff proceeds and blocks new work again.
     app.pending_queued_dispatch = false;
     app.hidden_queued_system_messages.clear();
     assert!(app.cloud_handoff_blocks_work());

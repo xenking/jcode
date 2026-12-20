@@ -1,4 +1,3 @@
-// First-frame session facts seeded from the last launch (`remote_header_hint`).
 
 #[test]
 fn serverless_startup_limits_render_until_the_first_live_report() {
@@ -40,7 +39,6 @@ fn serverless_startup_limits_render_until_the_first_live_report() {
             row
         };
         let receive = |app: &mut App, openai| {
-            // Dropping the runtime also joins the background cache writer.
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -318,7 +316,6 @@ fn queued_account_acknowledgement_preserves_newer_target_and_syncs_route() {
                     "resolved_credential": "oauth"
                 }))
                 .unwrap();
-                // Repeating an already-active target still acknowledges success.
                 if label == "latest" && app.pending_account_switch_target.is_none() {
                     app.pending_account_switch_target = Some(target.clone());
                 }
@@ -571,7 +568,6 @@ fn serverless_live_identity_repaints_router_and_usage() {
             assert_eq!(notice.title.as_deref(), Some("Account router"));
             assert_eq!(notice.content, key);
         }
-        // Exercise a fresh body layout, not just the original cached rows.
         let mut resized =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(130, 52)).unwrap();
         let history = render_and_snap(&app, &mut resized);

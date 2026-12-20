@@ -469,9 +469,6 @@ impl ProviderNativeItems {
     /// skipped. With no items this is just the single text block (if any).
     pub fn interleave(&self, text: &str) -> Vec<crate::ContentBlock> {
         let mut blocks = Vec::new();
-        // Hidden bookkeeping items have no position in the response. Keep
-        // them first so checks on the last block (a paused server tool turn)
-        // still see the real response tail.
         blocks.extend(
             self.items
                 .iter()

@@ -103,7 +103,6 @@ class HarborAdapterTests(unittest.IsolatedAsyncioTestCase):
             ("jcode_harbor_agent", "JcodeHarborAgent"),
             ("jcode_harbor_claude_agent", "JcodeClaudeHarborAgent"),
         ):
-            # Direct script execution and both benchmark launchers use scripts/.
             with patch.object(sys, "path", [str(scripts), *sys.path]):
                 yield runpy.run_path(str(scripts / f"{stem}.py"))[name]
                 yield getattr(importlib.import_module(stem), name)

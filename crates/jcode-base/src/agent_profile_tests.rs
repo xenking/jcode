@@ -60,7 +60,6 @@ fn user_profile_overrides_builtin_field_by_field() {
     let scout = resolve_profile("scout", &agents).unwrap();
     assert_eq!(scout.model.as_deref(), Some("claude-haiku-5-5"));
     assert_eq!(scout.effort.as_deref(), Some("medium"));
-    // Unset fields keep the built-in values.
     assert!(scout.tools.unwrap().contains("agentgrep"));
     assert!(!scout.include_skills);
     assert!(scout.instructions.unwrap().contains("read-only"));

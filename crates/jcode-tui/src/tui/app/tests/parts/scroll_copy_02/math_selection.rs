@@ -118,7 +118,6 @@ fn test_copy_selection_over_inline_math_copies_latex_only_when_fully_selected() 
         }
         app.current_copy_selection_text().expect("selection")
     };
-    // Two cells into the formula: only the highlighted glyphs are copied.
     let formula_col = euler_col + "Euler ".len();
     let partial = drag(euler_col, formula_col + 2);
     assert!(partial.starts_with("Euler "), "{partial}");
@@ -130,7 +129,6 @@ fn test_copy_selection_over_inline_math_copies_latex_only_when_fully_selected() 
         !partial.contains('$') && !partial.contains('\\'),
         "{partial}"
     );
-    // The whole formula highlighted: copy its LaTeX source.
     assert_eq!(drag(euler_col, done_col), "Euler $e^{i\\pi_{3}} + 1 = 0$");
 }
 

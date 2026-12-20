@@ -72,8 +72,6 @@ fn cancel_aborts_detached_streaming_turn_with_stale_stop_signal() -> anyhow::Res
 
         let (event_tx, mut event_rx) = mpsc::unbounded_channel::<ServerEvent>();
 
-        // Start the turn the way server-initiated paths do: no entry in any
-        // connection's processing-task map.
         let turn_agent = Arc::clone(&agent);
         let turn = tokio::spawn(async move {
             process_message_streaming_mpsc(turn_agent, "stream forever", Vec::new(), None, event_tx)

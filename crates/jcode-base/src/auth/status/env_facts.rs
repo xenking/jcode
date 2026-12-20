@@ -113,8 +113,6 @@ impl EnvFacts {
     /// This is the table from the design doc. It replaces "try the browser and
     /// see what happens" with a decision we can test exhaustively.
     pub fn preferred_auth_method(&self) -> AuthMethodChoice {
-        // A read-only or missing config dir dooms every flow: we would complete
-        // the login and then fail to persist it. Say so before wasting a login.
         if self.config_writable.is_definitely_not() {
             return AuthMethodChoice::BlockedConfigUnwritable;
         }
@@ -190,12 +188,10 @@ fn probe_tty() -> Tri {
 }
 
 fn probe_browser() -> Tri {
-    // Explicit override wins: users in odd setups tell us directly.
     if jcode_env::var("BROWSER").is_ok_and(|value| !value.trim().is_empty()) {
         return Tri::Yes;
     }
     if cfg!(target_os = "macos") || cfg!(target_os = "windows") {
-        // `open` / `start` are always present.
         return Tri::Yes;
     }
     // On Linux a launcher without a display server cannot show anything.
@@ -206,8 +202,6 @@ fn probe_browser() -> Tri {
         return Tri::No;
     }
     match binary_on_path("xdg-open") {
-        // A display but no launcher is unusual; stay optimistic rather than
-        // downgrading a user who has some other mechanism.
         false => Tri::Unknown,
         true => Tri::Yes,
     }
@@ -324,7 +318,6 @@ mod tests {
 
     #[test]
     fn method_selection_covers_the_documented_table() {
-        // Ordered most-blocking first, matching `preferred_auth_method`.
         let cases = [
             (
                 facts(Tri::Yes, Tri::Yes, Tri::Yes, Tri::No, Tri::No),
@@ -474,8 +467,6 @@ mod tests {
 
     #[test]
     fn loopback_bind_succeeds_on_a_normal_machine() {
-        // Sanity check that the probe measures something real rather than
-        // always answering the same way.
         assert_eq!(probe_loopback_bind(), Tri::Yes);
     }
 }

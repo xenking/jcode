@@ -19,7 +19,6 @@ impl Recorded {
         self.native.call_input(id)
     }
 }
-// Frozen original lookup expression from 3de375bd4:323-329.
 #[inline(never)]
 fn original(items: &Recorded, id: &str) -> Value {
     items
@@ -80,7 +79,6 @@ fn lookup_alternating_thread_cpu_probe() {
             } else {
                 [true, false]
             } {
-                // Count separately so allocation-counter updates are not timed.
                 let ((), c) = jcode_alloc_counter::count_thread(|| {
                     for _ in 0..iterations {
                         black_box(if optimized {

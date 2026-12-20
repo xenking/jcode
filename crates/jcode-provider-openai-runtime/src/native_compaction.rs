@@ -90,8 +90,6 @@ impl OpenAIProvider {
             }));
         }
         input.extend(build_responses_input(messages));
-        // The compact request declares no tools, so hosted-search history
-        // goes as its text summary.
         native_web_search::downgrade_web_search_calls(&mut input);
 
         let mut builder = egress

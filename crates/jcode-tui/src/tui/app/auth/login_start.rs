@@ -414,9 +414,6 @@ impl App {
             Some(callback_available),
         );
 
-        // Spawn the loopback waiter. On success it publishes LoginCompleted just
-        // like the manual paste path, so onboarding and account UI react
-        // identically.
         if let (Some(listener), true) = (callback_listener, callback_available) {
             let verifier_clone = verifier.clone();
             let label_clone = label.to_string();

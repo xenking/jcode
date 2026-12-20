@@ -155,8 +155,6 @@ fn populated_agent(index: usize) -> Agent {
 
 #[test]
 fn session_only_profile_matches_full_agent_profile_and_removes_repeated_process_samples() {
-    // The private home and test-session flag isolate this fixture on either
-    // the local or hosted test runner. No model requests or daemon are needed.
     let _env = crate::storage::lock_test_env();
     let _home = PrivateHome::new();
     let agents: Vec<_> = (0..8).map(populated_agent).collect();

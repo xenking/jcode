@@ -19,7 +19,6 @@ fn rotate_xyz(x: f32, y: f32, z: f32, ax: f32, ay: f32, az: f32) -> (f32, f32, f
     (x2, y2, z2)
 }
 
-// Original donut: cos/sin recomputed every theta/phi iteration.
 fn old_donut(e: f32, sw: usize, sh: usize, hit: &mut [bool], lum: &mut [f32], z: &mut [f32]) {
     let a = e * 1.0;
     let b = e * 0.5;
@@ -148,7 +147,6 @@ type S = fn(f32, usize, usize, &mut [bool], &mut [f32], &mut [f32]);
 fn time(name: &str, f: S, frames: usize, sw: usize, sh: usize) -> f64 {
     let n = sw * sh;
     let (mut h, mut l, mut z) = (vec![false; n], vec![0.0f32; n], vec![0.0f32; n]);
-    // warmup
     for i in 0..50 {
         f(i as f32 * 0.05, sw, sh, &mut h, &mut l, &mut z);
         h.fill(false);
@@ -175,7 +173,6 @@ fn time(name: &str, f: S, frames: usize, sw: usize, sh: usize) -> f64 {
 }
 
 fn main() {
-    // Typical idle viewport: ~120 cols x ~40 rows, 3x subpixels -> 360 x 120.
     let (sw, sh) = (360usize, 120usize);
     let frames = 2000;
     println!("donut  @ {sw}x{sh}, {frames} frames:");

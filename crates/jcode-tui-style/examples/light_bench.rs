@@ -155,7 +155,6 @@ const HUE_SLACK: f32 = 18.0;
 fn tune(start: &Palette) -> Palette {
     let mut best = *start;
     let mut best_score = objective(&best);
-    // Fixed role order and step schedule keep this fully deterministic.
     let steps = [0.06f32, 0.03, 0.015, 0.008];
     for &step in &steps {
         let mut improved = true;
@@ -163,7 +162,6 @@ fn tune(start: &Palette) -> Palette {
             improved = false;
             for role in ALL_ROLES.iter().copied() {
                 if matches!(role, Role::UserText | Role::AiText | Role::HeaderSession) {
-                    // Body text stays near-neutral dark by design.
                     continue;
                 }
                 let anchor = Oklab::from_rgb(start.rgb(role));
@@ -190,7 +188,6 @@ fn tune(start: &Palette) -> Palette {
                         a: nc * nh.cos(),
                         b: nc * nh.sin(),
                     };
-                    // Respect hue identity for chromatic roles.
                     if anchor.chroma() > 0.04 && lab.chroma() > 0.04 {
                         let delta = (lab.hue_degrees() - anchor.hue_degrees()).rem_euclid(360.0);
                         let delta = delta.min(360.0 - delta);

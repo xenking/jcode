@@ -135,7 +135,6 @@ class HighlightsTests(unittest.TestCase):
                 hashes.append(git('rev-parse', 'HEAD'))
             tags = Path(repo, 'tags')
 
-            # Multi-commit release: "No user-visible changes." falls back to commit subjects.
             tags.write_text('selfdev-linux-' + hashes[0])
             multi = subprocess.check_output(
                 [sys.executable, SCRIPT, tags],
@@ -147,7 +146,6 @@ class HighlightsTests(unittest.TestCase):
             self.assertIn('feature: add big capability', highlights)
             self.assertIn('ci: tweak workflow', highlights)
 
-            # Single-commit release: "No user-visible changes." is preserved.
             tags.write_text('selfdev-linux-' + hashes[1])
             single = subprocess.check_output(
                 [sys.executable, SCRIPT, tags],

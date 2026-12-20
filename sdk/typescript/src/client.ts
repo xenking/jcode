@@ -134,10 +134,6 @@ export function unixSocketTransport(socketPath: string): Promise<Transport> {
           if (socket.destroyed || socket.writableEnded) {
             throw new HarnessError("disconnected", "harness connection closed");
           }
-          // A peer that vanishes between the destroyed check and the syscall
-          // surfaces EPIPE, sometimes synchronously. Translate it into a
-          // rejected request rather than an uncaught exception; the close
-          // handler already fails everything else in flight.
           try {
             socket.write(data, () => {});
           } catch (cause) {
@@ -527,8 +523,6 @@ export class JcodeClient extends EventEmitter {
     return frame as unknown as Extract<ApiEvent, { ev: K }>;
   }
 
-  // --- Curated surface -----------------------------------------------------
-
   async listSessions(options: { includeArchived?: boolean; limit?: number } = {}): Promise<SessionInfo[]> {
     const frame = await this.expectReply(
       { req: "list_sessions", include_archived: options.includeArchived, limit: options.limit },
@@ -848,8 +842,6 @@ export class JcodeClient extends EventEmitter {
       const onEvent = (frame: ServerFrame) => {
         if (predicate(frame)) finish();
       };
-      // Resolving on timeout rather than rejecting keeps a missing ack from
-      // failing an otherwise healthy turn: the stream is the source of truth.
       const timer = setTimeout(finish, timeoutMs);
       timer.unref?.();
       this.on("event", onEvent);
@@ -1198,8 +1190,6 @@ export class JcodeClient extends EventEmitter {
   async runtimeCommand(sessionId: string, command: RuntimeCommand, args: string[] = []): Promise<{
     session_id: string; command: RuntimeCommand; data: unknown; message: string;
   }> {
-    // Hello capabilities are a snapshot. Let the bridge recheck a missing
-    // capability without disturbing the session, and send the request once.
     const frame = await this.expectReply(
       { req: "runtime_command", session_id: sessionId, command, args }, "runtime_command_result",
     );
@@ -1942,8 +1932,6 @@ export class JcodeClient extends EventEmitter {
     };
     const finish = (): TurnResult => {
       result.messages = parts.filter((message) => completed.has(message) && message.text.length > 0);
-      // Older bridges have no text_done. Do not guess boundaries from
-      // reasoning or tools: retain the historical whole-turn result.
       result.finalText = result.messages.at(-1)?.text ?? result.text;
       return result;
     };
@@ -1965,8 +1953,6 @@ export class JcodeClient extends EventEmitter {
           const key = event.message_id ?? "";
           const message = messagesById.get(key);
           if (message) completed.add(message);
-          // Id-less framing still separates sequential messages. Keep keyed
-          // messages addressable for authoritative corrections after completion.
           if (event.message_id === undefined) messagesById.delete(key);
           break;
         }

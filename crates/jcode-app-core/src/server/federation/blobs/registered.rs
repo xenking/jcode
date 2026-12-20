@@ -87,8 +87,6 @@ impl Registration {
     }
 
     pub(super) fn register_pack_charge(&mut self, message: &MessageId, bytes: u64) -> Result<()> {
-        // The registry charges logical bytes. This sparse file accounts for
-        // the pack and index without keeping a second copy of either.
         let ticket = Builder::new()
             .prefix(&format!("git-pack-{}-", message.as_str()))
             .tempfile_in(&self.registry.root)?;

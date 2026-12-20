@@ -41,7 +41,6 @@ def debug_cmd(cmd, timeout=10):
         req = {"type": "debug_command", "id": 1, "command": cmd}
         sock.send((json.dumps(req) + "\n").encode())
         
-        # Read until we get a complete JSON response
         buf = b""
         while True:
             chunk = sock.recv(65536)
@@ -71,7 +70,6 @@ def get_server_pid():
     except:
         pass
     
-    # Fallback: find the oldest jcode process (likely the server)
     try:
         result = subprocess.run(
             ["pgrep", "-o", "jcode"], capture_output=True, text=True, timeout=5
@@ -126,13 +124,8 @@ def print_err(text):
 def print_stat(label, value):
     print(f"  {label}: {Colors.BOLD}{value}{Colors.RESET}")
 
-# ============================================================
-# MAIN
-# ============================================================
-
 print_header(f"jcode Stress Test: {NUM_INSTANCES} sessions")
 
-# --- Pre-flight ---
 print_section("Pre-flight checks")
 
 if not os.path.exists(MAIN_SOCK):
@@ -145,7 +138,6 @@ if not os.path.exists(DEBUG_SOCK):
     print("  Enable with: touch ~/.jcode/debug_control")
     sys.exit(1)
 
-# Test connectivity
 t0 = time.monotonic()
 state = debug_cmd("state")
 t1 = time.monotonic()
@@ -160,7 +152,6 @@ if server_pid:
 else:
     print_warn("Could not determine server PID")
 
-# --- Baseline ---
 print_section("Baseline measurements")
 
 baseline = proc_stat(server_pid) if server_pid else {}
@@ -172,7 +163,6 @@ print_stat("Server FDs", baseline.get("fds", "?"))
 print_stat("Server threads", baseline.get("threads", "?"))
 print_stat("Total jcode procs", baseline_procs)
 
-# List existing sessions
 sessions_resp = debug_cmd("sessions")
 try:
     existing_sessions = json.loads(sessions_resp.get("output", "[]"))
@@ -181,7 +171,6 @@ except:
     existing_sessions = []
     print_stat("Existing sessions", "?")
 
-# --- Phase 1: Rapid session creation ---
 print_section(f"Phase 1: Creating {NUM_INSTANCES} sessions")
 
 created_sessions = []
@@ -207,7 +196,6 @@ for i in range(1, NUM_INSTANCES + 1):
     else:
         create_errors.append((i, resp.get("error", resp.get("output", "unknown"))))
 
-    # Progress + snapshot every 10
     if i % 10 == 0 or i == NUM_INSTANCES:
         stats = proc_stat(server_pid) if server_pid else {}
         per_session_stats.append((i, stats.copy()))
@@ -229,7 +217,6 @@ if create_errors:
 else:
     print_ok(f"All {NUM_INSTANCES} sessions created successfully")
 
-# --- Phase 2: Socket responsiveness under load ---
 print_section("Phase 2: Socket responsiveness with all sessions active")
 
 socket_times = []
@@ -247,7 +234,6 @@ if socket_times:
     if max(socket_times) > 1000:
         print_warn(f"Socket latency exceeded 1s ({max(socket_times):.0f}ms)")
 
-# List sessions under load
 t0 = time.monotonic()
 sessions_resp = debug_cmd("sessions", timeout=30)
 t1 = time.monotonic()
@@ -257,13 +243,11 @@ try:
 except:
     print_stat("Sessions list time", f"{(t1-t0)*1000:.0f}ms (parse error)")
 
-# --- Phase 3: Send a message to a few sessions ---
 print_section("Phase 3: Message handling under load (5 sessions)")
 
 message_times = []
 for idx, sid in enumerate(created_sessions[:5]):
     t0 = time.monotonic()
-    # Use tool execution instead of message (avoids LLM call)
     resp = debug_cmd(f"tool:bash {{\"command\":\"echo stress_test_{idx}\"}}", timeout=30)
     t1 = time.monotonic()
     elapsed_ms = (t1 - t0) * 1000
@@ -274,7 +258,6 @@ for idx, sid in enumerate(created_sessions[:5]):
 if message_times:
     print_stat("Tool exec avg", f"{sum(message_times)/len(message_times):.0f}ms")
 
-# --- Phase 4: Peak resource measurement ---
 print_section("Phase 4: Peak resource usage")
 
 peak = proc_stat(server_pid) if server_pid else {}
@@ -289,7 +272,6 @@ print_stat("RSS per session (approx)", fmt_kb(
     max(0, (peak.get("rss_kb", 0) - baseline.get("rss_kb", 0))) // max(1, len(created_sessions))
 ))
 
-# --- Phase 5: Destroy all sessions ---
 print_section(f"Phase 5: Destroying {len(created_sessions)} sessions")
 
 destroy_times = []
@@ -319,7 +301,6 @@ if destroy_errors:
 else:
     print_ok(f"All {len(created_sessions)} sessions destroyed")
 
-# --- Phase 6: Resource recovery check ---
 print_section("Phase 6: Resource recovery (waiting 10s for cleanup)")
 
 time.sleep(10)
@@ -327,7 +308,6 @@ time.sleep(10)
 final = proc_stat(server_pid) if server_pid else {}
 final_procs = int(subprocess.run(["pgrep", "-c", "jcode"], capture_output=True, text=True).stdout.strip() or "0")
 
-# Final socket test
 t0 = time.monotonic()
 final_state = debug_cmd("state")
 t1 = time.monotonic()
@@ -338,14 +318,9 @@ print_stat("Server FDs", f"{final.get('fds', '?')} (was {baseline.get('fds', '?'
 print_stat("Server threads", f"{final.get('threads', '?')} (was {baseline.get('threads', '?')})")
 print_stat("Socket latency", f"{final_socket_ms:.0f}ms")
 
-# Check for leaks
 rss_delta = final.get("rss_kb", 0) - baseline.get("rss_kb", 0)
 fd_delta = (final.get("fds", 0) or 0) - (baseline.get("fds", 0) or 0)
 thread_delta = (final.get("threads", 0) or 0) - (baseline.get("threads", 0) or 0)
-
-# ============================================================
-# FINAL REPORT
-# ============================================================
 
 print_header("STRESS TEST RESULTS")
 
@@ -380,7 +355,7 @@ print(f"  {Colors.BOLD}Resource Leaks:{Colors.RESET}")
 
 fd_ok = abs(fd_delta) <= 10
 thread_ok = abs(thread_delta) <= 5
-rss_ok = rss_delta < (baseline.get("rss_kb", 0) or 100000) * 0.2  # <20% growth
+rss_ok = rss_delta < (baseline.get("rss_kb", 0) or 100000) * 0.2
 
 if fd_ok:
     print_ok(f"FDs: {baseline.get('fds','?')} -> {final.get('fds','?')} (delta: {fd_delta})")
@@ -406,7 +381,6 @@ elif final_socket_ms < 1000:
 else:
     print_err(f"Very slow after stress: {final_socket_ms:.0f}ms")
 
-# Memory growth timeline
 print()
 print(f"  {Colors.BOLD}Memory Growth Timeline:{Colors.RESET}")
 print(f"    {'Sessions':>10s}  {'RSS':>10s}  {'FDs':>6s}  {'Threads':>8s}")

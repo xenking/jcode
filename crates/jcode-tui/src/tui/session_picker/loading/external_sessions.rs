@@ -111,15 +111,9 @@ pub(in super::super) fn load_claude_code_preview_from_path(
 }
 
 pub(in super::super) fn load_claude_code_external_preview(path: &Path) -> Option<ExternalPreview> {
-    // Only parse the tail of the transcript (see `load_codex_preview_from_path`):
-    // the preview shows the last ~20 messages, so reparsing multi-MB transcripts
-    // on every selection change made picker navigation lag.
     let (text, truncated) = read_file_tail_text(path, EXTERNAL_PREVIEW_TAIL_BYTES)?;
     let mut out = ExternalPreview::new();
 
-    // If we seeked into the middle of the file, the first line is a partial
-    // record; drop it. When we read the whole file the first line is a real
-    // record we must keep.
     let skip = usize::from(truncated);
     for line in text.lines().skip(skip) {
         let trimmed = line.trim();
@@ -321,9 +315,6 @@ pub(in super::super) fn load_codex_external_preview(path: &Path) -> Option<Exter
     let (text, _truncated) = read_file_tail_text(path, EXTERNAL_PREVIEW_TAIL_BYTES)?;
     let mut out = ExternalPreview::new();
 
-    // When we read from the start we skip the first line (the `session_meta`
-    // record). When we read a tail slice the first line is almost certainly a
-    // partial record, so we drop it either way.
     for line in text.lines().skip(1) {
         let trimmed = line.trim();
         if trimmed.is_empty() {
@@ -347,8 +338,6 @@ pub(in super::super) fn load_codex_external_preview(path: &Path) -> Option<Exter
         } else if line_type == "response_item" {
             let payload = value.get("payload")?;
             if payload.get("type").and_then(|v| v.as_str()) != Some("message") {
-                // Tool calls, their output, and reasoning are searchable at
-                // their own weight even though the preview hides them.
                 classify_json_into(&mut out.search, payload, Source::Other);
                 continue;
             }

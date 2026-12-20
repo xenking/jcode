@@ -93,7 +93,6 @@ fn test_finish_turn_does_not_challenge_moderate_or_unrecorded_confidence_jumps()
                 }],
             )
             .unwrap();
-            // Missing goal metadata is not unfinished ownership work either.
             crate::todo::save_goals(app.session.id(), &[]).unwrap();
             for id in 42..44 {
                 app.is_processing = true;

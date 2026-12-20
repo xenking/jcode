@@ -101,7 +101,6 @@ async fn reclaim_idle_caches(
         idle.clear();
         return 0;
     }
-    // Never queue behind an active turn, roster change or session operation.
     let Some(sessions) = sessions.try_snapshot() else {
         return 0;
     };
@@ -262,7 +261,6 @@ mod tests {
     #[test]
     fn idle_hibernation_monitor_uses_admission_not_roster_then_releases_once() {
         let _env = crate::storage::lock_test_env();
-        // Serialize process-wide environment outside the asynchronous runtime.
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -313,7 +311,6 @@ mod tests {
                     0
                 );
                 drop(admitted);
-                // A lagging roster is not a turn ownership fact.
                 members.write().await.get_mut(&id).unwrap().status = "running".into();
                 idle.insert(id.clone(), IdleState::new(old, old));
                 assert_eq!(

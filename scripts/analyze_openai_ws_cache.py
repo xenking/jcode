@@ -53,12 +53,12 @@ _ACCOUNTING = {
 
 
 def analyze(files: list[str], *, since=None, until=None, session=None) -> dict:
-    conn = collections.Counter()           # persistent-reuse / persistent-fresh
-    reset_reason = collections.Counter()   # persistent_state_reset reason=...
-    reuse_detail = collections.Counter()   # persistent_reuse_unavailable_detail reason=...
-    idle_reconnect_secs: list[int] = []     # observed idle durations that triggered reconnect
+    conn = collections.Counter()
+    reset_reason = collections.Counter()
+    reuse_detail = collections.Counter()
+    idle_reconnect_secs: list[int] = []
     calls = collections.defaultdict(collections.Counter)
-    cache = collections.defaultdict(lambda: [0, 0, 0, 0, 0])  # prompt, uncached, read, write, n
+    cache = collections.defaultdict(lambda: [0, 0, 0, 0, 0])
     oa_readpct = collections.Counter()
     oa_readpct_n = 0
     oa_zero = 0

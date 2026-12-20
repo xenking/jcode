@@ -115,7 +115,6 @@ fn session_reset_is_asked_only_when_no_saved_reset_is_usable() {
                                "available": true, "resets_per_week": 1}}),
                     )
                 } else {
-                    // One grant that is not spendable right now.
                     (
                         200,
                         cedar(
@@ -173,7 +172,6 @@ fn a_failed_session_lookup_leaves_the_saved_resets_and_windows_known() {
 
 #[test]
 fn a_caller_the_endpoint_does_not_evaluate_is_reported_with_its_reason() {
-    // Recorded answer for the jcode identity: `ineligible_reason: "surface"`.
     let recorded: Value = serde_json::from_str(include_str!(
         "fixtures/claude_usage_real_cedar_surface.json"
     ))

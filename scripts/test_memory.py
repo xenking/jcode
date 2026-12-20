@@ -24,7 +24,6 @@ import sys
 import re
 import argparse
 
-# Colors
 GREEN = '\033[92m'
 RED = '\033[91m'
 YELLOW = '\033[93m'
@@ -78,7 +77,6 @@ def run_tests(client, providers):
     for provider in providers:
         log_section(f"Testing with {provider.upper()}")
 
-        # Create session
         ok, output = client.send(f"create_session:/tmp/memory-test-{provider}")
         if not ok:
             log_fail(f"Failed to create session: {output}")
@@ -93,31 +91,26 @@ def run_tests(client, providers):
             state = json.loads(output)
             log(f"       Provider: {state['provider']}, Model: {state['model']}")
 
-        # Test 1: Memory remember with tags
         log("\n  --- Memory Remember ---")
         ok, output = client.send(
             f'tool:memory {{"action":"remember","content":"User prefers {provider} for testing","tags":["test","provider-pref"]}}',
             session_id)
         check(ok and "Remembered" in output, "Remember with tags")
 
-        # Extract memory ID
         result = json.loads(output) if output.startswith('{') else {'output': output}
         match = re.search(r'id: (mem_\d+_\d+)', result.get('output', output))
         mem_id = match.group(1) if match else None
         if mem_id:
             log(f"       Memory ID: {mem_id}")
 
-        # Test 2: Memory list
         log("\n  --- Memory List ---")
         ok, output = client.send('tool:memory {"action":"list"}', session_id)
         check(ok and provider in output, "List shows our memory")
 
-        # Test 3: Memory search (keyword)
         log("\n  --- Memory Search (keyword) ---")
         ok, output = client.send(f'tool:memory {{"action":"search","query":"{provider} testing"}}', session_id)
         check(ok, f"Search for '{provider} testing'")
 
-        # Test 3b: Enhanced recall with query (semantic search)
         log("\n  --- Enhanced Recall (semantic) ---")
         ok, output = client.send(
             f'tool:memory {{"action":"recall","query":"testing preferences","mode":"cascade"}}',
@@ -128,13 +121,11 @@ def run_tests(client, providers):
         if ok:
             log(f"       {result.get('output', output)[:150]}...")
 
-        # Test 3c: Recall recent (no query)
         log("\n  --- Recall Recent ---")
         ok, output = client.send('tool:memory {"action":"recall","limit":5}', session_id)
         result = json.loads(output) if output.startswith('{') else {'output': output}
         check(ok and "memories" in result.get('output', output).lower(), "Recall recent memories")
 
-        # Test 4: Memory tag (using correct 'id' field)
         log("\n  --- Memory Tag ---")
         if mem_id:
             ok, output = client.send(
@@ -145,7 +136,6 @@ def run_tests(client, providers):
             log_fail("No memory ID to tag")
             results["failed"] += 1
 
-        # Test 5: Create second memory and link
         log("\n  --- Memory Link ---")
         ok, output = client.send(
             f'tool:memory {{"action":"remember","content":"Second memory for {provider} link test"}}',
@@ -163,7 +153,6 @@ def run_tests(client, providers):
             log_fail("Missing memory IDs for link")
             results["failed"] += 1
 
-        # Test 6: Memory related (using correct 'id' field)
         log("\n  --- Memory Related (Graph Traversal) ---")
         if mem_id:
             ok, output = client.send(
@@ -178,7 +167,6 @@ def run_tests(client, providers):
             log_fail("No memory ID for related query")
             results["failed"] += 1
 
-        # Test 7: Send messages for extraction test
         log("\n  --- Message Exchange ---")
         messages = [
             f"Hello, I'm testing with {provider}",
@@ -194,7 +182,6 @@ def run_tests(client, providers):
                 log_fail(f"Message {i+1} failed: {output[:50]}")
         check(all_ok, f"Sent {len(messages)} messages")
 
-        # Test 8: Trigger extraction
         log("\n  --- Trigger Extraction ---")
         ok, output = client.send("trigger_extraction", session_id)
         check(ok, "Trigger extraction")
@@ -202,7 +189,6 @@ def run_tests(client, providers):
             result = json.loads(output)
             log(f"       Extracted: {result.get('extracted', 0)} memories from {result.get('message_count', 0)} messages")
 
-        # Cleanup
         client.send(f"destroy_session:{session_id}")
         log_pass(f"Destroyed session")
 

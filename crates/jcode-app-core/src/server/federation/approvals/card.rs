@@ -100,8 +100,6 @@ pub(super) fn payload_of(
     questions: &[AskQuestion],
     body: Option<&serde_json::Value>,
 ) -> Result<ApprovalPayload> {
-    // Tool arguments already ride inside each question's tool approval; do
-    // not serialize them a second time at the payload top level.
     Ok(ApprovalPayload {
         questions: questions
             .iter()

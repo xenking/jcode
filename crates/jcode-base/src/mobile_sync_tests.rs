@@ -1,8 +1,6 @@
 use super::*;
 use jcode_session_types::StoredMessage;
 
-// The pre-cache implementation remains the output oracle, including storage's
-// backup recovery behavior rather than a permissive top-level enabled parser.
 fn uncached_mobile_state() -> MobileSyncState {
     let path = state_path().unwrap();
     if !path.exists() {
@@ -117,7 +115,6 @@ fn visible_user_tool_and_image_only_attachments_survive_wire_serialization() {
         vec![image.clone(), text_block("My screenshot".into())],
     );
     session.add_message(Role::User, vec![image.clone()]);
-    // This is the real tool_output_to_content_blocks persistence format.
     session.add_message(
         Role::User,
         vec![
@@ -628,7 +625,6 @@ fn structured_wire_matches_mobile_cloud_card_fixture_and_hides_reasoning() {
         msg(Role::Assistant, vec![text_block("**done**".into())]),
     ]);
     let actual = serde_json::to_value(wire_messages(&session, 0)).unwrap();
-    // Same fixture as mobile's structured_sync_matches_cloud_history_tool_phases.
     let expected = serde_json::json!([
         {"seq":0,"role":"user","text":"go"},
         {"seq":2,"role":"assistant","text":"on it\n\n🔧 bash: ls\n\n🔧 bash: ls",
@@ -847,8 +843,6 @@ fn structured_input_changes_invalidate_synced_fingerprint_without_changing_legac
     assert_ne!(wire_fingerprint(&before, 1), wire_fingerprint(&after, 1));
 }
 
-// Deliberately retain the original full-copy conversion as an independent
-// semantic oracle and a baseline for the ignored representative benchmark.
 fn old_wire_messages(session: &Session, start: usize) -> Vec<WireMessage> {
     fn old_truncate(text: &str, max: usize) -> String {
         if text.chars().count() <= max {

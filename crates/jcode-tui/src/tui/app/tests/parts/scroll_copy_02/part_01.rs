@@ -893,7 +893,6 @@ fn test_copy_selection_drag_to_top_edge_auto_scrolls_chat() {
     let _render_lock = scroll_render_test_lock();
     let mut app = create_test_app();
 
-    // Tall transcript so there is more content above the viewport to scroll into.
     let lines = (1..=200)
         .map(|idx| format!("line {idx:03}"))
         .collect::<Vec<_>>()
@@ -928,7 +927,6 @@ fn test_copy_selection_drag_to_top_edge_auto_scrolls_chat() {
     let lower_row = area.y + area.height / 2;
     let col = area.x + 1;
 
-    // Anchor in the middle of the viewport.
     app.handle_mouse_event(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: col,
@@ -980,8 +978,6 @@ fn test_copy_selection_drag_to_top_edge_auto_scrolls_chat() {
         "redraw interval should stay fast during edge autoscroll, got {interval:?}"
     );
 
-    // Simulate the real tick loop driving several frames with the mouse held
-    // still (no further drag events): it should keep scrolling toward the top.
     let mut prev = app.scroll_offset();
     for _ in 0..5 {
         if prev == 0 {
@@ -996,7 +992,6 @@ fn test_copy_selection_drag_to_top_edge_auto_scrolls_chat() {
         prev = app.scroll_offset();
     }
 
-    // Releasing the mouse stops the continuous autoscroll.
     app.handle_mouse_event(MouseEvent {
         kind: MouseEventKind::Up(MouseButton::Left),
         column: col,
@@ -1049,7 +1044,6 @@ fn test_edge_autoscroll_is_one_line_per_tick_and_stops_on_release() {
     let area = layout.messages_area;
     let col = area.x + 1;
 
-    // Anchor mid-viewport, then drag onto the top boundary row.
     app.handle_mouse_event(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: col,
@@ -1071,8 +1065,6 @@ fn test_edge_autoscroll_is_one_line_per_tick_and_stops_on_release() {
         "drag-edge autoscroll must pin the tick to its own cadence"
     );
 
-    // Held-still ticks move exactly one line each: never a velocity-scaled
-    // wheel notch (~3 lines/frame before the fix), and never accelerating.
     for tick in 0..5 {
         let before = app.scroll_offset();
         assert!(app.progress_copy_selection_edge_autoscroll());
@@ -1083,7 +1075,6 @@ fn test_edge_autoscroll_is_one_line_per_tick_and_stops_on_release() {
         );
     }
 
-    // Release: the autoscroll stops and nothing glides afterwards.
     app.handle_mouse_event(MouseEvent {
         kind: MouseEventKind::Up(MouseButton::Left),
         column: col,
@@ -1145,7 +1136,6 @@ fn test_copy_selection_drag_near_top_edge_keeps_auto_scrolling() {
     let area = layout.messages_area;
     let lower_row = area.y + area.height / 2;
     let col = area.x + 1;
-    // One row *inside* the top boundary: this is the spot that used to fail.
     let near_top_row = area.y + 1;
     assert!(
         near_top_row > area.y,
@@ -1193,7 +1183,6 @@ fn test_copy_selection_drag_near_top_edge_keeps_auto_scrolling() {
         prev = app.scroll_offset();
     }
 
-    // Releasing the mouse stops the continuous autoscroll.
     app.handle_mouse_event(MouseEvent {
         kind: MouseEventKind::Up(MouseButton::Left),
         column: col,
@@ -1215,8 +1204,6 @@ fn test_copy_selection_drag_to_bottom_edge_when_pinned_does_not_snap_or_autoscro
     let _render_lock = scroll_render_test_lock();
     let mut app = create_test_app();
 
-    // Tall transcript pinned to the bottom: the bottom rows of the pane are
-    // filled with real content, and there is nothing below to scroll into.
     let lines = (1..=200)
         .map(|idx| format!("line {idx:03}"))
         .collect::<Vec<_>>()
@@ -1261,7 +1248,6 @@ fn test_copy_selection_drag_to_bottom_edge_when_pinned_does_not_snap_or_autoscro
     let area = layout.messages_area;
     let col = area.x + 1;
 
-    // Pick a real content line near (but not at) the bottom to target.
     let target_line = visible_end.saturating_sub(2);
     assert!(target_line >= visible_start, "need a visible target line");
     let target_row = area.y + (target_line - visible_start) as u16;
@@ -1273,7 +1259,6 @@ fn test_copy_selection_drag_to_bottom_edge_when_pinned_does_not_snap_or_autoscro
         "target line must fall within the bottom edge hot zone"
     );
 
-    // Anchor higher up in the viewport.
     let anchor_row = area.y + 1;
     app.handle_mouse_event(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
@@ -1290,7 +1275,6 @@ fn test_copy_selection_drag_to_bottom_edge_when_pinned_does_not_snap_or_autoscro
         modifiers: KeyModifiers::empty(),
     });
 
-    // No autoscroll should be armed: there is nothing below to pull in.
     assert!(
         !crate::tui::TuiState::copy_selection_edge_autoscroll_active(&app),
         "edge autoscroll must not arm when pinned to the bottom with no content below"
@@ -1301,8 +1285,6 @@ fn test_copy_selection_drag_to_bottom_edge_when_pinned_does_not_snap_or_autoscro
         "dragging into the bottom band while pinned must not scroll"
     );
 
-    // The selection end should land on the exact line under the cursor, not snap
-    // to the very last line of the transcript.
     let range = app.normalized_copy_selection().expect("normalized range");
     assert_eq!(
         range.end.abs_line, target_line,
@@ -1349,7 +1331,6 @@ fn test_copy_selection_drag_below_last_line_fully_selects_last_line() {
     app.streaming.streaming_text_mut().clear();
     app.status = ProcessingStatus::Idle;
 
-    // Tall terminal so there is empty space below the content-sized chat pane.
     let backend = ratatui::backend::TestBackend::new(60, 20);
     let mut terminal = ratatui::Terminal::new(backend).expect("failed to create test terminal");
     render_and_snap(&app, &mut terminal);
@@ -1362,7 +1343,6 @@ fn test_copy_selection_drag_below_last_line_fully_selects_last_line() {
     let line_count = crate::tui::ui::copy_viewport_line_count().expect("line count");
     assert_eq!(visible_end, line_count, "view must be pinned to the bottom");
 
-    // The last line that maps to a real screen point.
     let last_line = (visible_start..visible_end)
         .rev()
         .find(|&ln| {
@@ -1377,7 +1357,6 @@ fn test_copy_selection_drag_below_last_line_fully_selects_last_line() {
     let layout = crate::tui::ui::last_layout_snapshot().expect("layout snapshot");
     let area = layout.messages_area;
 
-    // Anchor on a valid cell at the START of the last content line.
     let last_content_row = area.y + (last_line - visible_start) as u16;
     let anchor_x = (area.x..area.x + area.width)
         .find(|&x| {
@@ -1393,9 +1372,6 @@ fn test_copy_selection_drag_below_last_line_fully_selects_last_line() {
         modifiers: KeyModifiers::empty(),
     });
 
-    // Drag straight down, past the bottom of the pane, with the cursor x landing
-    // partway through (not at the end of) the last line. Even so the whole last
-    // line should be selected, because we have overshot it vertically.
     let mid_x = anchor_x + 1;
     let below_row = (area.y + area.height + 2).min(terminal.backend().size().unwrap().height - 1);
     assert!(
@@ -1410,14 +1386,12 @@ fn test_copy_selection_drag_below_last_line_fully_selects_last_line() {
         modifiers: KeyModifiers::empty(),
     });
 
-    // No autoscroll (nothing below), and no scroll movement.
     assert!(
         !crate::tui::TuiState::copy_selection_edge_autoscroll_active(&app),
         "edge autoscroll must not arm dragging past the last line"
     );
     assert_eq!(app.scroll_offset(), before_scroll, "must not scroll");
 
-    // The selection should now extend through the END of the last line.
     let range = app.normalized_copy_selection().expect("normalized range");
     assert_eq!(
         range.end.abs_line, last_line,
@@ -1496,7 +1470,6 @@ fn test_changelog_overlay_supports_drag_select_and_copy() {
         .expect("changelog overlay should register a copy viewport snapshot");
     assert!(visible_end > visible_start);
 
-    // Find a non-empty rendered line to select.
     let (line_idx, line_text) = (visible_start..visible_end)
         .find_map(|abs_line| {
             let text = crate::tui::ui::copy_viewport_line_text(abs_line)?;
@@ -1539,7 +1512,6 @@ fn test_changelog_overlay_mouse_drag_release_copies_text() {
         })
         .expect("expected a visible non-empty changelog line");
 
-    // Resolve a screen row for that line via the recorded snapshot.
     let mut found_row = None;
     for row in 0..24u16 {
         for col in 0..80u16 {
@@ -1557,7 +1529,6 @@ fn test_changelog_overlay_mouse_drag_release_copies_text() {
     }
     let row = found_row.expect("expected a screen row mapping to the changelog line");
 
-    // Press, drag across the line, and release: this should select and attempt a copy.
     app.handle_mouse_event(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: 2,

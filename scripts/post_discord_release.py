@@ -142,7 +142,6 @@ def truncate_stable_message(message: str, url: str) -> str:
     budget = DISCORD_LIMIT - utf16_len(suffix)
     if budget < 1:
         raise ValueError("Release URL is too long for a Discord announcement")
-    # Prefer complete bullets. Do not end the digest with an empty section.
     lines: list[str] = []
     remaining = budget
     for line in message.splitlines():
@@ -153,7 +152,6 @@ def truncate_stable_message(message: str, url: str) -> str:
         remaining -= cost
     while lines and (not lines[-1].strip() or re.match(r"^#{1,6}\s", lines[-1])):
         lines.pop()
-    # Even an unusually long first paragraph should have a useful preview.
     prefix = "\n".join(lines).rstrip() or truncate_utf16(message, budget, suffix="")
     return prefix + suffix
 
@@ -344,11 +342,7 @@ def format_message(*, tag: str, name: str, body: str, url: str) -> str:
         lines.extend(footer)
         return "\n".join(lines)
     if re.fullmatch(r"v1\.0\.0-preview\.[1-9][0-9]*", tag):
-        # An arbitrary URL cannot both fit Discord and remain intact. Fall back
-        # to the project's downloads page instead of emitting a broken link.
         download_url = url if len(url) <= 256 else "https://github.com/1jehuang/jcode/releases"
-        # Minimal format: one header line with the single release link, then
-        # the bare commit titles. No setup prose, no per-commit links.
         header = f"**jcode {tag[:120]}** (preview) {download_url}\n"
         commits = preview_commit_lines(release_notes_for_discord(body))
         if not commits:
@@ -357,7 +351,6 @@ def format_message(*, tag: str, name: str, body: str, url: str) -> str:
         used = utf16_len(header)
         for index, line in enumerate(commits):
             more = f"… {len(commits) - index} more"
-            # Always reserve room for the overflow line unless this is the last.
             reserve = 0 if index == len(commits) - 1 else utf16_len(more) + 1
             if used + utf16_len(line) + 1 + reserve > DISCORD_LIMIT:
                 lines.append(more)
@@ -693,7 +686,6 @@ def announce_once(
             raise RuntimeError("Announcement content changed or legacy delivery incomplete. Reconcile manually")
         if not re.fullmatch(r"sent:\S+", records[0][2]):
             raise RuntimeError("Unresolved Discord pending delivery. Reconcile manually before retrying")
-        # A confirmed receipt is enough to repair a missing final marker.
         persist(f"{body.rstrip()}\n\n{marker}\n")
         return None
 
@@ -706,8 +698,6 @@ def announce_once(
         )
         message_id = str(message["id"])
         print(f"Posted {tag} to Discord as message {message_id}")
-        # Preserve edits made during delivery. Record the ID and final marker
-        # in the same write, leaving the pending barrier on uncertain delivery.
         latest = fetch_release(repository=repository, tag=tag, token=token)
         body = latest.get("body") or ""
         if latest["id"] != release["id"] or pending not in body:

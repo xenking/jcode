@@ -82,7 +82,6 @@ if [[ -n "$git_hash" ]]; then
   fi
 fi
 
-# Install versioned binary into ~/.jcode/builds/versions/<hash>/
 builds_dir="$HOME/.jcode/builds"
 version_dir="$builds_dir/versions/$hash"
 mkdir -p "$version_dir"
@@ -93,7 +92,6 @@ stable_dir="$builds_dir/stable"
 mkdir -p "$stable_dir"
 ln -sfn "$version_dir/jcode" "$stable_dir/jcode"
 
-# Update stable-version marker
 printf '%s\n' "$hash" > "$builds_dir/stable-version"
 
 # Update current symlink + marker
@@ -102,7 +100,6 @@ mkdir -p "$current_dir"
 ln -sfn "$version_dir/jcode" "$current_dir/jcode"
 printf '%s\n' "$hash" > "$builds_dir/current-version"
 
-# Update launcher path to current channel
 install_dir="${JCODE_INSTALL_DIR:-$HOME/.local/bin}"
 mkdir -p "$install_dir"
 ln -sfn "$current_dir/jcode" "$install_dir/jcode"
@@ -112,7 +109,6 @@ echo "Updated stable symlink: $stable_dir/jcode -> $version_dir/jcode"
 echo "Updated current symlink: $current_dir/jcode -> $version_dir/jcode"
 echo "Updated launcher symlink: $install_dir/jcode -> $current_dir/jcode"
 
-# Global launch hotkeys are explicit-only: run `jcode setup-hotkey` to install them.
 case "$(uname -s)" in
   Darwin)
     if "$install_dir/jcode" setup-launcher </dev/null >/dev/null 2>&1; then

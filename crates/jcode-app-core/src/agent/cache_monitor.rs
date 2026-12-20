@@ -21,7 +21,6 @@ impl Agent {
         {
             return None;
         }
-        // An unbound runtime authenticates with the globally active account.
         self.provider.oauth_account_label().or_else(|| {
             match jcode_provider_core::parse_provider_hint(self.provider.name()) {
                 Some(jcode_provider_core::ActiveProvider::Claude) => {

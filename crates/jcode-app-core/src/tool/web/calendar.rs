@@ -647,7 +647,6 @@ mod tests {
         println!("{events}");
         assert!(events.starts_with("Events on primary") || events.starts_with("No events"));
 
-        // Local naive time resolves through the calendar's own zone lookup.
         let preview = tool
             .execute(
                 json!({"action": "create", "summary": "dry run", "start": "2026-10-05T19:00",

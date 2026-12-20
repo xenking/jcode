@@ -256,7 +256,6 @@ impl ToolEngine {
         records.insert(task_id.clone(), record.clone());
         lock.save_all(&records)?;
 
-        // Subscribe BEFORE SendMessage so MessageAccepted is never missed.
         let stream = client.events(Some(&session_id));
         client
             .notify(ApiRequest::SendMessage {
@@ -394,7 +393,6 @@ impl ToolEngine {
         reused_existing: bool,
     ) -> Result<Value> {
         let client = self.connector.connect()?;
-        // Subscribe BEFORE attaching so hydration events (AskRequest, RoutingGate, ModelInfo) are captured.
         let stream = client.events(Some(session_id));
         let (info, pending_ask_ids) = client
             .attach_session_with_pending_asks(session_id)
@@ -686,8 +684,6 @@ impl EventTracker {
             ApiEvent::SessionStatus {
                 session_id, status, ..
             } if session_id == self.session_id => {
-                // `attached` / `connected` are lifecycle notices emitted before the
-                // authoritative `Attached` snapshot; never overwrite turn state with them.
                 if matches!(status.as_str(), "attached" | "connected") {
                     return;
                 }
@@ -924,10 +920,6 @@ pub fn classify_task_state(
     if just_submitted && wait_dur.is_zero() {
         return "submitted";
     }
-    // Session is idle and we did not observe TurnDone live on this connection.
-    // Check persisted transcript after pre_submit_msg_count to distinguish
-    // verified completion (`response_stats` present on trailing assistant message)
-    // from `unknown_completion`.
     if let Some(messages) = history {
         let start = pre_submit_msg_count.unwrap_or(0).min(messages.len());
         let new_msgs = &messages[start..];

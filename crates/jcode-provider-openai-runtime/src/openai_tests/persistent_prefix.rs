@@ -1,5 +1,3 @@
-// Exercise the public completion stream against a deterministic loopback server.
-// No persistent state is fabricated: every cursor/hash is learned from a response.
 use jcode_message_types::cache::{CacheObservation, WebSocketReset, WireInput};
 
 type PrefixTestSocket = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
@@ -403,7 +401,6 @@ async fn assert_codex_parity_verified_empty_delta(stale: bool) {
     if result.is_err() {
         server.abort();
     }
-    // On failure, surface the server assertion before a client-side timeout.
     (&mut server).await.expect("Codex-parity wire assertions");
     result.expect("loopback completions");
 }
@@ -442,7 +439,6 @@ async fn prefix_test_output(socket: &mut PrefixTestSocket, id: &str, output: Opt
 
 enum PrefixTurn<'a> {
     Initial,
-    // The loopback peer checks the actual socket reuse, response ID and payload.
     Loopback,
     Append(&'a WireInput),
     Changed {
@@ -486,7 +482,7 @@ async fn prefix_test_stream(
     assert!(finished);
     let wire = wire.expect("full normalized wire input");
     let instructions = if provider.model() == "gpt-6.3-astra" {
-        "" // Astra moves the instructions to a developer item.
+        ""
     } else {
         "prefix fixture"
     };
@@ -501,8 +497,6 @@ async fn prefix_test_stream(
         PrefixTurn::Append(previous) => {
             assert_eq!(connections, ["websocket/persistent-reuse"]);
             assert!(resets.is_empty(), "unexpected append reset: {resets:?}");
-            // The observation covers the full request, not just the delta sent
-            // over the socket with previous_response_id.
             assert!(wire.items.len() > previous.items.len());
             assert!(wire.items.starts_with(&previous.items));
         }
@@ -694,7 +688,6 @@ async fn websocket_reuses_chain_for_final_answer_after_whitespace_only_output() 
             }
         }
         assert_eq!(text, " \n\t");
-        // The agent omits whitespace-only assistant messages from history.
         messages.push(ChatMessage::user(prompt));
         prefix_test_complete(
             &provider,
@@ -897,8 +890,6 @@ async fn persistent_prefix_changed_output_case(had_real_output: bool) {
     if had_real_output {
         changed[59] = ChatMessage::tool_result("call_prefix", "real output preserved", false);
     } else {
-        // A late result removes the synthetic missing-output item, shifting
-        // the prior tail and placing the real output before the old cursor.
         changed.push(ChatMessage::tool_result(
             "call_prefix",
             "real output preserved",

@@ -45,7 +45,6 @@ pub(crate) struct PromptHistorySearchState {
 
 pub(crate) fn history_file_path() -> Option<PathBuf> {
     if crate::tui::is_ssh_remote() {
-        // Keep recall in-memory for this attachment, not mixed with local hosts.
         return None;
     }
     crate::storage::jcode_dir()
@@ -287,7 +286,6 @@ impl App {
                     jcode_fuzzy::fuzzy_score(&query, &prompt).map(|score| (score, recency, prompt))
                 })
                 .collect();
-            // Best fuzzy score first; ties broken by recency (newest first).
             scored.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
             scored.into_iter().map(|(_, _, prompt)| prompt).collect()
         };
@@ -352,7 +350,6 @@ impl App {
                     self.sync_model_picker_preview_from_input();
                 }
             }
-            // Up (or Ctrl+R again, readline-style) steps to an older match.
             KeyCode::Up => self.step_prompt_history_search(1),
             KeyCode::Char('r') if ctrl => self.step_prompt_history_search(1),
             KeyCode::Down => self.step_prompt_history_search(-1),

@@ -194,8 +194,6 @@ fn flush_assistant(
 
 fn render_tool_call(name: &str, input: &serde_json::Value, options: &SerializeOptions) -> String {
     let args = input.as_object();
-    // These are optional JSON fields, not fallible operations. A missing
-    // intent or argument object contributes no annotation to the compact call.
     let intent = args
         .and_then(|args| args.get("intent"))
         .and_then(|value| value.as_str())
@@ -296,8 +294,6 @@ fn push(parts: &mut Vec<(String, String)>, prefix: &str, content: &str) {
     parts.push((prefix.to_string(), content.to_string()));
 }
 
-// ── Inline data URL elision ───────────────────────────────────────────
-
 /// A non-canonical payload at least this long is a damaged fragment of a real
 /// data URL, not a prose mention like `data:image/png;base64,abc`.
 const DAMAGED_PAYLOAD_MIN_CHARS: usize = 40;
@@ -364,7 +360,6 @@ fn parse_data_url(text: &str, at: usize) -> Option<DataUrl> {
         return None;
     }
     let mut cursor = at + 5;
-    // Media type: type "/" subtype.
     if !bytes.get(cursor)?.is_ascii_alphabetic() {
         return None;
     }
@@ -417,7 +412,6 @@ fn parse_data_url(text: &str, at: usize) -> Option<DataUrl> {
         }
     }
     let mime_end = cursor;
-    // Terminal `;base64,`.
     if !text
         .get(cursor..)
         .is_some_and(|rest| rest.len() >= 8 && rest[..8].eq_ignore_ascii_case(";base64,"))
@@ -432,7 +426,6 @@ fn parse_data_url(text: &str, at: usize) -> Option<DataUrl> {
     let mut payload_end = cursor;
     let mut base64_chars = payload_end - payload_start;
     let mut embedded_marker = false;
-    // A payload already carrying an elision marker keeps matching.
     if let Some((marker_start, marker_end, elided)) = find_elision_marker(text, cursor) {
         embedded_marker = true;
         cursor = marker_end;
@@ -500,7 +493,6 @@ fn find_elision_marker(text: &str, from: usize) -> Option<(usize, usize, usize)>
     if cursor == digits_start {
         return None;
     }
-    // An overflowing count is ordinary text, not a marker we can safely elide.
     let elided: usize = text[digits_start..cursor].parse().ok()?;
     if !text
         .get(cursor..)

@@ -517,7 +517,6 @@ fn image_ids_are_unique_and_stable_for_legacy_sessions() {
         images.iter().map(|image| image.ordinal).collect::<Vec<_>>(),
         [1, 2]
     );
-    // Simulate a transcript written before stable markers existed.
     for message in &mut session.messages {
         let images: Vec<_> = message
             .content

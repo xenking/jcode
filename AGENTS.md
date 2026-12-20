@@ -13,6 +13,10 @@
   Chat prose and other intentionally multiline content may wrap normally.
 - Usage colors and used/remaining labels follow the info widget's conventions.
 
+## Code comments
+
+Do not add narrative comments, banners, commented-out code or explanations of our own control flow. Use descriptive names, types and tests. Keep license notices, SAFETY and other soundness requirements, tool directives, public API contracts, CLI help and text consumed as data. Preserve non-obvious constraints imposed by external dependencies, platforms or protocols, including relevant issue and RFC links. Leave generated files and vendored code alone.
+
 ## Development Workflow
 
 Follow the [development contracts](docs/DEVELOPMENT_REFERENCE.md#contract-checks) and run their applicable scripts before publishing.

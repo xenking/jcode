@@ -27,7 +27,7 @@ impl SessionPicker {
         if max_width < 3 || segments.is_empty() {
             return String::new();
         }
-        let inner_max = max_width - 2; // leading and trailing space
+        let inner_max = max_width - 2;
         let sep = " · ";
         let sep_width = sep.width();
 
@@ -253,7 +253,6 @@ impl SessionPicker {
         let dimmer: Color = rgb(70, 70, 70);
         let batch_restore: Color = rgb(255, 140, 140);
 
-        // Same timestamp the list is sorted by (`display.resume_time`).
         let active_ago = format_time_ago(session_resume_time(session));
         let in_batch_restore = self.crashed_session_ids.contains(&session.id);
         let is_marked = self.selected_session_ids.contains(&session.id);
@@ -331,7 +330,6 @@ impl SessionPicker {
             .as_deref()
             .filter(|name| name.to_ascii_lowercase().starts_with("serverless"))
         {
-            // Same palette as the overscroll line's serverless badge.
             line1_spans.push(Span::styled(
                 "  ☁ ",
                 Style::default().fg(rgb(142, 134, 178)),
@@ -360,8 +358,6 @@ impl SessionPicker {
         line1_spans.extend(Self::todo_dot_spans(session, 64));
         let line1 = Line::from(line1_spans);
 
-        // Identity and todo dots above, directory and last activity below.
-        // Trailing indicators are reserved before truncating each row's left side.
         let mut detail_spans = vec![Span::raw("  ")];
         if let Some(dir) = session.working_dir.as_deref() {
             let directory_icon = if session.server_icon.as_deref() == Some("☁") {
@@ -434,7 +430,6 @@ impl SessionPicker {
         }
         let label_style = Style::default().fg(rgb(130, 140, 155));
         let text_style = Style::default().fg(rgb(155, 165, 180));
-        // The user's own words come first. Generated intent is only a fallback.
         let loaded_prompts = session
             .messages_preview
             .iter()
@@ -495,7 +490,6 @@ impl SessionPicker {
             .enumerate()
             .map(|(index, mut line)| {
                 if index == 0 {
-                    // Keep at least half the row for identity, even for huge plans.
                     line.spans
                         .truncate(line.spans.len() - session.todo_statuses.len().min(64));
                     let dots = Self::todo_dot_spans(session, width.saturating_sub(8) / 2);
@@ -516,7 +510,6 @@ impl SessionPicker {
                     let Some(suffix) = line.spans.pop() else {
                         return line;
                     };
-                    // Tiny terminals prioritize a truncated identity/directory.
                     if suffix.width() + 8 <= width {
                         let left_width = width - suffix.width();
                         let mut left = jcode_tui_render::truncate_line_with_ellipsis_to_width(
@@ -561,8 +554,6 @@ impl SessionPicker {
         virtualize: bool,
     ) {
         self.poll_transcript_search();
-        // Reserve a compact warning row without substituting for local sessions.
-        // Keep it independent of loading state so Fresh(local) cannot erase it.
         let area = if let Some(warning) = self.cloud_warning.as_deref().filter(|_| area.height > 2)
         {
             let line = Line::from(Span::styled(
@@ -718,8 +709,6 @@ impl SessionPicker {
                         PickerItem::Session => self
                             .list_session_at(idx)
                             .map(|session| {
-                                // Use the filtered session ordinal, not the viewport row,
-                                // so headers and scrolling do not change stripe parity.
                                 let striped =
                                     self.item_to_session[idx].is_some_and(|index| index % 2 == 1);
                                 self.render_session_item(
@@ -794,8 +783,6 @@ impl SessionPicker {
             format!("  {}", filter_label),
             Style::default().fg(rgb(255, 180, 100)),
         ));
-        // These shortcuts insert search text while editing, so do not advertise
-        // them there or let their hint push the query out of a narrow header.
         if !self.search_active {
             title_parts.push(Span::styled(
                 " (s/S filter)",
@@ -907,11 +894,6 @@ impl SessionPicker {
             border_dim
         };
 
-        // Measure total rendered rows and per-item heights so we can show a
-        // native scrollbar when the list overflows. `List` renders each item at
-        // its own line count (no wrapping), so summing item heights gives the
-        // exact content height, and a prefix sum maps the scroll offset (first
-        // visible item index) to a rendered-row offset for the scrollbar thumb.
         if !virtualize {
             item_heights = items.iter().map(|item| item.height().max(1)).collect();
         }
@@ -937,8 +919,6 @@ impl SessionPicker {
                     .border_style(Style::default().fg(border_color)),
             )
             .highlight_style(if self.onboarding_start_new_highlighted() {
-                // Focus is on the onboarding "Start a new session" row; dim the
-                // list selection so only one row reads as active.
                 Style::default().fg(rgb(150, 150, 160))
             } else {
                 Style::default()
@@ -1039,7 +1019,7 @@ pub(super) fn compact_dir(dir: &str) -> String {
         return dir;
     }
     let mut tail: Vec<&str> = Vec::new();
-    let mut len = 2; // leading "…/"
+    let mut len = 2;
     for component in dir.rsplit('/').filter(|c| !c.is_empty()) {
         let extra = component.chars().count() + usize::from(!tail.is_empty());
         if !tail.is_empty() && len + extra > MAX {

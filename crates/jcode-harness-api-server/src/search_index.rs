@@ -118,8 +118,6 @@ impl SessionSource {
     }
 }
 
-// Missing/disappearing files have no fingerprint. Do not stamp a failed read as
-// current: preserving the previous rows makes the next successful sync retry.
 fn file_fingerprint(path: &Path) -> Option<(u64, i64)> {
     let metadata = std::fs::metadata(path).ok()?;
     let modified = metadata.modified().ok()?;
@@ -407,9 +405,6 @@ impl SearchIndex {
         match_expression: &str,
         limit: usize,
     ) -> rusqlite::Result<Vec<SessionSearchHit>> {
-        // bm25 returns a negative score (more negative is better) and the role
-        // column is UNINDEXED, so the prompt/answer weighting is applied here
-        // rather than in the match expression.
         let mut statement = self.connection.prepare(
             "SELECT m.session_id,
                     m.message_id,
@@ -431,8 +426,6 @@ impl SearchIndex {
                 SNIPPET_START.to_string(),
                 SNIPPET_END.to_string(),
                 SNIPPET_TOKENS as i64,
-                // Over-fetch: the role boost reorders rows across a wider band
-                // than the SQL limit, so trim in Rust after scoring.
                 (limit * 4) as i64
             ],
             |row| {
@@ -466,8 +459,6 @@ impl SearchIndex {
             right_score
                 .partial_cmp(&left_score)
                 .unwrap_or(std::cmp::Ordering::Equal)
-                // Recent first is the tiebreak: equally relevant hits are more
-                // likely to be the conversation the user remembers.
                 .then(right.timestamp_ms.cmp(&left.timestamp_ms))
         });
         scored.truncate(limit);
@@ -554,9 +545,6 @@ impl SearchIndex {
                     })
                     .journal = Some(path);
             } else if let Some(id) = name.strip_suffix(".json").map(str::to_string) {
-                // `*.bak` and anything else that is not a session snapshot is
-                // already excluded by the suffix, but a stray directory entry
-                // such as `edit-stats` is filtered above.
                 let snapshot = path.clone();
                 let source = ids.entry(id.clone()).or_insert_with(|| SessionSource {
                     id,
@@ -720,8 +708,6 @@ fn split_highlights(raw: &str) -> (String, Vec<SessionSearchHighlight>) {
             }
         }
     }
-    // A snippet cut mid-highlight (truncated by the token budget) still marks
-    // what it showed.
     if let Some(start) = open
         && chars > start
     {
@@ -956,8 +942,6 @@ fn push_message(
             ask_ids.insert(id.clone());
         }
     }
-    // System prompts, reminders and other display-only rows are scaffolding,
-    // not something worth recalling.
     if message.display_role.is_some() {
         return;
     }
@@ -990,8 +974,6 @@ fn push_message(
     if text.is_empty() {
         return;
     }
-    // A user-role message is not automatically the user's: the harness appends
-    // its own instructions through the same channel.
     if role == SessionSearchRole::User && is_harness_injection(text) {
         return;
     }

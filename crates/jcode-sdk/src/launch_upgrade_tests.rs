@@ -224,7 +224,6 @@ fn reply_written_just_before_the_runtime_closes_is_still_read() {
             json!({"type":"reload_progress","id":1,"step":"unchanged","message":"status"})
         )
         .unwrap();
-        // Drop the connection immediately: the reply is buffered on the client.
     });
     assert_eq!(
         request(&path, Path::new("/bundle/jcode"), Duration::from_secs(3)).unwrap(),

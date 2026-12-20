@@ -209,7 +209,6 @@ pub fn effective_prompt_cache_retention<'a>(
     configured: Option<&'a str>,
 ) -> Option<&'a str> {
     if uses_prompt_cache_options(model_id) {
-        // Omit the obsolete field and rely on the documented 30m default.
         return None;
     }
     configured

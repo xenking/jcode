@@ -24,14 +24,12 @@ pub fn parse_ghostty_keybind_line(line: &str) -> Option<DiscoveredBinding> {
     if line.is_empty() || line.starts_with('#') {
         return None;
     }
-    // Strip an optional leading `keybind =` / `keybind:` prefix.
     if let Some(rest) = line.strip_prefix("keybind") {
         let rest = rest.trim_start();
         let rest = rest.strip_prefix('=').or_else(|| rest.strip_prefix(':'))?;
         line = rest.trim();
     }
 
-    // Split trigger=action on the first '='.
     let eq = line.find('=')?;
     let trigger = line[..eq].trim();
     let action = line[eq + 1..].trim();
@@ -71,7 +69,6 @@ fn parse_trigger(trigger: &str) -> Option<KeyChord> {
     let mut shift = false;
     let mut key: Option<String> = None;
 
-    // Split on '+', but a trailing '+' means the key itself is '+'.
     let tokens = split_trigger_tokens(trigger);
     for tok in tokens {
         match tok.to_ascii_lowercase().as_str() {
@@ -80,7 +77,6 @@ fn parse_trigger(trigger: &str) -> Option<KeyChord> {
             "alt" | "opt" | "option" => alt = true,
             "shift" => shift = true,
             other => {
-                // Last non-modifier token wins as the key.
                 key = Some(other.to_string());
             }
         }
@@ -100,9 +96,6 @@ fn split_trigger_tokens(trigger: &str) -> Vec<String> {
     for (i, &c) in chars.iter().enumerate() {
         if c == '+' {
             if cur.is_empty() {
-                // A '+' with nothing before it is the literal '+' key.
-                // Only treat it as the key when it is not a separator between
-                // two names (i.e. previous char was already a separator).
                 let is_trailing_or_double = i + 1 == chars.len() || chars[i + 1] == '+';
                 if is_trailing_or_double || tokens.is_empty() {
                     tokens.push("+".to_string());

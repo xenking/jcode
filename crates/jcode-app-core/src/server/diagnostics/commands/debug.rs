@@ -189,9 +189,6 @@ pub(super) async fn handle_debug_client(
         // shared request reservation here would make it reject its own request.
         let transfer_control = matches!(&request, Request::DebugCommand { command, .. }
             if command.trim().starts_with("group_transfer:") || command.trim().starts_with("server:group_transfer:"));
-        // An event subscription is a passive stream that stays open for the
-        // life of the observer (status bars, dashboards). Reserving activity
-        // for it would block every group transfer until the observer exits.
         let read_only_probe = matches!(&request, Request::Ping { .. })
             || matches!(&request, Request::DebugCommand { command, .. }
                 if is_event_subscription_command(command));
@@ -347,12 +344,10 @@ pub(super) async fn handle_debug_client(
                     continue;
                 }
 
-                // Parse namespaced command
                 let (namespace, cmd) = parse_namespaced_command(&command);
 
                 let result = match namespace {
                     "client" => {
-                        // Forward to TUI client
                         let mut response_rx = client_debug_response_tx.subscribe();
                         let mut attempts = 0usize;
 
@@ -369,7 +364,6 @@ pub(super) async fn handle_debug_client(
                             };
 
                             if tx.send((id, cmd.to_string())).is_ok() {
-                                // Wait for response with timeout
                                 let timeout = tokio::time::Duration::from_secs(30);
                                 match tokio::time::timeout(timeout, async {
                                     loop {
@@ -440,7 +434,6 @@ pub(super) async fn handle_debug_client(
                         Ok("Session is stopped".to_string())
                     }
                     _ => {
-                        // Server commands (default)
                         match super::group_transfer::handle(
                             cmd,
                             &sessions,

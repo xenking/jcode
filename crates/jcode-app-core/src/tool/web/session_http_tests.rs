@@ -28,7 +28,6 @@ fn effective_proxy_layering_aliases_empty_fallback_and_cgi() {
     assert_eq!(config.http.as_deref(), Some("http://all"));
     assert_eq!(config.https.as_deref(), Some("http://daemon"));
     assert_eq!(config.no.as_deref(), Some("session.test"));
-    // Exact-key layering means an inherited uppercase alias still wins.
     let config = resolve(&env(&[("https_proxy", "http://lower")])).unwrap();
     assert_eq!(config.https.as_deref(), Some("http://daemon"));
     let config = resolve(&env(&[

@@ -11,7 +11,6 @@ use jcode_message_types::ContentBlock;
 use serde_json::Value;
 use std::collections::HashMap;
 
-// The transport caps the entire JSON envelope at 32 MiB.
 const HISTORY_BYTES: usize = 30 * 1024 * 1024;
 const SUMMARY_PREFIX: &str = "## Previous Conversation Summary\n\n";
 
@@ -142,7 +141,6 @@ fn native_rows(history: Vec<Value>) -> (Vec<Row>, bool) {
             if text.trim().is_empty() && media.is_empty() {
                 continue;
             }
-            // Empty rows are discarded by the mobile reducer, including their images.
             let prompt = if text.trim().is_empty() {
                 "[Attachment]"
             } else {

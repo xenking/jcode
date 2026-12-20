@@ -1,5 +1,3 @@
-// Cross-session prompt history + Ctrl+R reverse search tests
-// ====================================================================
 
 #[test]
 fn test_prompt_history_records_only_new_prompts_and_moves_repeats_to_front() {
@@ -7,7 +5,7 @@ fn test_prompt_history_records_only_new_prompts_and_moves_repeats_to_front() {
 
     app.record_prompt_history("first");
     app.record_prompt_history("second");
-    app.record_prompt_history("first"); // repeat: moves to front, no duplicate
+    app.record_prompt_history("first");
 
     let history = app.persisted_prompt_history.clone().unwrap();
     assert_eq!(history, vec!["second".to_string(), "first".to_string()]);
@@ -162,7 +160,6 @@ fn test_prompt_history_skips_pending_login_input() {
 #[test]
 fn test_up_arrow_recalls_prompts_from_previous_sessions() {
     let mut app = create_test_app();
-    // Persisted history from earlier sessions, oldest first.
     app.persisted_prompt_history = Some(vec![
         "old session prompt".to_string(),
         "newer old prompt".to_string(),
@@ -211,7 +208,6 @@ fn test_ctrl_r_opens_history_search_and_enter_inserts_selection() {
     app.handle_key(KeyCode::Char('r'), KeyModifiers::CONTROL)
         .unwrap();
     assert!(app.prompt_history_search.is_some());
-    // Readline-style: no results until the user types a query.
     assert!(
         app.prompt_history_search
             .as_ref()
@@ -227,7 +223,6 @@ fn test_ctrl_r_opens_history_search_and_enter_inserts_selection() {
     }
     let state = app.prompt_history_search.as_ref().unwrap();
     assert_eq!(state.matches, vec!["fix the login bug".to_string()]);
-    // The selected match previews live in the input line.
     assert_eq!(app.input, "fix the login bug");
 
     app.handle_key(KeyCode::Enter, KeyModifiers::empty())
@@ -248,7 +243,6 @@ fn test_history_search_esc_cancels_without_touching_input() {
         .unwrap();
     assert!(app.prompt_history_search.is_some());
 
-    // Typing a matching query previews the match in the input line...
     for c in "some".chars() {
         app.handle_key(KeyCode::Char(c), KeyModifiers::empty())
             .unwrap();
@@ -273,8 +267,6 @@ fn test_history_search_up_down_moves_selection() {
 
     app.handle_key(KeyCode::Char('r'), KeyModifiers::CONTROL)
         .unwrap();
-    // Type a query matching all three prompts; newest-first order is
-    // [gamma, beta, alpha].
     for c in "prompt".chars() {
         app.handle_key(KeyCode::Char(c), KeyModifiers::empty())
             .unwrap();
@@ -286,7 +278,6 @@ fn test_history_search_up_down_moves_selection() {
     assert_eq!(app.prompt_history_search.as_ref().unwrap().selected, 1);
     assert_eq!(app.input, "prompt beta");
 
-    // Ctrl+R again also steps older (readline muscle memory).
     app.handle_key(KeyCode::Char('r'), KeyModifiers::CONTROL)
         .unwrap();
     assert_eq!(app.prompt_history_search.as_ref().unwrap().selected, 2);
@@ -296,7 +287,6 @@ fn test_history_search_up_down_moves_selection() {
         .unwrap();
     assert_eq!(app.prompt_history_search.as_ref().unwrap().selected, 1);
 
-    // Enter keeps the selected (middle) match in the input line.
     app.handle_key(KeyCode::Enter, KeyModifiers::empty())
         .unwrap();
     assert_eq!(app.input, "prompt beta");
@@ -309,13 +299,11 @@ fn test_prompt_history_file_roundtrip_dedupes_and_caps() {
 
     crate::tui::app::prompt_history::append_to_path(&path, "one");
     crate::tui::app::prompt_history::append_to_path(&path, "two");
-    crate::tui::app::prompt_history::append_to_path(&path, "one"); // repeat
+    crate::tui::app::prompt_history::append_to_path(&path, "one");
 
     let loaded = crate::tui::app::prompt_history::load_from_path(&path);
-    // Dedupe keeps the most recent occurrence.
     assert_eq!(loaded, vec!["two".to_string(), "one".to_string()]);
 
-    // Multiline prompts survive the JSONL roundtrip.
     crate::tui::app::prompt_history::append_to_path(&path, "multi\nline\nprompt");
     let loaded = crate::tui::app::prompt_history::load_from_path(&path);
     assert_eq!(loaded.last().unwrap(), "multi\nline\nprompt");
@@ -337,8 +325,6 @@ fn test_submit_input_records_prompt_history() {
 
 #[test]
 fn test_history_search_overlay_renders_matches_in_frame() {
-    // Create the app before taking the render lock: create_test_app acquires
-    // the same non-reentrant lock internally to clear render state.
     let mut app = create_test_app();
     let _lock = crate::tui::ui::render_state_test_lock();
     app.persisted_prompt_history = Some(vec![
@@ -361,7 +347,6 @@ fn test_history_search_overlay_renders_matches_in_frame() {
         rendered.contains("history search"),
         "overlay header missing from frame:\n{rendered}"
     );
-    // No results are shown until the user types a query.
     assert!(
         rendered.contains("type to search history"),
         "empty-query hint missing from frame:\n{rendered}"
@@ -371,7 +356,6 @@ fn test_history_search_overlay_renders_matches_in_frame() {
         "matches should be hidden before a query is typed:\n{rendered}"
     );
 
-    // Filter down to one match and re-render.
     for c in "parser".chars() {
         app.handle_key(KeyCode::Char(c), KeyModifiers::empty())
             .unwrap();

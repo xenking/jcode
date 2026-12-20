@@ -18,7 +18,6 @@ fn stalled_process_emits_watchdog_stall_event() {
     let _work = jcode_logging::watchdog::begin_work("probe.phase");
     jcode_logging::watchdog::set_detail("probe detail");
 
-    // Simulate the hang: work is in flight (guard alive) but no beats follow.
     let deadline = Instant::now() + Duration::from_secs(20);
     let mut found = false;
     while Instant::now() < deadline {

@@ -32,7 +32,6 @@ fn decision_event_names_the_session_and_keeps_the_pending_move() {
         })]
     );
 
-    // Daemon frames leave the optional fields out when empty.
     let frames = state.legacy_event_to_api(&json!({
         "type": "routing_decision", "account": "claude:team", "reason": "priority 1",
     }));
@@ -244,7 +243,6 @@ fn intent_replies_with_the_status_text_and_surfaces_daemon_errors() {
     );
     let legacy_id = frame["id"].as_u64().unwrap();
 
-    // The daemon's receipt is not the reply.
     assert!(
         state
             .legacy_event_to_api(&json!({"type": "ack", "id": legacy_id}))

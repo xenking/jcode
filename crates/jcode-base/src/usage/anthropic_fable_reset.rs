@@ -245,7 +245,6 @@ pub(super) async fn redeem_with(
     root: &std::path::Path,
     spend: Spend<'_>,
 ) -> Result<bool> {
-    // The profile and usage requests use the exact same pinned token.
     let profile = get_json(client, &format!("{base}/api/oauth/profile"), token).await?;
     let (account, organization) = profile_identity(&profile)?;
     std::fs::create_dir_all(root)?;
@@ -258,8 +257,6 @@ pub(super) async fn redeem_with(
         .read(true)
         .write(true)
         .open(root.join(format!("{key}.lock")))?;
-    // Wait asynchronously for another agent rather than triggering failover
-    // while its claim is in flight. Errors are not mistaken for contention.
     let started = std::time::Instant::now();
     let mut waited = false;
     loop {
@@ -278,8 +275,6 @@ pub(super) async fn redeem_with(
     let Some(before) = status(client, base, token).await? else {
         return Ok(false);
     };
-    // A concurrent claimant cleared the quota. Retry is safe without spending
-    // anything or erasing its possibly uncertain durable journal.
     if matches!(spend, Spend::Automatic(ResetMode::AtWall))
         && waited
         && !before.at_limit
@@ -319,7 +314,6 @@ pub(super) async fn redeem_with(
         .as_bytes(),
     )?;
     journal.sync_all()?;
-    // Persist the directory entry before a non-refundable mutation.
     #[cfg(unix)]
     std::fs::File::open(root)?.sync_all()?;
     let _invalidate = InvalidateOnDrop(label);
@@ -361,8 +355,6 @@ pub(super) async fn redeem_with(
         }
         return Ok(false);
     }
-    // A confirmed claim is the whole answer for a saved reset: it may be
-    // spent with no limit reached, so there is no wall left to verify clear.
     if saved {
         std::fs::remove_file(&marker)?;
         return Ok(true);
@@ -373,8 +365,6 @@ pub(super) async fn redeem_with(
     if after.at_limit || !after.exhausted.is_empty() {
         return Ok(false);
     }
-    // Only a confirmed successful claim plus fresh clear quota permits another
-    // future automatic spend. Unknown outcomes remain suppressed across restarts.
     std::fs::remove_file(&marker)?;
     Ok(true)
 }
@@ -420,10 +410,8 @@ mod tests {
         let mut value = fixture();
         value.at_limit = false;
         value.exhausted.clear();
-        // Nine minutes left: inside the ten-minute sweep.
         assert!(expiring_grant(&value, now, 600).is_some());
         assert!(eligible_grant(&value, now).is_none(), "not at the wall");
-        // Eleven minutes left: not yet.
         let early = now - chrono::Duration::minutes(2);
         assert!(expiring_grant(&value, early, 600).is_none());
         // The provider's own `usable_now` still decides.

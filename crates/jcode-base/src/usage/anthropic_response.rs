@@ -126,8 +126,6 @@ mod tests {
                     disk_cache::store_error_with_hint(key, "Usage API error (429)", Some("3600"));
                 let deadline = before.refresh_after.unwrap();
                 record_anthropic_response_limits("fixture", Some("passive-recovery"), &headers());
-                // Simulate a different process recording the headers while
-                // this daemon retains the earlier failure in memory.
                 store_anthropic_usage(key.into(), before);
                 assert!(
                     cached_or_shared_anthropic_usage(key)

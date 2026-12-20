@@ -96,8 +96,6 @@ impl PreparedInput {
     }
 }
 
-// Roughly 500k English words at ~6 bytes/word including spaces. This is still
-// low enough to avoid multi-megabyte submit-path hangs while allowing very large logs.
 pub(super) const MAX_SUBMITTED_TEXT_BYTES: usize = 3 * 1024 * 1024;
 const READING_CLIPBOARD: &str = "Reading clipboard...";
 
@@ -243,8 +241,6 @@ fn strip_osc_color_replies(input: &str, cursor: usize) -> Option<(String, usize)
             continue;
         }
         let mut start = semi - 2;
-        // A third leading digit means this is some other number, not `1N`,
-        // unless it is the tail of a reply we just matched.
         let follows_reply = ranges.last().is_some_and(|&(_, end)| end == start);
         if start > 0 && bytes[start - 1].is_ascii_digit() && !follows_reply {
             continue;
@@ -270,9 +266,6 @@ fn strip_osc_color_replies(input: &str, cursor: usize) -> Option<(String, usize)
             continue;
         }
         pos += width;
-        // Later components take exactly `width` digits, so a second reply
-        // glued onto the last one (`f4f411;rgb:...`) still splits cleanly,
-        // while a component that is still arriving is too short to match.
         let mut components = 1;
         while components < wanted && bytes.get(pos) == Some(&b'/') && hex_run(pos + 1) >= width {
             pos += 1 + width;
@@ -354,9 +347,6 @@ fn insert_input_text_with_undo(app: &mut App, text: &str, typed: bool) {
         app.remember_input_undo_state();
     }
 
-    // After a picker command is fully typed (or completed without a trailing
-    // space), the next printable character starts its filter. Insert the
-    // separator instead of extending the command token and closing the picker.
     if at_end
         && matches!(app.input.trim_start(), "/login" | "/model" | "/models")
         && !text.starts_with(char::is_whitespace)
@@ -735,7 +725,6 @@ pub(super) fn try_queue_command(app: &mut App) -> bool {
     }
     let prepared = take_prepared_input(app);
     app.reset_tab_completion();
-    // Close any picker preview the command text opened (e.g. `/model`).
     app.sync_model_picker_preview_from_input();
     let command = prepared.expanded.trim().to_string();
     app.set_status_notice(format!("Queued {} to run after this turn", command));
@@ -914,8 +903,6 @@ pub(super) fn retrieve_pending_message_for_edit(app: &mut App) -> bool {
             if count == 1 { "" } else { "s" }
         ));
     } else if let Some(mut command) = app.queued_commands.pop() {
-        // Commands are recalled one at a time (newest first): joining several
-        // would turn them into a single malformed command.
         if let Some(images) = app.queued_command_attachments.pop() {
             offset_image_markers(&mut command, images.len(), app.pending_images.len());
             app.pending_images.extend(images);
@@ -1151,8 +1138,6 @@ pub(super) fn delete_input_to_end(app: &mut App) {
 
 fn handle_super_key(app: &mut App, code: KeyCode) -> bool {
     match code {
-        // Cmd+5 toggles the onboarding rehearsal (the real first-run flow, run
-        // as if jcode were new on this machine).
         KeyCode::Char('5') => {
             app.toggle_onboarding_simulator();
             true
@@ -1184,9 +1169,6 @@ fn handle_super_key(app: &mut App, code: KeyCode) -> bool {
             paste_from_clipboard(app);
             true
         }
-        // Cmd+L mirrors Ctrl+L: terminal-style clear (blank spacer pushes
-        // the transcript up into scrollback; terminals that forward Command
-        // report it as Super+L).
         KeyCode::Char('l') => {
             app.clear_view_terminal_style();
             true
@@ -1251,7 +1233,6 @@ pub(super) fn handle_ctrl_alt_word_navigation(
 
 pub(super) fn handle_alt_key(app: &mut App, code: KeyCode) -> bool {
     match code {
-        // Alt/Option+Left/Right move by word, matching Alt+B / Alt+F.
         KeyCode::Left | KeyCode::Char('b') => {
             app.cursor_pos = app.find_word_boundary_back();
             true
@@ -1640,7 +1621,6 @@ impl App {
             }
             return;
         }
-        // Record the event if recording is active
         use crate::tui::test_harness::{TestEvent, record_event};
         let modifiers: Vec<String> = {
             let mut mods = vec![];

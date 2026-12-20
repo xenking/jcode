@@ -93,8 +93,6 @@ fn persistent_compaction_starts_a_new_window_and_replays_its_native_deadline() {
     assert_eq!(next["input"][3], deadline);
     assert!(!next["input"].as_array().unwrap().contains(&update()));
 
-    // Without a recorded activation, the visible answer blocks initial
-    // Persistent and the compaction blocks a tool update.
     history.remove(3);
     let (resumed, _, fallback) = api.request_for(&api.model(), &history, &tools, "");
     assert!(fallback.is_none());

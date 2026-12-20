@@ -22,7 +22,6 @@ ADMISSION = ROOT / "scripts/build-admission.py"
 
 class HostAdmission(unittest.TestCase):
     def test_macos_admits_build_with_reclaimable_cache(self):
-        # Reported rollout counters, with the file-backed count from a follow-up on the same Mac.
         stats = b"""Mach Virtual Memory Statistics: (page size of 16384 bytes)
 Pages free:                                     7736.
 Pages active:                                1226128.

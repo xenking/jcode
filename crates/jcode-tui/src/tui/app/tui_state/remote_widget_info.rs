@@ -151,12 +151,6 @@ impl App {
                     .map(|started| started.elapsed())
                     .unwrap_or_default();
 
-                // Routine bootstrap phases (connecting, then loading the
-                // session history) should not repaint the header when we
-                // already know which model this session runs: the pre-settle
-                // flicker ("model -> loading session… -> model") reads as
-                // instability. Keep showing the model and only surface the
-                // phase label once it overstays its expected budget.
                 match phase {
                     super::super::RemoteStartupPhase::Connecting if effective_model.is_some() => {
                         return effective_model.clone();

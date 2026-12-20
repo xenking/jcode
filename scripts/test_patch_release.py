@@ -96,7 +96,6 @@ class PatchTests(unittest.TestCase):
         for _ in range(4):
             worker.tick(self.root)
         self.assertEqual(json.loads(first.read_text())['tag'], 'v1.2.3')
-        # Same code again ships nothing new: recorded as included, no extra release.
         for later in (second, third):
             self.assertEqual(json.loads(later.read_text())['detail'], 'Included in v1.2.3')
         self.assertFalse(worker.pending(self.root))
@@ -165,7 +164,7 @@ class PatchTests(unittest.TestCase):
         with patch.object(worker, 'git', lose_response), self.assertRaises(TimeoutError):
             worker.tick(self.root)
         pinned = git(self.origin, 'rev-parse', 'master')
-        self.queue(1, 'gateway')  # an older journal receipt arrived during the outage
+        self.queue(1, 'gateway')
         def disconnect(*args):
             self.simulate(*args)
             raise TimeoutError('watch disconnected')
@@ -178,7 +177,6 @@ class PatchTests(unittest.TestCase):
         self.assertEqual(git(self.origin, 'rev-parse', 'master'), pinned)
         self.assertEqual(git(self.origin, 'rev-parse', 'v1.2.3^{}'), pinned)
         worker.tick(self.root)
-        # The late older receipt is for code already in v1.2.3: no second release.
         self.assertEqual(self.latest, 'v1.2.3')
         self.assertFalse(worker.pending(self.root))
 
@@ -202,8 +200,6 @@ class PatchTests(unittest.TestCase):
                            check=True, timeout=25, capture_output=True, text=True)
         self.driver.side_effect = release
         state = self.queue()
-        # Red CI is advisory: the tag is pushed anyway. This fake also fails the
-        # release workflow, which still blocks until it is rerun green.
         with self.assertRaises(worker.ci.Rejected):
             worker.tick(self.root)
         self.assertTrue(git(self.origin, 'tag', '--list', 'v1.2.3'))

@@ -35,8 +35,6 @@ function mainDb(env) {
 const WEB_EVENTS = ["web_pageview", "web_cta_click", "web_vital", "web_error"];
 const INSTALL_FUNNEL_EVENTS = ["install_funnel"];
 
-// Token subscription plan lifecycle events, plus account_linked, the
-// analytics<->account join anchor (telemetry_id + account_id).
 const SUBSCRIPTION_EVENTS = [
   "subscription_login",
   "subscription_activated",
@@ -63,8 +61,6 @@ const CLI_EVENTS = [
   "usage_report",
 ];
 
-// Jcode Desktop fleet events: daily active ping, observed version change, and
-// self-update attempt outcome. `version` is the Desktop version.
 const DESKTOP_EVENTS = ["desktop_active", "desktop_upgrade", "desktop_update"];
 
 const KNOWN_EVENTS = [
@@ -117,8 +113,6 @@ const WEB_ALLOWED_ORIGINS = new Set([
 const D1_SOFT_LIMIT_BYTES = 8_000_000_000;
 const D1_HARD_LIMIT_BYTES = 10_000_000_000;
 const EMERGENCY_PRUNE_COOLDOWN_MS = 10 * 60 * 1000;
-// Best-effort per-isolate state (resets on isolate recycle, which is fine:
-// the next request re-observes the size from its own insert result).
 const dbPressure = new WeakMap();
 function pressureFor(env) {
   if (!dbPressure.has(env.DB)) {
@@ -143,7 +137,6 @@ function pressureFor(env) {
 // repurpose a position, or historical queries silently read the wrong field).
 // ---------------------------------------------------------------------------
 const FIREHOSE_SCHEMA = {
-  // blob1..blob20 (strings)
   blobs: [
     "event",
     "version",
@@ -166,7 +159,6 @@ const FIREHOSE_SCHEMA = {
     "turn_end_reason",
     "from_version",
   ],
-  // double1..double20 (numbers)
   doubles: [
     "is_ci",
     "is_git_checkout",
@@ -205,8 +197,6 @@ const FIREHOSE_SCHEMA = {
 // here: never reorder or repurpose a position.
 // ---------------------------------------------------------------------------
 const FIREHOSE_WEB_SCHEMA = {
-  // blob1..blob20 (strings); full. Append-only: metric_name, rating, and
-  // error_kind were added in migration 0018 without moving existing fields.
   blobs: [
     "event",
     "version",
@@ -229,15 +219,10 @@ const FIREHOSE_WEB_SCHEMA = {
     "rating",
     "error_kind",
   ],
-  // double1..double20 (numbers); metric_value was appended as double2.
   doubles: ["is_ci", "metric_value"],
-  // index1 (sampling key): visitor_id for web events, telemetry_id otherwise.
   indexes: ["visitor_id_or_telemetry_id"],
 };
 
-// Sponsored discovery gets a dedicated dataset. The main CLI firehose is at
-// Analytics Engine's 20 blob / 20 double limit, and discovery dimensions need
-// to remain independently queryable for reliability and funnel analysis.
 const FIREHOSE_DISCOVERY_SCHEMA = {
   blobs: [
     "event", "version", "os", "arch", "build_channel", "event_id",
@@ -251,10 +236,6 @@ const FIREHOSE_DISCOVERY_SCHEMA = {
   ],
 };
 
-// Install conversion events need their opaque join key in the outage-resistant
-// firehose. The general and web datasets are both at their positional limits,
-// so this dedicated dataset preserves the complete 90-day funnel when D1 is
-// unavailable or temporarily full.
 const FIREHOSE_INSTALL_SCHEMA = {
   blobs: [
     "event", "event_id", "conversion_id", "stage", "outcome", "source",
@@ -272,12 +253,9 @@ const FIREHOSE_INSTALL_SCHEMA = {
 const FIREHOSE_GEO_SCHEMA = {
   blobs: ["event", "country", "version", "os", "arch", "build_channel"],
   doubles: ["is_ci"],
-  // index1: telemetry_id, so adaptive sampling stays per user.
   indexes: ["telemetry_id"],
 };
 
-// Cloudflare sets request.cf.country to "XX" for unknown clients and "T1" for
-// Tor exit nodes. Normalize to a 2-letter uppercase code or null.
 const NON_COUNTRY_CODES = new Set(["XX", "T1"]);
 
 function normalizeCountry(value) {
@@ -331,7 +309,6 @@ function writeConcurrencyFirehose(env, body) {
       "active_sessions_at_start", "other_active_sessions_at_start", "max_concurrent_sessions",
       "root_sessions_at_start", "child_sessions_at_start", "max_concurrent_root_sessions",
       "max_concurrent_child_sessions", "multi_sessioned"].map((key) => detail[key] ?? 0);
-    // Reject an oversized point, never silently truncate its counts/raw JSON.
     const encoder = new TextEncoder();
     if (blobs.reduce((sum, blob) => sum + encoder.encode(blob).length, 0) > 16 * 1024
       || encoder.encode(String(body.id)).length > 96) {
@@ -412,7 +389,6 @@ function writeFirehose(env, body) {
       indexes: [String(body.id || "").slice(0, 96)],
       blobs: FIREHOSE_SCHEMA.blobs.map((name) => {
         const value = body[name];
-        // Cap each blob defensively: AE limits total blob bytes per point.
         return value == null ? "" : String(value).slice(0, 200);
       }),
       doubles: FIREHOSE_SCHEMA.doubles.map((name) => {
@@ -520,8 +496,6 @@ export default {
       });
     }
 
-    // Monitoring endpoint: database size vs the soft limit, so cap pressure
-    // is observable before inserts start failing.
     if (request.method === "GET" && url.pathname === "/v1/health") {
       try {
         const probe = await env.DB.prepare("SELECT 1").run();
@@ -647,8 +621,6 @@ export default {
       }
     }
 
-    // Firehose first: even if D1 is at its size cap, the raw event is
-    // recorded in Analytics Engine and the day is reconstructable.
     const firehoseOk = writeFirehose(env, body);
 
     let durableOk = true;
@@ -665,9 +637,6 @@ export default {
         `d1 insert failed for ${body.event} (db_size=${pressureFor(storeEnv).size})`,
         err?.message || err,
       );
-      // A full/limit failure means the internal free-page pool is exhausted
-      // (June 2026 failure mode). Prune NOW so telemetry recovers within
-      // minutes instead of staying dead until someone notices.
       if (isDbFullError(err) && ctx && typeof ctx.waitUntil === "function") {
         maybeScheduleEmergencyPrune(storeEnv, ctx, true);
       }
@@ -742,7 +711,6 @@ export default {
           try {
             observeDbSize(await store.DB.prepare("SELECT 1").run(), store);
           } catch {
-            // ignore: size stays at last observation
           }
           if (pressureFor(store).size >= D1_SOFT_LIMIT_BYTES) {
             await emergencyPrune(store);
@@ -1043,9 +1011,6 @@ const RETENTION_DAYS = {
 };
 
 const PRUNE_BATCH_LIMIT = 2000;
-// Two 2k batches per family each hour allow 96k expired rows/day/family,
-// about 4x the busiest family's 24k/day measured on 2026-11-13. Small batches
-// reduce D1 CPU bursts while leaving room for both stores and emergency passes.
 const PRUNE_MAX_BATCHES_PER_FAMILY = 2;
 
 async function runRetentionStatement(statement) {
@@ -1070,8 +1035,6 @@ async function pruneOldEvents(env, options = {}) {
   for (const table of ["web_details", "install_details"]) {
     try {
       for (let batch = 0; batch < maxBatches; batch++) {
-        // Drive this from the small, partially indexed detail table. An IN
-        // subquery over old events materializes millions of unrelated IDs.
         const result = await runRetentionStatement(env.DB.prepare(
           `UPDATE ${table} SET conversion_id = NULL WHERE rowid IN (
              SELECT detail.rowid FROM ${table} AS detail
@@ -1148,7 +1111,6 @@ async function pruneOldEvents(env, options = {}) {
         }
       }
       try {
-        // Delete detail children first so the events FK never blocks the prune.
         await runRetentionStatement(env.DB.prepare(
           `DELETE FROM turn_details WHERE event_id IN (
              SELECT event_id FROM events
@@ -1289,8 +1251,6 @@ async function insertEvent(env, body) {
       ["arch", body.arch],
       ["account_id", body.account_id || null],
       ["tier", body.tier || null],
-      // Subscription events reuse the generic model_start column for the
-      // routed model (new event types; no historical rows are re-read).
       ["model_start", body.model || null],
       ...common,
     ].filter(([name]) => columns.has(name)));
@@ -1680,9 +1640,6 @@ async function recordDailyActivity(env, body) {
 
   const activityDate = new Date().toISOString().slice(0, 10);
   const meaningful = isMeaningfulLifecycleEvent(body) ? 1 : 0;
-  // ci_release means the artifact was built by CI/CD, not that this execution
-  // happened on a runner. Runtime automation is represented independently by
-  // is_ci and CI-built official binaries still count as release usage.
   const release = ["release", "ci_release"].includes(body.build_channel) ? 1 : 0;
   const meaningfulRelease = meaningful && release ? 1 : 0;
   const isCi = boolToInt(body.is_ci);
@@ -1761,8 +1718,6 @@ async function recordCountryDaily(env, body) {
         last_seen_at = datetime('now')
     `).bind(activityDate, body.country, body.event, boolToInt(body.is_ci)).run();
   } catch (err) {
-    // Databases predating migration 0022 have no country_daily table; never
-    // fail the canonical event insert over the geo rollup.
     console.warn("country rollup failed", err?.message || err);
   }
 }
@@ -2168,8 +2123,6 @@ function normalizeWebEvent(body) {
   if (body.placement != null && !new Set(["hero", "sticky"]).has(body.placement)) {
     return "Invalid install placement";
   }
-  // Error payloads are classification-only. Never retain messages, stacks,
-  // filenames, or full URLs even if a caller includes them.
   for (const field of ["message", "error_message", "stack", "url", "filename", "source_url"]) {
     delete body[field];
   }
@@ -2243,9 +2196,6 @@ function normalizeInstallFunnelEvent(body) {
   return null;
 }
 
-// Normalize a token-subscription event in place. account_id is required for
-// all of them; account_linked is the analytics<->account join event and also
-// requires the telemetry id. Returns an error string or null.
 function normalizeSubscriptionEvent(body) {
   if (typeof body.account_id !== "string" || body.account_id.length === 0) {
     return "Missing account_id";

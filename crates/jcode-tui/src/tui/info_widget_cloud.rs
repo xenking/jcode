@@ -14,7 +14,6 @@ fn fit(line: Line<'static>, width: u16) -> Line<'static> {
     if width == 0 {
         return Line::default();
     }
-    // Cut at the widget edge with no ellipsis so every cell carries content.
     let mut left = usize::from(width);
     let mut spans = Vec::new();
     for span in line.spans {
@@ -27,7 +26,6 @@ fn fit(line: Line<'static>, width: u16) -> Line<'static> {
             text.push(ch);
             left -= cells;
         }
-        // Never let unstyled text fall back to the terminal's pure white.
         let style = if span.style.fg.is_none() {
             span.style.patch(value_style())
         } else {

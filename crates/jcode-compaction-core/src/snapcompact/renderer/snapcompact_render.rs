@@ -81,15 +81,15 @@ const MAX_FRAME_SIZE: u32 = 16384;
 /// behind repeated line copies, 9 is the dim gray ink for tool-output spans.
 const PALETTE: [[u8; 3]; 10] = [
     [255, 255, 255],
-    [109, 2, 2],     // red
-    [109, 53, 2],    // amber
-    [24, 109, 2],    // green
-    [2, 109, 109],   // teal
-    [2, 32, 109],    // blue
-    [75, 2, 109],    // violet
-    [0, 0, 0],       // bw ink
-    [255, 247, 194], // repeat highlight band
-    [128, 128, 128], // dim ink (tool-output spans)
+    [109, 2, 2],
+    [109, 53, 2],
+    [24, 109, 2],
+    [2, 109, 109],
+    [2, 32, 109],
+    [75, 2, 109],
+    [0, 0, 0],
+    [255, 247, 194],
+    [128, 128, 128],
 ];
 const INK_COLORS: usize = 6;
 const INK_BLACK: u8 = 7;
@@ -165,8 +165,6 @@ fn parse_bdf(text: &str, cell_w: usize, cell_h: usize) -> Font {
         } else if let Some(rest) = line.strip_prefix("ENCODING") {
             enc = rest.trim().parse().unwrap_or(-1);
         } else if let Some(rest) = line.strip_prefix("BBX") {
-            // BDF's absent/invalid metrics mean zero extent. Only bundled
-            // assets use this permissive reader, not runtime font downloads.
             let mut parts = rest.split_ascii_whitespace();
             for slot in &mut bbx {
                 *slot = parts.next().and_then(|part| part.parse().ok()).unwrap_or(0);
@@ -369,7 +367,7 @@ const fn place_cell(
     }
     let mut cell = cursor;
     if units == 2 && cols >= 2 && cell % cols == cols - 1 {
-        cell += 1; // pad: never split a wide glyph across two rows
+        cell += 1;
     }
     Some((cell, units, cell + units))
 }
@@ -654,7 +652,7 @@ fn render_bitmap(
     black_ink: bool,
     fallback: &TtfFont,
 ) -> Vec<u8> {
-    let mut pixels = vec![0u8; width * height]; // 0 = white background
+    let mut pixels = vec![0u8; width * height];
     let capacity = grid.cols * grid.rows;
     if capacity == 0 {
         return pixels;
@@ -846,7 +844,7 @@ fn render_doc_bitmap(
     black_ink: bool,
     fallback: &TtfFont,
 ) -> Vec<u8> {
-    let mut pixels = vec![0u8; width * height]; // 0 = white background
+    let mut pixels = vec![0u8; width * height];
     let col_w = grid.cols.saturating_sub(GUTTER) / 2;
     if col_w == 0 || grid.rows == 0 {
         return pixels;
@@ -875,7 +873,7 @@ fn render_doc_bitmap(
                 line += 1;
                 col = 0;
                 if line >= grid.rows * 2 {
-                    break; // past the second column; the caller paginates
+                    break;
                 }
                 continue;
             }
@@ -896,11 +894,11 @@ fn render_doc_bitmap(
         let units = cell_units(code, true);
         let mut cell = col;
         if units == 2 && col_w >= 2 && cell == col_w - 1 {
-            cell += 1; // pad: never split a wide glyph across the column edge
+            cell += 1;
         }
         col = cell + units;
         if cell + units > col_w {
-            continue; // clip past the column width
+            continue;
         }
         let column = line / grid.rows;
         let row = line - column * grid.rows;
@@ -1105,10 +1103,6 @@ fn resize_rgb(src: &[f32], sw: usize, sh: usize, dw: usize, dh: usize) -> Vec<f3
     out
 }
 
-// ============================================================================
-// PNG encoding
-// ============================================================================
-
 /// Pack one-byte-per-pixel palette indices into `bits`-per-pixel PNG
 /// scanline data (big-endian within each byte), remapping each global
 /// palette index through `remap` to its per-frame slot on the way.
@@ -1171,8 +1165,6 @@ fn encode_indexed_png(
     encoder.set_depth(depth);
     encoder.set_palette(Cow::Owned(palette));
     encoder.set_compression(compression);
-    // MUST come after `set_compression`, which resets the filter to the
-    // compression level's default (`Adaptive` for `Balanced`/`High`).
     encoder.set_filter(png::FilterType::NoFilter);
     let mut writer = encoder
         .write_header()
@@ -1210,10 +1202,6 @@ fn encode_rgb_png(
         .map_err(|err| SnapcompactError::Render(format!("Failed to finish PNG stream: {err}")))?;
     Ok(out)
 }
-
-// ============================================================================
-// Entry point
-// ============================================================================
 
 /// Shape options for one snapcompact frame.
 
@@ -1398,9 +1386,6 @@ fn render_snapcompact_png_profiled(
             let stretch =
                 options.stretch != Some(false) && (target_w, target_h) != (natural_w, natural_h);
             if !stretch {
-                // Indexed path: rasterize straight onto the frame at the requested
-                // cell box (the natural cell, or natural glyphs on a padded pitch
-                // when `stretch: false`).
                 let pixels = if doc {
                     render_doc_bitmap(&text, size, height, font, &grid, black_ink, fallback)
                 } else {
@@ -1636,7 +1621,6 @@ mod tests {
 
     #[test]
     fn bitmap_inks_sentences_and_caps_capacity() {
-        // 40px -> 8 cols x 5 rows = 40 cells (5x8 font).
         let grid = Grid {
             cols: 8,
             rows: 5,
@@ -1650,7 +1634,6 @@ mod tests {
         assert!(inks.contains(&2), "second sentence should use ink 2");
         assert!(!inks.contains(&3), "no third sentence ink expected");
 
-        // Overflow input renders without panicking and stays in-bounds.
         let overflow = render_bitmap(&"x".repeat(100), 40, 40, &FONT_5X8, &grid, false);
         assert_eq!(overflow.len(), 40 * 40);
     }
@@ -1689,7 +1672,6 @@ mod tests {
             inks.contains(&INK_BLACK),
             "post-span text must return to black"
         );
-        // Markers are zero-width: glyphs land in the same cells as without them.
         let plain = render_bitmap("ABCD", 64, 64, &FONT_8X8, &grid, true);
         for (i, (a, b)) in pixels.iter().zip(&plain).enumerate() {
             assert_eq!(
@@ -1702,7 +1684,6 @@ mod tests {
 
     #[test]
     fn line_repeat_duplicates_rows_on_highlight_bands() {
-        // 64px, 8x8 font, repeat 2 -> 8 cols x 4 unique rows.
         let grid = Grid {
             cols: 8,
             rows: 4,
@@ -1711,13 +1692,10 @@ mod tests {
             cell_h: 8,
         };
         let pixels = render_bitmap("ABCDEFGH", 64, 64, &FONT_8X8, &grid, true);
-        // Copy band (rows 8..16) carries the highlight background.
         assert!(
             pixels[9 * 64..10 * 64].contains(&BG_REPEAT),
             "duplicate band must be highlighted"
         );
-        // Identical glyph ink in both copies: compare full 8-row bands modulo
-        // background.
         for y in 0..8 {
             for x in 0..64 {
                 let a = pixels[y * 64 + x];
@@ -1740,7 +1718,6 @@ mod tests {
             cell_w: 8,
             cell_h: 8,
         };
-        // The block's black fill beats both the dim span and the sent hues.
         let pixels = render_bitmap("\u{e}a\u{2588}b\u{f}", 64, 64, &FONT_8X8, &grid, false);
         for copy in 0..2 {
             for y in copy * 8..(copy + 1) * 8 {
@@ -1763,7 +1740,6 @@ mod tests {
 
     #[test]
     fn doc_full_block_fills_cell() {
-        // col_w = (13 - GUTTER) / 2 = 5; block at line 0, cell 1 -> x 8..16.
         let grid = Grid {
             cols: 13,
             rows: 2,
@@ -1803,7 +1779,6 @@ mod tests {
             )
             .unwrap(),
         );
-        // PNG color type lives at byte 25 of the IHDR: 3 = indexed.
         assert_eq!(native[25], 3);
 
         let stretched = png_bytes(
@@ -1819,7 +1794,6 @@ mod tests {
             )
             .unwrap(),
         );
-        // 2 = truecolor RGB.
         assert_eq!(stretched[25], 2);
         let legacy = png_bytes(render_snapcompact_png_sync("Hi. Ok.".into(), opts(40)).unwrap());
         assert_eq!(
@@ -1846,8 +1820,6 @@ mod tests {
 
     #[test]
     fn indexed_png_narrows_palette_and_bit_depth() {
-        // IHDR bit depth lives at byte 24; PLTE length is the chunk length
-        // word 8 bytes after the "PLTE" tag position.
         fn depth_and_palette(png: &[u8]) -> (u8, usize) {
             let tag = png
                 .windows(4)
@@ -1857,7 +1829,6 @@ mod tests {
             (png[24], len / 3)
         }
 
-        // Plain bw, no dim/band/repeat: background + black ink = 1-bit.
         let bw = png_bytes(
             render_snapcompact_png_sync(
                 "Hello world. Again.".into(),
@@ -1872,7 +1843,6 @@ mod tests {
         );
         assert_eq!(depth_and_palette(&bw), (1, 2));
 
-        // bw with a dim span and repeat bands: 4 colors = 2-bit.
         let dim = png_bytes(
             render_snapcompact_png_sync(
                 "Read \u{e}the dim part\u{f} now.".into(),
@@ -1888,8 +1858,6 @@ mod tests {
         );
         assert_eq!(depth_and_palette(&dim), (2, 4));
 
-        // Sentence hues exceed 4 colors: stays 4-bit, palette still narrowed
-        // to the inks actually printed (bg + 2 hues here).
         let sent = png_bytes(
             render_snapcompact_png_sync(
                 "Hi. Ok.".into(),
@@ -1998,17 +1966,13 @@ mod tests {
             .unwrap(),
         );
         assert_eq!(png[25], 3, "8on16 must stay indexed");
-        // IHDR width/height live at bytes 16..24, big-endian.
         let dim = |off: usize| u32::from_be_bytes(png[off..off + 4].try_into().unwrap());
-        // "Hello there. General Kenobi!" is 28 chars on a 16-col grid: 2 rows
-        // of the 16px pitch — the height hugs them instead of padding to 128.
         assert_eq!(
             (dim(16), dim(20)),
             (128, 32),
             "declared geometry must match"
         );
 
-        // Glyph ink must sit in the top 13px of every 16px pitch row.
         let grid = Grid {
             cols: 16,
             rows: 8,
@@ -2038,7 +2002,6 @@ mod tests {
 
     #[test]
     fn doc_layout_flows_lines_into_second_column() {
-        // 64px, 8x16 cells -> cols 8, rows 4, col_w = (8 - 3) / 2 = 2.
         let grid = Grid {
             cols: 8,
             rows: 4,
@@ -2047,20 +2010,16 @@ mod tests {
             cell_h: 16,
         };
         let pixels = render_doc_bitmap("A\nB\nC\nD\nE", 64, 64, &FONT_8X13, &grid, true);
-        // Line 4 (the rows+1-th) lands at the second column's x origin:
-        // 1 * (col_w + GUTTER) * cell_w = 40, row band 0.
         let col2 = (0..13).any(|y| (40..48).any(|x| pixels[y * 64 + x] == INK_BLACK));
         assert!(
             col2,
             "fifth line must start at the second column's x origin"
         );
-        // '\n' consumes no cell: line 1 starts back at x 0 in row band 1.
         let row1 = (16..29).any(|y| (0..8).any(|x| pixels[y * 64 + x] == INK_BLACK));
         assert!(
             row1,
             "second line must start at column 0 of the next row band"
         );
-        // One-char lines leave the rest of column 0 and the gutter blank.
         for y in 0..64 {
             for x in 8..40 {
                 assert_eq!(pixels[y * 64 + x], 0, "gutter must stay blank at ({x},{y})");
@@ -2070,7 +2029,6 @@ mod tests {
 
     #[test]
     fn doc_sentence_hue_advances_across_newline_boundary() {
-        // 152px wide: cols 19, col_w = (19 - 3) / 2 = 8.
         let grid = Grid {
             cols: 19,
             rows: 4,
@@ -2087,7 +2045,6 @@ mod tests {
         );
         assert!(!inks.contains(&3), "no third sentence ink expected");
 
-        // Grid mode keeps the space-only rule: no advance across '\n'.
         let gridmode = render_bitmap("Hi.\nOk", 152, 64, &FONT_8X13, &grid, false);
         let inks: Vec<u8> = gridmode.iter().copied().filter(|&p| p != 0).collect();
         assert!(inks.contains(&1));
@@ -2111,11 +2068,8 @@ mod tests {
             font: Some("8x8".into()),
             ..Default::default()
         };
-        // 8 cols of 8x8 cells: 10 chars span 2 rows -> 16px tall.
         assert_eq!(dims(&render("0123456789", opts_8x8())), (64, 16));
-        // Dim toggles are zero-width and must not add a row.
         assert_eq!(dims(&render("\u{e}01234567\u{f}", opts_8x8())), (64, 8));
-        // Capacity-filling text keeps the full grid height.
         assert_eq!(dims(&render(&"x".repeat(64), opts_8x8())), (64, 64));
         // Repeat shapes hug `usedRows * repeat` copy bands.
         let repeated = render(
@@ -2126,7 +2080,6 @@ mod tests {
             },
         );
         assert_eq!(dims(&repeated), (64, 32));
-        // Doc layout counts `\n` lines down the first column.
         let doc = render(
             "Hello there.\nSecond line",
             SnapcompactRenderOptions {
@@ -2140,7 +2093,6 @@ mod tests {
             },
         );
         assert_eq!(dims(&doc), (256, 32));
-        // The stretch path hugs too (RGB output, 6x6 target cells).
         let stretched = render(
             "0123456789ab",
             SnapcompactRenderOptions {
@@ -2167,7 +2119,6 @@ mod tests {
             )
             .is_err()
         );
-        // Indexed doc frame (stretch: false on a padded pitch).
         let doc = png_bytes(
             render_snapcompact_png_sync(
                 "Hello there.\nSecond line".into(),
@@ -2184,7 +2135,6 @@ mod tests {
             .unwrap(),
         );
         assert_eq!(doc[25], 3, "8on16 doc frame must encode indexed");
-        // Doc layout also applies on the stretch path (RGB output).
         let stretched = png_bytes(
             render_snapcompact_png_sync(
                 "Hello there.\nSecond line".into(),

@@ -8,8 +8,6 @@ impl App {
         request: &PendingKvCacheRequest,
         input_tokens: u64,
     ) {
-        // A first fill without a reusable-prefix baseline is not a proven
-        // cache loss, even with an explicit zero read. Do not label it a miss.
         let Some(baseline) = request.baseline.as_ref() else {
             return;
         };
@@ -127,8 +125,6 @@ impl App {
         let shortfall_pct = baseline
             .zip(shortfall)
             .map(|(b, missing)| ratio_pct(missing, b.input_tokens));
-        // Completion-time age includes model generation and tool/transport delay.
-        // Keep it in the existing field, but expose the actual observed idle gap.
         let idle_secs = baseline.zip(request.started_at).and_then(|(b, started)| {
             started
                 .checked_duration_since(b.completed_at)

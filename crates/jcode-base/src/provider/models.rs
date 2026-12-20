@@ -63,8 +63,6 @@ struct PersistedModelCatalogScope {
     observed_at_unix_secs: u64,
 }
 
-// Keep field order identical to PersistedModelCatalogScope. Only the refreshed
-// payload is borrowed, avoiding deep copies made solely for serialization.
 #[derive(Serialize)]
 struct BorrowedScope<'a> {
     models: &'a [String],
@@ -522,8 +520,6 @@ pub fn get_best_available_openai_model() -> Option<String> {
 }
 
 pub fn get_best_available_openai_model_for_scope(scope: &str) -> Option<String> {
-    // A stale last-good disk snapshot stays usable while a refresh is pending or
-    // offline, so there is no freshness gate here.
     let config = crate::config::Config::load().provider;
     let models: Vec<String> = cached_openai_model_ids_for_scope(scope)?
         .into_iter()
@@ -813,8 +809,6 @@ mod catalog_ownership_tests {
                     } else {
                         [true, false]
                     } {
-                        // Parsing is identical for both paths. Prepare equally owned stores
-                        // outside timing to isolate update + serialization + destruction CPU.
                         let stores: Vec<_> = (0..batch).map(|_| fixture.clone()).collect();
                         let start = thread_cpu_ns();
                         for mut store in stores {
@@ -1042,7 +1036,6 @@ mod catalog_ownership_tests {
         populate_context_limits(HashMap::new());
         crate::context_limits::with_cache(|cache| {
             let (key, value) = cache.get_key_value("catalog-ownership-moved-key").unwrap();
-            // HashMap retains an existing equal key when replacing its value.
             assert_eq!(*value, 987_654);
             assert_eq!(cache.get(&unrelated), Some(&42));
             assert_ne!(key.as_ptr() as usize, allocation);

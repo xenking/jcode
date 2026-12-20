@@ -128,7 +128,6 @@ fn inference_follows_the_active_keys_egress() {
     };
 
     let mut mark = (0, 0);
-    // What reached the proxy and the endpoint since the last call.
     let mut moved = || {
         let now = (posts(&proxy), *served.lock().unwrap());
         let delta = (now.0 - mark.0, now.1 - mark.1);
@@ -136,7 +135,6 @@ fn inference_follows_the_active_keys_egress() {
         delta
     };
 
-    // (a) The unlabelled key is assigned to the proxy.
     assert!(ask(&runtime, &go));
     assert!(
         proxy.saw(&format!("POST {base}/v1/chat/completions ")),
@@ -161,7 +159,6 @@ fn inference_follows_the_active_keys_egress() {
     assert!(!ask(&runtime, &go));
     assert_eq!(moved(), (0, 0));
 
-    // (d) An optional proxy that is down falls back to direct.
     assert!(ask(&runtime, &named("soft")));
     let (through_proxy, at_endpoint) = moved();
     assert_eq!(through_proxy, 0);

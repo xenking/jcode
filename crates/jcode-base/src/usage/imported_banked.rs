@@ -134,8 +134,6 @@ fn read_report(
             best = Some((report, fetched));
         }
     }
-    // Do not resurrect older grants when the newest matching report no longer
-    // describes Cedar. Its absence is unknown, not evidence of a balance.
     let (report, fetched) = best?;
     Some((status_from_report(&report, account, org, now)?, fetched))
 }
@@ -213,7 +211,7 @@ pub(super) async fn import_for_account(token: &str, key: &str, account_label: Op
         Ok(Some((status, fetched))) => {
             super::disk_cache::store_imported_reset_status(key, token, status, fetched);
         }
-        Ok(None) => {} // No verified advisory balance, never a zero balance.
+        Ok(None) => {}
         Err(error) => crate::logging::warn(&format!("Banked reset import task failed: {error}")),
     }
 }

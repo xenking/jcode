@@ -272,8 +272,6 @@ impl App {
             .filter(|model| match methods_by_model.get(model.as_str()) {
                 None => true,
                 Some(methods) => {
-                    // Poisoned caches pin models to placeholder rows forever;
-                    // see inline_interactive_placeholder_routes.rs.
                     let placeholder_only =
                         placeholder_routes::methods_are_placeholder_only(methods.iter());
                     let missing_anthropic_method = crate::provider::provider_for_model(model)
@@ -354,8 +352,6 @@ impl App {
         }
 
         let mut snapshot = self.remote_model_catalog_snapshot();
-        // Never persist placeholder routes; see
-        // inline_interactive_placeholder_routes.rs.
         snapshot
             .model_routes
             .retain(|route| !placeholder_routes::is_placeholder_route_method(&route.api_method));

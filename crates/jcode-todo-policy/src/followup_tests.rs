@@ -161,7 +161,6 @@ fn an_identical_skip_notice_is_not_repeated_on_consecutive_turns() {
     for _ in 0..3 {
         assert_eq!(policy.decide(&open), Decision::default());
     }
-    // Finishing the work and opening more is a new situation worth a notice.
     assert_eq!(
         policy.decide(&snapshot(vec![todo("a", "completed")])),
         Decision::default()
@@ -288,14 +287,12 @@ fn goal_that_cannot_complete_stops_only_its_own_todos_without_spending_budget() 
         Some("Source data was deleted upstream")
     );
     state.long_session_review_due = false;
-    // Ungrouped work belongs to a different goal and stays actionable.
     state.todos.push(todo("independent", "pending"));
     assert!(!todo_goal_cannot_complete(&state.todos[1], &state.goals));
     let followup = policy.decide(&state).follow_up.unwrap();
     assert!(followup.message.contains("independent"));
     assert!(!followup.message.contains("migrate data"));
     state.todos.pop();
-    // A blank reason is not a declaration, and clearing it resumes the work.
     for cleared in [Some(" \n".to_string()), None] {
         state.goals[0].cannot_complete = cleared;
         assert!(!todo_goal_cannot_complete(&state.todos[0], &state.goals));
@@ -308,8 +305,6 @@ fn goal_that_cannot_complete_stops_only_its_own_todos_without_spending_budget() 
 
 #[test]
 fn removed_item_blockers_never_pause_work() {
-    // Old sessions stored item-level blockers. They load as ordinary
-    // actionable todos instead of failing or staying silently suppressed.
     let loaded: TodoItem = serde_json::from_value(serde_json::json!({
         "id":"a", "content":"A", "status":"pending", "priority":"high",
         "external_blocker": {"reason":"wait", "review_at":"2099-01-01T00:00:00Z"},
@@ -346,7 +341,6 @@ fn running_dependencies_pause_without_consuming_reviews() {
     }
     state.running_background_tasks.clear();
     state.long_session_review_due = false;
-    // The unchanged-todos notice was already reported before the wait.
     assert_quietly_waiting(policy.decide(&state));
 }
 
@@ -399,7 +393,6 @@ fn dependency_finishing_reminds_once_about_newly_actionable_todos() {
         .expect("the finished dependency makes its todo actionable")
         .message;
     assert!(message.contains(r#""waiting" (waiting_on: await-1, no longer running)"#));
-    // Later turns over the same actionable work stay quiet, in any order.
     assert_skipped(policy.decide(&state), "open todos are unchanged");
     state.todos.reverse();
     assert_quietly_waiting(policy.decide(&state));
@@ -449,11 +442,9 @@ fn pokes_open_work_once_per_distinct_state() {
     assert!(is_auto_poke_message(&follow_up.message));
     assert!(follow_up.notice.contains("2 incomplete todos"));
     assert!(follow_up.notice.contains("1/1: 0 left"));
-    // One attempt exhausts the budget without disabling it.
     assert_skipped(policy.decide(&open), "open todos are unchanged");
     assert_quietly_waiting(policy.decide(&open));
     assert!(policy.is_enabled());
-    // Progress re-arms the poke.
     let progressed = snapshot(vec![todo("a", "completed"), todo("b", "in_progress")]);
     assert!(
         policy
@@ -543,7 +534,6 @@ fn completed_work_skips_digest_and_runs_validation_then_final_response_once() {
     assert!(final_response.follow_up.unwrap().notice.is_empty());
     // The final-response turn itself must not trigger another cycle.
     assert_eq!(policy.decide(&state), Decision::default());
-    // New work starts a fresh cycle.
     state.todos.push(todo("follow-up", "pending"));
     assert_eq!(
         kind(&policy.decide(&state)),
@@ -662,9 +652,6 @@ fn delivery_poke_continues_after_new_completed_todos_even_when_still_partially_d
         ..Default::default()
     });
 
-    // Each turn adds and completes new todo work while the goal honestly stays
-    // partially_delivered. This is forward progress, not a stall, even beyond
-    // MAX_GATE_ATTEMPTS milestones.
     for step in 2..=(MAX_GATE_ATTEMPTS + 3) {
         let poke = policy.decide_after_turn(&s, true).follow_up.unwrap();
         assert_eq!(poke.kind, FollowUpKind::Ownership);
@@ -686,7 +673,6 @@ fn delivery_poke_continues_after_new_completed_todos_even_when_still_partially_d
         s.todos.push(next);
     }
 
-    // Final milestone still pokes after new completed todo work.
     assert_eq!(
         kind(&policy.decide_after_turn(&s, true)),
         Some(FollowUpKind::Ownership)
@@ -750,7 +736,6 @@ fn weak_points_do_not_delay_completed_work() {
     let decision = policy.decide(&state);
     assert_eq!(kind(&decision), Some(FollowUpKind::FinalResponse));
     assert!(decision.effects.clear_gate_observations);
-    // Even an unacknowledged observation log cannot restart the cycle.
     assert_eq!(policy.decide(&state), Decision::default());
 }
 
@@ -762,7 +747,6 @@ fn empty_digest_still_consumes_the_log() {
         gate_observations: Vec::new(),
         ..Default::default()
     };
-    // No observations: nothing to clear.
     assert!(!policy.decide(&state).effects.clear_gate_observations);
 }
 
@@ -789,7 +773,6 @@ fn opted_in_digest_runs_once_and_preserves_validation() {
             .message
             .starts_with(crate::TODO_GATE_DIGEST_PREFIX)
     );
-    // Even an unacknowledged/repeated log must not cause another digest.
     assert_eq!(
         kind(&policy.decide(&state)),
         Some(FollowUpKind::CompletionValidation)
@@ -828,7 +811,6 @@ fn ownership_gate_asks_once_per_distinct_gap() {
         ..Default::default()
     };
     assert_eq!(kind(&policy.decide(&state)), Some(FollowUpKind::Ownership));
-    // Same assessment: stop instead of looping or claiming success.
     assert_eq!(policy.decide(&state), Decision::default());
 }
 
@@ -944,12 +926,10 @@ fn delivered_final_latches_completion_without_requesting_another_response() {
         policy.final_response_fingerprint,
         Some((state.todos.clone(), state.plan.clone(), state.goals.clone()))
     );
-    // A later turn without a response or with stale observations stays quiet.
     assert_eq!(policy.decide_after_turn(&state, false), Decision::default());
     assert_eq!(policy.decide_after_turn(&state, true), Decision::default());
     assert_eq!(policy.decide(&state), Decision::default());
 
-    // Changed completed todos start a fresh cycle and can request a response.
     state
         .todos
         .push(done("follow-up", ConfidenceState::Verified));
@@ -1090,7 +1070,6 @@ fn running_swarm_members_suppress_poke_without_spending_budget() {
     for _ in 0..10 {
         assert_eq!(policy.decide(&state), Decision::default());
     }
-    // Members finishing wakes the session with a fresh budget.
     state.running_swarm_members.clear();
     for _ in 0..INCOMPLETE_TODO_MAX_ATTEMPTS {
         assert_eq!(
@@ -1113,8 +1092,6 @@ fn pending_swarm_await_suppresses_poke_without_spending_budget() {
     for _ in 0..10 {
         assert_eq!(policy.decide(&state), Decision::default());
     }
-    // The await resolving wakes the session with a fresh budget. An unknown
-    // await state (older bridge, disk-only read) stays actionable.
     for settled in [Some(false), None] {
         let mut policy = policy.clone();
         state.pending_swarm_await = settled;
@@ -1155,7 +1132,6 @@ fn poke_turn_without_tool_calls_blocks_repeat_until_todos_change() {
     for _ in 0..4 {
         assert_quietly_waiting(policy.decide(&state));
     }
-    // A changed todo set is a new situation.
     let changed = snapshot(vec![todo("stuck", "in_progress")]);
     assert_eq!(
         kind(&policy.decide(&changed)),
@@ -1210,7 +1186,6 @@ fn documented_stop_exempts_its_todos_from_validation_nudges() {
         assert!(decision.notice.is_none(), "must not trip the stall breaker");
     }
 
-    // Without evidence the stop is unsupported, so a nudge still applies.
     let mut policy = FollowUpPolicy::new(true);
     policy.set_gate_digest_enabled(true);
     state.goals = vec![stop(None)];
@@ -1220,7 +1195,6 @@ fn documented_stop_exempts_its_todos_from_validation_nudges() {
         1
     );
 
-    // Other groups are still validated, and only they are named.
     let mut policy = FollowUpPolicy::new(true);
     policy.set_gate_digest_enabled(true);
     state.todos = vec![blocked, other];

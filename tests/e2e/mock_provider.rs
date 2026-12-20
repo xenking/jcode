@@ -71,7 +71,6 @@ impl Provider for MockProvider {
         system: &str,
         resume_session_id: Option<&str>,
     ) -> Result<EventStream> {
-        // Capture the system prompt for testing
         self.captured_system_prompts
             .lock()
             .unwrap()

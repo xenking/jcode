@@ -279,9 +279,6 @@ def probe_state(client: Client, cmd_path: Path, resp_path: Path,
     def delta(key: str) -> int:
         return max(0, (after.get(key) or 0) - (before.get(key) or 0))
 
-    # `full` is a monotonic counter of full frames, unlike `buffered` which is a
-    # capped ring buffer whose delta saturates at 240 and silently understates
-    # a busy loop.
     full_draws = delta("full")
 
     blocked_delta = {}
@@ -297,7 +294,6 @@ def probe_state(client: Client, cmd_path: Path, resp_path: Path,
     return {
         "state": label,
         "window_s": round(elapsed, 2),
-        # Full frames are the expensive path (~50x a partial repaint).
         "full_draws_per_s": round(full_draws / elapsed, 1),
         "sampled_draws_per_s": round(delta("buffered") / elapsed, 1),
         "partial_repaints_per_s": round(delta("partial") / elapsed, 1),
@@ -410,7 +406,6 @@ def main() -> int:
         record("palette-open")
         record("palette-settled")
 
-        # An ordinary draft: same composer-non-empty condition, no overlay.
         client_cmd(cmd_path, resp_path, "set_input:hello")
         time.sleep(1.2)
         record("plain-draft")

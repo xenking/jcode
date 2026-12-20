@@ -63,7 +63,6 @@ fn claim_prune_slot(base: &Path) -> bool {
     {
         return false;
     }
-    // Touch (create or refresh) the marker to claim the slot.
     storage::touch_stamp(&marker).is_ok()
 }
 
@@ -169,18 +168,15 @@ mod tests {
         ));
         fs::create_dir_all(&dir).expect("create temp dir");
 
-        // First claim wins and creates the marker.
         assert!(claim_prune_slot(&dir), "first claim should win");
         let marker = dir.join("sessions-bak-prune.stamp");
         assert!(marker.exists(), "marker should be created");
 
-        // A concurrent/subsequent spawn within the interval is rejected.
         assert!(
             !claim_prune_slot(&dir),
             "second claim within interval should be skipped"
         );
 
-        // Once the marker is older than the interval the slot opens again.
         let old = SystemTime::now() - StdDuration::from_secs(PRUNE_INTERVAL_SECS + 60);
         File::options()
             .write(true)
@@ -219,7 +215,6 @@ mod tests {
             path
         };
 
-        // 60-day-old backup: should be pruned.
         let old_bak = write("session_old.bak", 60);
         // 5-day-old backup: within window, should survive.
         let recent_bak = write("session_recent.bak", 5);

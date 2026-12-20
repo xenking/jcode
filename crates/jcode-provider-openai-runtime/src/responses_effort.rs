@@ -401,8 +401,6 @@ mod tests {
         assert_eq!(initial.top_level.as_deref(), Some("xhigh"));
         assert_eq!(initial.appended_update, None);
 
-        // Effort changes during the same turn (a tool callback before the next
-        // user message): no update is appended yet and the baseline stays.
         let callback = plan(&mut timeline, &first, Some("high"), false);
         assert_eq!(callback.top_level.as_deref(), Some("xhigh"));
         assert_eq!(callback.appended_update, None);
@@ -424,8 +422,6 @@ mod tests {
         );
         assert_eq!(changed.insertions, vec![(2, "high".into())]);
 
-        // The acknowledged update is not appended again on the callback or the
-        // turn after it.
         let mut callback_messages = second.to_vec();
         callback_messages.push(ChatMessage::assistant_text("two"));
         let callback = plan(&mut timeline, &callback_messages, Some("high"), false);

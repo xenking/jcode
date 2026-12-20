@@ -35,7 +35,6 @@ fn the_recorded_credit_balance_is_a_pool_without_a_reset_or_a_capacity() {
     assert_eq!(balances.len(), 1, "{balances:?}");
     assert_eq!(balances[0].unit, Unit::Credits);
     assert!((balances[0].remaining - 45_042.753_851_5).abs() < 1e-6);
-    // The response states no date for the balance: none is invented.
     assert_eq!(balances[0].resets_at, None);
     assert!(balances[0].pays_past_limits);
     // The weekly window stays a window; no credits capacity is invented.
@@ -159,17 +158,14 @@ fn a_funded_account_with_a_spent_week_serves_after_accounts_with_plan_room() {
         Decision::Use { account, .. } => account.to_string(),
         other => panic!("expected a pick, got {other:?}"),
     };
-    // Another account with room goes first, though the funded one is listed first.
     assert_eq!(
         account(decide(&snapshot(funded.clone(), Some(20.0)))),
         "openai:other"
     );
-    // Everything else spent: the balance keeps serving past the spent week.
     assert_eq!(
         account(decide(&snapshot(funded, Some(100.0)))),
         "openai:funded"
     );
-    // Without a balance behind it the spent week parks the account.
     assert!(!matches!(
         decide(&snapshot(Vec::new(), Some(100.0))),
         Decision::Use { .. }

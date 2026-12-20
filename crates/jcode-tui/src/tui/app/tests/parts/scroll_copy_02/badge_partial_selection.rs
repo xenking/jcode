@@ -106,7 +106,6 @@ fn test_partial_drag_inside_tool_output_copies_only_highlighted_text() {
     let _render_lock = scroll_render_test_lock();
     let clipboard = CapturedClipboard::new();
     let (mut app, mut terminal) = create_tool_failed_output_copy_test_app();
-    // The tool row renders collapsed, so select part of the badge line itself.
     let needle = "secret";
     let copied = drag_copy_needle_in_chat(&mut app, &mut terminal, &clipboard, needle);
     assert_eq!(copied.as_deref(), Some(needle));
@@ -122,8 +121,6 @@ fn test_partial_drag_inside_raw_latex_copies_only_highlighted_text() {
     for needle in ["\\rho_{41}", "\\sigma^{17}"] {
         let clipboard = CapturedClipboard::new();
         let (mut app, mut terminal) = create_math_copy_test_app();
-        // Unique formulas so no other test's cached render of the same
-        // markdown (in a different LaTeX mode) can be reused here.
         app.display_messages[1].content =
             "Raw $a + \\rho_{41} = b$ inline.\n\n$$\nq = \\sigma^{17} + r\n$$".to_string();
         app.bump_display_messages_version();
@@ -142,7 +139,6 @@ fn test_multi_line_drag_inside_code_block_copies_only_highlighted_lines() {
     let _render_lock = scroll_render_test_lock();
     let clipboard = CapturedClipboard::new();
     let (mut app, mut terminal) = create_copy_test_app();
-    // Reproduce the changelog collision even when there are no unseen commits.
     app.display_messages[0].content = "Show me the remaining println examples".to_string();
     app.bump_display_messages_version();
     let screen = render_and_snap(&app, &mut terminal);
@@ -201,7 +197,6 @@ fn test_drag_across_soft_wrapped_quote_copies_only_highlighted_text() {
         .filter(|text| text.contains("word"))
         .collect();
     assert!(rows.len() >= 2, "quote should soft-wrap: {screen}");
-    // Second word of the first row through the second word of the next row.
     let nth_word = |row: &str, n: usize| {
         row.split_whitespace()
             .filter(|word| word.starts_with("word"))

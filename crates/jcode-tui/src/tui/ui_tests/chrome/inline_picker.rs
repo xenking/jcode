@@ -71,8 +71,6 @@ fn model_picker_hotkey_hint_renders_above_the_box() {
     let state = model_picker_state();
     let lines = render_inline_picker(&state, 80, 12);
 
-    // The first non-empty row should be the hotkey hint, and it must sit ABOVE
-    // the rounded top border of the picker box (which starts with '╭').
     let hint_row = lines
         .iter()
         .position(|line| line.contains("Ctrl+N favorite"))
@@ -87,7 +85,6 @@ fn model_picker_hotkey_hint_renders_above_the_box() {
         "hint (row {hint_row}) should appear above the box top border (row {border_row}):\n{}",
         lines.join("\n")
     );
-    // The hint should not be enclosed by the border characters.
     assert!(
         !lines[hint_row].contains('│'),
         "hint row should be outside the box border:\n{}",

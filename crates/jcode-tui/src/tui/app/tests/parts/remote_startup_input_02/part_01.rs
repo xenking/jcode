@@ -5,26 +5,22 @@ include!("input_editing.rs");
 fn test_submit_input_adds_message() {
     let mut app = create_test_app();
 
-    // Type and submit
     app.handle_key(KeyCode::Char('h'), KeyModifiers::empty())
         .unwrap();
     app.handle_key(KeyCode::Char('i'), KeyModifiers::empty())
         .unwrap();
     app.submit_input();
 
-    // Check message was added to display
     assert_eq!(app.display_messages().len(), 1);
     assert_eq!(app.display_messages()[0].role, "user");
     assert_eq!(app.display_messages()[0].content, "hi");
 
-    // Check processing state
     assert!(app.is_processing());
     assert!(app.pending_turn);
     assert!(app.session_save_pending);
     assert!(matches!(app.status(), ProcessingStatus::Sending));
     assert!(app.elapsed().is_some());
 
-    // Input should be cleared
     assert!(app.input().is_empty());
 }
 
@@ -71,10 +67,8 @@ fn test_queue_message_while_processing() {
     let mut app = create_test_app();
     app.queue_mode = true;
 
-    // Simulate processing state
     app.is_processing = true;
 
-    // Type a message
     app.handle_key(KeyCode::Char('t'), KeyModifiers::empty())
         .unwrap();
     app.handle_key(KeyCode::Char('e'), KeyModifiers::empty())
@@ -84,14 +78,12 @@ fn test_queue_message_while_processing() {
     app.handle_key(KeyCode::Char('t'), KeyModifiers::empty())
         .unwrap();
 
-    // Press Enter should queue, not submit
     app.handle_key(KeyCode::Enter, KeyModifiers::empty())
         .unwrap();
 
     assert_eq!(app.queued_count(), 1);
     assert!(app.input().is_empty());
 
-    // Queued messages are stored in queued_messages, not display_messages
     assert_eq!(app.queued_messages()[0], "test");
     assert!(app.display_messages().is_empty());
 }
@@ -229,7 +221,6 @@ fn test_ctrl_enter_opposite_send_mode() {
     let mut app = create_test_app();
     app.is_processing = true;
 
-    // Default immediate mode: Ctrl+Enter should queue
     app.handle_key(KeyCode::Char('h'), KeyModifiers::empty())
         .unwrap();
     app.handle_key(KeyCode::Char('i'), KeyModifiers::empty())
@@ -241,7 +232,6 @@ fn test_ctrl_enter_opposite_send_mode() {
     assert_eq!(app.interleave_message.as_deref(), None);
     assert!(app.input().is_empty());
 
-    // Queue mode: Ctrl+Enter should interleave (sets interleave_message, not queued)
     app.queue_mode = true;
     app.handle_key(KeyCode::Char('y'), KeyModifiers::empty())
         .unwrap();
@@ -250,9 +240,8 @@ fn test_ctrl_enter_opposite_send_mode() {
     app.handle_key(KeyCode::Enter, KeyModifiers::CONTROL)
         .unwrap();
 
-    // Interleave now sets interleave_message instead of adding to queue
-    assert_eq!(app.queued_count(), 1); // Still just "hi" in queue
-    assert_eq!(app.interleave_message.as_deref(), Some("yo")); // "yo" is for interleave
+    assert_eq!(app.queued_count(), 1);
+    assert_eq!(app.interleave_message.as_deref(), Some("yo"));
 }
 
 #[test]
@@ -260,7 +249,6 @@ fn test_cmd_enter_opposite_send_mode() {
     let mut app = create_test_app();
     app.is_processing = true;
 
-    // Default immediate mode: Cmd+Enter should queue, matching Ctrl+Enter
     app.handle_key(KeyCode::Char('h'), KeyModifiers::empty())
         .unwrap();
     app.handle_key(KeyCode::Char('i'), KeyModifiers::empty())
@@ -271,7 +259,6 @@ fn test_cmd_enter_opposite_send_mode() {
     assert_eq!(app.interleave_message.as_deref(), None);
     assert!(app.input().is_empty());
 
-    // Queue mode: Cmd+Enter should interleave (sets interleave_message, not queued)
     app.queue_mode = true;
     app.handle_key(KeyCode::Char('y'), KeyModifiers::empty())
         .unwrap();
@@ -279,8 +266,8 @@ fn test_cmd_enter_opposite_send_mode() {
         .unwrap();
     app.handle_key(KeyCode::Enter, KeyModifiers::SUPER).unwrap();
 
-    assert_eq!(app.queued_count(), 1); // Still just "hi" in queue
-    assert_eq!(app.interleave_message.as_deref(), Some("yo")); // "yo" is for interleave
+    assert_eq!(app.queued_count(), 1);
+    assert_eq!(app.interleave_message.as_deref(), Some("yo"));
 }
 
 #[test]
@@ -288,7 +275,6 @@ fn test_typing_during_processing() {
     let mut app = create_test_app();
     app.is_processing = true;
 
-    // Should still be able to type
     app.handle_key(KeyCode::Char('a'), KeyModifiers::empty())
         .unwrap();
     app.handle_key(KeyCode::Char('b'), KeyModifiers::empty())
@@ -434,7 +420,6 @@ fn test_retrieve_pending_message_edits_queued_message() {
     app.queue_mode = true;
     app.is_processing = true;
 
-    // Type and queue a message
     app.handle_key(KeyCode::Char('h'), KeyModifiers::empty())
         .unwrap();
     app.handle_key(KeyCode::Char('e'), KeyModifiers::empty())
@@ -455,14 +440,11 @@ fn test_retrieve_pending_message_edits_queued_message() {
 
     assert_eq!(app.queued_count(), 0);
     assert_eq!(app.input(), "hello");
-    assert_eq!(app.cursor_pos(), 5); // Cursor at end
+    assert_eq!(app.cursor_pos(), 5);
 }
 
 #[test]
 fn test_retrieve_pending_message_with_alt_and_super_up() {
-    // Ctrl+Up, Alt(Option)+Up and Cmd(Super)+Up must all recall a queued message
-    // so the gesture works regardless of which modifier the terminal forwards.
-    // Alt+Up only recalls when the speed-tier keys are unbound.
     for modifier in [
         KeyModifiers::CONTROL,
         KeyModifiers::ALT,
@@ -743,7 +725,7 @@ fn test_remote_alt_up_sends_next_speed_tier_over_the_wire() {
 fn test_retrieve_pending_message_prefers_pending_interleave_for_editing() {
     let mut app = create_test_app();
     app.is_processing = true;
-    app.queue_mode = false; // Enter=interleave, Ctrl+Enter=queue
+    app.queue_mode = false;
 
     for c in "urgent".chars() {
         app.handle_key(KeyCode::Char(c), KeyModifiers::empty())

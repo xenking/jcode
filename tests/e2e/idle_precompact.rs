@@ -95,8 +95,6 @@ impl Provider for HeldWorkerProvider {
             .map(flatten_text_blocks)
             .any(|text| text.contains(WORKER_MARKER));
         if is_worker {
-            // The worker stays busy until the test says otherwise, which is what
-            // makes the coordinator idle-waiting.
             while !self.released.load(std::sync::atomic::Ordering::SeqCst) {
                 let _ = timeout(Duration::from_millis(50), self.gate.notified()).await;
             }
@@ -343,7 +341,6 @@ async fn idle_waiting_session_precompacts_and_persists_a_divider() -> Result<()>
         // No turn is sent: the session is parked on the worker, which is exactly
         // the window where nothing would ever trigger a compaction.
 
-        // The idle tick runs every 15s; give it two opportunities.
         client
             .wait_for("compaction started", Duration::from_secs(45), |e| {
                 (e["type"] == "compaction_started").then_some(())

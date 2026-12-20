@@ -9,10 +9,6 @@ use super::{
 use crate::ambient_paths::{queue_path, state_path};
 use crate::config::config;
 
-// ---------------------------------------------------------------------------
-// AmbientManager
-// ---------------------------------------------------------------------------
-
 pub struct AmbientManager {
     state: AmbientState,
     state_path: PathBuf,
@@ -93,7 +89,7 @@ impl AmbientManager {
 
         match &self.state.status {
             AmbientStatus::Disabled | AmbientStatus::Paused { .. } => false,
-            AmbientStatus::Running { .. } => false, // already running
+            AmbientStatus::Running { .. } => false,
             AmbientStatus::Idle => true,
             AmbientStatus::Scheduled { next_wake } => Utc::now() >= *next_wake,
         }
@@ -104,7 +100,6 @@ impl AmbientManager {
         updated.record_cycle(&result);
         self.save_state(updated)?;
 
-        // If the cycle produced a schedule request, enqueue it
         if let Some(ref req) = result.next_schedule {
             self.schedule(req.clone())?;
         }

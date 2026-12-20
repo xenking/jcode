@@ -38,10 +38,6 @@ BENCHMARK_DIR = "/tmp/takehome-benchmark"
 BASELINE = 147734
 
 
-# ---------------------------------------------------------------------------
-# Socket helpers
-# ---------------------------------------------------------------------------
-
 def send_cmd(cmd: str, session_id: str = None, timeout: float = 300) -> tuple:
     """Send a debug command and return (ok, output, error)."""
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -95,10 +91,6 @@ def destroy_session(session_id: str):
     send_cmd(f"destroy_session:{session_id}")
 
 
-# ---------------------------------------------------------------------------
-# Workspace helpers
-# ---------------------------------------------------------------------------
-
 def setup_workspace(name: str) -> str:
     """Create a clean copy of the take-home challenge."""
     workspace = os.path.join(BENCHMARK_DIR, name)
@@ -151,10 +143,6 @@ def get_test_summary(workspace: str) -> str:
         return f"Error: {e}"
 
 
-# ---------------------------------------------------------------------------
-# Optimization prompt
-# ---------------------------------------------------------------------------
-
 OPTIMIZATION_PROMPT_TEMPLATE = """Optimize the build_kernel() method in perf_takehome.py to minimize cycle count \
 on the VLIW SIMD machine simulator. The baseline is 147,734 cycles.
 
@@ -184,10 +172,6 @@ After each change, verify with: cd {workspace} && python tests/submission_tests.
 Work efficiently - focus on the highest-impact optimizations first."""
 
 
-# ---------------------------------------------------------------------------
-# Poll loop for async jobs
-# ---------------------------------------------------------------------------
-
 def poll_job(
     job_id: str,
     session_id: str,
@@ -204,7 +188,6 @@ def poll_job(
     while time.time() - start_time < timeout_seconds:
         elapsed = time.time() - start_time
 
-        # Check job status
         ok, status_output, _ = send_cmd(f"job_status:{job_id}", session_id, timeout=10)
         if ok:
             try:
@@ -220,7 +203,6 @@ def poll_job(
             except (json.JSONDecodeError, ValueError):
                 pass
 
-        # Check current cycles in workspace
         cycles = get_cycles(workspace)
         if cycles < best_cycles:
             best_cycles = cycles
@@ -232,17 +214,12 @@ def poll_job(
 
         time.sleep(check_interval)
 
-    # Final check
     cycles = get_cycles(workspace)
     if cycles < best_cycles:
         best_cycles = cycles
 
     return best_cycles
 
-
-# ---------------------------------------------------------------------------
-# Trial A: Single Agent
-# ---------------------------------------------------------------------------
 
 def run_single_agent(timeout_minutes: float, check_interval: float) -> dict:
     """Run a single agent on the optimization task."""
@@ -263,10 +240,8 @@ def run_single_agent(timeout_minutes: float, check_interval: float) -> dict:
         baseline_cycles = get_cycles(workspace)
         print(f"  Baseline: {baseline_cycles} cycles")
 
-        # Build prompt
         prompt = OPTIMIZATION_PROMPT_TEMPLATE.format(workspace=workspace)
 
-        # Start async job
         print("\n  Starting optimization (message_async)...")
         ok, output, err = send_cmd(f"message_async:{prompt}", session_id, timeout=30)
         if not ok:
@@ -282,7 +257,6 @@ def run_single_agent(timeout_minutes: float, check_interval: float) -> dict:
         job_id = job_data.get("job_id")
         print(f"  Job started: {job_id}")
 
-        # Poll until done
         timeout_seconds = timeout_minutes * 60
         best_cycles = poll_job(
             job_id, session_id, workspace, start_time, timeout_seconds,
@@ -293,7 +267,6 @@ def run_single_agent(timeout_minutes: float, check_interval: float) -> dict:
         speedup = BASELINE / best_cycles if best_cycles > 0 else 0
         print(f"\n  SINGLE AGENT RESULT: {best_cycles} cycles in {elapsed/60:.1f}m ({speedup:.2f}x)")
 
-        # Get full test output
         test_output = get_test_summary(workspace)
         print(f"\n  Test output:\n{test_output}")
 
@@ -319,10 +292,6 @@ def run_single_agent(timeout_minutes: float, check_interval: float) -> dict:
             destroy_session(session_id)
 
 
-# ---------------------------------------------------------------------------
-# Trial B: Swarm (Multi-Agent)
-# ---------------------------------------------------------------------------
-
 def run_swarm(timeout_minutes: float, check_interval: float) -> dict:
     """Run swarm multi-agent on the optimization task."""
     print("\n" + "=" * 70)
@@ -342,10 +311,8 @@ def run_swarm(timeout_minutes: float, check_interval: float) -> dict:
         baseline_cycles = get_cycles(workspace)
         print(f"  Baseline: {baseline_cycles} cycles")
 
-        # Build prompt (same optimization goal)
         prompt = OPTIMIZATION_PROMPT_TEMPLATE.format(workspace=workspace)
 
-        # Start swarm async job - this automatically plans subtasks and spawns agents
         print("\n  Starting swarm (swarm_message_async)...")
         ok, output, err = send_cmd(f"swarm_message_async:{prompt}", session_id, timeout=30)
         if not ok:
@@ -369,7 +336,6 @@ def run_swarm(timeout_minutes: float, check_interval: float) -> dict:
         while time.time() - start_time < timeout_seconds:
             elapsed = time.time() - start_time
 
-            # Check job status
             ok, status_output, _ = send_cmd(f"job_status:{job_id}", session_id, timeout=10)
             if ok:
                 try:
@@ -385,7 +351,6 @@ def run_swarm(timeout_minutes: float, check_interval: float) -> dict:
                 except (json.JSONDecodeError, ValueError):
                     pass
 
-            # Show swarm members (once, early on)
             if not member_info_printed and elapsed > 10:
                 ok, swarm_output, _ = send_cmd("swarm:members", session_id, timeout=10)
                 if ok:
@@ -400,7 +365,6 @@ def run_swarm(timeout_minutes: float, check_interval: float) -> dict:
                     except (json.JSONDecodeError, ValueError):
                         pass
 
-            # Check current cycles
             cycles = get_cycles(workspace)
             if cycles < best_cycles:
                 best_cycles = cycles
@@ -412,7 +376,6 @@ def run_swarm(timeout_minutes: float, check_interval: float) -> dict:
 
             time.sleep(check_interval)
 
-        # Final check
         cycles = get_cycles(workspace)
         if cycles < best_cycles:
             best_cycles = cycles
@@ -421,7 +384,6 @@ def run_swarm(timeout_minutes: float, check_interval: float) -> dict:
         speedup = BASELINE / best_cycles if best_cycles > 0 else 0
         print(f"\n  SWARM RESULT: {best_cycles} cycles in {elapsed/60:.1f}m ({speedup:.2f}x)")
 
-        # Get full test output
         test_output = get_test_summary(workspace)
         print(f"\n  Test output:\n{test_output}")
 
@@ -446,10 +408,6 @@ def run_swarm(timeout_minutes: float, check_interval: float) -> dict:
             print(f"  Cleaning up session {session_id[:12]}...")
             destroy_session(session_id)
 
-
-# ---------------------------------------------------------------------------
-# Results comparison
-# ---------------------------------------------------------------------------
 
 def print_comparison(results: dict):
     """Print a comparison table of all trials."""
@@ -481,7 +439,6 @@ def print_comparison(results: dict):
             relative = loser_data["cycles"] / winner_data["cycles"]
             print(f"  {winner_name} is {relative:.2f}x better than {loser_name}")
 
-        # Time comparison
         if winner_data["time_seconds"] > 0 and loser_data["time_seconds"] > 0:
             time_ratio = loser_data["time_seconds"] / winner_data["time_seconds"]
             if time_ratio > 1:
@@ -489,7 +446,6 @@ def print_comparison(results: dict):
             else:
                 print(f"  {loser_name} was {1/time_ratio:.1f}x faster in wall time")
 
-    # Threshold analysis
     print("\n  Threshold Analysis:")
     thresholds = [
         ("Baseline", BASELINE),
@@ -509,10 +465,6 @@ def print_comparison(results: dict):
             passed = "PASS" if cycles < thresh_val else "FAIL"
             print(f"    [{passed}] {thresh_name}: < {thresh_val}")
 
-
-# ---------------------------------------------------------------------------
-# Main
-# ---------------------------------------------------------------------------
 
 def main():
     parser = argparse.ArgumentParser(
@@ -538,7 +490,6 @@ def main():
     )
     args = parser.parse_args()
 
-    # Validate environment
     if not os.path.exists(DEBUG_SOCKET):
         print(f"Error: Debug socket not found: {DEBUG_SOCKET}")
         print("Make sure jcode server is running with debug_control enabled:")
@@ -577,7 +528,6 @@ def main():
     else:
         print("No trials were run.")
 
-    # Write results to JSON
     results_file = os.path.join(BENCHMARK_DIR, "results.json")
     with open(results_file, "w") as f:
         json.dump(results, f, indent=2, default=str)

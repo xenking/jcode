@@ -379,7 +379,6 @@ fn generate_diff(old: &str, new: &str, start_line: usize) -> String {
             }
         };
 
-        // Compact format: "42- content" (no spaces)
         output.push_str(&format!("{}{} {}\n", line_num, prefix, content));
     }
 
@@ -428,7 +427,6 @@ fn extract_context(
     let lines: Vec<&str> = content.lines().collect();
     let total_lines = lines.len();
 
-    // Calculate range with padding (1-indexed to 0-indexed)
     let start = edit_start.saturating_sub(padding + 1);
     let end = (edit_end + padding).min(total_lines);
 
@@ -624,7 +622,6 @@ mod tests {
                 "{}",
                 spec.id
             );
-            // Some dialects strip minItems, so executor validation remains essential.
         }
         let strict = jcode_provider_core::openai_schema::strict_normalize_schema(&schema);
         // Strict mode makes optional fields nullable. Canonical edits and their
@@ -661,7 +658,6 @@ mod tests {
         let new = "hello rust";
         let diff = generate_diff(old, new, 10);
 
-        // Compact format: "10- content" / "10+ content"
         assert!(diff.contains("10- hello world"), "Should show deleted line");
         assert!(diff.contains("10+ hello rust"), "Should show added line");
     }
@@ -672,10 +668,8 @@ mod tests {
         let new = "line one\nmodified two\nline three";
         let diff = generate_diff(old, new, 5);
 
-        // Line 6 should be the changed line (5 + 1 for "line two")
         assert!(diff.contains("6- line two"), "Should show deleted line");
         assert!(diff.contains("6+ modified two"), "Should show added line");
-        // Equal lines should not appear
         assert!(
             !diff.contains("line one"),
             "Should not show unchanged lines"
@@ -719,7 +713,6 @@ mod tests {
         let new = "new";
         let diff = generate_diff(old, new, 42);
 
-        // Compact format: no padding
         assert!(
             diff.contains("42- old"),
             "Should have line number directly before minus"
@@ -823,7 +816,6 @@ mod tests {
         let content =
             "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10";
 
-        // Edit at line 5, with 2 lines padding
         let (start, end, ctx) = extract_context(content, 5, 5, 2);
 
         assert_eq!(start, 3, "Should start at line 3 (5 - 2)");
@@ -839,7 +831,6 @@ mod tests {
     fn test_extract_context_at_start() {
         let content = "line 1\nline 2\nline 3\nline 4\nline 5";
 
-        // Edit at line 1, with 2 lines padding - shouldn't go negative
         let (start, _end, ctx) = extract_context(content, 1, 1, 2);
 
         assert_eq!(start, 1, "Should start at line 1 (can't go before)");
@@ -851,7 +842,6 @@ mod tests {
     fn test_extract_context_at_end() {
         let content = "line 1\nline 2\nline 3\nline 4\nline 5";
 
-        // Edit at line 5, with 2 lines padding - shouldn't go past end
         let (_start, end, ctx) = extract_context(content, 5, 5, 2);
 
         assert_eq!(end, 5, "Should end at line 5 (can't go past)");
@@ -863,7 +853,6 @@ mod tests {
     fn test_extract_context_range_past_end() {
         let content = "line 1\nline 2\nline 3\nline 4\nline 5";
 
-        // Edit range extends past the end of the file.
         let (start, end, ctx) = extract_context(content, 4, 10, 1);
 
         assert_eq!(start, 3, "Should start at line 3 (4 - 1)");

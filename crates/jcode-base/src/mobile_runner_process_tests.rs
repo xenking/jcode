@@ -206,7 +206,6 @@ async fn busy_marker_touched_and_removed_on_timeout_including_after_stdout_eof()
             _ = tokio::time::sleep(Duration::from_millis(80)) => {}
         }
         assert!(marker.exists());
-        // Removing it verifies that a later heartbeat recreates it.
         std::fs::remove_file(&marker).unwrap();
         tokio::select! {
             result = &mut future => panic!("finished before heartbeat observation: {result:?}"),

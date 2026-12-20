@@ -53,8 +53,6 @@ impl Provider for Script {
         let keys = self.cancel_at_wait.clone();
         Ok(Box::pin(futures::stream::iter(events.into_iter().map(
             move |event| {
-                // Queue Escape while returning the triggering frame. wait_inline
-                // polls keys first, before any connectivity probe or tool work.
                 if let Some(keys) = &keys
                     && matches!(
                         event,

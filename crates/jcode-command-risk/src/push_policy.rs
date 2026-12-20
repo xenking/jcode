@@ -124,7 +124,6 @@ pub(crate) fn finding(tokens: &[Token], ctx: &RiskContext) -> Option<RiskFinding
                 .to_owned(),
         )
     } else {
-        // A URL operand is left to the hook: `insteadOf` may rewrite it.
         policy.refusal(None, None)
     };
     reason.map(|reason| RiskFinding {
@@ -196,7 +195,6 @@ impl Push {
 fn normalize_remote(raw: &str) -> String {
     let raw = raw.trim();
     let rest = if let Some((_, rest)) = raw.split_once("://") {
-        // Drop `user@` and `:port` from the authority.
         let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
         let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
         let host = host.split_once(':').map_or(host, |(h, _)| h);

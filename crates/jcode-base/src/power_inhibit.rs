@@ -178,9 +178,6 @@ impl PowerInhibitor {
             return;
         }
 
-        // Either there is no helper, it exited, or its TTL is close to expiring.
-        // Make before break: keep a still-running helper alive until the new one
-        // has registered, otherwise a closed lid suspends in the gap.
         self.retire_previous();
         self.acquired_at = None;
         if let Some(handle) = self.handle.take() {
@@ -540,7 +537,6 @@ mod tests {
         assert!(args.contains(&"--mode=block".to_string()));
         assert!(args.contains(&"--no-ask-password".to_string()));
         assert!(args.contains(&"sleep".to_string()));
-        // Bounded TTL (not "infinity") so orphaned locks self-heal.
         assert!(args.contains(&INHIBIT_TTL.as_secs().to_string()));
         assert!(!args.contains(&"infinity".to_string()));
     }
@@ -588,7 +584,6 @@ mod tests {
         let old_pid = old.id();
         let mut inhibitor = super::PowerInhibitor {
             handle: Some(super::InhibitHandle::Child(old)),
-            // Old enough that a refresh is due.
             acquired_at: Some(Instant::now() - super::INHIBIT_REFRESH_AFTER),
             retiring: None,
             // Mac platform so the respawn uses a harmless command in tests on

@@ -859,7 +859,6 @@ fn decide_in(
     ensure!(worker != actor, "a worker cannot decide its own budget");
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let mut budget = load(&tx, worker)?.context("target worker has no budget")?;
-    // The wait for this decision ends here and does not count.
     budget.settle(now);
     let pending = budget
         .pending

@@ -39,7 +39,6 @@ pub(crate) enum PreMoveCompaction {
     Skipped(String),
 }
 
-// Replaying a cold cache costs more. This is a target, not a model limit.
 const SWITCHED_ROUTE_COLD_LIMIT: usize = 150_000;
 
 fn cold_route_limit(manager: &crate::compaction::CompactionManager) -> usize {
@@ -247,8 +246,6 @@ impl Agent {
             let _ = tx.send(ServerEvent::StatusDetail { detail });
         }
 
-        // Reuse any completed fold first, even if it had been waiting for the
-        // next turn to apply. Don't start a remote summarizer on the cold route.
         let mut after = before;
         if manager.is_compacting() {
             manager.check_and_apply_compaction_with(self.session.provider_messages());
@@ -301,8 +298,6 @@ impl Agent {
             return Ok(());
         }
 
-        // Preserve the current input and its attachments, even if the request
-        // is the continuation of a tool round. These edits are request-only.
         let latest_user = messages.iter().rposition(|message| {
             message.role == Role::User
                 && !message.is_internal_system_reminder()
@@ -327,8 +322,6 @@ impl Agent {
             trim(tail);
             after = projected_route_tokens(manager, messages);
         }
-        // Dropping history loses context without a summary. The cold-cache
-        // target is a cost preference, so only the model budget justifies it.
         let budget = manager.token_budget();
         if after >= budget {
             let family = manager.token_family();
@@ -401,8 +394,6 @@ impl Agent {
             .map_err(|_| anyhow::anyhow!("compaction state is busy"))?;
         anyhow::ensure!(!manager.is_compacting(), "compaction is still running");
         self.session.adopt_compaction(manager.persisted_state());
-        // Prepared blank sessions also have externally visible IDs. Ordinary
-        // save intentionally skips these until the first user message.
         self.session.save_prepared()?;
         let pending = self
             .soft_interrupt_queue

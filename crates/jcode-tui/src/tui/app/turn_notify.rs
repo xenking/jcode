@@ -235,7 +235,6 @@ pub(super) fn build_turn_notification(
 
     let subtitle = todo_progress_line(todos);
 
-    // Prefer naming the actual work; fall back to the assistant snippet.
     let work_line = todo_work_line(todos);
     let snippet = last_assistant_text
         .map(summary_snippet)
@@ -288,7 +287,6 @@ fn todo_work_line(todos: &[TodoItem]) -> Option<String> {
         return None;
     }
 
-    // A blocked, not-yet-done todo is the most actionable thing to surface.
     if let Some(blocked) = todos
         .iter()
         .find(|t| t.status != "completed" && !t.blocked_by.is_empty())
@@ -323,7 +321,6 @@ fn todo_work_line(todos: &[TodoItem]) -> Option<String> {
     if let Some(next) = in_progress {
         parts.push(format!("→ {}", clip_todo(&next.content)));
     } else if last_done.is_none() {
-        // Nothing completed and nothing in progress: name the next pending item.
         if let Some(pending) = todos.iter().find(|t| t.status == "pending") {
             parts.push(format!("→ {}", clip_todo(&pending.content)));
         }
@@ -361,7 +358,6 @@ fn summary_snippet(text: &str) -> String {
 
 fn strip_markdown_inline(line: &str) -> String {
     let line = line.trim_start_matches('#').trim_start();
-    // List/quote markers.
     let line = line
         .strip_prefix("- ")
         .or_else(|| line.strip_prefix("* "))
@@ -463,7 +459,6 @@ mod tests {
         let n = build_turn_notification(None, 200.0, &todos, Some("Fixed the parser bug."));
         assert_eq!(n.title, "jcode · done in 3m 20s");
         assert_eq!(n.subtitle.as_deref(), Some("1/2 todos"));
-        // Names actual todo work, not the prose snippet.
         assert_eq!(n.body, "✓ wire up parser · → handle reconnect");
     }
 

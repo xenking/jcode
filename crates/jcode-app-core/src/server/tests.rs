@@ -730,7 +730,6 @@ async fn reports_finished_during_a_long_turn_join_that_turn_instead_of_following
         attached_swarm_member(&session_id, tx),
     )])));
     let (swarms, history, counter, events) = empty_swarm_status_state();
-    // (worker, finished at, length of its final response), as in the incident.
     let finished = [
         ("fox", 1, 905),
         ("fox", 2, 200),
@@ -765,7 +764,6 @@ async fn reports_finished_during_a_long_turn_join_that_turn_instead_of_following
         .persist(&meta.delivery_id())
         .unwrap();
     }
-    // The owner is mid-turn: the agent is reserved and its queue is bound.
     let turn = agent.clone().lock_owned().await;
     let _active = crate::turn_cancel_registry::register_active_turn(
         &session_id,
@@ -800,8 +798,6 @@ async fn reports_finished_during_a_long_turn_join_that_turn_instead_of_following
             assert_eq!(&item.content, message);
         }
     }
-    // The turn drains its safe points, writing each report with its receipt,
-    // then ends with its final answer.
     let mut turn = turn;
     for (meta, message) in &reports {
         turn.record_worker_report(message, &meta.delivery_id())
@@ -1224,7 +1220,6 @@ async fn idle_live_agent_wakes_restored_headless_member_without_attachments() {
         "restored headless member must stay wakeable"
     );
 
-    // A non-headless member with no live client is still not driven.
     member.is_headless = false;
     swarm_members
         .write()
@@ -1337,7 +1332,6 @@ async fn wake_turn_holds_reservation_until_terminal_status_is_published() {
     .await;
     assert!(started);
 
-    // Wait for the terminal Done fanout.
     timeout(Duration::from_secs(2), async {
         loop {
             match member_event_rx.recv().await.map(unwrap_test_turn_event) {

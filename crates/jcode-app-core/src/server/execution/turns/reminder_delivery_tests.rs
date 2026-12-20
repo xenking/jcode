@@ -282,8 +282,6 @@ async fn a_background_stall_that_recovered_is_not_delivered() {
     )])));
     let (swarms, history, counter, events) = empty_swarm_status_state();
     let swarm = LiveTurnSwarmContext::new(&members, &swarms, &history, &counter, &events);
-    // A running task, armed for 60 s, that wrote output just now: it stalled
-    // earlier and has since recovered.
     let task = format!("recovered{}", std::process::id());
     let manager = crate::background::global();
     let status = manager.status_path_for(&task);

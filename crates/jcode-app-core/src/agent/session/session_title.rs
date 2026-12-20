@@ -18,8 +18,6 @@ impl Agent {
         &mut self,
         event_tx: Option<&mpsc::UnboundedSender<ServerEvent>>,
     ) {
-        // Debug sessions include both test sessions and headless swarm workers.
-        // Workers use their assigned task label instead of a second model call.
         if self.session.is_debug()
             || self.session.is_ephemeral()
             || !self.can_use_unmetered_provider()

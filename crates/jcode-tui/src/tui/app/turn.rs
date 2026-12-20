@@ -58,8 +58,6 @@ impl App {
                 return Ok(());
             }
             self.streaming.response_output.reset();
-            // Mark the turn as in-flight work: from here until the turn ends,
-            // missing progress beats mean a real hang, not an idle client.
             let _turn_work = crate::logging::watchdog::begin_work("turn.request");
             crate::logging::watchdog::set_detail("provider request");
             let desired_redraw = crate::tui::redraw_interval(self);
@@ -102,8 +100,6 @@ impl App {
             let mut inference =
                 recovery::Attempt::new(provider.as_ref(), self.display_messages.len());
             let (tools, memory_pending, split_prompt) = if inference.provider_owned {
-                // The remote agent supplies its own instructions, tools and
-                // continuations. Never resubmit earlier work as a new task.
                 if !provider_messages.last().is_some_and(|m| {
                     m.role == Role::User
                         && !m
@@ -175,8 +171,6 @@ impl App {
                 &dynamic_part,
             );
 
-            // Treat connection failures just like errors delivered by an open
-            // stream. Retries reuse this exact prompt and session snapshot.
             let open_stream = || {
                 Box::pin(
                     futures::stream::once(async {
@@ -248,23 +242,16 @@ impl App {
                     };
                 }
                 tokio::select! {
-                    // Cheap single-cell spinner refresh between full redraws. This
-                    // keeps the thinking/connecting spinner feeling responsive
-                    // (especially in low-resource tiers where full redraws run at
-                    // the ~1 Hz passive-liveness rate) by patching just the status
-                    // cell. Only active while there is no streaming text to reveal.
                     _ = status_spinner_interval.tick(), if view.spinner.spinner_only_available(self) => {
                         if !attempt_try!(view.spin(self)) {
                             attempt_try!(view.draw(self));
                             super::run_shell::reset_status_spinner_interval(&mut status_spinner_interval, self);
                         }
                     }
-                    // Redraw periodically
                     _ = redraw_interval.tick() => {
                         let _ = self.flush_pending_resize_redraw();
                         let ops = self.stream_buffer.flush_smooth_frame();
                         self.apply_stream_ops(ops);
-                        // Poll for background compaction completion during streaming
                         self.poll_compaction_completion();
                         attempt_try!(view.draw(self));
                         super::run_shell::reset_status_spinner_interval(&mut status_spinner_interval, self);
@@ -287,7 +274,6 @@ impl App {
                             Ok(None) => break Ok(()),
                             Err(error) => {
                                 let recovery = attempt_try!(inference.recovery(error));
-                                // Drop the failed transport before probing or waiting.
                                 attempt_clock.pause(Instant::now());
                                 drop(stream);
                                 let (tx, notices) = tokio::sync::mpsc::unbounded_channel();
@@ -388,7 +374,6 @@ impl App {
                                     self.close_reasoning_region(None);
                                 }
                                 self.commit_pending_streaming_assistant_message();
-                                // Update status to show tool in progress
                                 self.status = ProcessingStatus::RunningTool(name.clone());
                                 if matches!(name.as_str(), "memory") {
                                     crate::memory::set_state(
@@ -455,7 +440,6 @@ impl App {
                                     });
                                     self.commit_pending_streaming_assistant_message();
 
-                                    // Add tool call as its own display message
                                     self.push_display_message(DisplayMessage {
                                         role: "tool".to_string(),
                                         content: tool.name.clone(),
@@ -563,9 +547,6 @@ impl App {
                                     self.connection_phase_started = None;
                                     ProcessingStatus::Streaming
                                 } else {
-                                    // Measure "suspiciously long" per connection attempt:
-                                    // start the timer when entering the connecting group,
-                                    // not on every sub-phase transition.
                                     if !was_connecting {
                                         self.connection_phase_started = Some(Instant::now());
                                     }
@@ -664,7 +645,6 @@ impl App {
                                 self.thinking_start = Some(start);
                                 self.thinking_buffer.clear();
                                 self.thinking_prefix_emitted = false;
-                                // Always show Thinking in status bar
                                 self.status = ProcessingStatus::Thinking(start);
                                 self.broadcast_debug(crate::tui::backend::DebugEvent::ThinkingStart);
                                 if eager_stream_redraw {
@@ -688,7 +668,6 @@ impl App {
                                 if entered_thinking {
                                     self.status = ProcessingStatus::Thinking(thinking_start);
                                 }
-                                // Buffer thinking content for status/debug accounting.
                                 self.thinking_buffer.push_str(&thinking_text);
                                 // Only render thinking content if enabled in config. It is
                                 // paced through the same segment-aware StreamBuffer as the
@@ -755,7 +734,6 @@ impl App {
                                             (encrypted_content, self.local_transcript_message_count())
                                         });
                                 }
-                                // Flush any pending buffered text first
                                 let ops = self.stream_buffer.flush();
                                 self.apply_stream_ops(ops);
                                 let tokens_str = pre_tokens
@@ -773,8 +751,6 @@ impl App {
                                 self.upstream_provider = Some(provider);
                             }
                             StreamEvent::ToolResult { tool_use_id, content, is_error } => {
-                                // The receipt, including an error, is authoritative.
-                                // Find the tool name from our tracking
                                 let tool_name = self.streaming_tool_calls
                                     .iter()
                                     .find(|tc| tc.id == tool_use_id)
@@ -788,10 +764,8 @@ impl App {
                                     is_error,
                                 });
 
-                                // Clear this tool from streaming_tool_calls
                                 self.streaming_tool_calls.retain(|tc| tc.id != tool_use_id);
 
-                                // Reset status back to Streaming
                                 self.status = ProcessingStatus::Streaming;
 
                                 sdk_tool_results.insert(tool_use_id, (content, is_error));
@@ -986,8 +960,6 @@ impl App {
                 return Err(error);
             }
             if interrupted {
-                // A streamed request without its final boundary is only a draft,
-                // not evidence that a tool ran or should be repaired later.
                 inference.discard_drafts(self, false);
                 tool_calls.clear();
                 if self.cancel_requested && !text_content.is_empty() {
@@ -1000,7 +972,6 @@ impl App {
                 network_recovery.record_success();
             }
 
-            // Add assistant message to history
             let mut content_blocks = Vec::new();
             if !provider_native_items.is_empty() {
                 content_blocks.extend(provider_native_items.interleave(&text_content));
@@ -1067,10 +1038,8 @@ impl App {
                 self.apply_openai_native_compaction(encrypted_content, compacted_count)?;
             }
 
-            // Add remaining text to display
             let duration = self.display_turn_duration_secs();
 
-            // Flush any remaining buffered text
             let ops = self.stream_buffer.flush();
             self.apply_stream_ops(ops);
             // The turn can finish with a reasoning region still open (reasoning
@@ -1083,7 +1052,6 @@ impl App {
             }
 
             if tool_calls.is_empty() {
-                // No tool calls - display full text_content
                 if !text_content.is_empty() {
                     self.push_display_message(DisplayMessage {
                         role: "assistant".to_string(),
@@ -1098,8 +1066,6 @@ impl App {
                     self.push_turn_footer(duration);
                 }
             } else {
-                // Had tool calls - only display text that came AFTER the last tool
-                // (text before each tool was already committed in ToolUseEnd handler)
                 if !self.streaming.streaming_text.is_empty() {
                     let content = self
                         .collapse_reasoning_for_commit(self.streaming.streaming_text.to_string());
@@ -1124,11 +1090,9 @@ impl App {
             self.stream_buffer.clear();
             self.streaming_tool_calls.clear();
 
-            // A remote agent owns the continuation, including any generated images.
             if inference.provider_owned {
                 break;
             }
-            // If no tool calls, we're done
             if tool_calls.is_empty() {
                 if !generated_image_contexts.is_empty() {
                     for blocks in generated_image_contexts.drain(..) {
@@ -1149,7 +1113,6 @@ impl App {
                 break;
             }
 
-            // Execute tools with input handling (non-blocking)
             for tc in tool_calls {
                 self.status = ProcessingStatus::RunningTool(tc.name.clone());
                 self.observe_tool_call(&tc);
@@ -1162,7 +1125,6 @@ impl App {
                     .clone()
                     .unwrap_or_else(|| self.session.id().to_owned());
 
-                // Execute locally
                 let ctx = ToolContext {
                     session_id: self.session.id().to_owned(),
                     message_id: message_id.clone(),
@@ -1183,8 +1145,6 @@ impl App {
                     title: None,
                 }));
 
-                // Make tool execution non-blocking - poll in select! so we can handle input
-                // Clone registry to avoid borrow issues
                 let registry = self.registry.clone();
                 let tool_name = tc.name.clone();
                 let tool_input = tc.input.clone();
@@ -1192,10 +1152,9 @@ impl App {
                 let _tool_work = crate::logging::watchdog::begin_work("turn.tool");
                 crate::logging::watchdog::set_detail(format!("tool={tool_name}"));
 
-                // Subscribe to bus for subagent status updates
                 let mut bus_receiver = Bus::global().subscribe();
-                self.subagent_status = None; // Clear previous status
-                self.batch_progress = None; // Clear previous batch progress
+                self.subagent_status = None;
+                self.batch_progress = None;
 
                 let Some(result) = self
                     .wait_inline(
@@ -1211,8 +1170,8 @@ impl App {
                     return Ok(());
                 };
 
-                self.subagent_status = None; // Clear status after tool completes
-                self.batch_progress = None; // Clear batch progress after tool completes
+                self.subagent_status = None;
+                self.batch_progress = None;
                 let tool_duration_ms = tool_start.elapsed().as_millis() as u64;
                 let mut stop = None;
                 let (output, is_error, tool_title, blocks) = match result {
@@ -1247,7 +1206,6 @@ impl App {
                     }
                 };
 
-                // Update the tool's DisplayMessage with the output
                 let _ = self.replace_latest_tool_display_message(
                     &tc.id,
                     tool_title.clone(),

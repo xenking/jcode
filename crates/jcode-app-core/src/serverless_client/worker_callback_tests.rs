@@ -55,7 +55,6 @@ impl Provider for Sdk {
             yield StreamEvent::ServingRoute { model: "sdk-test".into(), auth_method: jcode_provider_core::ServingAuth::ApiKey };
             yield StreamEvent::ResolvedModel { model: "sdk-actual".into() };
             yield StreamEvent::UpstreamProvider { provider: "Compute".into() };
-            // Local metadata is never relayed as a charge or a transport override.
             yield StreamEvent::MeteredCost(Some(123));
             yield StreamEvent::InputIncludesCache(false);
             yield usage(Some(15), Some(1), Some(6), None);

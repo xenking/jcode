@@ -28,7 +28,6 @@ class Reclaim(unittest.TestCase):
         self.state = self.home / ".local/state/jcode/build-admission"
         self.state.mkdir(mode=0o700, parents=True)
         self.marker = root / "reclaimed"
-        # A floor larger than any real disk makes the first reservation short.
         self.policy({"floor": 2**62})
 
     def tearDown(self):
@@ -274,7 +273,7 @@ class ManagedSlots(unittest.TestCase):
         self.slots = self.target / "justrust-slots"
         self.slots.mkdir(parents=True)
         self.built = self.root / "cargo-started"
-        self.now = time.time() + 3600  # Fixture creation is stale without changing ctime.
+        self.now = time.time() + 3600
         self.artifact(self.root / "Cargo.toml")
         metadata = {"packages": [], "workspace_members": [], "workspace_root": str(self.root)}
         for package in ("small", "app-core", "jcode", "legacy", "unit"):

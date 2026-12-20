@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Keep files created by this helper private by default.
 umask 077
 
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -69,7 +68,6 @@ ensure_ref_home() {
   if [[ ! -d "$ref_home" ]]; then
     mkdir -p -m 700 "$ref_home"
   fi
-  # Best-effort hardening if dir already exists.
   chmod 700 "$ref_home" 2>/dev/null || true
 }
 

@@ -59,8 +59,6 @@ fn parse(input: &str) -> Option<Action> {
         _ => None,
     };
     Some(match words.as_slice() {
-        // The command palette offers /reset itself. It must open the read-only
-        // review, not leave the user in a usage/confirm-without-pending loop.
         ["/reset"] => Action::Prepare(None),
         ["/reset", "usage", "limits", name] => match provider(name) {
             Some(provider) => Action::Prepare(Some(provider)),
@@ -137,7 +135,6 @@ pub(super) struct ResetState<P = Pending> {
     /// A request rejection outranks a usage endpoint still reporting headroom.
     pub(super) openai_quota_rejected: bool,
     quota_refresh: Option<oneshot::Receiver<()>>,
-    // Outer Some means invalidation is needed, inner None means the default account.
     pub(super) invalidate_account: Option<(Provider, Option<String>)>,
     pub(super) invalidate_requests: std::collections::HashMap<u64, Option<std::time::Instant>>,
 }
@@ -303,7 +300,6 @@ impl App {
         };
         let action = match action {
             Action::Prepare(None) => {
-                // A pending review or in-flight check stays the target of a bare /reset.
                 let provider =
                     if self.usage_reset.pending.is_some() || self.usage_reset.receiver.is_some() {
                         self.usage_reset.provider
@@ -415,8 +411,6 @@ impl App {
                 Err(oneshot::error::TryRecvError::Empty)
             )
         {
-            // Only the cached snapshot is refreshed. Never pop an unrequested
-            // usage card into the transcript after a quota error.
             self.usage_reset.quota_refresh = None;
         }
         // A report already in flight may have read pre-reset state. Queue a fresh
@@ -691,7 +685,6 @@ mod tests {
         assert_eq!(app.input, "/reset");
         assert!(!app.accept_selected_command_suggestion());
         assert_eq!(parse(&app.input), Some(Action::Prepare(None)));
-        // Without a runtime this exercises dispatch without any network I/O.
         assert!(super::super::commands_dispatch::dispatch_local_command(
             &mut app, "/reset"
         ));
@@ -808,7 +801,6 @@ mod tests {
         app.handle_usage_report(reports.clone());
         assert_eq!(usage_titles(&app), [name]);
 
-        // Supply reports ourselves rather than launching live probes.
         app.usage_report_refreshing = true;
         assert!(handle_usage_command(&mut app, "/usage cursor"));
         app.handle_usage_report(reports.clone());
@@ -967,7 +959,6 @@ mod tests {
             let id = value["id"].as_u64().unwrap();
             assert!(app.usage_reset.invalidate_requests.contains_key(&id));
 
-            // The daemon acknowledgement refreshes usage and never ends a turn.
             app.is_processing = true;
             assert!(
                 app.handle_server_event(crate::protocol::ServerEvent::Done { id }, &mut remote)

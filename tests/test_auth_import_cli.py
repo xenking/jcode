@@ -84,7 +84,7 @@ class ImportCLI(unittest.TestCase):
             process = subprocess.Popen(self.command(provider), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                        stderr=subprocess.PIPE, env=self.env)
             try:
-                process.wait(timeout=5)  # writer remains open, so this proves no input read
+                process.wait(timeout=5)
                 self.assertNotEqual(process.returncode, 0)
             finally:
                 if process.poll() is None:
@@ -164,7 +164,7 @@ class ImportCLI(unittest.TestCase):
         process = subprocess.Popen(self.command(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                    stderr=subprocess.PIPE, env=self.env)
         try:
-            process.wait(timeout=35)  # deliberately keep stdin open and silent
+            process.wait(timeout=35)
             stdout, _ = process.communicate()
             self.assertNotEqual(process.returncode, 0)
             self.assertIn(b'timed out', stdout)

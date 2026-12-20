@@ -27,7 +27,6 @@ async fn exercise_socket_lifetime() {
     jcode_env::set_var("JCODE_TEST_SESSION", "1");
     jcode_env::set_var("JCODE_COMPANION_SOCKET", &socket);
 
-    // Exercise both the periodic ownership check and shutdown before the next tick.
     for (replace, signal) in [
         (false, None),
         (true, None),

@@ -1,7 +1,5 @@
 use super::*;
 
-// HOME is always disposable before removing JCODE_HOME. Never probe the real
-// production home, including when testing the missing-override regression.
 async fn synthetic_reload_preserves_manifest(override_home: bool, mode: ToolExecutionMode) {
     let _storage_guard = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
@@ -17,8 +15,6 @@ async fn synthetic_reload_preserves_manifest(override_home: bool, mode: ToolExec
     if override_home {
         assert_eq!(expected, isolated);
     } else {
-        // Never probe the real production home, not even through a derived path:
-        // with JCODE_HOME unset a test build isolates its home away from it.
         let production = jcode_env::home_dir().map(|home| home.join(".jcode"));
         assert!(
             production

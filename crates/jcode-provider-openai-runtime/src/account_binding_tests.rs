@@ -67,7 +67,6 @@ async fn codex_catalog_discovery_updates_existing_forks_and_survives_failed_refr
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::sync::oneshot;
 
-    // Saved account labels are reused across test homes, but fetch admission is process-wide.
     const CHILD: &str = "JCODE_TEST_CODEX_CATALOG_CHILD";
     if jcode_env::var(CHILD).as_deref() != Ok("1") {
         let output = jcode_env::command(std::env::current_exe().unwrap())

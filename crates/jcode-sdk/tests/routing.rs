@@ -156,7 +156,6 @@ fn gate_answer_intent_and_view_use_their_requests_and_replies() {
         )
         .unwrap();
 
-        // A gate somebody else already answered.
         let frame = next(&mut reader);
         write_frame(
             &mut writer,

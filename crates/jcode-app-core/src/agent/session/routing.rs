@@ -31,7 +31,6 @@ impl Agent {
                         + usage.cache_creation_input_tokens.unwrap_or(0),
                 )
             }) as f64;
-        // The manual compaction floor: enough context and more than the turns it keeps.
         let compactable = self
             .registry
             .compaction()
@@ -146,7 +145,6 @@ impl Agent {
     /// TTL ran out, a compaction rewrote the cached prefix, or the model
     /// changed (the cache is per model). A warm one cannot.
     pub(crate) fn routing_seam(&self) -> Seam {
-        // The session-context header is stored too, so count what the user sees.
         if self.visible_conversation_message_count() == 0 {
             return Seam::Start;
         }

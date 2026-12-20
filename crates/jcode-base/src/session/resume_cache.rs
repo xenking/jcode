@@ -104,7 +104,6 @@ impl Cache {
                     return None;
                 }
             };
-            // Never associate older metadata with a concurrently written file.
             if SessionFingerprint::read(path).as_ref() != Some(&before) {
                 return None;
             }

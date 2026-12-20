@@ -178,7 +178,6 @@ pub(super) fn draw_commit_log_overlay(
 
     let height = inner.height as usize;
     let selected = overlay.scroll.min(overlay.entries.len() - 1);
-    // Keep the selected row roughly centered once it moves past the middle.
     let start = selected
         .saturating_sub(height / 2)
         .min(overlay.entries.len().saturating_sub(height));

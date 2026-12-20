@@ -821,7 +821,6 @@ fn test_model_picker_effort_variant_selection_stages_effort_in_remote_mode() {
     app.open_model_picker();
     select_picker_entry(&mut app, |entry| entry.name == "gpt-5.5");
 
-    // Step one opens the level list instead of switching.
     app.handle_key(KeyCode::Enter, KeyModifiers::empty())
         .unwrap();
     assert!(
@@ -1001,8 +1000,6 @@ fn test_model_switch_notice_omits_placeholder_route_details() {
         }];
 
         app.open_model_picker();
-        // Placeholder-only entries also get real routes synthesized, so locate
-        // the entry/option pair that is still the placeholder and pick it.
         let (entry_idx, option_idx) = {
             let picker = app
                 .inline_interactive_state

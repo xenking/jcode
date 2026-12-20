@@ -645,7 +645,6 @@ fn grant_raises_each_of_the_three_limits_by_the_exact_amount_and_applies_once() 
         world.deliver_r_to_w(command.clone()),
         Reply::BudgetReceipt(_)
     ));
-    // Delivered twice: one receipt, one credit row.
     let replay = world.deliver_r_to_w(command.clone());
     assert!(matches!(replay, Reply::BudgetReceipt(_)));
     let db = store.connect().unwrap();
@@ -717,8 +716,6 @@ fn w_restart_between_receiving_and_applying_the_grant_applies_it_once() {
         world.deliver_r_to_w(command),
         Reply::BudgetReceipt(_)
     ));
-    // Received and stored, but the daemon dies before applying the runtime
-    // part. A fresh store and a fresh reconcile apply it exactly once.
     let reopened = Budget {
         store: Store::new(&world.home_w),
         home: world.home_w.clone(),
@@ -783,7 +780,6 @@ fn grant_above_the_coordinators_envelope_is_refused_with_the_tree_reason() {
     let text = format!("{error:#}");
     assert!(text.contains("allocation exceeds cap"), "{text}");
     assert!(text.contains("cap at"), "{text}");
-    // The pending request was not consumed by the refused grant.
     assert!(pending_wake_for_test(&world.home_r, SEAT).is_some());
     let smaller = decide_remote(
         &world.home_r,
@@ -859,7 +855,6 @@ fn deny_reaches_the_worker_with_its_reason() {
         "the task is covered by the current grant"
     );
     reconcile_for_test(&world.home_w);
-    // A new request after a denial is a new pending request.
     let next = world.request(delta(1, 0, 0));
     assert_ne!(next.id, request.id);
     let _keep = &world.sandbox;
@@ -918,8 +913,6 @@ fn denial_reaches_a_parked_effect_once_and_does_not_loop() {
         }
         other => panic!("the sibling parked effect must see the same denial: {other:?}"),
     }
-    // A genuinely later automatic effect also sees the denial until the
-    // limits change instead of starting a fresh request.
     match journal::admit(&store, SESSION, Envelope::TOOL_CALL).unwrap() {
         journal::Admission::Denied(reason) => {
             assert_eq!(reason, "no more tools for this task");
@@ -998,7 +991,6 @@ fn r_unreachable_keeps_the_request_pending_and_retries_the_same_identity() {
         .iter()
         .find(|(_, command)| command.op.to_string() == request.id)
         .expect("request waits in the outbox while R is unreachable");
-    // A second status check and time passing leave the same identity queued.
     let again = outbox::pending_for_test(&Store::new(&world.home_w)).unwrap();
     assert_eq!(
         again
@@ -1016,7 +1008,6 @@ fn r_unreachable_keeps_the_request_pending_and_retries_the_same_identity() {
         )
         .unwrap();
     assert_eq!(status, "pending");
-    // R comes back and accepts the same operation.
     let reply = world.deliver_w_to_r();
     assert!(matches!(reply, Reply::BudgetReceipt(_)), "{reply:?}");
     let _keep = &world.sandbox;

@@ -82,8 +82,6 @@ fn detect_terminal_label() -> String {
 }
 
 fn now_timestamp() -> String {
-    // Avoid pulling in chrono here; seconds since epoch is enough to detect a
-    // stale snapshot, and we render it back as a readable value at display time.
     use std::time::{SystemTime, UNIX_EPOCH};
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

@@ -69,7 +69,6 @@ impl Setup {
 }
 
 pub struct Daemon {
-    // Held for its drop: removes the private home.
     root: tempfile::TempDir,
     jcode: PathBuf,
     socket: PathBuf,

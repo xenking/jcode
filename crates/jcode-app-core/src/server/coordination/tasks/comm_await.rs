@@ -162,7 +162,6 @@ fn include_stopped_swarm_members(
     statuses: &mut Option<Vec<AwaitedMemberStatus>>,
     state: &PersistedAwaitMembersState,
 ) {
-    // A missing registry is not an empty, hydrated swarm.
     let Some(statuses) = statuses.as_mut() else {
         return;
     };
@@ -480,8 +479,6 @@ pub(super) async fn spawn_or_resume_await_members(
         let mut last_reminder = None;
 
         loop {
-            // Keep members already under watch when they leave the registry,
-            // without freezing out late joiners in a whole-swarm await.
             if dynamic_roster {
                 requested_ids
                     .extend(current_peer_ids(&req_session_id, &swarm_id, &swarms_by_id).await);
@@ -504,7 +501,6 @@ pub(super) async fn spawn_or_resume_await_members(
             include_stopped_swarm_members(&mut snapshot, &latest);
             let member_statuses = snapshot.unwrap_or_default();
 
-            // Empty membership during startup is not successful completion.
             if !member_statuses.is_empty() && mode_satisfied(&member_statuses, mode.as_deref()) {
                 drop(cache_wait.take());
                 let summary = mode_summary(&member_statuses, mode.as_deref());
@@ -574,7 +570,6 @@ pub(super) async fn spawn_or_resume_await_members(
                 reminders::remove_subject(&req_session_id, &key);
             }
 
-            // Both forms of waiting on one's own workers keep the cache warm.
             let wait_kind = if !latest.background {
                 Some(crate::cache_keepalive::WaitKind::Blocking)
             } else if latest.wake
@@ -732,9 +727,6 @@ pub(super) async fn handle_comm_await_members(
             return;
         }
 
-        // Already satisfied right now: answer inline regardless of background
-        // mode. There is nothing to wait for, so the agent should get the
-        // result immediately instead of a "watching in background" stub.
         if mode_satisfied(&initial_statuses, mode.as_deref()) {
             let summary = mode_summary(&initial_statuses, mode.as_deref());
             let _ = ctx
@@ -782,10 +774,6 @@ pub(super) async fn handle_comm_await_members(
             )
         });
 
-        // When reusing a persisted pending state (e.g. a resumed call after
-        // reload, or a duplicate request), let the latest call's delivery prefs
-        // win so the watcher and tool response stay in sync. The deadline is
-        // intentionally preserved from the original request.
         if state.background != background || state.notify != notify || state.wake != wake {
             state.background = background;
             state.notify = notify;
@@ -802,9 +790,6 @@ pub(super) async fn handle_comm_await_members(
         // this new one starts. Never share runtime ownership between them.
         let runtime_key = state.dependency_id();
 
-        // Background mode: hand off to a detached watcher and answer the tool
-        // immediately so the requesting turn stays responsive. Completion is
-        // delivered later via notify/wake.
         if background {
             let dependency_id = state.dependency_id();
             if already_expired {
@@ -871,7 +856,6 @@ pub(super) async fn handle_comm_await_members(
             return;
         }
 
-        // Blocking mode: register a socket waiter that the watcher resolves.
         ctx.await_members_runtime
             .add_waiter(&runtime_key, id, ctx.client_event_tx)
             .await;
@@ -1045,9 +1029,6 @@ pub(super) async fn resume_background_awaits(
             )
             .await
             {
-                // Missing workers after restart are not actionable new reports.
-                // Keep the promised UI notice, but do not revive an idle agent
-                // just to explain that historical workers are no longer known.
                 if member_statuses
                     .iter()
                     .all(|member| member.status == "unknown")

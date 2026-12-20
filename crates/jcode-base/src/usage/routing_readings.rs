@@ -304,8 +304,6 @@ pub(crate) fn cursor_readings(limits: &[UsageLimit], now: i64) -> Vec<Reading> {
 
 /// Last cached Claude readings for a saved login.
 pub(crate) fn anthropic_account_readings(label: &str, now: i64) -> Option<Vec<Reading>> {
-    // A short-lived CLI process (routing status) has no in-memory sample yet;
-    // reuse the same recent last-good the usage cache already persisted.
     let usage = super::cached_anthropic_usage_for_label(label)
         .or_else(|| super::disk_cache::fresh(&format!("label:{}", label.trim())))?;
     let readings = anthropic_readings(&usage, now);

@@ -280,29 +280,23 @@ impl MemoryGraph {
         self.memories.len()
     }
 
-    // ==================== Memory Operations ====================
-
     /// Add a memory entry to the graph
     /// Also creates tag nodes and HasTag edges for any tags on the entry
     pub fn add_memory(&mut self, mut entry: MemoryEntry) -> String {
         entry.refresh_search_text();
         let id = entry.id.clone();
 
-        // Create tag nodes and edges for existing tags
         for tag_name in &entry.tags {
             self.ensure_tag(tag_name);
             let tag_id = format!("tag:{}", tag_name);
             self.add_edge_internal(&id, &tag_id, EdgeKind::HasTag);
 
-            // Increment tag count
             if let Some(tag) = self.tags.get_mut(&tag_id) {
                 tag.count += 1;
             }
         }
 
-        // Handle superseded_by as a Supersedes edge (reverse direction)
         if let Some(ref superseded_by) = entry.superseded_by {
-            // The newer memory supersedes this one
             self.add_edge_internal(superseded_by, &id, EdgeKind::Supersedes);
         }
 
@@ -322,14 +316,11 @@ impl MemoryGraph {
 
     /// Remove a memory from the graph (also removes associated edges)
     pub fn remove_memory(&mut self, id: &str) -> Option<MemoryEntry> {
-        // Remove all edges from this memory
         if let Some(edges) = self.edges.remove(id) {
             for edge in edges {
-                // Update reverse edges
                 if let Some(reverse) = self.reverse_edges.get_mut(&edge.target) {
                     reverse.retain(|src| src != id);
                 }
-                // Decrement tag count if HasTag
                 if matches!(edge.kind, EdgeKind::HasTag)
                     && let Some(tag) = self.tags.get_mut(&edge.target)
                 {
@@ -338,7 +329,6 @@ impl MemoryGraph {
             }
         }
 
-        // Remove all edges pointing to this memory
         if let Some(sources) = self.reverse_edges.remove(id) {
             for source in sources {
                 if let Some(edges) = self.edges.get_mut(&source) {
@@ -360,8 +350,6 @@ impl MemoryGraph {
         self.memories.values().filter(|m| m.active)
     }
 
-    // ==================== Tag Operations ====================
-
     /// Ensure a tag exists, creating it if necessary
     pub fn ensure_tag(&mut self, name: &str) -> &TagEntry {
         let tag_id = format!("tag:{}", name);
@@ -372,11 +360,9 @@ impl MemoryGraph {
 
     /// Add a tag to a memory
     pub fn tag_memory(&mut self, memory_id: &str, tag_name: &str) {
-        // Ensure tag exists
         self.ensure_tag(tag_name);
         let tag_id = format!("tag:{}", tag_name);
 
-        // Check if edge already exists
         if let Some(edges) = self.edges.get(memory_id)
             && edges
                 .iter()
@@ -385,15 +371,12 @@ impl MemoryGraph {
             return;
         }
 
-        // Add edge
         self.add_edge_internal(memory_id, &tag_id, EdgeKind::HasTag);
 
-        // Update tag count
         if let Some(tag) = self.tags.get_mut(&tag_id) {
             tag.count += 1;
         }
 
-        // Update memory's tags list
         if let Some(memory) = self.memories.get_mut(memory_id)
             && !memory.tags.contains(&tag_name.to_string())
         {
@@ -406,22 +389,18 @@ impl MemoryGraph {
     pub fn untag_memory(&mut self, memory_id: &str, tag_name: &str) {
         let tag_id = format!("tag:{}", tag_name);
 
-        // Remove edge
         if let Some(edges) = self.edges.get_mut(memory_id) {
             edges.retain(|e| !(e.target == tag_id && matches!(e.kind, EdgeKind::HasTag)));
         }
 
-        // Update reverse edges
         if let Some(sources) = self.reverse_edges.get_mut(&tag_id) {
             sources.retain(|s| s != memory_id);
         }
 
-        // Update tag count
         if let Some(tag) = self.tags.get_mut(&tag_id) {
             tag.count = tag.count.saturating_sub(1);
         }
 
-        // Update memory's tags list
         if let Some(memory) = self.memories.get_mut(memory_id) {
             memory.tags.retain(|t| t != tag_name);
             memory.refresh_search_text();
@@ -432,7 +411,6 @@ impl MemoryGraph {
     pub fn get_memories_by_tag(&self, tag_name: &str) -> Vec<&MemoryEntry> {
         let tag_id = format!("tag:{}", tag_name);
 
-        // Find all sources pointing to this tag via HasTag
         self.reverse_edges
             .get(&tag_id)
             .map(|sources| {
@@ -449,17 +427,13 @@ impl MemoryGraph {
         self.tags.values()
     }
 
-    // ==================== Edge Operations ====================
-
     /// Add an edge between two nodes (internal, no validation)
     fn add_edge_internal(&mut self, from: &str, to: &str, kind: EdgeKind) {
-        // Add forward edge
         self.edges
             .entry(from.to_string())
             .or_default()
             .push(Edge::new(to, kind));
 
-        // Add reverse edge
         self.reverse_edges
             .entry(to.to_string())
             .or_default()
@@ -468,7 +442,6 @@ impl MemoryGraph {
 
     /// Add an edge between two nodes
     pub fn add_edge(&mut self, from: &str, to: &str, kind: EdgeKind) {
-        // Check if edge already exists
         if let Some(edges) = self.edges.get(from)
             && edges.iter().any(|e| e.target == to && e.kind == kind)
         {
@@ -510,7 +483,6 @@ impl MemoryGraph {
     /// Mark a memory as superseding another
     pub fn supersede(&mut self, newer_id: &str, older_id: &str) {
         self.add_edge(newer_id, older_id, EdgeKind::Supersedes);
-        // Mark older as inactive
         if let Some(older) = self.memories.get_mut(older_id) {
             older.active = false;
             older.superseded_by = Some(newer_id.to_string());
@@ -523,8 +495,6 @@ impl MemoryGraph {
         self.add_edge(id_b, id_a, EdgeKind::Contradicts);
     }
 
-    // ==================== Graph Stats ====================
-
     /// Get total number of nodes (memories + tags + clusters)
     pub fn node_count(&self) -> usize {
         self.memories.len() + self.tags.len() + self.clusters.len()
@@ -534,8 +504,6 @@ impl MemoryGraph {
     pub fn edge_count(&self) -> usize {
         self.edges.values().map(|v| v.len()).sum()
     }
-
-    // ==================== Cascade Retrieval ====================
 
     /// Perform BFS cascade retrieval starting from seed memories
     ///
@@ -556,7 +524,6 @@ impl MemoryGraph {
         let mut results: HashMap<String, f32> = HashMap::new();
         let mut queue: VecDeque<(String, f32, usize)> = VecDeque::new();
 
-        // Initialize with seeds
         for (id, score) in seed_ids.iter().zip(seed_scores.iter()) {
             if self.memories.contains_key(id) {
                 queue.push_back((id.clone(), *score, 0));
@@ -564,7 +531,6 @@ impl MemoryGraph {
             }
         }
 
-        // BFS traversal
         while let Some((node_id, score, depth)) = queue.pop_front() {
             if visited.contains(&node_id) {
                 continue;
@@ -575,21 +541,17 @@ impl MemoryGraph {
                 continue;
             }
 
-            // Traverse edges from this node
             for edge in self.get_edges(&node_id).to_vec() {
                 let target = &edge.target;
 
-                // Skip if already visited
                 if visited.contains(target) {
                     continue;
                 }
 
-                // Calculate decayed score
                 let edge_weight = edge.kind.traversal_weight();
                 let decay = 0.7_f32.powi(depth as i32 + 1);
                 let new_score = score * edge_weight * decay;
 
-                // If target is a tag, find all memories with this tag
                 if target.starts_with("tag:") {
                     for source_id in self.get_incoming(target).iter() {
                         let source_id = source_id.to_string();
@@ -601,9 +563,7 @@ impl MemoryGraph {
                             }
                         }
                     }
-                }
-                // If target is a memory, add it
-                else if self.memories.contains_key(target) {
+                } else if self.memories.contains_key(target) {
                     let existing = results.get(target).copied().unwrap_or(0.0);
                     if new_score > existing {
                         results.insert(target.clone(), new_score);
@@ -616,8 +576,6 @@ impl MemoryGraph {
         // Keep only the top-scoring results
         top_k_scored(results, max_results)
     }
-
-    // ==================== Migration ====================
 
     /// Convert a legacy MemoryStore to a MemoryGraph
     ///
@@ -633,21 +591,17 @@ impl MemoryGraph {
             // Add memory (this will also create tag nodes and HasTag edges)
             graph.memories.insert(memory_id.clone(), entry);
 
-            // Create tag nodes and edges
             for tag_name in &tags {
                 graph.ensure_tag(tag_name);
                 let tag_id = format!("tag:{}", tag_name);
                 graph.add_edge_internal(&memory_id, &tag_id, EdgeKind::HasTag);
 
-                // Update tag count
                 if let Some(tag) = graph.tags.get_mut(&tag_id) {
                     tag.count += 1;
                 }
             }
 
-            // Create Supersedes edge if applicable
             if let Some(ref newer_id) = superseded_by {
-                // newer_id supersedes memory_id
                 graph.add_edge_internal(newer_id, &memory_id, EdgeKind::Supersedes);
             }
         }

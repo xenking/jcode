@@ -30,7 +30,6 @@ def text_of(message):
 
 
 def nested_response(messages, text_of, hold):
-    # Look at the original brief too: the await notification is a new turn.
     marker = next((match for message in messages if message.get("role") == "user"
                    if (match := re.search(r"\[e2e:nested:(root|lead|a|b):([a-z0-9_]+)\]",
                                           text_of(message)))), None)
@@ -240,13 +239,11 @@ class H(BaseHTTPRequestHandler):
         seen_notice = "moved from" in flat and "to cloud host" in flat
         text = f"[{LABEL}] ack. saw_cloud_notice={seen_notice}"
         if "[e2e:pad]" in json.dumps(msgs[-1:] if msgs else []):
-            # Grow real context so manual /compact clears its usage threshold.
             text += " " + " ".join(f"pad{i}" for i in range(6000))
         last_user = max((i for i, m in enumerate(msgs) if m.get("role") == "user"), default=-1)
         prompt = text_of(msgs[last_user]) if last_user >= 0 else ""
         if (CONTROL and "[e2e:advisor-concern]" in prompt and msgs
                 and "You are the advisor" in text_of(msgs[0])):
-            # A deterministic advisor verdict for the auto-review wake path.
             text = "CONCERN: [e2e] advisor probe concern"
         if ("You just received a direct swarm message" in prompt and last_user > 0
                 and any(marker in text_of(msgs[last_user - 1])
@@ -254,7 +251,6 @@ class H(BaseHTTPRequestHandler):
             last_user -= 1
             prompt = text_of(msgs[last_user])
         if CONTROL and "fixture DM before" in prompt and "[e2e:image-share-" not in prompt:
-            # An image DM injected mid-turn continues the worker's brief.
             brief = next((i for i in range(last_user - 1, -1, -1) if msgs[i].get("role") == "user"
                           and "[e2e:image-share-worker]" in text_of(msgs[i])), None)
             if brief is not None:
@@ -329,7 +325,6 @@ class H(BaseHTTPRequestHandler):
                     })}}]
         elif CONTROL and any(m.get("role") == "user" and "[e2e:worker-applet-card]" in text_of(m)
                              for m in msgs):
-            # A headless worker's card: it is shown in the root's Desktop.
             replies = {m.get("tool_call_id"): text_of(m) for m in msgs if m.get("role") == "tool"}
             if "call_worker_update" in replies:
                 text = "Worker card updated once."
@@ -545,7 +540,6 @@ class H(BaseHTTPRequestHandler):
                     "intent": "Write an isolated approval receipt",
                     "arguments": {"receipt_id": f"{tag}-{i}"}})}} for i in range(int(count))]
         elif "[e2e:ask-user]" in prompt and not has_tool_result:
-            # Block the turn on a real `ask`, for multi-client ask lifecycle checks.
             tool_calls = [{"id": f"call_ask_user_{len(msgs)}", "type": "function", "function": {
                 "name": "ask", "arguments": json.dumps({
                     "intent": "Ask the owner which option to take",
@@ -555,14 +549,12 @@ class H(BaseHTTPRequestHandler):
         elif "[e2e:ask-user]" in prompt and has_tool_result:
             text = "ASKED: " + text_of(next(m for m in reversed(msgs) if m.get("role") == "tool"))
         elif CONTROL and not has_tool_result and (match := re.search(r"\[e2e:ask-done:([0-9]+)\]", prompt)):
-            # Finish a tracked user request through the real todo tool.
             tool_calls = [{"id": "call_ask_done_" + match.group(1), "type": "function", "function": {
                 "name": "todo", "arguments": json.dumps({
                     "intent": "Mark the user's request finished",
                     "update": [{"id": "request_" + match.group(1), "status": "completed"}],
                 })}}]
         elif CONTROL and "[e2e:todo]" in prompt and not has_tool_result:
-            # Go through the real tool executor, rather than mutating TUI state.
             tool_calls = [{"id": "call_acceptance_todo", "type": "function", "function": {
                 "name": "todo", "arguments": json.dumps({
                     "intent": "Create an open task for the handoff acceptance test",
@@ -720,12 +712,10 @@ class H(BaseHTTPRequestHandler):
                 })}}]
         elif CONTROL and (match := re.search(r"federation-ping (hold_[a-z0-9_]+)", " ".join(
                 text_of(m) for m in msgs[-2:] if m.get("role") == "user"))):
-            # Hold the recipient's turn that took a federation DM as input.
             if not self.hold(match.group(1)):
                 return
         elif CONTROL and req.get("tools") and (match := re.search(
                 r"\[e2e:federation-dm:([A-Za-z0-9_.-]+@[A-Za-z0-9_.-]+):([a-z0-9_]+)\]", prompt)):
-            # Send one direct message to a session on another daemon.
             address, token = match.groups()
             if not has_tool_result:
                 tool_calls = [{"id": f"call_federation_dm_{token}", "type": "function", "function": {
@@ -752,7 +742,6 @@ class H(BaseHTTPRequestHandler):
                 return
         usage_marker = re.search(r"\[e2e:input-tokens:([0-9]{1,7})\]", prompt) if CONTROL else None
         if not req.get("tools"):
-            # A tool-free side call (advisor, title) cannot answer with tool calls.
             tool_calls = None
         input_tokens = int(usage_marker.group(1)) if usage_marker else 1
         if CONTROL and req.get("model") == "gpt-5.2-chat" and (CONTROL / "cold-model").exists():

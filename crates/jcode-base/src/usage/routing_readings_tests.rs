@@ -84,7 +84,6 @@ fn claude_scoped_opus_window_is_not_counted_twice() {
 
 #[test]
 fn claude_unreadable_meters_produce_no_reading() {
-    // A first-ever failed probe carries default zeroes. Those are not a reading.
     let failed = UsageData {
         last_error: Some("Usage API error (429)".into()),
         fetched_at: Some(Instant::now()),
@@ -143,7 +142,6 @@ fn openai_payload_maps_windows_with_lengths_from_their_names() {
     assert_eq!((week.used, week.resets_at), (50.0, Some(FAR + 1)));
     let spark = find(&readings, Window::hours(5), Some("spark"));
     assert_eq!((spark.used, spark.resets_at), (75.0, Some(FAR + 2)));
-    // A remaining credit balance names no grant, so it is not a credits reading.
     assert!(readings.iter().all(|r| r.unit == Unit::Percent));
 }
 
@@ -186,7 +184,6 @@ fn openai_seat_monthly_credits_are_a_calendar_month_credits_reading() {
         (1_200.5, Some(3_000.0), Some(FAR))
     );
     assert_eq!(readings.len(), 4, "the rate windows stay: {readings:?}");
-    // No cap stated: the spend is still a reading.
     let uncapped = openai_readings(&seat_fixture(7.0, None, None), NOW);
     let month = find(&uncapped, Window::CALENDAR_MONTH, None);
     assert_eq!((month.used, month.limit), (7.0, None));
@@ -213,7 +210,6 @@ fn openai_seat_credits_that_say_nothing_about_spend_produce_no_reading() {
             .iter()
             .all(|r| r.unit == Unit::Percent)
     );
-    // Last month's spend says nothing about this month.
     let rolled = seat_fixture(2_900.0, Some(3_000.0), Some("2020-01-01T00:00:00Z"));
     assert!(
         openai_readings(&rolled, NOW)
@@ -364,7 +360,6 @@ fn cursor_payload_maps_the_billing_cycle_pools() {
         find(&readings, Window::CALENDAR_MONTH, Some("api")).used,
         100.0
     );
-    // No usage fields: nothing to report, not zero.
     let empty = provider_fetch::cursor_plan_usage_report(&serde_json::json!({}));
     assert!(cursor_readings(&empty.limits, NOW).is_empty());
 }

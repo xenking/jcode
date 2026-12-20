@@ -165,8 +165,6 @@ def proof(binary, evidence, root):
                     dm = observe(log, "fixture DM before")
                     assert [part["type"] for part in dm][:3] == ["text", "image_url", "text"], dm
                     assert image_part(dm[1]) == hashes[1] and "fixture DM after" in dm[2]["text"], dm
-                    # The running worker takes the DM at its next safe point: right
-                    # after its first tool round, with tool rounds still to come.
                     first_dm, copies = next(worker_dm_requests(log))
                     tools = {m.get("tool_call_id"): i for i, m in enumerate(first_dm["messages"])
                              if m["role"] == "tool"}

@@ -30,8 +30,6 @@ impl AnthropicProvider {
         } else {
             jcode_base::provider::fetch_anthropic_model_catalog(&token).await?
         };
-        // Persist so the rest of the process benefits from the warm catalog,
-        // exactly like the runtime's own prefetch.
         jcode_base::provider::persist_anthropic_model_catalog_for_scope(&scope, &catalog);
         if !catalog.context_limits.is_empty() {
             jcode_base::provider::populate_context_limits(catalog.context_limits.clone());

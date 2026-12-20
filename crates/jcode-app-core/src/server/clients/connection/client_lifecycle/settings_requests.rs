@@ -315,8 +315,6 @@ impl ClientConnection {
                 );
             }
             Request::PersistSession { id } => {
-                // Wait for the lock instead of rejecting: this runs at an idle
-                // turn boundary and must not fail spuriously.
                 let result = self.agent.lock().await.persist_session_now();
                 send_client_event_best_effort(
                     &self.client_event_tx,

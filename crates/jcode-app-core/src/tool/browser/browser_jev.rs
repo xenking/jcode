@@ -110,8 +110,6 @@ fn request_body_for_model(request: &DecisionRequest, model: &str) -> Result<Valu
         }
     });
     if !request_fits_budget(&mut body, &state)? {
-        // Only historical evidence is expendable. Never alter the caller's goal,
-        // task context, current page, supplied text, or authoritative choice menu.
         state.insert("history_compaction".into(), json!(
             "Older action history/evidence omitted to fit the request budget. Omission is not evidence of failure or permission to repeat side effects."
         ));
@@ -119,7 +117,6 @@ fn request_body_for_model(request: &DecisionRequest, model: &str) -> Result<Valu
             .get("action_history")
             .and_then(Value::as_array)
             .map_or(0, Vec::len);
-        // First retain old action/status summaries while shedding bulky evidence.
         for index in 0..history_len.saturating_sub(1) {
             for key in ["before", "after", "result"] {
                 if let Some(entry) = state["action_history"][index].as_object_mut() {
@@ -130,7 +127,6 @@ fn request_body_for_model(request: &DecisionRequest, model: &str) -> Result<Valu
                 return Ok(body);
             }
         }
-        // Next age out whole entries, preserving the newest result intact.
         for _ in 0..history_len.saturating_sub(1) {
             state
                 .get_mut("action_history")
@@ -238,8 +234,6 @@ fn parse_decision(value: &Value, request: &DecisionRequest) -> Result<Decision> 
     );
     Ok(Decision {
         choice: choice.to_string(),
-        // Confidence and probability have different meanings. Requiring both
-        // avoids treating a decisive-looking but low-probability choice as safe.
         confidence: confidence.min(selected),
         reason: "Typed Jev decision, validated against the current offered actions".into(),
     })

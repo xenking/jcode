@@ -366,10 +366,10 @@ impl ScrollKeys {
             return Some(LINE_SCROLL_AMOUNT);
         }
         if self.page_up.matches(code, modifiers) {
-            return Some(-10); // Page up
+            return Some(-10);
         }
         if self.page_down.matches(code, modifiers) {
-            return Some(10); // Page down
+            return Some(10);
         }
 
         // Built-in incremental-scroll fallback: <mod>+Shift+K / <mod>+Shift+J
@@ -390,9 +390,6 @@ impl ScrollKeys {
             }
         }
 
-        // NOTE: The un-shifted <mod>+J / <mod>+K chords move by prompt (see
-        // `prompt_jump`) rather than line-scrolling, so they intentionally fall
-        // through here to reach the prompt-jump handler.
         None
     }
 
@@ -405,8 +402,6 @@ impl ScrollKeys {
             return Some(1);
         }
 
-        // Shifted chords are reserved for incremental scrolling (see
-        // `scroll_amount`), so never treat them as prompt jumps.
         if modifiers.contains(KeyModifiers::SHIFT) {
             return None;
         }

@@ -62,7 +62,6 @@ pub const SERVERLESS_VAULT_KEYS_ENV: &str = "JCODE_SERVERLESS_VAULT_KEYS";
 /// *creates* the session — the daemon, not the client that asked for it.
 pub const SERVERLESS_RUNTIME_ENV: &str = "JCODE_SERVERLESS_RUNTIME";
 
-// Missing optional configuration is normal. Never log malformed environment values.
 fn optional_serverless_env(key: &str) -> Option<String> {
     match jcode_env::var(key) {
         Ok(value) => Some(value),
@@ -587,9 +586,6 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                 )
                 .await;
                 match first {
-                    // Another client of the same account replaced the tenant's vault
-                    // snapshot. Re-upload this machine's current accounts once and retry,
-                    // instead of asking the user to restart `jcode --serverless`.
                     Err(error)
                         if context.inference_binding.is_none()
                             && !mobile_relay::read_only()
@@ -630,8 +626,6 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                     other => other,
                 }
             };
-            // Dropping the stream (Stop, shutdown) abandons the request, as
-            // dropping the old awaited future did.
             let outcome = tokio::select! {
                 biased;
                 _ = tx.closed() => {
@@ -645,7 +639,6 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             };
             drop(progress_tx);
             if forward.await.is_err() {
-                // Never log the panic payload: the task handles private turn text.
                 crate::logging::warn("Hosted turn progress task ended unexpectedly");
             }
             // Interleaves the remote loop never reached go back to the local
@@ -984,7 +977,6 @@ fn build_client(gateway_url: &str, deadline: Option<Duration>) -> Result<reqwest
     if let Some(deadline) = deadline {
         builder = builder.timeout(deadline);
     } else {
-        // Never redirect a grant or replay a turn POST behind the caller's back.
         builder = builder.retry(reqwest::retry::never());
     }
     if is_raw_ip_https(gateway_url) {
@@ -1573,8 +1565,6 @@ fn turn_outcome(status: reqwest::StatusCode, body: String) -> Result<TurnOutcome
         if let Some(notice) = notice {
             anyhow::bail!("{notice}");
         }
-        // An intermediary 5xx or a failure to save a completed response is
-        // not a pre-connect failure. Never start another whole turn for it.
         if status.is_server_error()
             && (status != reqwest::StatusCode::BAD_GATEWAY
                 || !body
@@ -1682,8 +1672,6 @@ impl InterleaveForwarder {
             gateway_url.trim_end_matches('/')
         );
         loop {
-            // Subscribe before inspecting the queue. This also drains input
-            // queued before the turn started or while it was handing off.
             let arrived = crate::wait_registry::user_input_arrived(session_id);
             while let Some(message) = self.take_user_message() {
                 let request = client

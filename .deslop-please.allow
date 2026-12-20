@@ -299,7 +299,6 @@ long-file crates/jcode-provider-openrouter-runtime/src/lib.rs
 long-file crates/jcode-provider-openrouter-runtime/src/openrouter_tests.rs
 long-file crates/jcode-setup-hints/src/lib.rs
 long-file crates/jcode-tui-mermaid/src/mermaid_viewport.rs
-long-file crates/jcode-tui-render/src/swarm_gallery.rs
 long-file src/bin/memory_recall_bench.rs
 long-file src/cli/cloud_move.rs
 long-file src/cli/commands.rs
@@ -311,9 +310,7 @@ long-file vendor/ratatui-jcode/ratatui-widgets/src/table.rs
 # upstream 00b4e084f merge: upstream-owned debt, burn down separately
 module-cycle jcode_serverless::auth_proxy,jcode_serverless::gateway,jcode_serverless::tenant
 field-leak jcode_app_core::agent::Agent::hosted_jarvis
-field-leak jcode_app_core::serverless_client::ServerlessGatewayProvider::grant_lifecycle
 field-leak jcode_app_core::serverless_client::ServerlessGatewayProvider::interrupts
-field-leak jcode_app_core::serverless_client::ServerlessGatewayProvider::served_account
 field-leak jcode_app_core::serverless_runtime::swarm::waits::Wait::deadline_unix_ms
 field-leak jcode_app_core::serverless_runtime::swarm::waits::Wait::ids
 field-leak jcode_app_core::serverless_runtime::swarm::waits::Wait::timer

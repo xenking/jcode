@@ -5,7 +5,6 @@ fn cloud_overview_reflows_when_git_loading_finishes_in_short_viewport() {
     use super::layout::calculate_placements_anchored;
     let now = std::time::SystemTime::now();
     let mut data = InfoWidgetData {
-        // A runtime detail keeps this regression's initial seven-row Overview.
         upstream_provider: Some("fixture-upstream".into()),
         usage_info: Some(UsageInfo {
             provider: UsageProvider::CostBased,
@@ -29,8 +28,6 @@ fn cloud_overview_reflows_when_git_loading_finishes_in_short_viewport() {
         dual_git_info: Some(DualGitInfo::default()),
         ..Default::default()
     };
-    // The real 180x55 terminal's startup transcript leaves a 28-row messages
-    // viewport. Both cards use its right margin, not the unused screen below.
     let area = Rect::new(0, 0, 180, 28);
     let margins = Margins {
         right_widths: vec![40; 28],
@@ -102,7 +99,6 @@ fn cloud_overview_reflows_when_git_loading_finishes_in_short_viewport() {
     for expected in ["remote-only.txt", "local-only.txt", "Cloud: Ready"] {
         assert!(visible.contains(expected), "missing {expected}: {visible}");
     }
-    // Once sized, the next frame keeps stable resident positions.
     let stable =
         calculate_placements_with_cloud_reflow(area, &margins, &data, true, &repaired.anchors);
     for p in &repaired.visible {

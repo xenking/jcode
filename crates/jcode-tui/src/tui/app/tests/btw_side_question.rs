@@ -1,5 +1,3 @@
-// `/btw` is a side question: it answers over the conversation in a card above
-// the composer and never touches the session behind it.
 
 #[test]
 fn btw_card_is_a_hidden_fork_of_the_conversation_with_no_tools() {
@@ -66,7 +64,6 @@ fn btw_card_is_a_hidden_fork_of_the_conversation_with_no_tools() {
             "the forked context carries the conversation"
         );
 
-        // The parent session is untouched: same rows, same ids, no save.
         assert_eq!(
             app.session.message_count(),
             parent_message_count,

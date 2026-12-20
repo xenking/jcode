@@ -13,8 +13,6 @@ fn ctx() -> ToolContext {
     }
 }
 
-// ---- pure logic ----
-
 #[tokio::test]
 async fn native_observe_never_falls_back_without_an_open_desktop_session() {
     let out = ComputerTool::new()

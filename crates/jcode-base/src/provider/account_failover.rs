@@ -134,8 +134,6 @@ fn same_provider_account_rotation(provider: ActiveProvider) -> Vec<String> {
             .collect(),
         _ => Vec::new(),
     };
-    // Only auto-switch pool members rotate, cycling in the user's order from
-    // the account after the current one.
     crate::auth::account_pool::AccountPool::load().rotation(
         prefix,
         current_label.as_deref(),
@@ -144,7 +142,6 @@ fn same_provider_account_rotation(provider: ActiveProvider) -> Vec<String> {
 }
 
 pub(super) fn same_provider_account_candidates(provider: ActiveProvider) -> Vec<String> {
-    // Never clear a known cooldown just to try the same spent login again.
     same_provider_account_rotation(provider)
         .into_iter()
         .filter(|label| {

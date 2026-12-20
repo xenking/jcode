@@ -63,11 +63,6 @@ fn projected_message_hashes(messages: &[Message]) -> (u64, Vec<u64>) {
 
 #[cfg(test)]
 fn message_hashes(messages: &[Message]) -> Vec<u64> {
-    // Hash the cache-relevant projection, not the raw Message. Raw hashing
-    // keys off non-transmitted metadata (timestamp, tool_duration_ms,
-    // ReasoningTrace blocks, cache_control markers), which triggers spurious
-    // harness:_prefix_changed KV-cache miss reports when the same message is
-    // re-serialized with backfilled metadata on the next turn.
     crate::message::cache_relevant_message_hashes(messages)
 }
 

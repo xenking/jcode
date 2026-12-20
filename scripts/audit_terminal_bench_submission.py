@@ -85,7 +85,6 @@ def main() -> int:
                 failures.append(f"{rel_run}: timeout_multiplier is {config.get('timeout_multiplier')!r}, expected 1.0")
             for json_path, key, value in iter_json_values(config):
                 if key in DISALLOWED_NON_NULL_KEYS and value is not None:
-                    # suppress_override_warnings is harmless bookkeeping, not a resource override.
                     failures.append(f"{rel_run}: disallowed non-null config field {json_path}={value!r}")
 
             trial_results = sorted(run_dir.glob("*__/result.json")) + sorted(run_dir.glob("*__*/result.json"))

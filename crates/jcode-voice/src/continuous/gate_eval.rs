@@ -139,7 +139,6 @@ fn wire_keeps_labels_private_and_separates_evidence() {
     }
 }
 
-// A recording owner with an inert worker. No audio hardware, network, or timer task.
 fn inert_recording() -> ContinuousRecording {
     ContinuousRecording {
         paused: Default::default(),

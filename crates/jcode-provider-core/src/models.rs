@@ -456,7 +456,6 @@ pub fn context_limit_for_model_with_provider_and_cache(
 pub fn open_weight_family_context_limit(model: &str) -> Option<usize> {
     let m = model;
 
-    // --- Z.AI GLM family ---
     if m.contains("glm") {
         // GLM-5.2 and GLM-5.3 support a 1M-token context window.
         if m.contains("glm-5.2")
@@ -468,7 +467,6 @@ pub fn open_weight_family_context_limit(model: &str) -> Option<usize> {
         {
             return Some(1_000_000);
         }
-        // GLM-5 / GLM-5.1 and GLM-4.6 / GLM-4.7: 200K context.
         if m.contains("glm-5")
             || m.contains("glm-4.7")
             || m.contains("glm-47")
@@ -480,7 +478,6 @@ pub fn open_weight_family_context_limit(model: &str) -> Option<usize> {
         {
             return Some(200_000);
         }
-        // GLM-4.5 and earlier GLM-4: 128K context.
         if m.contains("glm-4") {
             return Some(128_000);
         }
@@ -505,7 +502,6 @@ pub fn open_weight_family_context_limit(model: &str) -> Option<usize> {
     // Kimi Code serves the flagship under the bare id `k3` (no `kimi` in the
     // id), so match the bare `k<n>` shape too (issue #577).
     if m.contains("kimi") || is_bare_kimi_id(m) {
-        // An explicit `-256k` variant overrides the family default.
         if m.ends_with("-256k") {
             return Some(262_144);
         }
@@ -516,7 +512,6 @@ pub fn open_weight_family_context_limit(model: &str) -> Option<usize> {
         return Some(262_144);
     }
 
-    // --- MiniMax M2 family: 204,800 context ---
     if m.contains("minimax") {
         return Some(204_800);
     }
@@ -531,21 +526,17 @@ pub fn open_weight_family_context_limit(model: &str) -> Option<usize> {
         return Some(1_048_576);
     }
 
-    // --- Xiaomi MiMo V2 family: 256K context ---
     if m.contains("mimo") {
         return Some(262_144);
     }
 
-    // --- Meta Muse Spark family: 1 Mi tokens ---
     if m.contains("muse-spark") {
         return Some(1_048_576);
     }
 
-    // --- Alibaba GTE-Qwen2 retrieval models: 32K context ---
     if m.contains("gte-qwen") {
         return Some(32_768);
     }
-    // --- Alibaba Qwen3 / Qwen3.5 family: 256K context ---
     if m.contains("qwen3") || m.contains("qwen-3") {
         return Some(262_144);
     }
@@ -555,12 +546,10 @@ pub fn open_weight_family_context_limit(model: &str) -> Option<usize> {
         return Some(131_072);
     }
 
-    // --- Meta Llama 3.x: 128K context ---
     if m.contains("llama-3") {
         return Some(131_072);
     }
 
-    // --- Nous Hermes 4 (Llama-based): 128K context ---
     if m.contains("hermes-4") {
         return Some(131_072);
     }
@@ -575,12 +564,10 @@ pub fn open_weight_family_context_limit(model: &str) -> Option<usize> {
         return Some(131_072);
     }
 
-    // --- xAI grok-code-fast: 256K context ---
     if m.contains("grok-code-fast") {
         return Some(256_000);
     }
 
-    // --- Perplexity Sonar: 128K context ---
     if m.contains("sonar") {
         return Some(128_000);
     }
@@ -612,7 +599,6 @@ fn kimi_generation(model: &str) -> Option<u32> {
         if window[0] != b'k' || !window[1].is_ascii_digit() {
             continue;
         }
-        // Require a word boundary before the `k` so `mk4` style ids don't match.
         if index > 0 && (bytes[index - 1].is_ascii_alphanumeric()) {
             continue;
         }
@@ -815,7 +801,6 @@ mod tests {
 
     #[test]
     fn context_limit_classifies_claude_by_context_mode() {
-        // Native-1M: 1M by default, suffix is a no-op.
         assert_eq!(
             context_limit_for_model_with_provider("claude-opus-5", Some("claude")),
             Some(1_000_000)
@@ -832,7 +817,6 @@ mod tests {
             context_limit_for_model_with_provider("claude-opus-4-7", Some("claude")),
             Some(1_000_000)
         );
-        // Opt-in 1M: 200K by default, 1M only via the [1m] suffix.
         assert_eq!(
             context_limit_for_model_with_provider("claude-opus-4-6", Some("claude")),
             Some(200_000)
@@ -909,7 +893,6 @@ mod tests {
             AnthropicContextMode::Standard
         );
 
-        // Only opt-in models surface a [1m] picker alias.
         assert!(!anthropic_context_mode("claude-opus-4-8").exposes_1m_alias());
         assert!(anthropic_context_mode("claude-opus-4-6").exposes_1m_alias());
         assert!(!anthropic_context_mode("claude-sonnet-4-5").exposes_1m_alias());
@@ -956,7 +939,6 @@ mod tests {
                 "{model} should stay pinned at 200K despite the catalog"
             );
         }
-        // Native-1M verified generations stay at 1M.
         assert_eq!(
             context_limit_for_model_with_provider("claude-opus-4-8", Some("claude")),
             Some(1_000_000)
@@ -995,7 +977,6 @@ mod tests {
             open_weight_family_context_limit("kimi-k2-0905-preview"),
             Some(262_144)
         );
-        // Unrelated ids that merely start with `k` must not be misread as Kimi.
         assert_eq!(open_weight_family_context_limit("kernel-model"), None);
         assert_eq!(open_weight_family_context_limit("gpt-4k"), None);
     }
@@ -1060,7 +1041,6 @@ mod tests {
             }),
             Some(128_000)
         );
-        // Fallbacks still apply when no cached value exists.
         assert_eq!(
             context_limit_for_model_with_provider_and_cache("gpt-5.4", None, |_| None),
             Some(1_000_000)
@@ -1081,14 +1061,11 @@ mod tests {
         assert!(is_openai_api_only_pro_model("gpt-5.5-pro"));
         assert!(is_openai_api_only_pro_model("gpt-5-pro"));
         assert!(is_openai_api_only_pro_model(" GPT-5.4-PRO "));
-        // Dated snapshots of a pro model count too.
         assert!(is_openai_api_only_pro_model("gpt-5.5-pro-2026-04-23"));
-        // Non-pro and near-miss ids do not.
         assert!(!is_openai_api_only_pro_model("gpt-5.5"));
         assert!(!is_openai_api_only_pro_model("gpt-5.6-sol"));
         assert!(!is_openai_api_only_pro_model(CHATGPT_WEB_MODEL));
         assert!(!is_openai_api_only_pro_model("gemini-2.5-pro"));
-        // Every listed pro model classifies as pro.
         for pro in OPENAI_API_ONLY_PRO_MODELS {
             assert!(is_openai_api_only_pro_model(pro));
         }

@@ -10,7 +10,6 @@ use std::sync::{LazyLock, Mutex, OnceLock, mpsc};
 use std::time::Duration;
 use wait_timeout::ChildExt;
 
-// Bump whenever rendering output changes so stale images are not reused.
 const RENDERER_VERSION: u8 = 6;
 const MAX_SOURCE_BYTES: usize = 32 * 1024;
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(8);
@@ -103,8 +102,6 @@ static DEFERRED_TX: OnceLock<mpsc::Sender<DeferredLatexTask>> = OnceLock::new();
 fn deferred_sender() -> &'static mpsc::Sender<DeferredLatexTask> {
     DEFERRED_TX.get_or_init(|| {
         let (tx, rx) = mpsc::channel::<DeferredLatexTask>();
-        // A failure to spawn leaves the receiver dropped, so `send` fails and
-        // callers fall back to reporting the error rather than blocking.
         let _ = std::thread::Builder::new()
             .name("jcode-latex-deferred".to_string())
             .spawn(move || deferred_worker(rx));
@@ -513,9 +510,6 @@ pub(super) fn render_latex_image(
         },
         max_width,
     );
-    // Keep a real text row above the image. It gives copy badges a stable host
-    // instead of placing them on the invisible marker row that the viewport
-    // deliberately clears before drawing terminal graphics.
     lines.insert(
         0,
         Line::from(Span::styled(
@@ -586,11 +580,6 @@ fn render_dpi(font_size: Option<(u16, u16)>) -> u16 {
     let Some((_, cell_height)) = font_size else {
         return FALLBACK_RENDER_DPI;
     };
-    // Computer Modern's visible ink is roughly 8/72 of the requested DPI for
-    // ordinary 10pt symbols. Nine DPI per terminal-row pixel therefore keeps
-    // simple math close to one full row of ink instead of letting it become
-    // smaller as users increase their terminal font size. Quantizing avoids
-    // producing redundant cache entries for tiny geometry differences.
     let raw = cell_height
         .max(1)
         .saturating_mul(DPI_PER_CELL_PIXEL)

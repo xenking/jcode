@@ -99,11 +99,9 @@ fn openai_classify_new(error_str: &str) -> bool {
 
 /// Walk the full anyhow error source chain and classify on the joined text.
 fn classify_chain(err: &anyhow::Error) -> bool {
-    // 1) alternate Display includes the cause chain
     if classify(&format!("{err:#}")) {
         return true;
     }
-    // 2) explicit chain walk (most robust)
     for cause in err.chain() {
         if classify(&cause.to_string()) {
             return true;
@@ -156,7 +154,6 @@ async fn main() -> anyhow::Result<()> {
         }
     });
 
-    // ---- 3. Corrupting proxy ----
     let proxy_listener = TcpListener::bind("127.0.0.1:0").await?;
     let proxy_addr = proxy_listener.local_addr()?;
     tokio::spawn(async move {
@@ -266,7 +263,6 @@ async fn corrupt_proxy(client: TcpStream, server_addr: std::net::SocketAddr) -> 
     let (mut cr, mut cw) = client.into_split();
     let (mut sr, mut sw) = server.into_split();
 
-    // server -> client: pass through untouched
     let s2c = tokio::spawn(async move {
         let mut buf = [0u8; 8192];
         loop {

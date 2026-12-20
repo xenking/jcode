@@ -1,7 +1,5 @@
 use jcode_memory_types::{normalize_memory_search_text, normalize_search_text};
 
-// Original implementation retained as an independent semantic oracle and paired
-// benchmark baseline. Do not simplify this to call production normalization.
 fn original_text(text: &str) -> String {
     let lowered = text.trim().to_lowercase();
     let mut normalized = String::with_capacity(lowered.len());

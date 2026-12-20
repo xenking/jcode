@@ -2,7 +2,6 @@
 from pathlib import Path
 import re
 
-# Lifetimes are deliberately not treated as character literals.
 TOKEN = re.compile(r'//[^\n]*|/\*|(?:br|r)(?P<hashes>\#*)"|b?"|b?\'(?:\\.|[^\'\\\n])\'')
 
 
@@ -68,13 +67,11 @@ def test_module_files(files: list[Path], production_lines) -> set[Path]:
                 edges[path.resolve()].update(children)
             else:
                 test_only.update(children)
-    # Include all descendants of test-only roots.
     pending = list(test_only)
     while pending:
         for child in edges.get(pending.pop(), set()) - test_only:
             test_only.add(child)
             pending.append(child)
-    # Production references override test-only classification, including descendants.
     production = set().union(*(children for parent, children in edges.items() if parent not in test_only))
     pending = list(production)
     while pending:

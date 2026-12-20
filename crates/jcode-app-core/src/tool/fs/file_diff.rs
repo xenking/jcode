@@ -4,8 +4,6 @@ use super::ToolOutput;
 use similar::TextDiff;
 
 pub(super) fn unified(old_path: &str, new_path: &str, old: &str, new: &str) -> String {
-    // Quote control characters in headers, rather than letting a filename inject
-    // extra diff lines. Ordinary paths (including spaces) remain unchanged.
     fn header(path: &str, prefix: &str) -> String {
         let path = if path == "/dev/null" {
             path.to_owned()
@@ -48,8 +46,6 @@ pub(super) fn unified(old_path: &str, new_path: &str, old: &str, new: &str) -> S
 }
 
 pub(super) fn attach(mut output: ToolOutput, diff: String) -> ToolOutput {
-    // Header-only entries identify known no-ops. No entries means unknown,
-    // rather than claiming all requested files had no net changes.
     if diff.is_empty() {
         return output;
     }

@@ -38,9 +38,6 @@ fn client_reload_command(
     // with its SSH guard. The fresh process must create both again.
     command.env_remove("JCODE_RESUMING");
     command.env_remove("JCODE_SOCKET");
-    // run_unix caches the client cwd in this variable even when it was not
-    // explicitly authorized as a local source. Do not promote that cached
-    // fallback into explicit migration authority on reload.
     if jcode_env::var("JCODE_SSH_LOCAL_IS_SOURCE").as_deref() != Ok("1") {
         command.env_remove("JCODE_SSH_LOCAL_WORKING_DIR");
     }
@@ -156,8 +153,6 @@ async fn run_unix(args: Args) -> Result<()> {
     crate::env::set_var("JCODE_SSH_REMOTE", host);
     crate::env::set_var("JCODE_SSH_BINARY", binary);
     crate::env::set_var("JCODE_SSH_WORKING_DIR", &working_dir);
-    // The local migration lease is the source of truth for the last transfer.
-    // Do not reuse a timestamp from a previous attachment or another host.
     let lease = args
         .resume
         .as_deref()

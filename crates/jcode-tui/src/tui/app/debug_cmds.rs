@@ -8,7 +8,6 @@ impl App {
     pub(in crate::tui::app) fn check_debug_command(&mut self) -> Option<String> {
         let cmd_path = debug_cmd_path();
         if let Ok(cmd) = std::fs::read_to_string(&cmd_path) {
-            // Remove command file immediately
             let _ = std::fs::remove_file(&cmd_path);
             let cmd = cmd.trim();
 
@@ -16,7 +15,6 @@ impl App {
 
             let response = self.handle_debug_command(cmd);
 
-            // Write response
             let _ = std::fs::write(debug_response_path(), &response);
             return Some(response);
         }
@@ -72,9 +70,6 @@ impl App {
             return "OK: stream jitter stats reset".to_string();
         }
         if cmd == "smoothness" {
-            // Anchor-stability report: jarring transcript motion (repositions,
-            // insertions above, big pops, blinks, mass reflows) per rendered
-            // frame, with expected motion (scroll/resize/tail-follow) excluded.
             return crate::tui::ui::smoothness_report_json();
         }
         if cmd == "smoothness:reset" {
@@ -98,7 +93,6 @@ impl App {
         }
         if cmd.starts_with("message:") {
             let msg = cmd.strip_prefix("message:").unwrap_or("");
-            // Inject the message respecting queue mode (like keyboard Enter)
             self.input = msg.to_string();
             match self.send_action(false) {
                 SendAction::Submit => {
@@ -125,13 +119,11 @@ impl App {
                 }
             }
         } else if cmd == "reload" {
-            // Trigger reload
             self.input = "/reload".to_string();
             self.submit_input();
             self.debug_trace.record("reload", "triggered".to_string());
             "OK: reload triggered".to_string()
         } else if cmd == "state" {
-            // Return current state as JSON for easier parsing
             serde_json::json!({
                 "processing": self.is_processing,
                 "processing_status": format!("{:?}", self.status),
@@ -163,8 +155,6 @@ impl App {
             })
             .to_string()
         } else if cmd.starts_with("mouse:") {
-            // Inject a raw mouse event: mouse:<kind>:<col>,<row>
-            // kind: down|up|drag|click (click = down then up at same cell)
             let raw = cmd.strip_prefix("mouse:").unwrap_or("");
             let (kind, coords) = match raw.split_once(':') {
                 Some(pair) => pair,
@@ -199,8 +189,6 @@ impl App {
                     inject(MouseEventKind::Down(MouseButton::Left));
                     inject(MouseEventKind::Up(MouseButton::Left));
                 }
-                // A real kitty click with sub-cell hand jitter: kitty reports
-                // motion at pixel granularity, so Down, Drag (same cell), Up.
                 "jitter-click" => {
                     inject(MouseEventKind::Down(MouseButton::Left));
                     inject(MouseEventKind::Drag(MouseButton::Left));
@@ -224,7 +212,6 @@ impl App {
             self.refresh_openai_usage_after_quota_error("usage_limit_reached");
             serde_json::json!({"ok": true, "fixture": "quota-limit"}).to_string()
         } else if cmd.starts_with("image-click-target:") {
-            // Probe the inline-image expand badge hit-test at screen coords.
             let raw = cmd.strip_prefix("image-click-target:").unwrap_or("");
             let (col, row) = match raw.split_once(',').and_then(|(c, r)| {
                 Some((c.trim().parse::<u16>().ok()?, r.trim().parse::<u16>().ok()?))
@@ -548,7 +535,6 @@ impl App {
                 "wait: idle".to_string()
             }
         } else if cmd == "last_response" {
-            // Get last assistant message
             self.display_messages
                 .iter()
                 .rev()
@@ -556,7 +542,6 @@ impl App {
                 .map(|m| format!("last_response: [{}] {}", m.role, m.content))
                 .unwrap_or_else(|| "last_response: none".to_string())
         } else if cmd == "history" {
-            // Return all messages as JSON
             let msgs: Vec<serde_json::Value> = self
                 .display_messages
                 .iter()
@@ -750,10 +735,8 @@ impl App {
             }))
             .unwrap_or_else(|_| "{}".to_string())
         } else if cmd == "screen" {
-            // Capture current visual state
             use crate::tui::visual_debug;
-            visual_debug::enable(); // Ensure enabled
-            // Force a frame dump to file and return path
+            visual_debug::enable();
             match visual_debug::dump_to_file() {
                 Ok(path) => format!("screen: {}", path.display()),
                 Err(e) => format!("screen error: {}", e),
@@ -919,9 +902,6 @@ impl App {
             let result = crate::tui::mermaid::debug_flicker_benchmark(24);
             serde_json::to_string_pretty(&result).unwrap_or_else(|_| "{}".to_string())
         } else if cmd == "image-scroll-bench" || cmd.starts_with("image-scroll-bench ") {
-            // Headless inline-image scroll benchmark. Usage:
-            //   image-scroll-bench [images] [frames] [visible_per_frame]
-            // Defaults model a screenshot-heavy transcript scrolled slowly.
             let raw = cmd.strip_prefix("image-scroll-bench").unwrap_or("").trim();
             let mut parts = raw.split_whitespace();
             let images = parts.next().and_then(|v| v.parse().ok()).unwrap_or(60usize);
@@ -1247,7 +1227,6 @@ impl App {
 
     /// Check for new stable version and trigger migration if at safe point
     pub(in crate::tui::app) fn check_stable_version(&mut self) -> bool {
-        // Only check every 5 seconds to avoid excessive file reads
         let should_check = self
             .last_version_check
             .map(|t| t.elapsed() > Duration::from_secs(5))
@@ -1259,18 +1238,15 @@ impl App {
 
         self.last_version_check = Some(Instant::now());
 
-        // Don't migrate if we're a canary session (we test changes, not receive them)
         if self.session.is_canary() {
             return false;
         }
 
-        // Read current stable version
         let current_stable = match crate::build::read_stable_version() {
             Ok(Some(v)) => v,
             _ => return false,
         };
 
-        // Check if it changed
         let version_changed = self
             .known_stable_version
             .as_ref()
@@ -1281,14 +1257,11 @@ impl App {
             return false;
         }
 
-        // New stable version detected
         self.known_stable_version = Some(current_stable.clone());
 
-        // Check if we're at a safe point to migrate
         let at_safe_point = !self.is_processing && self.queued_messages.is_empty();
 
         if at_safe_point {
-            // Trigger migration
             self.pending_migration = Some(current_stable);
             return true;
         }
@@ -1304,7 +1277,6 @@ impl App {
                 _ => return false,
             };
 
-            // Save session before migration
             if let Err(e) = self.session.save() {
                 let msg = format!("Failed to save session before migration: {}", e);
                 crate::logging::error(&msg);
@@ -1313,12 +1285,9 @@ impl App {
                 return false;
             }
 
-            // Request reload to stable version
             self.save_input_for_reload(self.session.id());
             self.reload_requested = Some(self.session.id().to_owned());
 
-            // The actual exec happens in main.rs when run() returns
-            // We store the binary path in an env var for the reload handler
             crate::env::set_var("JCODE_MIGRATE_BINARY", stable_binary);
 
             crate::logging::info(&format!("Migrating to stable version {}...", version));

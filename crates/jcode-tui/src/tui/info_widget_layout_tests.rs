@@ -37,8 +37,6 @@ fn contended_data() -> InfoWidgetData {
             session_count: 4,
             subagent_status: Some("running subtask".to_string()),
             session_names: vec!["alpha".to_string(), "beta".to_string()],
-            // Managed agents make the SwarmStatus dock eligible, adding a
-            // high-priority contender to the placement contention.
             managed_members: vec![
                 crate::protocol::SwarmMemberStatus {
                     session_id: "worker-1".to_string(),
@@ -201,7 +199,6 @@ fn degenerate_sizes_with_full_contention_never_panic_or_escape() {
                 let fresh = calculate_placements_anchored(area, &margins, &data, true, &[]);
                 assert_placements_sane(&format!("{label} (fresh)"), area, &fresh.visible);
 
-                // Same frame with the fresh anchors fed back (steady state).
                 let steady =
                     calculate_placements_anchored(area, &margins, &data, true, &fresh.anchors);
                 assert_placements_sane(&format!("{label} (steady)"), area, &steady.visible);
@@ -251,8 +248,6 @@ fn high_usage_is_not_duplicated_when_overview_can_fit() {
             < data.effective_priority(WidgetKind::Overview)
     );
 
-    // Exercise both a fresh priority-promoted card and a standalone card
-    // carried from a previous frame before Overview had a place.
     let usage_anchor = WidgetAnchor {
         placement: WidgetPlacement {
             kind: WidgetKind::UsageLimits,
@@ -377,9 +372,6 @@ fn margin_profile_longer_than_area_cannot_place_below_viewport() {
     let fresh = calculate_placements_anchored(area, &margins, &data, true, &[]);
     assert_placements_sane("long profile (fresh)", area, &fresh.visible);
 
-    // Anchors recorded against a 40-row frame, replayed into the 8-row frame
-    // with the oversized profile: Phase 1 must not keep a placement whose rows
-    // exist in the profile but not in the area.
     let tall_area = Rect::new(0, 0, 100, 40);
     let tall =
         calculate_placements_anchored(tall_area, &margins_for(40, 40, false), &data, true, &[]);
@@ -397,8 +389,6 @@ fn stale_anchor_above_shifted_area_is_rehomed_not_drawn_out_of_bounds() {
     let area0 = Rect::new(0, 0, 80, 20);
     let first = calculate_placements_anchored(area0, &margins_for(40, 20, false), &data, true, &[]);
     assert!(!first.visible.is_empty());
-    // Shift past an actual resident, independent of how many non-plan
-    // widgets currently fit in the layout.
     let shifted_y = first.visible.iter().map(|p| p.rect.y).min().unwrap() + 1;
     assert!(shifted_y < area0.height);
     let area1 = Rect::new(0, shifted_y, 80, area0.height - shifted_y);
@@ -497,8 +487,6 @@ fn covered_resident_rehomes_immediately_when_content_is_settled() {
     let first = calculate_placements_anchored(area, &margins, &data, true, &[]);
     let anchored = first.visible.first().expect("a widget placed").clone();
 
-    // A settled wide row now covers the anchored slot's first row, with plenty
-    // of free space elsewhere in the margin.
     margins.right_widths[anchored.rect.y as usize] = 10;
 
     let settled = calculate_placements_anchored(area, &margins, &data, true, &first.anchors);
@@ -519,7 +507,6 @@ fn covered_resident_rehomes_immediately_when_content_is_settled() {
     );
     assert_placements_sane("re-homed", area, &settled.visible);
 
-    // While content is churning (streaming / scrolling), it waits in place.
     margins.content_churning = true;
     let churning = calculate_placements_anchored(area, &margins, &data, true, &first.anchors);
     assert!(

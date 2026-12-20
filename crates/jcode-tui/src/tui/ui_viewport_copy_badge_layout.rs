@@ -1,8 +1,6 @@
 use super::*;
 
 pub(super) fn copy_badge_shortcut_width(key_label: &str) -> usize {
-    // Includes the single separator space rendered between the row content and
-    // the first badge.
     UnicodeWidthStr::width(format!(" [{}⇧{key_label}]", copy_badge_alt_label()).as_str())
 }
 
@@ -55,9 +53,6 @@ pub(crate) fn copy_badge_reserved_width(
 ) -> usize {
     let mut reserved = copy_badge_shortcut_width("A");
     if copy_badge_ui.feedback_for_key(key, now).is_some() {
-        // Feedback text plus the spacer between it and the shortcut badges.
-        // The separator before the feedback is already counted in
-        // `copy_badge_shortcut_width`.
         reserved = reserved.saturating_add(UnicodeWidthStr::width("✓ Copied! "));
     }
     reserved

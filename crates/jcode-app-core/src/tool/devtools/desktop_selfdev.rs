@@ -146,7 +146,6 @@ impl Tool for DesktopSelfDevTool {
         let profile = host.as_ref().map(|h| h.profile.as_str()).unwrap_or("debug");
         let pid = host.as_ref().map(|h| h.pid);
         let spec = command_spec(&root, &input, profile, pid)?;
-        // Release the read-only probe connection before running a potentially long job.
         drop(host);
         run_command(&root, spec, timeout).await
     }
@@ -557,7 +556,6 @@ pub(crate) fn peer_process(stream: &tokio::net::UnixStream) -> Result<(u32, Path
 }
 
 fn host_profile(root: &Path, exe: &Path) -> Result<String> {
-    // Reject installed binaries, other checkouts and ambiguous custom target directories.
     let relative = exe
         .strip_prefix(root.join("target"))
         .context("Desktop instance is not a build from this checkout's target directory")?;
@@ -667,7 +665,6 @@ async fn bounded_output(mut reader: impl AsyncRead + Unpin) -> Result<String> {
     Ok(text)
 }
 
-// Kill the entire private process group on timeout or cancellation, including Xvfb/compiler descendants.
 struct ProcessGroup(u32);
 impl Drop for ProcessGroup {
     fn drop(&mut self) {

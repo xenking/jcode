@@ -197,9 +197,6 @@ impl AuthLifecycleDriver {
         };
         let activation = activate_auth_change(&AuthActivationRequest::new(None, Some(auth)));
         let catalog_routes = self.catalog_routes_for_spec(spec);
-        // The session's model immediately after activation: an explicit
-        // fixture override, else whatever runtime activation selected (the
-        // profile's static default model).
         let session_model = spec
             .selected_model_override
             .clone()

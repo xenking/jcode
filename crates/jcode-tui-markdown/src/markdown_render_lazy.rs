@@ -31,13 +31,8 @@ fn render_markdown_lazy_with_link_urls(
     let mut latex_hint_shown = false;
     let mut centered_blocks = CenteredStructuredBlockState::default();
 
-    // Style stack for nested formatting
     let mut bold = false;
     let mut italic = false;
-    // True while inside an emphasis run that opened with the reasoning sentinel.
-    // Smart-punctuation (e.g. apostrophes) splits a single reasoning line into
-    // multiple text events; only the first carries the sentinel, so we latch the
-    // dim/italic styling for the whole emphasis span.
     let mut reasoning_emphasis = false;
     let mut strike = false;
     let mut in_code_block = false;
@@ -56,17 +51,13 @@ fn render_markdown_lazy_with_link_urls(
     let mut in_definition_item = false;
     let mut in_footnote_definition = false;
 
-    // Table state
     let mut in_table = false;
     let mut table_row: Vec<String> = Vec::new();
     let mut table_rows: Vec<Vec<String>> = Vec::new();
-    // Per-column alignment from the delimiter row. Carried so a numeric column
-    // the author right-aligned is not silently re-read as left-aligned.
     let mut table_alignments: Vec<jcode_render_core::Alignment> = Vec::new();
     let mut current_cell = String::new();
     let mut _is_header_row = false;
 
-    // Enable table parsing
     let mut options = Options::empty();
     options.insert(Options::ENABLE_TABLES);
     options.insert(Options::ENABLE_MATH);
@@ -396,7 +387,6 @@ fn render_markdown_lazy_with_link_urls(
                     CodeBlockKind::Fenced(lang) if !lang.is_empty() => Some(lang.to_string()),
                     _ => None,
                 };
-                // Don't add header here - we'll add it at the end when we know the block width
                 code_block_content.clear();
             }
             Event::End(TagEnd::CodeBlock) => {
@@ -438,7 +428,6 @@ fn render_markdown_lazy_with_link_urls(
                     let block_range =
                         code_block_start_line..(code_block_start_line + code_line_count + 2);
 
-                    // Check if this block is visible
                     let is_visible = ranges_overlap(block_range.clone(), visible_range.clone());
 
                     let lang_label = code_block_lang.as_deref().unwrap_or("");
@@ -451,7 +440,6 @@ fn render_markdown_lazy_with_link_urls(
                         None
                     };
 
-                    // Add header
                     lines.push(
                         Line::from(Span::styled(
                             format!("┌─ {} ", lang_label),
@@ -461,7 +449,6 @@ fn render_markdown_lazy_with_link_urls(
                     );
 
                     if let Some(hl_lines) = highlighted {
-                        // Render highlighted code
                         for hl_line in hl_lines {
                             let mut spans =
                                 vec![Span::styled("│ ", Style::default().fg(md_dim_color()))];
@@ -469,7 +456,6 @@ fn render_markdown_lazy_with_link_urls(
                             lines.push(Line::from(spans).left_aligned());
                         }
                     } else {
-                        // Use placeholder for off-screen blocks
                         let placeholder =
                             placeholder_code_block(&code_block_content, code_block_lang.as_deref());
                         for pl_line in placeholder {
@@ -480,7 +466,6 @@ fn render_markdown_lazy_with_link_urls(
                         }
                     }
 
-                    // Add footer
                     lines.push(
                         Line::from(Span::styled("└─", Style::default().fg(md_dim_color())))
                             .left_aligned(),
@@ -504,7 +489,6 @@ fn render_markdown_lazy_with_link_urls(
                     image_alt.push_str(&code);
                     continue;
                 }
-                // Inline code - handle differently in tables vs regular text
                 if in_table {
                     current_cell.push_str(&code);
                 } else {
@@ -634,8 +618,6 @@ fn render_markdown_lazy_with_link_urls(
                     // on its presence anywhere and strip every occurrence.
                     let has_sentinel = text.contains(crate::REASONING_SENTINEL);
                     if has_sentinel {
-                        // Latch for the rest of this emphasis span so smart-
-                        // punctuation splits keep the dim/italic styling.
                         reasoning_emphasis = true;
                     }
                     let is_reasoning = reasoning_emphasis;

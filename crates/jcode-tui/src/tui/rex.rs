@@ -72,7 +72,6 @@ pub(crate) fn sync(state: AgentState) {
         return;
     };
     let mut reporter = reporter.lock().unwrap_or_else(|error| error.into_inner());
-    // Match terminal_title.rs: stdout is the TUI's terminal output, not a raw fd.
     if let Err(error) = reporter.sync(&mut io::stdout().lock(), state) {
         crate::logging::warn(&format!("rex: failed to report agent state: {error}"));
     }

@@ -16,7 +16,6 @@ fn staggered_daemons_have_one_sticky_owner_per_home() {
         }
     }
     assert!(daemons[1].try_claim(other.path()).unwrap());
-    // A home change releases the old lock, even when the new home is busy.
     assert!(!daemons[0].try_claim(other.path()).unwrap());
     assert!(daemons[2].try_claim(home.path()).unwrap());
 }
@@ -295,7 +294,6 @@ async fn sidecar_refresh_after_legacy_transcript_ack() {
             revision: Some(session_revision(&snapshot)),
             mtime_ms: session_mtime_ms(&snapshot),
             uploaded: count,
-            // Also exercise an older role rendering with a different digest.
             fingerprint: Some(if count == 1 {
                 fingerprint
             } else {
@@ -565,7 +563,6 @@ async fn entitlement_is_owner_only_and_signed_out_daemon_yields() {
         });
         result.unwrap();
         assert!(!is_enabled());
-        // Neither another daemon nor the next 20s tick should repeat /me.
         peer.tick(&client).await.unwrap();
         owner.tick(&client).await.unwrap();
         let _signed_out = EnvVarGuard::remove("JCODE_API_KEY");
@@ -596,7 +593,6 @@ async fn periodic_owner_child() {
         "retry must back off"
     );
     println!("owner-idle");
-    // The parent closes this pipe to let the child exit normally.
     std::io::stdin().read_line(&mut String::new()).unwrap();
 }
 
@@ -683,7 +679,7 @@ async fn periodic_owner_fails_over_across_processes() {
         let mut peer = PeriodicSync::default();
         let client = reqwest::Client::new();
         assert_eq!(peer.tick(&client).await.unwrap(), SyncReport::default());
-        assert!(child.wait().await.unwrap().success()); // Closes child stdin.
+        assert!(child.wait().await.unwrap().success());
         let (result, ()) = tokio::join!(peer.tick(&client), async {
             let retry = request(&listener, "POST /mobile/sessions/slow").await;
             respond(retry, "200 OK", "{}").await;

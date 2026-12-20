@@ -17,7 +17,6 @@ fn streaming_hash_unchanged_frames_hash_once() {
     let after = app.streaming.hash_work();
     assert_eq!(after.0 - before.0, 1, "119 repeated hashes eliminated");
     assert_eq!(after.1 - before.1, text.len(), "only one buffer scanned");
-    // Baseline was 120 scans, so 119 * text.len() bytes are avoided.
     assert_eq!(120 * text.len() - (after.1 - before.1), 119 * text.len());
     eprintln!(
         "unchanged streaming hash over120reads: scans120→{}, bytes{}→{}",

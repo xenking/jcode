@@ -259,7 +259,6 @@ impl Delivery {
         };
         let reassigned = reassign.is_some();
         let Some(updated) = worker_budget::advance_notice(pending, phase, reassign)? else {
-            // A replacement or decision won the transaction. Refresh the schedule.
             return Ok(Some(now()));
         };
         if reassigned {
@@ -557,8 +556,6 @@ impl Delivery {
         {
             return Ok(true);
         }
-        // The target's turn is running or closing. Queue the wake for its next
-        // safe point, and start its own turn if no safe point is left.
         Ok(queue_wake_with_follow_up(
             target,
             QueuedWake {

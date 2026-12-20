@@ -62,8 +62,6 @@ def apply(tag, repair, workflow_sha):
         if git("diff", "--name-only") != PATH or git("rev-parse", "HEAD") != commit:
             raise ValueError("Recovery modified unexpected source or Git identity")
         provenance.update(fix_commit=FIX_COMMIT, path=PATH, original_sha256=ORIGINAL_SHA256, repaired_sha256=REPAIRED_SHA256)
-    # Release-only tooling comes from the reviewed workflow commit, not a branch
-    # tip. Older tags predate this helper. It is not Rust application source.
     provenance["release_helpers"] = {}
     for helper in ("scripts/install_justrust_ci.sh", "scripts/build_linux_compat.sh"):
         content = subprocess.check_output(["git", "show", f"{workflow_sha}:{helper}"])

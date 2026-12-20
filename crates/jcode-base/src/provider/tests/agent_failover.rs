@@ -191,7 +191,6 @@ fn automatic_reset_route_guard_respects_pool_cooldown_and_override() {
         assert!(guard().is_some());
 
         record_provider_unavailable_for_account("openai-api", "usage exhausted");
-        // Invalidate the fixture memo after changing account availability.
         agent_failover_catalog(
             &provider,
             vec![build_openai_api_key_route("gpt-5.4", true, "")],

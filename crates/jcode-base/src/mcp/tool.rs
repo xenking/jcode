@@ -85,7 +85,6 @@ impl Tool for McpTool {
         } else {
             input
         };
-        // The escape hatch is jcode's, not the server's: read it, never forward it.
         take_accept_large_output(&mut input);
         let manager = self.manager.read().await;
         let result = manager

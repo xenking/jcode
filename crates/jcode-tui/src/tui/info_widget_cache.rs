@@ -5,8 +5,6 @@ pub(super) fn render_kv_cache_widget(data: &InfoWidgetData, inner: Rect) -> Fram
     let Some(cache) = data.cache_hit_info.as_ref() else {
         return Framed::default();
     };
-    // Top border: the headline yield. Body: the per-rate breakdown, then the
-    // misses themselves. Bottom border: the miss total and overflow.
     let mut framed =
         Framed::body(vec![render_kv_cache_rates_line(cache)]).title(render_kv_cache_title(cache));
 
@@ -84,7 +82,6 @@ pub(super) fn kv_cache_pcts(cache: &CacheHitInfo) -> Option<(u8, Option<u8>, Opt
     let warm_pct = cache.optimal_ratio().map(ratio_pct);
     let last_pct = cache.last_ratio().map(ratio_pct);
     let last_optimal_pct = cache.last_optimal_ratio().map(ratio_pct);
-    // An expected rewrite says nothing about cache health: judge by the rest.
     let health_pct = if cache.last_was_rewrite {
         warm_pct.unwrap_or(lifetime_pct)
     } else {
@@ -113,8 +110,6 @@ pub(super) fn render_kv_cache_title(cache: &CacheHitInfo) -> Line<'static> {
             spans.push(frame::dim(" yield"));
         }
         Some((lifetime_pct, None, _, color)) => {
-            // Restored sessions lack the historical reusable-prefix denominator.
-            // That is missing telemetry, not evidence the cache is still warming.
             spans.push(Span::styled(
                 format!("{lifetime_pct}%"),
                 Style::default().fg(color).bold(),

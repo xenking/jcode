@@ -18,15 +18,11 @@
 
 #[test]
 fn reasoning_region_emits_dim_italic_lines_no_gutter_header_or_footer() {
-    // These assertions describe `current` (live-then-anchored) reasoning, so
-    // pin that mode: the global default became `Off` when show_thinking was
-    // defaulted off for new users (166e4444f).
     with_reasoning_current_home(|| {
         let mut app = create_test_app();
 
         app.open_reasoning_region();
         app.append_reasoning_text("Let me think.\nSecond thought.");
-        // While streaming, reasoning is dim+italic markup in the live stream buffer.
         let streaming = app.streaming_text().to_string();
         assert!(
             !streaming.contains("Thinking"),
@@ -50,9 +46,6 @@ fn reasoning_region_emits_dim_italic_lines_no_gutter_header_or_footer() {
             "second line not dim+italic: {streaming:?}"
         );
 
-        // In `current` mode (the default), closing anchors the block in the
-        // transcript flow as a display-only reasoning message: it leaves the live
-        // stream and never moves again.
         app.close_reasoning_region(None);
         assert!(
             app.streaming_text().is_empty(),
@@ -74,9 +67,6 @@ fn reasoning_region_emits_dim_italic_lines_no_gutter_header_or_footer() {
 
 #[test]
 fn reasoning_region_closes_before_normal_output() {
-    // These assertions describe `current` (live-then-anchored) reasoning, so
-    // pin that mode: the global default became `Off` when show_thinking was
-    // defaulted off for new users (166e4444f).
     with_reasoning_current_home(|| {
         let mut app = create_test_app();
 
@@ -100,7 +90,6 @@ fn reasoning_region_closes_before_normal_output() {
             !answer_line.contains(jcode_tui_markdown::REASONING_SENTINEL),
             "final answer must not be styled as reasoning: {answer_line:?}"
         );
-        // The reasoning left the stream and anchored as a display-only message.
         assert!(
             !text.contains(jcode_tui_markdown::REASONING_SENTINEL),
             "reasoning must not remain in the answer stream: {text:?}"
@@ -118,7 +107,7 @@ fn reasoning_region_open_is_idempotent() {
 
     app.open_reasoning_region();
     app.append_reasoning_text("a\n");
-    app.open_reasoning_region(); // no-op while open
+    app.open_reasoning_region();
     app.append_reasoning_text("b\n");
 
     let text = app.streaming_text();
@@ -131,7 +120,6 @@ fn reasoning_region_open_is_idempotent() {
         text.contains(&format!("*{sentinel}b{sentinel}*")),
         "second chunk: {text:?}"
     );
-    // No extra separator burst between the two chunks.
     assert!(
         !text.contains(&format!("*{sentinel}a{sentinel}*\n\n")),
         "second chunk should not restart the region: {text:?}"
@@ -146,7 +134,6 @@ fn reasoning_line_split_across_deltas_stays_one_run() {
     app.append_reasoning_text("one ");
     app.append_reasoning_text("two\n");
 
-    // While streaming live, the split-across-deltas line is a single emphasis run.
     let content = app.streaming_text();
     let sentinel = jcode_tui_markdown::REASONING_SENTINEL;
     assert!(
@@ -164,7 +151,6 @@ fn reasoning_region_renders_dim_italic_text_without_gutter() {
     app.open_reasoning_region();
     app.append_reasoning_text("considering options\n");
 
-    // The live reasoning renders dim+italic from the streaming buffer.
     let reasoning_content = app.streaming_text().to_string();
 
     let lines = crate::tui::markdown::render_markdown_with_width(&reasoning_content, Some(80));
@@ -178,7 +164,6 @@ fn reasoning_region_renders_dim_italic_text_without_gutter() {
         .expect("reasoning body line present");
 
     let rendered: String = body.spans.iter().map(|s| s.content.as_ref()).collect();
-    // No blockquote gutter, and the sentinel is stripped from the visible text.
     assert!(!rendered.contains('│'), "no gutter expected: {rendered:?}");
     assert!(
         !rendered.contains(jcode_tui_markdown::REASONING_SENTINEL),
@@ -226,8 +211,6 @@ fn strip_reasoning_lines_reasoning_only_becomes_empty() {
 
 #[test]
 fn reasoning_partial_line_renders_live_before_newline() {
-    // The in-progress line (no trailing newline) must render immediately as a
-    // dim+italic partial tail so reasoning streams token-by-token.
     let mut app = create_test_app();
     let sentinel = jcode_tui_markdown::REASONING_SENTINEL;
 
@@ -243,8 +226,6 @@ fn reasoning_partial_line_renders_live_before_newline() {
 
 #[test]
 fn reasoning_partial_tail_grows_in_place_without_duplication() {
-    // Successive deltas of the same line replace the live tail (truncate + rebuild)
-    // rather than appending duplicate fragments.
     let mut app = create_test_app();
     let sentinel = jcode_tui_markdown::REASONING_SENTINEL;
 
@@ -272,8 +253,6 @@ fn reasoning_partial_tail_grows_in_place_without_duplication() {
 
 #[test]
 fn reasoning_partial_promotes_to_committed_line_on_newline() {
-    // When the newline arrives, the live tail becomes a committed line and a fresh
-    // (empty) tail follows; no duplicate copies of the completed line remain.
     let mut app = create_test_app();
     let sentinel = jcode_tui_markdown::REASONING_SENTINEL;
 
@@ -282,7 +261,6 @@ fn reasoning_partial_promotes_to_committed_line_on_newline() {
     app.append_reasoning_text("\nnext");
 
     let text = app.streaming_text();
-    // Committed first line (hard-break terminated) and a live second-line tail.
     assert!(
         text.contains(&format!("*{sentinel}growing line{sentinel}*  \n")),
         "first line should be committed with a hard break: {text:?}"
@@ -302,9 +280,6 @@ fn reasoning_partial_promotes_to_committed_line_on_newline() {
 
 #[test]
 fn reasoning_close_promotes_pending_partial_line() {
-    // These assertions describe `current` (live-then-anchored) reasoning, so
-    // pin that mode: the global default became `Off` when show_thinking was
-    // defaulted off for new users (166e4444f).
     with_reasoning_current_home(|| {
         // Closing the region with an in-progress (no-newline) partial promotes it to a
         // committed line exactly once, then collapses into the reasoning message.
@@ -315,8 +290,6 @@ fn reasoning_close_promotes_pending_partial_line() {
         app.append_reasoning_text("final thought");
         app.close_reasoning_region(None);
 
-        // The reasoning leaves the live stream on close and anchors as a display
-        // message, with the pending partial promoted to a committed line.
         let _ = sentinel;
         assert!(
             app.streaming_text().is_empty(),
@@ -338,13 +311,7 @@ fn reasoning_close_promotes_pending_partial_line() {
 
 #[test]
 fn reasoning_preceded_by_answer_keeps_order_and_drops_reasoning() {
-    // These assertions describe `current` (live-then-anchored) reasoning, so
-    // pin that mode: the global default became `Off` when show_thinking was
-    // defaulted off for new users (166e4444f).
     with_reasoning_current_home(|| {
-        // Answer text streamed *before* a reasoning block commits ahead of the
-        // anchored trace so the transcript keeps chronological order; answer text
-        // after the close streams below the anchored trace.
         let mut app = create_test_app();
         let sentinel = jcode_tui_markdown::REASONING_SENTINEL;
 
@@ -363,7 +330,6 @@ fn reasoning_preceded_by_answer_keeps_order_and_drops_reasoning() {
             text.contains("Conclusion after thinking."),
             "post-close answer streams live: {text:?}"
         );
-        // Intro committed ahead of the anchored trace, in order.
         let intro_idx = app
             .display_messages
             .iter()
@@ -383,11 +349,7 @@ fn reasoning_preceded_by_answer_keeps_order_and_drops_reasoning() {
 
 #[test]
 fn multiple_reasoning_blocks_anchor_in_order_and_clear_next_prompt() {
-    // Hermetic JCODE_HOME: these assertions depend on the default
-    // `reasoning_display = "current"` config (see sibling anchor/GC tests).
     with_reasoning_current_home(|| {
-        // Each closed block anchors in the transcript flow, in order, and stays
-        // readable for the whole turn. The next user prompt clears them all.
         let mut app = create_test_app();
 
         app.open_reasoning_region();
@@ -419,7 +381,6 @@ fn multiple_reasoning_blocks_anchor_in_order_and_clear_next_prompt() {
             app.streaming_text()
         );
 
-        // The next prompt removes the turn's traces (ephemeral across turns).
         app.clear_turn_reasoning_traces();
         assert_eq!(
             app.display_messages
@@ -445,9 +406,6 @@ fn anchored_trace_never_moves_and_clears_on_next_prompt() {
     // not leaking in from the developer's real ~/.jcode (other tests
     // write config overrides into the shared per-process test home).
     with_reasoning_current_home(|| {
-        // Anchored traces are ordinary transcript entries: they keep their index
-        // as later content is appended (no bottom-following, no hoisting) and are
-        // removed when the next user prompt begins.
         let mut app = create_test_app();
 
         app.open_reasoning_region();
@@ -460,7 +418,6 @@ fn anchored_trace_never_moves_and_clears_on_next_prompt() {
             .position(|m| m.role == "reasoning")
             .expect("first trace anchored");
 
-        // Later activity appends below; the trace index is unchanged.
         app.append_streaming_text("answer text");
         app.commit_pending_streaming_assistant_message();
         app.open_reasoning_region();
@@ -478,7 +435,6 @@ fn anchored_trace_never_moves_and_clears_on_next_prompt() {
             "anchored trace content unchanged"
         );
 
-        // Next prompt clears all of the turn's traces.
         app.clear_turn_reasoning_traces();
         assert_eq!(
             app.display_messages
@@ -514,8 +470,6 @@ fn remote_reasoning_delta_burst_is_paced_not_dumped() {
             &mut remote,
         );
 
-        // Only a small paced slice should be visible immediately; the rest stays
-        // buffered and drains on subsequent redraw frames.
         let visible = app.streaming_text().matches('x').count();
         assert!(
             visible < 400,
@@ -564,7 +518,6 @@ fn remote_reasoning_then_text_preserves_order_through_paced_buffer() {
         &mut remote,
     );
 
-    // Drain whatever is still paced.
     let ops = app.stream_buffer.flush();
     app.apply_stream_ops(ops);
 
@@ -585,9 +538,6 @@ fn anchored_trace_survives_tool_commit_and_answer_commit() {
     // not leaking in from the developer's real ~/.jcode (other tests
     // write config overrides into the shared per-process test home).
     with_reasoning_current_home(|| {
-        // Anchored traces are independent transcript entries: neither a tool-only
-        // commit nor an answer commit touches them, so the thought stays readable
-        // (and stationary) for the rest of the turn.
         let mut app = create_test_app();
         app.is_processing = true;
 
@@ -596,11 +546,9 @@ fn anchored_trace_survives_tool_commit_and_answer_commit() {
         app.close_reasoning_region(None);
         assert_eq!(trace_count(&app), 1);
 
-        // Tool-only commit (no streamed answer text).
         app.commit_pending_streaming_assistant_message();
         assert_eq!(trace_count(&app), 1, "tool commit leaves the trace anchored");
 
-        // Answer commit.
         app.append_streaming_text("the final answer");
         app.commit_pending_streaming_assistant_message();
         assert_eq!(
@@ -638,7 +586,6 @@ fn gc_dissolves_stale_traces_only_when_provably_offscreen() {
         let mut app = create_test_app();
         app.is_processing = true;
 
-        // Two traces: the first anchored when the transcript was 10 lines tall.
         crate::tui::ui::set_last_total_wrapped_lines(10);
         app.open_reasoning_region();
         app.append_reasoning_text("old thought\n");
@@ -662,7 +609,6 @@ fn gc_dissolves_stale_traces_only_when_provably_offscreen() {
         assert!(!app.gc_offscreen_reasoning_traces());
         assert_eq!(trace_count(&app), 2, "no GC while possibly on screen");
 
-        // Transcript grew a viewport past the first anchor: 40 - 10 = 30 > 22.
         crate::tui::ui::set_last_total_wrapped_lines(40);
         assert!(app.gc_offscreen_reasoning_traces());
         assert_eq!(trace_count(&app), 1, "stale off-screen trace dissolved");
@@ -706,7 +652,6 @@ fn gc_never_runs_while_user_scrolled_up() {
         assert!(!app.gc_offscreen_reasoning_traces());
         assert_eq!(trace_count(&app), 2);
 
-        // Back at the tail: GC may proceed.
         app.auto_scroll_paused = false;
         assert!(app.gc_offscreen_reasoning_traces());
         assert_eq!(trace_count(&app), 1);
@@ -715,9 +660,6 @@ fn gc_never_runs_while_user_scrolled_up() {
 
 #[test]
 fn repro_reasoning_rendered_then_removed_when_turn_ends_open() {
-    // These assertions describe `current` (live-then-anchored) reasoning, so
-    // pin that mode: the global default became `Off` when show_thinking was
-    // defaulted off for new users (166e4444f).
     with_reasoning_current_home(|| {
         // REPRO: a turn whose reasoning region is still open when `Done` arrives
         // (reasoning streamed, but no `ReasoningDone` and no answer text followed)
@@ -734,7 +676,6 @@ fn repro_reasoning_rendered_then_removed_when_turn_ends_open() {
         app.status = ProcessingStatus::Streaming;
         app.current_message_id = Some(1);
 
-        // Reasoning streams in and renders live (dim+italic) in the stream buffer.
         app.handle_server_event(
             crate::protocol::ServerEvent::ReasoningDelta {
                 text: "weighing the options before answering\n".to_string(),
@@ -776,9 +717,6 @@ fn repro_reasoning_rendered_then_removed_when_turn_ends_open() {
 
 #[test]
 fn open_reasoning_region_closed_at_turn_finish_is_anchored_not_dropped() {
-    // These assertions describe `current` (live-then-anchored) reasoning, so
-    // pin that mode: the global default became `Off` when show_thinking was
-    // defaulted off for new users (166e4444f).
     with_reasoning_current_home(|| {
         // Mirrors the local turn loop's end-of-turn commit: when a turn finishes
         // with the reasoning region still open (reasoning streamed, but no answer
@@ -900,7 +838,6 @@ fn answer_text_appended_into_open_region_does_not_glue_next_reasoning() {
 fn replace_streaming_text_resets_reasoning_tail_and_never_panics_on_multibyte() {
     let mut app = create_test_app();
 
-    // Stream a reasoning tail so `reasoning_partial_len` is non-zero.
     app.open_reasoning_region();
     app.append_reasoning_text("thinking about the problem");
     assert!(
@@ -908,8 +845,6 @@ fn replace_streaming_text_resets_reasoning_tail_and_never_panics_on_multibyte() 
         "expected a live reasoning tail to be recorded"
     );
 
-    // A reconnect/resume replaces the buffer with a snapshot made of multi-byte
-    // characters, shorter than the recorded tail length.
     app.replace_streaming_text("\u{6f22}\u{5b57}\u{1f600}".to_string());
     assert_eq!(
         app.reasoning_partial_len,
@@ -917,8 +852,6 @@ fn replace_streaming_text_resets_reasoning_tail_and_never_panics_on_multibyte() 
         "replacing the stream must drop the stale reasoning tail length"
     );
 
-    // Any subsequent reasoning delta strips the tail first. This is the call
-    // that used to panic.
     app.append_reasoning_text("more thought");
     // Buffer is still valid UTF-8 and the process survived.
     assert!(app.streaming_text().contains("more thought"));
@@ -929,12 +862,9 @@ fn replace_streaming_text_resets_reasoning_tail_and_never_panics_on_multibyte() 
 #[test]
 fn strip_reasoning_partial_tail_snaps_to_char_boundary() {
     let mut app = create_test_app();
-    // Two 3-byte characters: 6 bytes total.
     app.streaming.streaming_text = "\u{6f22}\u{5b57}".to_string().into();
-    // Claim a 2-byte tail so new_len = 4, which is *not* a char boundary.
     app.reasoning_partial_len = 2;
     app.strip_reasoning_partial_tail();
-    // Snapped down to 3: the first character survives intact, no panic.
     assert_eq!(app.streaming_text(), "\u{6f22}");
     assert_eq!(app.reasoning_partial_len, 0);
 }
@@ -947,12 +877,9 @@ fn strip_reasoning_partial_tail_snaps_to_char_boundary() {
 fn anchor_current_reasoning_block_snaps_block_start_to_char_boundary() {
     with_reasoning_current_home(|| {
         let mut app = create_test_app();
-        // Two 3-byte characters.
         app.streaming.streaming_text = "\u{6f22}\u{5b57}".to_string().into();
-        // Offset 4 is within the buffer but inside the second character.
         app.reasoning_block_start = Some(4);
         app.reasoning_streaming = true;
-        // Used to panic inside `split_off`.
         app.anchor_current_reasoning_block();
         // Buffer is still valid UTF-8 and no character was cut in half.
         assert!(app.streaming_text().is_char_boundary(app.streaming_text().len()));
@@ -977,19 +904,17 @@ fn anchor_current_reasoning_block_snaps_block_start_to_char_boundary() {
 /// of panicking.
 #[test]
 fn reasoning_streaming_state_space_never_panics_or_desyncs() {
-    // Multi-byte payloads: any off-by-one byte offset lands inside a character.
     const PAYLOADS: &[&str] = &[
         "\u{6f22}\u{5b57}",             // 3-byte CJK
-        "\u{1f600}\u{1f601}",           // 4-byte emoji
-        "caf\u{e9} na\u{ef}ve",         // 2-byte accents
-        "a\u{6f22}b\u{1f600}c",         // mixed widths
-        "line one\nline two",           // newline commits a reasoning line
-        "",                             // empty delta
-        "   ",                          // whitespace-only
+        "\u{1f600}\u{1f601}",
+        "caf\u{e9} na\u{ef}ve",
+        "a\u{6f22}b\u{1f600}c",
+        "line one\nline two",
+        "",
+        "   ",
     ];
 
     let mut app = create_test_app();
-    // xorshift keeps this deterministic: a failure is always reproducible.
     let mut rng: u64 = 0x9E3779B97F4A7C15;
     let mut next = move || {
         rng ^= rng << 13;
@@ -1080,7 +1005,6 @@ fn apply_reasoning_display_mode_immediately_hides_and_restores_transcript_thinki
         let mut app = create_test_app();
         let sentinel = jcode_tui_markdown::REASONING_SENTINEL;
 
-        // Seed persisted session history with a reasoning trace + answer.
         app.session.add_message(
             crate::message::Role::User,
             vec![crate::message::ContentBlock::Text {
@@ -1101,7 +1025,6 @@ fn apply_reasoning_display_mode_immediately_hides_and_restores_transcript_thinki
             ],
         );
 
-        // Seed displayed transcript with both standalone reasoning and embedded reasoning.
         app.push_display_message(DisplayMessage::reasoning(
             jcode_tui_markdown::reasoning_line_markup("anchored thought"),
         ));
@@ -1129,8 +1052,6 @@ fn apply_reasoning_display_mode_immediately_hides_and_restores_transcript_thinki
             "normal answer text must be preserved"
         );
 
-        // Switching to Full re-renders persisted session thinking immediately
-        // and keeps the confirmation system notice at the end.
         assert!(crate::tui::app::commands::handle_display_settings_command(
             &mut app,
             "/thinking-display full"

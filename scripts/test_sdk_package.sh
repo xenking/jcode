@@ -115,11 +115,6 @@ export async function demo(prompt: string): Promise<TurnResult> {
   }
 }
 TS
-# Narrowing is the whole reason the event union is a discriminated union. It
-# broke once already: a `{ ev: string; [k: string]: unknown }` catch-all member
-# widened the discriminant, so `event.ev === "text_delta"` narrowed to nothing
-# and every field came back `unknown`. That compiles fine inside the repo and
-# only bites consumers, so assert it from a consumer.
 cat > narrowing.ts <<'TS'
 import { isKnownEvent, type AnyApiEvent, type ApiEvent } from "@1jehuang/jcode-sdk";
 

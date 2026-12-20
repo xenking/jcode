@@ -127,17 +127,14 @@ fn canonical_swarm_action_is_case_insensitive_and_trims() {
 
 #[test]
 fn canonical_swarm_action_passes_through_known_and_unknown_actions() {
-    // Real actions are unchanged.
     assert_eq!(canonical_swarm_action("spawn"), "spawn");
     assert_eq!(canonical_swarm_action("dm"), "message");
     assert_eq!(canonical_swarm_action("assign_role"), "assign_role");
-    // Genuinely unknown actions are returned unchanged for normal validation.
     assert_eq!(canonical_swarm_action("totally_made_up"), "totally_made_up");
 }
 
 #[test]
 fn communicate_input_aliases_to_session_and_target_session() {
-    // Either field name should be accepted; the execute() normalization mirrors them.
     let from_target: CommunicateInput = serde_json::from_value(
         json!({ "action": "dm", "message": "hi", "target_session": "worker-1" }),
     )
@@ -284,7 +281,6 @@ fn in_flight_count_excludes_foreign_queued_session() {
             status: Some("queued".to_string()),
             role: Some("agent".to_string()),
             is_headless: Some(false),
-            // Not owned by coord, and a live client is attached.
             report_back_to_session_id: None,
             live_attachments: Some(1),
             ..Default::default()

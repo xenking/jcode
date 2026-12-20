@@ -133,9 +133,6 @@ fn handoff_publishes_ownership_only_while_editor_runs() {
     sampler.join().expect("sampler thread");
     let _ = std::fs::remove_file(&sentinel);
 
-    // Exit 0 means the sampler confirmed ownership while the child was
-    // still alive; a nonzero exit means the child gave up waiting, which
-    // only happens when the flag was never published.
     assert_eq!(
         status.code(),
         Some(0),
@@ -145,7 +142,6 @@ fn handoff_publishes_ownership_only_while_editor_runs() {
         saw_ownership.load(Ordering::SeqCst),
         "ownership was never published while the editor ran"
     );
-    // Reclaimed before resume re-armed jcode's modes.
     assert!(!*owns_during_resume.borrow());
     assert!(!crate::tui::editor_owns_terminal());
 }
@@ -194,7 +190,6 @@ fn reclaim_resume_does_not_reenable_modes_after_termination_started() {
     // for the shell to inherit.
     assert!(!crate::tui::enable_keyboard_enhancement());
 
-    // Restore the process-global flags for the other tests in this binary.
     crate::tui::set_editor_terminal_ownership(false);
     crate::tui::reset_termination_started_for_test();
 }

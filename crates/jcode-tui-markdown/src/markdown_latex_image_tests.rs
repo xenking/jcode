@@ -214,7 +214,6 @@ fn failed_renders_are_remembered_so_the_toolchain_is_not_respawned() {
         cached_render_failure(key).as_deref(),
         Some("pdflatex timed out")
     );
-    // A different snippet/geometry is unaffected.
     assert_eq!(
         cached_render_failure(cache_key("unique_failed_render_test_2026", false, 240)),
         None
@@ -254,7 +253,6 @@ fn a_failing_snippet_spawns_the_toolchain_only_once_across_many_redraws() {
     let source = "unique_spawn_count_probe_2026_563";
     let key = cache_key(source, true, 240);
 
-    // First attempt runs the toolchain and records the failure.
     let first = render_artifact_in(source, true, 240, &toolchain, &cache);
     assert!(first.is_err(), "stub toolchain must fail");
     remember_render_failure(key, &first.unwrap_err());
@@ -267,7 +265,6 @@ fn a_failing_snippet_spawns_the_toolchain_only_once_across_many_redraws() {
         "first render should spawn the toolchain"
     );
 
-    // Every later "redraw" must short-circuit on the cached failure.
     for _ in 0..50 {
         assert!(
             cached_render_failure(key).is_some(),

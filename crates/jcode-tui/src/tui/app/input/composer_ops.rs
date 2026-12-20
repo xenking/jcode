@@ -117,8 +117,6 @@ impl App {
         if crate::tui::is_ssh_remote() {
             return false;
         }
-        // Reload recovery already owns this boundary. A synthetic todo poke
-        // must not compete with its interrupted-turn continuation.
         if self.reload_recovery_dispatch_pending || self.pending_reload_reconnect_status.is_some() {
             return false;
         }
@@ -148,9 +146,6 @@ impl App {
             }
         }
         if self.is_remote {
-            // Ordinary todo follow-ups belong to the daemon. Explicit local
-            // /overnight campaigns retain their independent scheduler until
-            // campaign ownership is migrated as well.
             return self.schedule_overnight_poke_followup_if_needed();
         }
         if self
@@ -193,10 +188,7 @@ impl App {
         if self.is_remote || crate::tui::is_ssh_remote() {
             return false;
         }
-        // Completion is visible even with /poke off, and never needs another
-        // model turn merely to show the plan's remaining weaknesses.
         self.refresh_completed_todo_report(true);
-        // Report display remains independent of the optional model follow-up.
         let observation_session_id = self
             .remote_session_id
             .as_deref()
@@ -264,8 +256,6 @@ impl App {
                 .iter()
                 .any(super::super::commands::is_incomplete_poke_todo)
         {
-            // User-only blockers and live waits are neither resistance nor
-            // completion. Do not spend work or assessment review budgets.
             if self.last_auto_poke_fingerprint.is_none() {
                 self.auto_poke_attempts = 0;
             }
@@ -332,9 +322,6 @@ impl App {
             return true;
         }
         if incomplete.is_empty() {
-            // Completing or removing a todo list ends the prior poke cycle. If
-            // equivalent work appears later, it is a new cycle and deserves
-            // one fresh nudge rather than being mistaken for the old stall.
             self.last_auto_poke_fingerprint = None;
             self.auto_poke_attempts = 0;
             if todos.is_empty() && delivery_message.is_none() {
@@ -430,8 +417,6 @@ impl App {
                     "🔍 Double-checking confidence jumps..."
                 };
                 self.push_display_message(DisplayMessage::system(notice));
-                // User-role content: reminder-only turns read as empty user
-                // messages and models answer instead of re-validating.
                 let summary = if needs_validation {
                     crate::todo::build_todo_validation_continuation_message(&validation_targets)
                 } else {
@@ -463,9 +448,6 @@ impl App {
                 self.pending_queued_dispatch = false;
                 return false;
             }
-            // Cycle finished cleanly. When auto-poke is the configured default
-            // it stays armed so the next batch of work is covered too; only an
-            // explicit /poke off (or a circuit breaker above) disarms it.
             self.auto_poke_incomplete_todos = self.auto_poke_default_on;
             // A finished cycle re-arms the review for whatever work comes next;
             // without this a session could only ever deliver one digest.
@@ -474,9 +456,6 @@ impl App {
             if !self.todo_final_response_requested {
                 self.todo_final_response_requested = true;
                 self.final_response_todo_fingerprint = todo_fingerprint;
-                // The ordinary answer already wrapped up this work. Keep the
-                // completed fingerprint latched, but do not buy another turn
-                // merely to repeat it. Quality gates above still run normally.
                 if final_response_delivered {
                     crate::logging::info(
                         "AUTO_POKE_DECISION action=idle reason=final_response_already_delivered",
@@ -526,10 +505,6 @@ impl App {
                 self.auto_poke_attempts,
             ),
         ));
-        // Auto-poke previously had no log trail, so a continuation that was
-        // queued but never dispatched looked identical in the logs to a silent
-        // model. Emit a decision line on every arm so the queue -> send handoff
-        // can be correlated with "Sending queued continuation message".
         crate::logging::info(&format!(
             "AUTO_POKE_DECISION action=queue_continuation incomplete={} queued_before={} is_processing={} pending_turn={}",
             incomplete.len(),

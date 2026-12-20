@@ -3,8 +3,6 @@
 use crate::{API_VERSION_MAJOR, ApiEvent, ApiRequest, ClientFrame, ServerFrame};
 use std::io::{self, BufRead, Read, Write};
 
-// Match the TUI transport ceiling. Never allocate an unbounded NDJSON line
-// while waiting for a newline in corrupt history or a misbehaving peer.
 const MAX_FRAME_BYTES: usize = 256 * 1024 * 1024;
 
 /// Errors from reading or writing a frame.
@@ -79,8 +77,6 @@ fn read_frame_with_limit<R: BufRead, T: serde::de::DeserializeOwned>(
         if n == 0 {
             return Err(FrameError::Eof);
         }
-        // A socket drop during a large history frame is a transport failure,
-        // not proof of corrupt data. Only validate complete NDJSON lines.
         if !bytes.ends_with(b"\n") {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,

@@ -232,8 +232,6 @@ pub struct HistoryFingerprinter {
 
 impl Default for HistoryFingerprinter {
     fn default() -> Self {
-        // FNV-1a 64: deterministic across processes and builds, unlike
-        // std's randomized DefaultHasher.
         Self {
             hash: 0xcbf2_9ce4_8422_2325,
             count: 0,
@@ -1129,7 +1127,6 @@ fn decode_legacy_set_route_model(line: &str) -> Option<Request> {
     if obj.get("type")?.as_str()? != "set_route" {
         return None;
     }
-    // The structured route switch carries `selection`; never reinterpret it.
     if obj.contains_key("selection") {
         return None;
     }

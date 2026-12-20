@@ -15,7 +15,6 @@ pub(super) fn review(
 ) -> Result<Option<String>> {
     let prior: HashMap<_, _> = previous.iter().map(|t| (&t.id, t)).collect();
     if !todos.iter().any(|t| prior.contains_key(&t.id)) {
-        // Clearing or replacing an entire plan starts a new review history.
         plan.future_work.clear();
     }
     let finished = todos.iter().any(|t| todo_status_is_completed(&t.status))

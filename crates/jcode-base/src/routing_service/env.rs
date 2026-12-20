@@ -125,7 +125,6 @@ impl RoutingEnv for DaemonEnv {
                     continue;
                 }
                 crate::routing_meters::prefetch().await;
-                // Grants due within ten minutes are seen at least twice.
                 super::global().sweep().await;
             }
         });

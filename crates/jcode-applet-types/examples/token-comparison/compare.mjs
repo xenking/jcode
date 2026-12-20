@@ -4,7 +4,6 @@ const input = await Bun.stdin.text();
 const rows = JSON.parse(input);
 const encoding = getEncoding("cl100k_base");
 
-// Recursively sort keys, then serialize without insignificant whitespace.
 function canonical(value) {
   if (Array.isArray(value)) return value.map(canonical);
   if (value !== null && typeof value === "object") {

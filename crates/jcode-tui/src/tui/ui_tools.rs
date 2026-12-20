@@ -1365,7 +1365,6 @@ pub(super) fn tool_header(
     let identity = prefix.spans.iter().take(2);
     let identity_width = identity.clone().map(Span::width).sum::<usize>();
     if width < identity_width {
-        // Even a one-cell row can show the status instead of indent or `…`.
         let mut compact = Line::from(identity.cloned().collect::<Vec<_>>());
         if let Some(status) = compact.spans.first_mut() {
             status.content = status.content.trim_start().to_owned().into();
@@ -1380,7 +1379,6 @@ pub(super) fn tool_header(
         &Line::default()
     };
     if remaining == suffix.width() {
-        // No room for the ellipsis without losing the last cell of the name.
         return Line::from(identity.chain(&suffix.spans).cloned().collect::<Vec<_>>());
     }
     truncate_line_preserving_suffix_to_width(prefix, suffix, width)

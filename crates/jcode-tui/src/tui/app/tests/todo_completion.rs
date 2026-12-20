@@ -237,7 +237,6 @@ fn todo_completion_report_refreshes_evidence_and_preserves_previous_cycles() {
         assert!(!text.contains("• Intent understanding"));
         assert!(!text.contains("never became solid"));
         assert!(!text.contains("flagged 2 times this turn"));
-        // This updated snapshot is the immutable record for the earlier cycle.
         let first_render = crate::tui::ui::render_system_message(
             &updated,
             40,

@@ -948,7 +948,6 @@ fn login_openai_compatible_flow(
         }
 
         if let Some(label) = account_label {
-            // A labelled key never replaces the unlabelled one.
             api_keys::save_login_labelled_key(profile.id, &resolved.display_name, label, &key)?;
         } else {
             crate::provider_catalog::save_env_value_to_env_file(

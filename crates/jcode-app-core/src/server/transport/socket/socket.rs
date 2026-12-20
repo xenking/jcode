@@ -149,12 +149,10 @@ pub(super) async fn acquire_serve_lock(path: &std::path::Path) -> Result<Vec<Dae
 /// Returns true if a stale socket was reaped.
 #[cfg(unix)]
 pub async fn reap_stale_socket_if_dead(path: &std::path::Path) -> bool {
-    // Nothing to reap if the path isn't even present.
     if !crate::transport::is_socket_path(path) {
         return false;
     }
 
-    // If a listener answers, the daemon is alive; never touch it.
     if socket_has_live_listener(path).await {
         return false;
     }
@@ -179,8 +177,6 @@ pub async fn reap_stale_socket_if_dead(path: &std::path::Path) -> bool {
         path.display()
     ));
     cleanup_socket_pair(path);
-    // `_lock` (a DaemonLockGuard) removes the lock file when it drops at the end
-    // of this scope, so the leftover lock is cleaned up too.
     true
 }
 
@@ -388,9 +384,6 @@ async fn spawn_server_notify_impl(
         (None, None)
     };
 
-    // Create a pipe: fds[0] = read end, fds[1] = write end.
-    // Use pipe2 with O_CLOEXEC on the read end (parent keeps it).
-    // The write end needs CLOEXEC cleared so it survives exec in the child.
     let (read_end, write_end) =
         jcode_sys::pipe().map_err(|err| anyhow::anyhow!("pipe() failed: {err}"))?;
     let write_fd = write_end.as_raw_fd();
@@ -410,7 +403,6 @@ async fn spawn_server_notify_impl(
     }
     cmd.env("JCODE_READY_FD", write_fd.to_string());
 
-    // Close our copy of the write end so we get EOF if the child dies.
     let child = cmd.spawn();
     drop(write_end);
     drop(owned_server);
@@ -561,7 +553,6 @@ pub(super) fn signal_ready_fd() {
                 // the only place that takes ownership and closes it.
                 let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
                 let _ = std::io::Write::write_all(&mut file, b"R");
-                // file is dropped here which closes the fd
             }
             // Started by a client that read our stderr only to report boot
             // failures. It stops reading when it exits (a `server start` that

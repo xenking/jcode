@@ -1,4 +1,3 @@
-// Frozen pre-optimization oracle. Keep independent of optimized function bodies.
 use super::*;
 
 // Frozen fallback implementation, independent of the new shared renderer.

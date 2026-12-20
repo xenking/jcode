@@ -41,9 +41,6 @@ pub(super) fn command_suggestion_lines(
     if suggestions.is_empty() || width == 0 {
         return Vec::new();
     }
-    // Highlight the characters of each command that the typed query matched.
-    // We only highlight the command token itself (the part before the first
-    // space), matched against the corresponding leading token of the input.
     let needle = command_suggestion_needle(app.input());
 
     let selected = if suggestions.len() == 1 {
@@ -189,10 +186,6 @@ pub(super) fn highlight_command_spans(
         return vec![Span::styled(cmd.to_string(), base)];
     }
 
-    // Recolor (rather than underline) the matched characters so they stay in
-    // the command palette's own hue: matched chars are a brighter version of
-    // the line's base color, while unmatched chars are dimmed so the match
-    // visually pops.
     let highlight_style = base
         .fg(brighten_command_color(base.fg))
         .add_modifier(Modifier::BOLD);

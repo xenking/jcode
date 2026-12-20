@@ -65,8 +65,6 @@ fn owned_lane_is_not_dispatched_again() {
     assert_eq!(dispatchable_lanes(&todos).len(), 1);
     todos[0].assigned_to = Some("worker-1".into());
     todos[1].assigned_to = Some("worker-1".into());
-    // Plan edits and reloads re-evaluate the saved list; the persisted owner
-    // keeps the lane from getting a second worker.
     todos.push({
         let mut extra = item("x", 1, "api", Some("worker"));
         extra.assigned_to = Some("worker-1".into());
@@ -120,7 +118,6 @@ fn member(session_id: &str, status: &str, report_back: Option<&str>) -> super::S
     }
 }
 
-// Reference the pre-index selection by rescanning open members for each lane.
 fn scanned_dispatch(todos: &[TodoItem]) -> Vec<String> {
     use crate::todo::stages::{lane_id, lane_requests_worker};
     super::super::swarm_todo_link::plan_items_from_todos(todos)

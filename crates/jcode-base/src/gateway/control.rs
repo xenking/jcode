@@ -65,7 +65,6 @@ pub fn parse_remote_command(input: &str) -> Option<Result<RemoteCommand, String>
         }
     };
 
-    // Only `revoke` takes an argument.
     if !matches!(command, RemoteCommand::Revoke(_)) && parts.next().is_some() {
         return Some(Err(format!(
             "/remote {sub} takes no arguments\nUsage: /remote [cloud|status|on|off|pair|revoke <device>]"
@@ -369,8 +368,6 @@ mod tests {
 
     #[test]
     fn unrelated_commands_are_not_claimed() {
-        // `/remote-release` is a different, existing command and must not be
-        // swallowed by the `/remote` prefix.
         assert_eq!(parse_remote_command("/remote-release"), None);
         assert_eq!(parse_remote_command("/remotely"), None);
         assert_eq!(parse_remote_command("/resume"), None);

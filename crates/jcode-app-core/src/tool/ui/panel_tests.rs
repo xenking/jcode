@@ -49,7 +49,6 @@ async fn panel_registered_lifecycle_and_validation() {
     }
     let _restore = Restore(old);
     let registry = super::super::Registry::empty();
-    // Exercise the actual production registration map rather than manually inserting PanelTool.
     *registry.tools.write().await = super::super::Registry::base_tools(&registry.skills);
     assert!(registry.tools.read().await.contains_key("side_panel"));
     assert!(registry.tools.read().await.contains_key("panel"));
@@ -94,7 +93,6 @@ async fn panel_registered_lifecycle_and_validation() {
     assert!(first.output.contains(&format!(
         "panel_id: {id}\nidentity: side-panel://panel-test/{id}"
     )));
-    // The bus is process-global: concurrent tests publish on it too, so search, don't take the head.
     let mut saw_first = false;
     while let Ok(event) = events.try_recv() {
         if let crate::bus::BusEvent::SidePanelUpdated(update) = event {

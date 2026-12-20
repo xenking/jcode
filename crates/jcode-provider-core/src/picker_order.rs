@@ -56,8 +56,6 @@ pub fn model_key(raw: &str) -> ModelKey {
         .map_or(raw, |(_, _, bare)| bare)
         .to_ascii_lowercase();
     let bare = bare.split('@').next().unwrap_or(&bare).to_string();
-    // An alias marker is a leading `~` (a catalog-level alias row) or a
-    // trailing `~latest` (an alias of the model named before it).
     let (bare, mut alias) = match bare.split_once('~') {
         Some((base, _marker)) => (base.to_string(), true),
         None => (bare, false),
@@ -83,8 +81,6 @@ pub fn model_key(raw: &str) -> ModelKey {
             && numeric.chars().all(|c| c.is_ascii_digit() || c == '.')
             && numeric.chars().next().is_some_and(|c| c.is_ascii_digit())
         {
-            // Release stamps (`20251001`) are longer than any generation
-            // number, and would otherwise read as one.
             version.extend(
                 numeric
                     .split('.')
@@ -159,7 +155,6 @@ mod tests {
         let bracket = model_key("claude-opus-5-5[1m]");
         assert_eq!(bracket.variant, "[1m]");
 
-        // Route prefixes and account pins sort with their bare id.
         assert_eq!(
             model_key("openai-oauth:gpt-5.6-sol"),
             model_key("gpt-5.6-sol")
@@ -168,9 +163,7 @@ mod tests {
             model_key("claude-opus-5-5@work"),
             model_key("claude-opus-5-5")
         );
-        // A release stamp is not a generation.
         assert_eq!(model_key("claude-haiku-4-5-20251001").version, [4, 5]);
-        // A family without a separate version number is its own family.
         assert_eq!(model_key("o3").family, "o3");
         assert!(model_key("o3").version.is_empty());
         assert_eq!(model_key("gemini-3.1-pro-preview").version, [3, 1]);
@@ -189,8 +182,6 @@ mod tests {
         assert_eq!(
             ids,
             [
-                // Releases newest first, variants behind their base, and every
-                // `~latest` alias after the releases it aliases.
                 "claude-opus-5-5",
                 "claude-opus-5-5:batch",
                 "claude-opus-4-8",

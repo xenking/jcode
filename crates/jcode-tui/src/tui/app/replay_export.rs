@@ -77,8 +77,6 @@ impl App {
         self.pinned_todos_payload = None;
         let mut frames = Vec::with_capacity(positions_ms.len());
         for &position in positions_ms {
-            // Merge both histories chronologically, with explicit snapshots last
-            // on ties. Do not apply an old override after a newer tool result.
             loop {
                 let event_at = schedule.get(cursor).map(|e| e.0);
                 let snapshot_at = snapshots.get(snapshot_cursor).map(|s| s.0);

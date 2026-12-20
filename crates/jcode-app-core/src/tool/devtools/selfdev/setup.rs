@@ -88,7 +88,6 @@ impl SelfDevTool {
             )),
         }
 
-        // Repository checkout: locate an existing repo or clone the source.
         let mut repo_dir: Option<std::path::PathBuf> =
             super::resolve_repo_dir(ctx.working_dir.as_deref());
         let mut clone_note: Option<String> = None;
@@ -131,8 +130,6 @@ impl SelfDevTool {
             }
         }
 
-        // A reloadable/built binary, so the agent knows whether it still needs a
-        // build before `selfdev reload`/`enter` can hand off into a dev binary.
         if let Some(repo) = repo_dir.as_deref() {
             match build::find_dev_binary(repo) {
                 Some(binary) => {

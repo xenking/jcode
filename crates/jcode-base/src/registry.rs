@@ -70,7 +70,6 @@ impl ServerRegistry {
     pub async fn save(&self) -> Result<()> {
         let path = registry_path()?;
 
-        // Ensure parent directory exists
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).await?;
             if let Err(e) = crate::platform::set_directory_permissions_owner_only(parent) {
@@ -125,7 +124,6 @@ impl ServerRegistry {
     pub async fn cleanup_stale(&mut self) -> Result<Vec<String>> {
         let mut removed = Vec::new();
 
-        // First pass: remove entries whose process is dead
         let names: Vec<_> = self.servers.keys().cloned().collect();
         for name in &names {
             if let Some(info) = self.servers.get(name) {

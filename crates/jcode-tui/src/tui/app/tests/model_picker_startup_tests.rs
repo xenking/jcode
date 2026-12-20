@@ -3,7 +3,6 @@ fn test_model_picker_preview_arrow_keys_navigate() {
     let mut app = create_test_app();
     configure_test_remote_models(&mut app);
 
-    // Type /model to open preview
     for c in "/model".chars() {
         app.handle_key(KeyCode::Char(c), KeyModifiers::empty())
             .unwrap();
@@ -16,7 +15,6 @@ fn test_model_picker_preview_arrow_keys_navigate() {
     assert!(picker.preview);
     let initial_selected = picker.selected;
 
-    // Down arrow should navigate in preview mode
     app.handle_key(KeyCode::Down, KeyModifiers::empty())
         .unwrap();
 
@@ -27,7 +25,6 @@ fn test_model_picker_preview_arrow_keys_navigate() {
     assert!(picker.preview, "should remain in preview mode");
     assert_eq!(picker.selected, initial_selected + 1);
 
-    // Up arrow should navigate back
     app.handle_key(KeyCode::Up, KeyModifiers::empty()).unwrap();
 
     let picker = app
@@ -37,7 +34,6 @@ fn test_model_picker_preview_arrow_keys_navigate() {
     assert!(picker.preview, "should remain in preview mode");
     assert_eq!(picker.selected, initial_selected);
 
-    // Opening the preview should place the cursor in the model filter argument.
     assert_eq!(app.input(), "/model ");
 }
 
@@ -47,7 +43,6 @@ fn test_model_picker_orders_by_release_before_usage_and_keeps_exact_search() {
         let _namespace = EnvRestoreGuard::set("JCODE_OPENROUTER_CACHE_NAMESPACE", "openrouter");
         let cache = crate::storage::jcode_dir().unwrap().join("cache");
         std::fs::create_dir_all(&cache).unwrap();
-        // Different releases within one month, deliberately out of version order.
         let catalog = serde_json::json!({
             "cached_at": chrono::Utc::now().timestamp(),
             "models": [
@@ -231,8 +226,6 @@ fn test_model_picker_api_preview_shows_each_route_once_and_keeps_current_effort(
             "openai-api-key"
         );
 
-        // The model and effort are unchanged, but a new serving account
-        // must get the active row instead of reusing the old cached pin.
         app.inline_interactive_state = None;
         app.confirm_remote_serverless_account(
             jcode_provider_core::ResolvedCredential::Oauth,
@@ -610,7 +603,6 @@ fn test_model_picker_picks_model_then_reasoning_effort() {
 
         app.open_model_picker();
         wait_for_model_picker_load(&mut app);
-        // A focused picker, as after Enter on the `/model` preview.
         if let Some(picker) = app.inline_interactive_state.as_mut() {
             picker.preview = false;
         }
@@ -619,14 +611,12 @@ fn test_model_picker_picks_model_then_reasoning_effort() {
             has_model(&models, "gpt-5.3-codex") && has_model(&models, "gpt-5.2-codex"),
             "picker opens on the model list: {models:?}"
         );
-        // The row Enter lands on, before step two replaces the list.
         let chosen = {
             let picker = app.inline_interactive_state.as_ref().expect("model list");
             let index = picker.filtered[picker.selected];
             picker.entries[index].name.clone()
         };
 
-        // Step one: Enter on the highlighted model.
         app.handle_key(KeyCode::Enter, KeyModifiers::empty())
             .unwrap();
         let picker = app
@@ -659,7 +649,6 @@ fn test_model_picker_picks_model_then_reasoning_effort() {
         );
         assert!(app.pending_model_switch.is_none());
 
-        // Enter twice: model, then the highlighted level, applied together.
         app.handle_key(KeyCode::Enter, KeyModifiers::empty())
             .unwrap();
         let highlighted = {

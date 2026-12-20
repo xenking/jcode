@@ -69,7 +69,6 @@ impl Stripped {
         let mut cursor = 0;
         while let Some(found) = message[cursor..].find(':') {
             let at = cursor + found;
-            // `:` is one byte, so `at + 1` is always a character boundary.
             let Some((consumed, line, column)) = parse_position(bytes, at) else {
                 cursor = at + 1;
                 continue;
@@ -192,8 +191,6 @@ pub fn strip(source: &str) -> Result<Stripped, StripError> {
             }
             lines
         }
-        // Only reachable if the source map feature is off; positions then stay
-        // as printed, which is still a readable script.
         None => Vec::new(),
     };
 
@@ -384,8 +381,6 @@ mod tests {
         let source =
             "type A = string;\ninterface B { x: A }\nconst a: A = 'x';\nnull.boom(a);\nreturn a;\n";
         let stripped = strip(source).unwrap();
-        // Line 3 of the evaluated source is line 2 of the stripped script,
-        // which is line 4 of what the model wrote: two type lines are gone.
         let remapped = stripped.remap_error("Error: boom\n    at <eval> (codemode.ts:3:5)", 1);
         assert!(remapped.contains(":4:5"), "{remapped}");
     }
@@ -394,7 +389,6 @@ mod tests {
     fn remap_leaves_the_plain_javascript_path_alone() {
         let source = "null.boom(1);\n";
         let stripped = strip(source).unwrap();
-        // One wrapper line prepended: line 2 of the evaluated script is line 1.
         assert_eq!(
             stripped.remap_error("(codemode.ts:2:3)", 1),
             "(codemode.ts:1:3)"

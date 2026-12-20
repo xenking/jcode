@@ -135,7 +135,6 @@ impl ResponsesFingerprintCache {
             .and_then(|mut cache| cache.take(self.0));
         if let Ok((fingerprints, checkpoint)) = encode_request(request, stable_item_count, previous)
         {
-            // Free evicted request trees outside the global lock.
             let mut evicted = Vec::new();
             if let Some(checkpoint) = checkpoint
                 && let Ok(mut cache) = PREFIXES.lock()
@@ -178,7 +177,6 @@ struct CachedPrefix {
 
 fn same_json_encoding(left: &Value, right: &Value) -> bool {
     match (left, right) {
-        // Value equality alone considers -0.0 equal to 0.0. Their bytes differ.
         (Value::Number(left), Value::Number(right)) => {
             left == right && left.as_f64().map(f64::to_bits) == right.as_f64().map(f64::to_bits)
         }
@@ -189,7 +187,6 @@ fn same_json_encoding(left: &Value, right: &Value) -> bool {
                     .zip(right)
                     .all(|(l, r)| same_json_encoding(l, r))
         }
-        // Compare iteration order as well, including with preserve_order.
         (Value::Object(left), Value::Object(right)) => {
             left.len() == right.len()
                 && left

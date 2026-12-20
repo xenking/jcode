@@ -111,7 +111,6 @@ fn assistant_text(message: &crate::session::StoredMessage) -> Option<String> {
         .iter()
         .filter_map(|block| match block {
             ContentBlock::Text { text, .. } => Some(text.trim()),
-            // An answer shown as a Desktop card is the assistant's reply too.
             _ => jcode_session_types::assistant_text::user_response_content(block).map(str::trim),
         })
         .filter(|text| !text.is_empty() && !text.starts_with("<system-reminder>"))

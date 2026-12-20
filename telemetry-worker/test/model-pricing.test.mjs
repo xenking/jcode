@@ -194,7 +194,6 @@ test("gateway respellings of a known release are priced as estimates", () => {
     assert.equal(of(label).kind, "family_estimate", label);
     assert.equal(of(label).input, input, label);
   }
-  // No model name, a different release, or a router placeholder: no guess.
   for (const label of ["DeepSeek-flash-combo", "combo-ds-v4.1-flash", "wrap-gpt-5-5-x", "high", "tier2", "pool12", "1"]) {
     assert.equal(of(label).kind, "unpriced", label);
   }
@@ -213,9 +212,7 @@ test("models that can only be running locally count as free, not unpriced", () =
   ]) {
     assert.equal(kind(label), "free", label);
   }
-  // A hosted listing with the same id keeps its price.
   assert.equal(kind("gemma4:12b"), "catalog");
-  // Not proof of local hardware, so these stay visible as unpriced.
   for (const label of ["hermes-qwen:latest", "uncensored", "gpt-oss:120b-cloud", "mystery:cloud", "coder"]) {
     assert.equal(kind(label), "unpriced", label);
   }

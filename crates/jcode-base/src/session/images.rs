@@ -83,8 +83,6 @@ pub(super) fn archive_marker(id: &str, media_type: &str) -> String {
 
 fn parse_archive_marker(text: &str) -> Option<ArchiveRef> {
     let json = text.strip_prefix(ARCHIVE_PREFIX)?.strip_suffix(']')?;
-    // A prefix-like prose fragment is not an archive reference unless the
-    // complete typed payload validates. Leave such text untouched.
     serde_json::from_str(json).ok()
 }
 

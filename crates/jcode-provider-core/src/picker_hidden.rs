@@ -97,15 +97,12 @@ mod tests {
         assert_eq!(spec, "openai-oauth:gpt-5.6-sol");
         assert!(!route_is_hidden(&[], &oauth));
 
-        // Model-level entry: both routes of that model go away.
         assert!(route_is_hidden(&["gpt-5.6-sol".into()], &oauth));
         assert!(route_is_hidden(&["gpt-5.6-sol".into()], &api));
 
-        // Route-level entry: only the named route goes away.
         assert!(route_is_hidden(&[spec], &oauth));
         assert!(!route_is_hidden(&["openai-oauth:gpt-5.6-sol".into()], &api));
 
-        // Hand-edited casing and padding still match, and unrelated routes stay.
         assert!(route_is_hidden(
             &[" OpenAI-OAuth:GPT-5.6-Sol ".into()],
             &oauth

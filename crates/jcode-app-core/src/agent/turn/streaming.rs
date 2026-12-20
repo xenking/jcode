@@ -117,8 +117,6 @@ impl ToolReceipts {
             calls.retain(|tc| super::JCODE_NATIVE_TOOLS.contains(&tc.name.as_str()));
         }
         if stop_reason.is_some_and(Agent::should_continue_after_stop_reason) {
-            // A truncated batch is a draft, even when some siblings parsed.
-            // The normal bounded continuation resumes without executing it.
             calls.clear();
             return Ok(());
         }
@@ -136,7 +134,6 @@ impl ToolReceipts {
                 "{INFERENCE_NO_REPLAY}: tool calls in a stopped response"
             );
         }
-        // A malformed call is never executed and may legitimately be repaired.
         for tc in calls.iter().filter(|tc| tc.validation_error().is_none()) {
             anyhow::ensure!(
                 self.claimed.insert(tc.id.clone()),

@@ -171,7 +171,6 @@ fn push_user_prompt_lines(
 ) {
     let prefix_width = unicode_width::UnicodeWidthStr::width(prompt_num.to_string().as_str())
         + unicode_width::UnicodeWidthStr::width("› ");
-    // Callers supply already projected user-facing content.
     let normalized = content.replace("\r\n", "\n").replace('\r', "\n");
     for (line_idx, content_line) in normalized.split('\n').enumerate() {
         let raw_line = raw_plain_lines.len();
@@ -533,8 +532,6 @@ pub(super) fn prepare_messages(
         width,
         height,
         diff_mode: app.diff_mode(),
-        // Pinning changes which tool messages participate in the transcript.
-        // The live todo payload also owns the trailing blocker explanations.
         messages_version: app
             .display_messages_version()
             .wrapping_mul(2)
@@ -635,7 +632,6 @@ fn header_padding(
     if pad_top == 0 {
         return lines;
     }
-    // Leave one blank line between the box and the header.
     let box_budget = pad_top.saturating_sub(1);
     let boxed = header::build_updates_box_lines(width, box_budget);
     let blanks = pad_top.saturating_sub(boxed.len() + usize::from(!boxed.is_empty()));
@@ -659,9 +655,6 @@ fn prepare_messages_inner(app: &dyn TuiState, width: u16, height: u16) -> Prepar
     let body_prepared = prepare_body_cached(app, width);
     let body_ms = body_start.elapsed().as_secs_f64() * 1000.0;
 
-    // Anchored images render inside the body at their producing message; only
-    // images without a resolvable anchor target fall back to this trailing
-    // inline section so nothing silently disappears.
     let inline_images_prepared = if app.pin_images() {
         let anchored = super::inline_image_ui::resolve_anchored_items_cached(app);
         let items = anchored.unplaced_items(app.display_messages());
@@ -697,8 +690,6 @@ fn prepare_messages_inner(app: &dyn TuiState, width: u16, height: u16) -> Prepar
     let batch_ms = batch_start.elapsed().as_secs_f64() * 1000.0;
 
     let streaming_start = Instant::now();
-    // Reasoning traces in `current` mode are anchored display messages inside
-    // the body now; no separate retained/collapsing trace section exists.
     let reasoning_prepared = Arc::new(empty_prepared_messages());
     let has_streaming = app.is_processing() && !app.streaming_text().is_empty();
     let stream_prefix_blank = !(!has_streaming
@@ -710,7 +701,6 @@ fn prepare_messages_inner(app: &dyn TuiState, width: u16, height: u16) -> Prepar
     let streaming_prepared = if has_streaming {
         Arc::new(prepare_streaming_cached(app, width, stream_prefix_blank))
     } else {
-        // The reply was committed or cleared: its wrapped head is dead weight.
         STREAMING_HEAD_WRAP.with(|cache| {
             if cache.borrow().is_some() {
                 *cache.borrow_mut() = None;
@@ -987,8 +977,6 @@ fn header_prep_signature(app: &dyn TuiState, width: u16) -> u64 {
     header::account_router_generation().hash(&mut hasher);
     app.confirmed_serverless_account_key().hash(&mut hasher);
     app.startup_oauth_account_label().hash(&mut hasher);
-    // The goal badge renders the focused side-panel page title when a goal
-    // page is focused; keying on it keeps focus changes instant.
     if let Some(page) = app.side_panel().focused_page() {
         page.id.hash(&mut hasher);
         page.title.hash(&mut hasher);
@@ -1044,7 +1032,6 @@ fn prepare_body_cached(app: &dyn TuiState, width: u16) -> Arc<PreparedMessages> 
         compact_thinking: crate::config::config().display.compact_thinking,
         width,
         diff_mode: app.diff_mode(),
-        // Pinning changes which tool messages participate in the transcript.
         messages_version: app
             .display_messages_version()
             .wrapping_mul(2)
@@ -1144,8 +1131,6 @@ pub(super) fn prepare_body(
     width: u16,
     include_streaming: bool,
 ) -> PreparedMessages {
-    // Read before rendering: a background diagram render completing mid-build
-    // must leave the stamp already-stale (see `stamp_mermaid_pending`).
     let mermaid_epoch_before = crate::tui::mermaid::deferred_render_epoch();
     let centered = app.centered_mode();
     markdown::set_center_code_blocks(centered);
@@ -1153,8 +1138,6 @@ pub(super) fn prepare_body(
 
     let messages = app.display_messages();
     let images_start = Instant::now();
-    // Images anchored to transcript messages render inline right after the
-    // message that produced them (tool result or user prompt).
     let anchored_images = super::inline_image_ui::resolve_anchored_items_cached(app);
     let images_ms = images_start.elapsed().as_millis();
     let ctx = BodyRenderCtx {
@@ -1295,9 +1278,6 @@ fn wrap_lines(
         let new_lines = markdown::wrap_line(line, wrap_width);
         let count = new_lines.len();
         let first_copy_offset = line_copy_offsets.get(orig_idx).copied().unwrap_or(0);
-        // Continuation rows re-seed the gutter / hanging-indent prefix, so the
-        // row widths sum to `first_copy_offset + raw_width + prefix * (rows - 1)`.
-        // Recover the prefix from that instead of tracking it through the wrapper.
         let repeated_prefix_width = if count > 1 {
             new_lines
                 .iter()
@@ -1517,12 +1497,6 @@ fn wrap_lines_with_map(
     shrink_wrapped_lines(&mut wrapped_lines);
     let wrapped_plain_lines = Arc::new(wrapped_lines.iter().map(ui::line_plain_text).collect());
 
-    // Translate the per-message unwrapped-line boundaries into wrapped-line
-    // boundaries. `raw_to_wrapped[i]` is the first wrapped index produced by
-    // unwrapped line `i` (with a final sentinel at `lines.len()`), so a segment
-    // that ends just before unwrapped line `L` ends at wrapped line
-    // `raw_to_wrapped[L]`. This lets a later rebuild truncate the wrapped body at
-    // any message boundary and reuse the unchanged prefix.
     let message_boundaries: Vec<MessageBoundary> = segments
         .iter()
         .map(

@@ -52,7 +52,6 @@ impl Provider for Probe {
     }
 }
 
-// Frozen pre-optimization implementation. Do not simplify: this is the oracle.
 fn old(provider: &dyn Provider, selected_method: Option<&str>) -> Option<ModelRoute> {
     let model = provider.model();
     let display = provider.display_name();

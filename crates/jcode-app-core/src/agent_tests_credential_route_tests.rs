@@ -126,7 +126,6 @@ async fn resume_heals_stale_credential_route_after_credential_type_change() {
         Some("claude-oauth")
     );
 
-    // What a swarm spawn reads when the coordinator is mid-turn.
     let persisted = crate::session::Session::load("session_stale_api_key_route").unwrap();
     assert_eq!(persisted.provider_key(), Some("claude-oauth"));
     assert_eq!(persisted.route_api_method(), Some("claude-oauth"));

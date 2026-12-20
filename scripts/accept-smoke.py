@@ -504,7 +504,6 @@ def has_passing_receipt(path, pair):
     def reject_constant(value):
         raise ValueError(f"invalid JSON constant: {value}")
 
-    # Keep the acceptance checks in sync with src/cli/rollout_acceptance.rs.
     try:
         receipt = json.loads(path.read_text(encoding="utf-8"),
                              object_pairs_hook=unique_object, parse_constant=reject_constant)

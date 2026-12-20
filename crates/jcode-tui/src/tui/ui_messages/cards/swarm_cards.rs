@@ -268,7 +268,6 @@ pub(crate) fn compact_swarm_await_summary(message: &str) -> String {
     let mut done = 0usize;
     let mut total = 0usize;
     let mut in_statuses = false;
-    // A checkmark means the await target matched, not that the worker succeeded.
     let mut outcomes = std::collections::BTreeMap::<&str, usize>::new();
     let mut unmatched = Vec::<(String, &str)>::new();
 
@@ -299,8 +298,6 @@ pub(crate) fn compact_swarm_await_summary(message: &str) -> String {
                 | "blocked" | "cancelled" => status,
                 _ => "unknown",
             };
-            // Old recovered notifications incorrectly checkmarked unknown
-            // workers. Do not perpetuate that false match in persisted history.
             let matched = line.starts_with('✓') && status != "unknown";
             done += usize::from(matched);
             if !matched {
@@ -326,8 +323,6 @@ pub(crate) fn compact_swarm_await_summary(message: &str) -> String {
     } else {
         "outcome unknown".to_string()
     };
-    // A timeout while every unmatched worker is still active is the healthy
-    // case: show who is still working rather than an alarming "timed out".
     let still_working = !unmatched.is_empty()
         && unmatched
             .iter()
@@ -647,8 +642,6 @@ pub(super) fn render_compact_agent_notification(
     let body_style = Style::default().fg(text_color);
     let max_width = centered_wrap_width(width, markdown::center_code_blocks(), 96);
 
-    // Collapsed (or plain) content is always exactly one row: the preview is
-    // truncated with an ellipsis so the badge stays the trailing token.
     let expanded = collapsible.is_some_and(|parsed| parsed.expanded);
     if is_dm && !expanded {
         let msg = DisplayMessage::swarm(title, content);
@@ -998,7 +991,6 @@ pub(super) fn compaction_divider_line(
     if width == 0 {
         return Line::from(Span::styled(label.to_string(), label_style));
     }
-    // One space on each side of the label keeps the rule readable at any width.
     let label = truncate_to_width(label, width.saturating_sub(4));
     let label_width = UnicodeWidthStr::width(label.as_str());
     let remaining = width.saturating_sub(label_width + 2);
@@ -1095,9 +1087,6 @@ pub(crate) fn render_swarm_message(
         header_style,
     )));
 
-    // Collapsed/expanded tldr line with its toggle badge. The badge is a
-    // click target (see `swarm_expand_target_from_screen`) and must stay the
-    // trailing token of this line.
     if let Some((tldr, expanded)) = &tldr_line {
         let badge = if *expanded {
             SWARM_COLLAPSE_BADGE
@@ -1168,7 +1157,6 @@ pub(crate) fn render_swarm_message(
 
     let mut placeholder_fill_rows = 0usize;
     for line in body_lines {
-        // Placeholder lines bypass the rail/color pass entirely.
         if let Some((_, rows, _)) = mermaid::parse_inline_image_placeholder(&line) {
             placeholder_fill_rows = rows.saturating_sub(1) as usize;
             lines.push(line);

@@ -270,7 +270,6 @@ impl RoutingService {
         let policy = match Policy::from_config(&routing, &egress) {
             Ok(policy) => policy,
             Err(errors) => {
-                // Every error is reported by `jcode routing status`.
                 crate::logging::warn(&format!(
                     "routing: ignoring invalid [routing] config ({} problems), first: {}",
                     errors.len(),
@@ -421,8 +420,6 @@ impl RoutingService {
         let Some(mut active) = self.active(&input.provider, &input.model) else {
             return Plan::Inactive;
         };
-        // A session on an account outside the Auto-switch list stays where its
-        // user put it: routing moves sessions among the pool, it never pulls one in.
         if let Some(current) = &input.current
             && family(current.provider()) == family(&input.provider)
             && !active.policy.accounts.iter().any(|a| &a.id == current)
@@ -836,7 +833,6 @@ impl RoutingService {
     async fn warm(&self) {
         self.warmed
             .get_or_init(|| async {
-                // Once per daemon start; `jcode routing status` names them too.
                 let cache = crate::config::config().cache.retired_keys();
                 for note in self.env.routing().0.retired_keys().into_iter().chain(cache) {
                     crate::logging::warn(&format!("routing: {note}"));

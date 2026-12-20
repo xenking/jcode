@@ -87,16 +87,13 @@ fn resolve_model_id_uses_live_catalog_ids() {
     .collect();
     let r = |m: &str, f: Option<bool>| resolve_model_id_with_catalog(m, f, &catalog);
 
-    // Exact ids are sent verbatim.
     assert_eq!(r("cursor-grok-4.6-xhigh", None).id, "cursor-grok-4.6-xhigh");
     assert_eq!(r("grok-4.7-low", None).id, "grok-4.7-low");
-    // Bare base ids Cursor rejects map onto the catalog.
     assert_eq!(r("grok-4.6", None).id, "cursor-grok-4.6-high");
     assert_eq!(r("grok-4.6", Some(true)).id, "cursor-grok-4.6-high-fast");
     assert_eq!(r("cursor:grok-4.6", None).id, "cursor-grok-4.6-high");
     assert_eq!(r("claude-opus-5-5", None).id, "claude-opus-5-5-high");
     assert_eq!(r("grok-4.7", None).id, "grok-4.7-high");
-    // /fast toggles between catalog siblings.
     let fast = r("cursor-grok-4.6-high", Some(true));
     assert_eq!(
         (fast.id.as_str(), fast.fast),
@@ -107,13 +104,11 @@ fn resolve_model_id_uses_live_catalog_ids() {
         (slow.id.as_str(), slow.fast),
         ("cursor-grok-4.6-high", false)
     );
-    // Composer keeps its Fast default.
     let composer = r("composer-2.5", None);
     assert_eq!(
         (composer.id.as_str(), composer.fast),
         ("composer-2.5", true)
     );
-    // Unknown models fall back to the base id.
     assert_eq!(r("gpt-5.4-high", None).id, "gpt-5.4");
 }
 
@@ -282,7 +277,6 @@ fn normalize_agent_host_reduces_urls_to_bare_hosts() {
         normalize_agent_host("http://agentn.eu.api5.cursor.sh/agent.v1.AgentService/Run"),
         Some("agentn.eu.api5.cursor.sh".to_string())
     );
-    // Already-bare hosts pass through, case-normalized.
     assert_eq!(
         normalize_agent_host("  AgentN.US.api5.cursor.sh  "),
         Some("agentn.us.api5.cursor.sh".to_string())
@@ -305,7 +299,6 @@ fn normalize_agent_host_strips_explicit_ports() {
         normalize_agent_host("agentn.us.api5.cursor.sh:443"),
         Some("agentn.us.api5.cursor.sh".to_string())
     );
-    // A bare port with no host is not a usable host.
     assert_eq!(normalize_agent_host(":443"), None);
 }
 
@@ -438,7 +431,6 @@ fn extract_answer_text_reads_nested_chunk() {
 
 #[test]
 fn extract_answer_text_ignores_reasoning() {
-    // f1 { f4 { f1: "thinking" } } should not be surfaced as answer text.
     let leaf = field_str(1, "thinking");
     let f4 = field_ld(4, &leaf);
     let top = field_ld(1, &f4);
@@ -501,9 +493,6 @@ fn thinking_completed_frame_is_recognised() {
 
 #[test]
 fn thinking_blocks_are_separated_at_completion_markers() {
-    // Observed: the first block is cut mid-word by the server, a
-    // thinking-completed marker follows, and the next block starts with
-    // English. Without a separator the transcript read "précThe tools".
     let mut stream = ThinkingStream::new();
     let events = feed(
         &mut stream,
@@ -545,8 +534,6 @@ fn block_separator_does_not_double_existing_newlines() {
 
 #[test]
 fn unterminated_fence_is_closed_when_a_block_ends() {
-    // Observed: a block cut inside "```javascript" turned the rest of the
-    // reasoning into one code block.
     let mut stream = ThinkingStream::new();
     let events = feed(
         &mut stream,

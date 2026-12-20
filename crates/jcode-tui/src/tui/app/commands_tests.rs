@@ -147,8 +147,6 @@ fn volcengine_ark_unsupported_model_is_fatal_model_endpoint_error() {
         volcengine:ark-code-latest\n  auth: ARK_API_KEY\n  status: 404 Not Found\n  response: \
         {\"error\":{\"code\":\"UnsupportedModel\",\"message\":\"The requested model does not \
         support the coding plan feature.\"}}";
-    // It is both a fatal model/endpoint error (fail fast, no retries) and a
-    // non-retryable auto-poke error (don't keep poking).
     assert!(is_fatal_model_endpoint_error(err));
     assert!(is_non_retryable_auto_poke_error(err));
 }

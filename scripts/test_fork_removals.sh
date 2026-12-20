@@ -101,7 +101,6 @@ PY
   git -C "$checkout" remote add upstream "$upstream"
 
   git -C "$checkout" switch -q "$branch"
-  # The production sync script takes its guard from the published CLI fork.
   if [ "$name" = jcode ]; then
     cp "$here/check_fork_removals.py" "$checkout/scripts/check_fork_removals.py"
     cp "$here/keep_fork_cargo_sources.py" "$checkout/scripts/keep_fork_cargo_sources.py"

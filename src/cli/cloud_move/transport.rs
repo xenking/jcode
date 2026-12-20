@@ -269,8 +269,6 @@ impl Target {
                 let binary = shell_quote(&self.remote_binary());
                 let mut script =
                     String::from("PATH=\"$HOME/.local/bin:$HOME/.cargo/bin:$PATH\"; export PATH\n");
-                // Distinguish a missing or broken binary (exit 127/126, or a
-                // dangling wrapper target) from an old one lacking a command.
                 script.push_str(&format!(
                     "version=$({binary} --no-update --no-selfdev --version 2>&1) || {{ printf 'cloud jcode is not runnable: %s\\n' \"$version\" >&2; exit 3; }}\n"
                 ));
@@ -468,7 +466,6 @@ impl Target {
                 return Ok(());
             }
             let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-            // The prepare script is idempotent and serialized by its own lock.
             if ssh_connection_failed(&output.status) && attempt < SSH_ATTEMPTS {
                 step("prepare", &ssh_retry_message(host, attempt, &output.stderr));
                 std::thread::sleep(std::time::Duration::from_secs(2 * attempt as u64));

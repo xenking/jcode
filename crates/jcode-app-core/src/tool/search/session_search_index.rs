@@ -140,7 +140,7 @@ impl TokenBloom {
         x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
         x ^= x >> 31;
         let h1 = x;
-        let h2 = (x >> 32) | 1; // odd so strides cover the space
+        let h2 = (x >> 32) | 1;
         let mut probes = [0u64; BLOOM_HASHES as usize];
         for (i, probe) in probes.iter_mut().enumerate() {
             *probe = h1.wrapping_add(h2.wrapping_mul(i as u64));
@@ -207,7 +207,6 @@ impl TokenHashIndex {
                 let matched = term_hashes
                     .iter()
                     .filter(|hash| match hash {
-                        // Query term too long to be indexed: assume present.
                         None => true,
                         Some(hash) => entry.tokens.contains(*hash),
                     })
@@ -525,7 +524,6 @@ mod tests {
         assert_eq!(index.candidate_slots(&terms, 2), vec![0]);
         assert_eq!(index.candidate_slots(&terms, 1), vec![0, 1]);
 
-        // Terms longer than the index cap match everything.
         let long_term = vec!["x".repeat(MAX_INDEX_TOKEN_LEN + 1)];
         assert_eq!(index.candidate_slots(&long_term, 1), vec![0, 1, 2]);
     }
@@ -558,7 +556,6 @@ mod tests {
             vec![0, 1]
         );
 
-        // Round-trip through disk (bypass in-memory cache with a fresh load).
         let loaded = TokenHashIndex::load(&index_path).expect("load");
         assert!(loaded.matches_specs(&specs));
         assert_eq!(

@@ -69,7 +69,6 @@ impl Scope {
         json!({"And":[{"Dimensions":{"Key":"LINKED_ACCOUNT","Values":[self.account]}},{"Tags":{"Key":self.key,"Values":[self.value],"MatchOptions":["EQUALS","CASE_SENSITIVE"]}}]})
     }
 }
-// Exact fixed-point accumulation, rejecting rather than rounding unexpected precision.
 const SCALE: i128 = 1_000_000_000_000;
 fn units(raw: &str) -> Option<i128> {
     let s = raw.strip_prefix('-').unwrap_or(raw);

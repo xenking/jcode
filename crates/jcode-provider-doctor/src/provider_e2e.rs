@@ -329,7 +329,6 @@ pub async fn run_provider_e2e(
         )),
     }
 
-    // --- Stage 2: live model catalog (or synthetic for offline) ---
     let catalog_models: Vec<String> = if tier.requires_api_key() && profile.id == "belvedir" {
         // Belvedir's OpenAI-compatible router intentionally has no `/models`
         // endpoint. Its documented public catalog surface is the project-level
@@ -371,7 +370,6 @@ pub async fn run_provider_e2e(
             }
         }
     } else {
-        // Offline tier: synthesize a small catalog so we can still validate wiring.
         checks.push(DoctorCheck::skipped(
             checkpoints::MODEL_CATALOG_LIVE_ENDPOINT,
             label_for(checkpoints::MODEL_CATALOG_LIVE_ENDPOINT),
@@ -384,7 +382,6 @@ pub async fn run_provider_e2e(
         ]
     };
 
-    // Pick the model under test.
     let selected = match requested_model.map(str::trim).filter(|m| !m.is_empty()) {
         Some(model) => {
             if tier.requires_api_key() && !catalog_models.iter().any(|m| m == model) {
@@ -620,7 +617,6 @@ pub async fn run_claude_native_e2e(
     };
     let is_oauth = credential_is_oauth.unwrap_or(false);
 
-    // --- Stage 2: live model catalog (or synthetic for offline) ---
     let catalog_models: Vec<String> = if tier.requires_api_key() {
         match provider_runtime.fetch_live_model_ids_for_doctor().await {
             Ok(models) if !models.is_empty() => {
@@ -773,7 +769,6 @@ async fn run_native_claude_api_checks(
     checks: &mut Vec<DoctorCheck>,
     spend: &mut DoctorSpend,
 ) {
-    // Non-streaming completion.
     match claude_native_smoke(spend.probe(), selected).await {
         Ok(_) => {
             checks.push(DoctorCheck::passed(
@@ -789,7 +784,6 @@ async fn run_native_claude_api_checks(
         )),
     }
 
-    // Streaming completion.
     match claude_native_stream_smoke(spend.probe(), selected).await {
         Ok(_) => {
             checks.push(DoctorCheck::passed(
@@ -805,7 +799,6 @@ async fn run_native_claude_api_checks(
         )),
     }
 
-    // Tool call + derived execution/result/smoke checkpoints (one round-trip).
     match claude_native_tool_smoke(spend.probe(), selected).await {
         Ok(_) => {
             for checkpoint in [
@@ -837,7 +830,6 @@ async fn run_native_claude_api_checks(
         }
     }
 
-    // Reasoning capability (observe-only; never gates readiness).
     push_reasoning_check(
         claude_native_reasoning_smoke(spend.probe(), selected).await,
         checks,
@@ -972,7 +964,6 @@ pub async fn run_antigravity_native_e2e(
         ));
     }
 
-    // --- Stage 2: live model catalog (or synthetic for offline) ---
     let catalog_models: Vec<String> = if tier.requires_api_key() {
         match runtime.fetch_live_model_ids_for_doctor().await {
             Ok(models) if !models.is_empty() => {
@@ -1112,7 +1103,6 @@ async fn run_native_antigravity_api_checks(
     checks: &mut Vec<DoctorCheck>,
     spend: &mut DoctorSpend,
 ) {
-    // Non-streaming completion.
     match antigravity_native_smoke(spend.probe(), selected).await {
         Ok(_) => {
             checks.push(DoctorCheck::passed(
@@ -1128,7 +1118,6 @@ async fn run_native_antigravity_api_checks(
         )),
     }
 
-    // Streaming completion.
     match antigravity_native_stream_smoke(spend.probe(), selected).await {
         Ok(_) => {
             checks.push(DoctorCheck::passed(
@@ -1144,7 +1133,6 @@ async fn run_native_antigravity_api_checks(
         )),
     }
 
-    // Tool call + derived execution/result/smoke checkpoints (one round-trip).
     match antigravity_native_tool_smoke(spend.probe(), selected).await {
         Ok(stage) => {
             let detail = tool_stage_detail(&stage);
@@ -1177,7 +1165,6 @@ async fn run_native_antigravity_api_checks(
         }
     }
 
-    // Reasoning capability (observe-only; never gates readiness).
     push_reasoning_check(
         antigravity_native_reasoning_smoke(spend.probe(), selected).await,
         checks,
@@ -1486,7 +1473,6 @@ impl NativeProviderKind {
             let t = m.trim();
             !t.is_empty() && t != "default" && !t.contains("[1m]")
         };
-        // Prefer cheaper "mini"/"flash"/"haiku"/"fast" tiers when present.
         let cheap_markers: &[&str] = match self {
             Self::OpenAi => &["mini", "nano"],
             Self::Gemini => &["flash"],
@@ -1578,7 +1564,6 @@ pub async fn run_generic_native_e2e(
         ));
     }
 
-    // Build the production runtime (cheap; no blocking network in any ctor).
     let runtime = match kind.build_runtime() {
         Ok(runtime) => runtime,
         Err(error) => {
@@ -1599,7 +1584,6 @@ pub async fn run_generic_native_e2e(
         }
     };
 
-    // --- Stage 2: live model catalog (or static for offline) ---
     let catalog_models: Vec<String> = if tier.requires_api_key() {
         match runtime.prefetch_models().await {
             Ok(()) => {
@@ -1656,7 +1640,6 @@ pub async fn run_generic_native_e2e(
         runtime.available_models_display()
     };
 
-    // Pick the model under test.
     let default_model = runtime.model();
     let selected = match requested_model.map(str::trim).filter(|m| !m.is_empty()) {
         Some(model) => {
@@ -1758,7 +1741,6 @@ async fn run_generic_native_api_checks(
     checks: &mut Vec<DoctorCheck>,
     spend: &mut DoctorSpend,
 ) {
-    // Non-streaming completion.
     match native_provider_smoke(spend.probe(), provider, selected, label).await {
         Ok(_) => {
             checks.push(DoctorCheck::passed(
@@ -1774,7 +1756,6 @@ async fn run_generic_native_api_checks(
         )),
     }
 
-    // Streaming completion.
     match native_provider_stream_smoke(spend.probe(), provider, selected, label).await {
         Ok(_) => {
             checks.push(DoctorCheck::passed(
@@ -1790,7 +1771,6 @@ async fn run_generic_native_api_checks(
         )),
     }
 
-    // Tool call + derived execution/result/smoke checkpoints (one round-trip).
     match native_provider_tool_smoke(spend.probe(), provider, selected, label).await {
         Ok(stage) => {
             let detail = tool_stage_detail(&stage);
@@ -1823,7 +1803,6 @@ async fn run_generic_native_api_checks(
         }
     }
 
-    // Reasoning capability (observe-only; never gates readiness).
     push_reasoning_check(
         native_provider_reasoning_smoke(spend.probe(), provider, selected, label).await,
         checks,
@@ -1948,7 +1927,6 @@ fn run_wiring_checks_for_contract(
 
     let catalog_report = validate_catalog_invariants(&activation, Some(selected), &catalog_routes);
 
-    // Catalog hot reload.
     if catalog_report.ok() {
         checks.push(DoctorCheck::passed(
             checkpoints::CATALOG_HOT_RELOAD_CURRENT_SESSION,
@@ -1965,7 +1943,6 @@ fn run_wiring_checks_for_contract(
         ));
     }
 
-    // Picker shows live models.
     if provider_entries.is_empty() {
         checks.push(DoctorCheck::failed(
             checkpoints::PICKER_LIVE_MODELS,
@@ -2074,7 +2051,6 @@ async fn run_full_api_checks(
     checks: &mut Vec<DoctorCheck>,
     spend: &mut DoctorSpend,
 ) {
-    // Non-streaming completion.
     match openai_compatible_smoke(spend.probe(), profile, api_key, selected).await {
         Ok(_) => {
             checks.push(DoctorCheck::passed(
@@ -2090,7 +2066,6 @@ async fn run_full_api_checks(
         )),
     }
 
-    // Streaming completion.
     match openai_compatible_stream_smoke(spend.probe(), profile, api_key, selected).await {
         Ok(_) => {
             checks.push(DoctorCheck::passed(
@@ -2106,7 +2081,6 @@ async fn run_full_api_checks(
         )),
     }
 
-    // Tool call + derived execution/result/smoke checkpoints (one round-trip).
     match openai_compatible_tool_smoke(spend.probe(), profile, api_key, selected).await {
         Ok(_) => {
             for checkpoint in [
@@ -2149,7 +2123,6 @@ fn finish_report(
     spend: DoctorSpend,
     auth: LiveVerificationAuth,
 ) -> DoctorReport {
-    // A tier passes when none of its non-skipped checks failed.
     let tier_passed = !checks.iter().any(|check| check.is_failure());
     // Strict passes only on the full tier with every strict checkpoint passed.
     let strict_passed = tier == DoctorTier::Full
@@ -2283,7 +2256,6 @@ fn format_error_chain(error: &anyhow::Error) -> String {
     let mut parts: Vec<String> = Vec::new();
     for cause in error.chain() {
         let message = cause.to_string();
-        // Skip empty or exact-duplicate adjacent frames so the chain stays tight.
         if message.trim().is_empty() {
             continue;
         }
@@ -2312,7 +2284,6 @@ mod tests {
             .context("open native provider stream")
             .unwrap_err();
         let rendered = format_error_chain(&wrapped);
-        // Outer-most context first, root cause last, all joined.
         assert_eq!(
             rendered,
             "open native provider stream: native provider stream event error: HTTP 429 usage_limit_reached"
@@ -2371,7 +2342,6 @@ mod tests {
                     "{kind:?} switch_prefix must end with ':'"
                 );
             }
-            // Round-trips through the id map.
             assert_eq!(
                 NativeProviderKind::from_normalized(spec.provider_id),
                 Some(kind),
@@ -2480,7 +2450,6 @@ mod tests {
             cheapest_antigravity_model(&no_gemini).as_deref(),
             Some("claude-sonnet-4-6")
         );
-        // Only the alias: nothing usable.
         let alias_only = vec!["default".to_string()];
         assert!(cheapest_antigravity_model(&alias_only).is_none());
     }

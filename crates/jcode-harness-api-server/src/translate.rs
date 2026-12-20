@@ -157,7 +157,6 @@ pub struct BridgeState {
     /// Current text message and all text in the current provider attempt.
     /// Completed messages remain retractable until the response commits.
     text_message_id: Option<String>,
-    // Tuple fields: correlation id, text, whether TextDone was emitted.
     text_attempt: Vec<(String, String, bool)>,
     text_response_ended: bool,
     scoped_text: assistant_text::AssistantTextProjection,
@@ -369,11 +368,8 @@ impl PersistedSessionMetadata {
         self.custom_title
             .as_deref()
             .and_then(Self::normalized_title)
-            // Bookmarks labelled before labels doubled as titles.
             .or_else(|| self.save_label())
             .or_else(|| self.title.as_deref().and_then(Self::normalized_title))
-            // A todo group is a lane label ("session-titles"), not a
-            // conversation title: only fill in when no title exists.
             .or_else(|| self.todo_title.as_deref().and_then(Self::normalized_title))
     }
 
@@ -582,8 +578,6 @@ impl BridgeState {
                 if matches!(payload["type"].as_str(), Some("done" | "error")) {
                     self.scoped_text.reset();
                     self.turn_fence.complete();
-                    // The turn's messages are on disk now; index them while the
-                    // filesystem is already hot rather than on the next query.
                     self.note_transcript_changed();
                 }
                 frames
@@ -700,9 +694,6 @@ impl BridgeState {
     /// is what lets `list_models` answer without a round trip.
     fn note_models(&mut self, event: &Value) {
         self.note_speed(event);
-        // A catalog over the daemon's live-push size limit arrives with its
-        // model names but its routes stripped. That is not the catalog: keep
-        // the routes held (or ask for the full one) rather than call it empty.
         let stripped = Self::catalog_is_stripped(event);
         self.model_catalog_loaded |= !stripped;
         if let Some(models) = event["available_models"].as_array() {
@@ -838,7 +829,6 @@ impl BridgeState {
                 .filter(|l| !l.is_empty())
                 .map(str::to_string);
         }
-        // Missing identity clears a prior snapshot instead of inheriting another account.
         self.current_account_masked_email = if self.current_credential.as_deref() == Some("api_key")
         {
             None
@@ -917,8 +907,6 @@ impl BridgeState {
     /// from drifting apart, which is how the first two problems survived
     /// being fixed anywhere else.
     fn session_record_path(session_id: &str) -> Option<std::path::PathBuf> {
-        // Session ids are `session_<name>_<millis>_<hex>`; anything with a
-        // separator or a parent reference is not one.
         if session_id.is_empty()
             || session_id.len() > 128
             || !session_id
@@ -1189,7 +1177,6 @@ impl BridgeState {
             }
             let id = &entry.session_id;
             let title = Self::first_prompt_title(id);
-            // Empty marks "no usable prompt" so the record is not rescanned.
             if let Some(path) = Self::recent_session_index_path()
                 && let Ok(connection) = Connection::open(path)
             {

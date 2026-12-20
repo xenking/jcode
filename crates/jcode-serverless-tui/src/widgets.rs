@@ -17,7 +17,6 @@ pub enum Tone {
     Dim,
 }
 
-// jcode-tui-style default palette roles
 pub const INK: Color = Color::Reset;
 pub const MUTED: Color = Color::Rgb(140, 140, 140);
 pub const FAINT: Color = Color::Rgb(120, 120, 120);
@@ -102,8 +101,6 @@ pub fn clip_str(text: &str, max_cells: usize) -> String {
     if max_cells == 0 {
         return String::new();
     }
-    // Prompts and paths are often much longer than the displayed column.
-    // For printable ASCII we only need to copy the visible prefix.
     if text.is_ascii()
         && !text
             .as_bytes()

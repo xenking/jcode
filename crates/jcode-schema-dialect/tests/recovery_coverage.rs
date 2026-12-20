@@ -84,7 +84,6 @@ fn each_recovering_dialect_learns_retries_once_then_refuses_to_loop() {
             other => panic!("dialect `{id}` cannot recover from a real rejection: {other:?}"),
         }
 
-        // Learned, so normalization now strips it without a request.
         assert!(
             quirks::learned_for(id)
                 .rejected_keywords
@@ -164,10 +163,6 @@ const RUNTIME_RECOVERY_EXPECTATIONS: &[(&str, bool)] = &[
     ("../jcode-provider-gemini-runtime/src/lib.rs", true),
     ("../jcode-provider-antigravity-runtime/src/legacy.rs", true),
     ("../jcode-provider-antigravity-runtime/src/lib.rs", false),
-    // Learns without retrying: this path owns its own retry and backoff, so a
-    // second retry inside it would double attempts against a possibly
-    // rate-limited endpoint. Learning still turns "every request fails until a
-    // release" into "one request fails".
     (
         "../jcode-provider-openai-runtime/src/openai_provider_impl.rs",
         true,
@@ -203,10 +198,6 @@ fn each_runtime_recovery_wiring_matches_what_is_claimed() {
             .lines()
             .filter(|line| {
                 let trimmed = line.trim_start();
-                // Either mechanism counts: `recover_from_error` retries the
-                // turn, `learn_from_error` only records for the next one. Both
-                // end the "fails until a release" behavior, which is what this
-                // check is about.
                 !trimmed.starts_with("//")
                     && (trimmed.contains("recover_from_error(")
                         || trimmed.contains("learn_from_error("))

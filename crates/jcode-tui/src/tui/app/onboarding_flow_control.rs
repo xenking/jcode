@@ -85,8 +85,6 @@ impl App {
     /// users (no prior onboarding flow this session) so returning users who
     /// re-auth aren't dragged through onboarding.
     pub(super) fn maybe_begin_onboarding_flow_after_login(&mut self) {
-        // If the flow is already running, a successful login means we should
-        // leave the in-TUI `Login` phase and continue into model selection.
         if self.onboarding_flow.is_some() {
             self.onboarding_after_login();
             return;
@@ -280,8 +278,6 @@ impl App {
         };
         let had_imports = import.is_some();
         self.onboarding_flow = Some(OnboardingFlow::begin_at_login(import));
-        // The login prompt is rendered by the onboarding welcome screen
-        // (`onboarding_welcome_kind`) so it survives in remote mode.
         if had_imports {
             self.set_status_notice(
                 "Welcome to jcode: review detected logins (arrows/hl to move, Enter to choose)",
@@ -312,7 +308,6 @@ impl App {
         ) {
             return;
         }
-        // The import (if any) has resolved; leave the progress state.
         self.onboarding_import_in_progress = None;
         self.onboarding_import_error = None;
         // Content sharing is opt-in and off by default: a fresh install has no
@@ -350,8 +345,6 @@ impl App {
             yes_highlighted: true,
             shown_at: Instant::now(),
         });
-        // The continue prompt is rendered by the onboarding welcome screen
-        // (`onboarding_welcome_kind`) so it survives in remote mode.
         self.update_onboarding_continue_prompt_status(cli);
     }
 
@@ -427,14 +420,10 @@ impl App {
                     return match code {
                         KeyCode::Enter if self.inline_interactive_state.is_none() => {
                             self.note_setup_choice(Choice::RecoveryChooseProvider);
-                            // Clear the failure notice now that the user is acting
-                            // on it, so a later retry starts from a clean screen.
                             self.onboarding_import_error = None;
                             self.show_interactive_login();
                             true
                         }
-                        // On the failure screen, H hands the fix to a coding
-                        // agent the user recently used (prepares a repair brief).
                         KeyCode::Char('h') | KeyCode::Char('H')
                             if self.onboarding_import_error.is_some() =>
                         {
@@ -445,9 +434,6 @@ impl App {
                         _ => false,
                     };
                 }
-                // A per-candidate import walkthrough is active. Drive it with the
-                // arrow / vim keys; Enter or Space commits the highlighted Yes/No
-                // and advances. Don't intercept once an inline overlay is open.
                 if self.inline_interactive_state.is_some() {
                     return false;
                 }
@@ -753,8 +739,6 @@ impl App {
     /// The walkthrough is complete: run the import for the approved candidates
     /// (if any), then either advance the flow or wait for the import result.
     fn onboarding_finish_import_review(&mut self, user_initiated: bool) {
-        // Take the candidates and approved indices out of the phase, then clear
-        // the import sub-state so the welcome card stops rendering the prompt.
         let ((candidates, approved), serverless) = match self.onboarding_import_review_mut() {
             Some(review) => (review.approved_candidates(), review.serverless),
             None => return,
@@ -789,9 +773,6 @@ impl App {
             return;
         }
 
-        // Mark the import as in-flight so the welcome card shows an "Importing
-        // your logins..." progress state (not the manual-login recovery copy)
-        // until the async LoginCompleted event advances or fails the flow.
         self.onboarding_import_in_progress = Some(Instant::now());
         // Remember the first approved login's provider so a later failure can
         // target the agent repair brief at the right `jcode auth-test --provider`.
@@ -960,8 +941,6 @@ impl App {
             && let Some(working_dir) = self.session.working_dir()
         {
             let working_dir = Path::new(working_dir);
-            // Remote session history is not available on the client. Trust the
-            // server-provided directory, but never review the bare home directory.
             if !working_dir.as_os_str().is_empty()
                 && home.as_deref().is_none_or(|home| home != working_dir)
             {
@@ -973,7 +952,6 @@ impl App {
             return None;
         }
 
-        // Prefer the prefetched answer so the action responds immediately.
         if let Some(repository) = self
             .onboarding_recent_project_prefetch
             .as_ref()
@@ -1139,9 +1117,6 @@ impl App {
                 ));
             return;
         }
-        // If we already know a concrete model (typically local mode), run it
-        // right away; otherwise defer to the tick loop until the server reports
-        // the live model id.
         if self.onboarding_default_model_id_is_concrete() {
             self.onboarding_spawn_model_validation();
         } else {
@@ -1209,7 +1184,6 @@ impl App {
             return false;
         };
         if pending.session_id != self.session.id() {
-            // Session changed out from under us; drop the stale request.
             self.onboarding_pending_model_validation = None;
             return false;
         }
@@ -1428,8 +1402,6 @@ impl App {
     /// was never configured. `CredState` knows the difference, so ask it.
     fn onboarding_attention_reason(provider_key: &str) -> &'static str {
         use crate::auth::refresh_state::{CredState, cred_state};
-        // No refresh token to fingerprint here: `cred_state` then reports
-        // `Stale` rather than `Rejected`, which is the conservative answer.
         match cred_state(provider_key, None) {
             // Nothing was ever recorded for this provider, so there is no
             // evidence of an expiry. Say what we actually know.
@@ -1461,8 +1433,6 @@ impl App {
         let (mut ready, mut attention) =
             Self::onboarding_other_provider_rows(result.provider_key.as_deref());
 
-        // Place the freshly-pinged default model at the top of whichever list it
-        // belongs in, so it always reads first.
         if result.ok {
             ready.insert(0, format!("{} (default)", result.model_label));
         } else {
@@ -1474,7 +1444,6 @@ impl App {
             attention.insert(0, format!("{} (default) - {reason}", result.model_label));
         }
 
-        // Render a single tidy block with the two sections.
         let mut body = String::new();
         if !ready.is_empty() {
             body.push_str("**Ready to use**\n");
@@ -1512,7 +1481,6 @@ impl App {
         }
         self.push_display_message(DisplayMessage::system(body.trim_end().to_string()));
 
-        // Status-bar notice: concise, action-oriented.
         if attention.is_empty() {
             self.set_status_notice(format!(
                 "{} ready - type anything to start",
@@ -1602,8 +1570,6 @@ impl App {
         } else {
             cleaned
         };
-        // Keep it to a single, screen-friendly line, and capitalize the first
-        // letter so a lowercase validator message reads as a clean sentence.
         let truncated: String = cleaned.chars().take(120).collect();
         let mut s = String::with_capacity(truncated.len() + 1);
         let mut chars = truncated.chars();
@@ -1648,21 +1614,11 @@ impl App {
     /// Drive auto-advancing phases. Call once per tick/redraw. Returns true if
     /// the flow state changed (so the caller can request a redraw).
     pub(super) fn onboarding_tick(&mut self) -> bool {
-        // A rehearsal ticks exactly like a first run (countdowns, the import
-        // watchdog, model validation), so there is no special case here.
-        // Fresh-install bootstrap: if we were already logged in at the CLI before
-        // the TUI launched, no in-TUI login event fired, so evaluate (once)
-        // whether to begin the guided flow now that the TUI is up.
         let mut changed = false;
         if !self.onboarding_startup_checked {
             self.maybe_begin_onboarding_flow_on_startup();
-            // If startup just kicked the flow on, request a redraw.
             changed = self.onboarding_flow_active();
         }
-        // Drive the deferred new-session model validation independently of the
-        // flow phase: it may be requested right as the flow finishes (the
-        // no-transcripts path calls `onboarding_finish()` before validating), so
-        // gating it on `onboarding_flow_active()` would strand it forever.
         if self.onboarding_tick_model_validation() {
             changed = true;
         }
@@ -1692,7 +1648,6 @@ impl App {
                 ));
                 return true;
             }
-            // Keep redrawing so the progress screen animates while we wait.
             changed = true;
         }
 
@@ -1707,11 +1662,9 @@ impl App {
                 import: Some(_), ..
             }) => {
                 if decision_timed_out {
-                    // Timeout default: import every currently-checked login.
                     self.onboarding_finish_import_review(false);
                     return true;
                 }
-                // Keep the countdown notice fresh.
                 self.update_onboarding_import_review_status();
                 return true;
             }
@@ -1721,7 +1674,6 @@ impl App {
                 ..
             }) => {
                 if decision_timed_out {
-                    // Timeout default is the highlighted option (Yes by default).
                     self.onboarding_answer_continue(yes_highlighted);
                     return true;
                 }
@@ -1731,8 +1683,6 @@ impl App {
             _ => {}
         }
 
-        // The action picker waits for an explicit choice. Return `changed` so the
-        // import-progress watchdog keeps the screen repainting while it waits.
         changed
     }
 }

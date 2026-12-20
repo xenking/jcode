@@ -369,7 +369,6 @@ fn bedrock_tool_schema_removes_top_level_combinators() {
     assert_eq!(normalized["required"], json!(["category"]));
 }
 
-// Drop the environment override before the temporary directory, and unlock last.
 struct TestEnvGuard {
     _home: EnvVarGuard,
     root: tempfile::TempDir,

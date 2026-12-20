@@ -70,9 +70,6 @@ PROFILE_LINE_RE = re.compile(
 REMOTE_HISTORY_RE = re.compile(r"remote bootstrap: history after ([0-9.]+)ms")
 
 
-# --------------------------------------------------------------------------- #
-# /proc sampling
-# --------------------------------------------------------------------------- #
 def _read(path: str) -> str | None:
     try:
         with open(path, "r") as fh:
@@ -98,7 +95,6 @@ class ProcSample:
     swap_bytes: int | None = None
     threads: int | None = None
     fds: int | None = None
-    # cumulative counters
     utime_s: float | None = None
     stime_s: float | None = None
     minflt: int | None = None
@@ -128,16 +124,14 @@ def sample_proc(pid: int) -> ProcSample | None:
         pm = re.search(r"^Pss:\s+(\d+)\s*kB", rollup, re.MULTILINE)
         s.pss_bytes = int(pm.group(1)) * 1024 if pm else None
 
-    # /proc/<pid>/stat fields after "comm) ": index 0 == field 3 (state),
-    # so field N maps to fields[N-3]. minflt=10 majflt=12 utime=14 stime=15.
     rparen = stat.rfind(")")
     if rparen != -1:
         fields = stat[rparen + 2 :].split()
         try:
-            s.minflt = int(fields[10 - 3])  # field 10
-            s.majflt = int(fields[12 - 3])  # field 12
-            s.utime_s = int(fields[14 - 3]) / CLK_TCK  # field 14
-            s.stime_s = int(fields[15 - 3]) / CLK_TCK  # field 15
+            s.minflt = int(fields[10 - 3])
+            s.majflt = int(fields[12 - 3])
+            s.utime_s = int(fields[14 - 3]) / CLK_TCK
+            s.stime_s = int(fields[15 - 3]) / CLK_TCK
         except (IndexError, ValueError):
             pass
 
@@ -242,10 +236,6 @@ class ProcessMonitor:
             p.final_rss_bytes = self.last.rss_bytes or 0
         l = self.last
         if l:
-            # Cumulative counters in /proc are totals since process birth. We
-            # monitor from spawn, so the final absolute value IS the total
-            # resource cost of the spawn (more robust than last-first, which
-            # would miss work done before the first sample landed).
             if l.utime_s is not None:
                 p.cpu_user_s = l.utime_s
             if l.stime_s is not None:
@@ -268,9 +258,6 @@ class ProcessMonitor:
         return p
 
 
-# --------------------------------------------------------------------------- #
-# Environment isolation
-# --------------------------------------------------------------------------- #
 def isolated_env(root: str) -> dict[str, str]:
     env = os.environ.copy()
     env["JCODE_HOME"] = os.path.join(root, "home")
@@ -308,16 +295,12 @@ def find_child_server(env: dict[str, str], exclude: set[int]) -> int | None:
             continue
         argv = cmd.split("\0")
         if "serve" in argv and any(env["JCODE_SOCKET"] in a or "serve" == a for a in argv):
-            # confirm it is our isolated daemon by socket env or socket arg
             envblob = _read(f"/proc/{pid}/environ") or ""
             if env["JCODE_SOCKET"] in envblob or env["JCODE_SOCKET"] in cmd:
                 return pid
     return None
 
 
-# --------------------------------------------------------------------------- #
-# Startup profile parsing
-# --------------------------------------------------------------------------- #
 @dataclass
 class StartupProfile:
     total_ms: float = 0.0
@@ -351,9 +334,6 @@ def parse_startup_profile(log_path: Path) -> StartupProfile | None:
     return prof
 
 
-# --------------------------------------------------------------------------- #
-# Server spawn profiling
-# --------------------------------------------------------------------------- #
 def profile_server_spawn(binary: str, sample_interval_s: float) -> dict | None:
     root = tempfile.mkdtemp(prefix="jcode-spawn-server-")
     env = isolated_env(root)
@@ -375,7 +355,6 @@ def profile_server_spawn(binary: str, sample_interval_s: float) -> dict | None:
                 break
             if ready_ms is None and socket_connectable(sock):
                 ready_ms = (time.perf_counter() - t0) * 1000.0
-                # keep sampling briefly to capture steady-state footprint
                 settle_until = time.perf_counter() + 0.4
                 while time.perf_counter() < settle_until:
                     mon.poll()
@@ -410,7 +389,7 @@ def profile_client_spawn(binary: str, sample_interval_s: float, hold_s: float) -
     master_fd = None
     try:
         pid, master_fd = pty.fork()
-        if pid == 0:  # child
+        if pid == 0:
             try:
                 # 120x40 window
                 winsize = struct.pack("HHHH", 40, 120, 0, 0)
@@ -424,7 +403,6 @@ def profile_client_spawn(binary: str, sample_interval_s: float, hold_s: float) -
             )
             os._exit(127)
 
-        # parent: monitor the client and (once spawned) the server daemon
         t0 = time.perf_counter()
         client_mon = ProcessMonitor(pid)
         server_mon = None
@@ -484,9 +462,6 @@ def profile_client_spawn(binary: str, sample_interval_s: float, hold_s: float) -
         shutil.rmtree(root, ignore_errors=True)
 
 
-# --------------------------------------------------------------------------- #
-# Aggregation / reporting
-# --------------------------------------------------------------------------- #
 def mb(n) -> str:
     if not n:
         return "    -"
@@ -576,7 +551,6 @@ def main() -> int:
     interval = args.sample_interval_ms / 1000.0
     results: dict = {"binary": binary, "binary_size_bytes": size, "runs": args.runs}
 
-    # warm the page cache / binary load
     subprocess.run([binary, "--version"], capture_output=True, check=False)
 
     if not args.skip_server:
@@ -629,7 +603,6 @@ def main() -> int:
             print(f"  Server ready from client launch: "
                   f"min={min(ready):.1f} median={statistics.median(ready):.1f} "
                   f"max={max(ready):.1f} ms")
-        # phase breakdown
         if client_runs:
             full = results.get("client_full", [])
             phase_keys = [

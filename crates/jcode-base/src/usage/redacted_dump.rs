@@ -217,8 +217,6 @@ async fn claude_account(account: auth::claude::AnthropicAccount, now_ms: i64) ->
                         &account.access,
                     )
                 };
-                // The first is the read jcode itself makes. The next two leave out
-                // `skip_spend`, so a credits seat's spend block is captured.
                 json!([
                     get(
                         request("usage?cedar_ember=1&skip_spend=1"),

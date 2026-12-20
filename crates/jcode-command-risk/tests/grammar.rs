@@ -29,7 +29,6 @@ const ALLOWED: &[&str] = &[
 /// wraps; entries without `X` are inserted before and after it. Every one of
 /// these can change what a word means, what runs, or what a value is.
 const OUTSIDE: &[&str] = &[
-    // Wrappers, with and without options.
     "command X",
     "command -v X",
     "command -p X",
@@ -40,7 +39,6 @@ const OUTSIDE: &[&str] = &[
     "sudo -u me X",
     "sudo -D /tmp X",
     "doas X",
-    // Definitions.
     "f() { X; }",
     "f() ( X )",
     "function f { X; }",
@@ -50,7 +48,6 @@ const OUTSIDE: &[&str] = &[
     "hash -p /bin/false cd",
     "enable -n cd",
     "enable -f ./lib.so name",
-    // Declarations and the builtins that write a variable.
     "declare -n r=V",
     "declare -a arr=(a b)",
     "declare -A map=([a]=b)",

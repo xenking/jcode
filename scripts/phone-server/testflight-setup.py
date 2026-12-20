@@ -77,7 +77,6 @@ def main():
     attrs = build["attributes"]
     print(f"latest build: {attrs.get('version')} ({attrs.get('processingState')})")
 
-    # Beta group (create if missing)
     st, groups = req(
         "GET", f"/betaGroups?filter[app]={app_id}&filter[name]={GROUP_NAME}"
     )
@@ -103,7 +102,6 @@ def main():
         group_id = g["data"]["id"]
     print(f"group: {group_id}")
 
-    # Tester (create if missing, then add to group)
     st, testers = req("GET", f"/betaTesters?filter[email]={TESTER_EMAIL}")
     if testers.get("data"):
         tester_id = testers["data"][0]["id"]
@@ -129,14 +127,12 @@ def main():
         tester_id = t["data"]["id"]
     print(f"tester: {tester_id}")
 
-    # Make sure tester is in the group (no-op if already)
     req(
         "POST",
         f"/betaGroups/{group_id}/relationships/betaTesters",
         {"data": [{"type": "betaTesters", "id": tester_id}]},
     )
 
-    # Assign build to group
     st, r = req(
         "POST",
         f"/betaGroups/{group_id}/relationships/builds",

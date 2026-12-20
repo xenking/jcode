@@ -136,7 +136,7 @@ impl App {
         self.pasted_contents.clear();
         self.cursor_pos = 0;
         self.clear_input_undo_history();
-        self.follow_chat_bottom(); // Reset to bottom and resume auto-scroll on new input
+        self.follow_chat_bottom();
 
         // If the previous assistant turn still has visible streamed text that has not yet been
         // committed into chat history, finalize it before inserting the next user turn.
@@ -174,15 +174,12 @@ impl App {
             return;
         }
 
-        // File drops remain ordinary input. Registry-aware resolution supports
-        // multi-word skill names without weakening that guard.
         let initial_snapshot = self.current_skills_snapshot();
         let skill_invocation = parse_dropped_paths(&input)
             .is_none()
             .then(|| initial_snapshot.resolve_invocation(&input))
             .flatten();
 
-        // Check for skill invocation.
         if let Some(invocation) = skill_invocation {
             let skill_name = invocation.name.to_string();
             let trailing_prompt = invocation.prompt.map(str::to_string);
@@ -257,13 +254,8 @@ impl App {
             }
         }
 
-        // Leaving the preview should happen as soon as the user acts on it.
         self.onboarding_preview_mode = false;
 
-        // Add the expanded user message to the transcript. The composer remains compact
-        // while editing, but sent turns should show the actual pasted content.
-        // Remember the typed prompt so we can restore it to the input box if this
-        // turn fails (e.g. "token refresh needed"), instead of dropping it.
         self.last_submitted_input = Some(self.compact_attachment_markers(raw_input));
         self.restored_failed_input = None;
         self.automatic_failover_targets.clear();
@@ -285,7 +277,6 @@ impl App {
             codemode: None,
             ask: None,
         });
-        // Send expanded content (with actual pasted text) to model
         let images = self.take_pending_image_payloads();
         if images.iter().any(|(mime, _)| mime.starts_with("image/")) {
             self.invalidate_side_pane_images_signature();
@@ -320,15 +311,11 @@ impl App {
         // A fresh user turn supersedes any post-error fallback offer from the
         // previous turn; drop it so a stale keypress can't switch+resend.
         self.clear_pending_fallback_offer();
-        // Likewise drop any armed "merge the diverged update" offer.
         self.clear_update_merge_offer();
 
-        // Set up processing state - actual processing happens after UI redraws
         self.is_processing = true;
         self.status = ProcessingStatus::Sending;
         self.clear_streaming_render_state();
-        // A new prompt starts a new turn: the previous turn's anchored
-        // reasoning traces leave the transcript (ephemeral `current` mode).
         self.clear_turn_reasoning_traces();
         self.stream_buffer.clear();
         self.thought_line_inserted = false;
@@ -354,8 +341,6 @@ impl App {
                 || !self.hidden_queued_system_messages.is_empty()
                 || self.has_pending_cloud_recovery())
         {
-            // Combine all currently queued messages into one, treating [SYSTEM: ...]
-            // startup continuations as system reminders rather than user turns.
             let queued_messages = std::mem::take(&mut self.queued_messages);
             let hidden_reminders = std::mem::take(&mut self.hidden_queued_system_messages);
             let (messages, reminder, display_system_messages) =
@@ -433,7 +418,6 @@ impl App {
                             .try_auto_compact_and_retry(terminal, event_stream)
                             .await
                         {
-                            // Successfully recovered
                         } else {
                             self.handle_turn_error(err_str);
                         }

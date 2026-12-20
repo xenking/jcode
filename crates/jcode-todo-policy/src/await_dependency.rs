@@ -158,7 +158,6 @@ mod tests {
         assert!(load(&dir, &dependency_id("owner-key", 41)).is_none());
         assert!(load(&dir, "await-../../owner-key-42").is_none());
         assert!(load(&dir, "await-owner-key-042").is_none());
-        // A new reader after reload observes the same pending generation.
         assert_eq!(load(&dir, &id).unwrap().id(), id);
         state["final_response"] = serde_json::json!({"completed": true});
         save(&state);

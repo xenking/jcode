@@ -25,7 +25,6 @@ pub(super) fn handle_colors_command(app: &mut App, trimmed: &str) -> bool {
     else {
         return false;
     };
-    // Only claim the exact command or `command <args>`, never `/colorsomething`.
     if !rest.is_empty() && !rest.starts_with(' ') {
         return false;
     }

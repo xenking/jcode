@@ -62,9 +62,6 @@ impl AuthStatus {
             return status.clone();
         }
 
-        // Single-flight: a startup prewarm (see `prewarm_fast_in_background`)
-        // may already be probing. Wait for it and reuse its snapshot instead of
-        // running a second identical probe in parallel on the frame thread.
         static PROBE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _probe_guard = PROBE_LOCK
             .lock()

@@ -10,8 +10,6 @@ pub(super) fn build_skills_report(app: &App) -> String {
     let is_active = |name: &str| active == Some(name) || pinned.iter().any(|pinned| pinned == name);
     let mode_tag = |is_mode: bool| if is_mode { " [mode]" } else { "" };
 
-    // Loaded skills. In remote mode we only have names; locally we have full
-    // skill metadata (description + path).
     out.push_str("Loaded skills\n");
     if app.is_remote && !app.remote_skills.is_empty() {
         let mut names = app.remote_skills.clone();
@@ -52,8 +50,6 @@ pub(super) fn build_skills_report(app: &App) -> String {
         }
     }
 
-    // Endorsed skills, marking which are installed. Build the installed set in a
-    // remote-aware way (the inherent `available_skills()` ignores remote skills).
     let installed: std::collections::HashSet<String> =
         if app.is_remote && !app.remote_skills.is_empty() {
             app.remote_skills.iter().cloned().collect()
@@ -65,7 +61,6 @@ pub(super) fn build_skills_report(app: &App) -> String {
                 .collect()
         };
     out.push_str("\nEndorsed skills (recommended by jcode)\n");
-    // Group by category, preserving first-seen category order.
     let mut category_order: Vec<&str> = Vec::new();
     for endorsed in crate::skill::endorsed_skills() {
         if !category_order.contains(&endorsed.category) {

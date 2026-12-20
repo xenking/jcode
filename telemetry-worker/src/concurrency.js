@@ -1,5 +1,3 @@
-// Version 2 measures live runtime Agent incarnations, not the historical
-// process-global lifecycle singleton. Never coerce, clip, or infer missing data.
 export const CONCURRENCY_EVENTS = [
   "session_concurrency", "session_start", "session_end", "session_crash",
 ];

@@ -78,7 +78,6 @@ impl ToolOutput {
 /// tool error: nested tools and all turn owners must stop automatic execution.
 pub struct UnknownToolOutcome {
     reason: String,
-    // Keep partial tool data out of transport errors and diagnostic logs.
     partial: Option<ToolOutput>,
 }
 
@@ -150,8 +149,6 @@ pub fn resolve_tool_name(name: &str) -> &str {
         "file_write" => "write",
         "edit_file" => "edit",
         "file_edit" => "edit",
-        // `multiedit` merged into `edit` (which accepts an `edits` array), and
-        // `patch` merged into `apply_patch` (which accepts unified diffs).
         "multiedit" | "MultiEdit" | "multi_edit" => "edit",
         "patch" | "Patch" => "apply_patch",
         // The native grep tool was removed in favor of agentgrep, but models

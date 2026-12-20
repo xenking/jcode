@@ -205,9 +205,6 @@ impl App {
                 }
             }
 
-            // One row per route. Reasoning levels are the picker's second step
-            // (Enter on a model opens them, see `model_picker_stage`), so a
-            // model appears once however many levels its route accepts.
             {
                 let release = &releases[name.as_str()];
                 let created_date = release.created_date();

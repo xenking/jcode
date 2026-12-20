@@ -86,9 +86,6 @@ pub fn run_restart_status_command() -> Result<()> {
 pub async fn maybe_run_pending_restart_restore_on_startup() -> Result<bool> {
     let snapshot = match crate::restart_snapshot::load_snapshot() {
         Ok(snapshot) => snapshot,
-        // Do not synthesize an auto-restore snapshot from crashed sessions here.
-        // A crashed session should remain crashed until the user explicitly resumes
-        // or restores it, rather than being respawned by the next default startup.
         Err(_) => return Ok(false),
     };
 

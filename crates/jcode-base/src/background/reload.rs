@@ -46,8 +46,6 @@ impl BackgroundTaskManager {
             if interrupted {
                 task.handle.abort();
             }
-            // Wait (bounded) for the aborted future to actually drop, so
-            // kill_on_drop children are killed before the upcoming exec.
             match tokio::time::timeout(Duration::from_secs(2), task.handle).await {
                 Ok(Ok(Ok(_))) => {}
                 Ok(Ok(Err(error))) => crate::logging::warn(&format!(
@@ -281,7 +279,6 @@ impl BackgroundTaskManager {
         let entries = match read_pending_completions(&pending_path).await {
             Ok(entries) => entries,
             Err(error) => {
-                // Preserve unreadable/corrupt data for diagnosis rather than deleting it.
                 crate::logging::warn(&format!("Cannot load reload completions: {error:#}"));
                 return Vec::new();
             }

@@ -35,7 +35,6 @@ fn cli_invocation_ignores_inherited_runtime_target() {
             "{key} must not reach anything this CLI spawns"
         );
     }
-    // The path every rollout intent and unknown-generation warning reads.
     let identity = crate::build::runtime_generation::serving_identity(jcode_build_meta::git_hash())
         .expect("a foreign inherited target must not make this CLI unidentifiable");
     let executing = std::fs::canonicalize(std::env::current_exe().unwrap()).unwrap();
@@ -266,7 +265,6 @@ impl ReloadTestEnv {
         let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
         crate::server::set_socket_path(socket_path.to_str().expect("utf8 socket path"));
         crate::env::set_var("JCODE_RUNTIME_DIR", temp.path());
-        // Keep tempdir alive for the duration of the test helper.
         let _ = temp.keep();
         Self {
             prev_socket,
@@ -452,8 +450,6 @@ fn resume_failure_defers_to_server_during_reload_handoff() {
 
 #[test]
 fn resume_failure_exits_when_no_handoff_in_progress() {
-    // Without a reload handoff, an unresolved id is a genuine user error and
-    // should still surface the actionable "use --resume to list" message + exit.
     let no_env = |_key: &str| Option::<std::ffi::OsString>::None;
     assert_eq!(
         resume_resolution_failure_action("totally-bogus-id", no_env),
@@ -644,7 +640,6 @@ auth = "none"
 
 #[test]
 fn no_serverless_overrides_serverless_default() {
-    // Default on, no flags: opt in.
     assert!(should_default_to_serverless(
         false,
         false,
@@ -652,7 +647,6 @@ fn no_serverless_overrides_serverless_default() {
         false,
         || true
     ));
-    // Default on but --no-serverless: stay local, and never consult the default.
     assert!(!should_default_to_serverless(
         false,
         true,
@@ -660,7 +654,6 @@ fn no_serverless_overrides_serverless_default() {
         false,
         || { panic!("default must not be consulted when --no-serverless is set") }
     ));
-    // Default off: stay local.
     assert!(!should_default_to_serverless(
         false,
         false,
@@ -668,7 +661,6 @@ fn no_serverless_overrides_serverless_default() {
         false,
         || false
     ));
-    // Subcommands and explicit sockets are never redirected.
     assert!(!should_default_to_serverless(
         false,
         false,

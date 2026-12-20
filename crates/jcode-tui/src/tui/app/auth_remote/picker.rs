@@ -89,6 +89,5 @@ impl App {
                 ),
             );
         }
-        // Preserve the user's filter, cursor, and selection as async status arrives.
     }
 }

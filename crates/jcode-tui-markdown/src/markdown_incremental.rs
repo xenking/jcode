@@ -174,7 +174,6 @@ impl IncrementalMarkdownRenderer {
         let centered = center_code_blocks();
         let spacing = effective_markdown_spacing_mode();
         if !self.rendered_text.is_empty() && !full_text.starts_with(self.rendered_text.as_str()) {
-            // Not an append: nothing learned about the old text carries over.
             self.clear_split();
             self.split_poisoned = false;
         } else if self.stable_offset > 0
@@ -210,8 +209,6 @@ impl IncrementalMarkdownRenderer {
             return Self::compose(&self.stable_lines, self.stable_separator, tail_lines);
         }
 
-        // Check the split (the current one, or the one about to be adopted)
-        // against a full render, and return the full render either way.
         let full = render_markdown_with_width(full_text, self.max_width);
         let (offset, head) = match candidate {
             Some(relative) => {
@@ -304,9 +301,6 @@ impl IncrementalMarkdownRenderer {
         self.rendered_mermaid_epoch = mermaid_epoch_before;
         self.rendered_show_link_urls = show_link_urls;
 
-        // No checkpoint is kept: counting the lines of the completed prefix
-        // meant rendering that prefix a second time on every streamed update,
-        // and nothing read the count.
         self.rendered_lines.clone()
     }
 
@@ -450,15 +444,12 @@ fn count_newlines(text: &str) -> usize {
 /// block boundaries, has render side effects, or is pre-processed with state
 /// that a split would lose.
 fn split_blocked(text: &str) -> bool {
-    // Math is normalized by passes that pair delimiters across the whole text,
-    // and rendering it can emit a once-per-render install hint.
     text.contains('$')
         || text.contains("\\(")
         || text.contains("\\[")
         || text.contains("\\begin")
         // Reference link and footnote definitions resolve uses anywhere.
         || text.contains("]:")
-        // Images and diagrams register state while rendering.
         || text.contains("![")
         || text.contains("ermaid")
 }

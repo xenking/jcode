@@ -307,7 +307,6 @@ impl McpManager {
                     }
                 }
 
-                // If pool already had servers connected, count those as successes
                 if total_successes == 0 && !pool_handles.is_empty() {
                     total_successes = pool_handles.len();
                 }
@@ -330,7 +329,6 @@ impl McpManager {
                     Ok(()) => total_successes += 1,
                     Err(e) => {
                         let error_msg = format!("{:#}", e);
-                        // The failure ledger warns once per state change.
                         crate::logging::debug(&format!(
                             "Failed to connect to MCP server '{}': {}",
                             name, error_msg
@@ -387,7 +385,6 @@ impl McpManager {
         }
 
         if let Some(record) = failure_ledger::backoff(name) {
-            // Quiet by design: the ledger already warned when the server failed.
             anyhow::bail!(
                 "{} (retry suppressed for ~{}s after recent failure)",
                 record.message,
@@ -474,7 +471,6 @@ impl McpManager {
                 .is_none_or(|scope| scope.handle(name).is_none()),
             "MCP server '{name}' is owned by the session client"
         );
-        // Check if it's a pool handle
         {
             let mut handles = self.pool_handles.write().await;
             if handles.remove(name).is_some() {
@@ -486,7 +482,6 @@ impl McpManager {
             }
         }
 
-        // Otherwise it's owned
         let mut clients = self.owned_clients.write().await;
         if let Some(mut client) = clients.remove(name) {
             client.shutdown().await;
@@ -496,7 +491,6 @@ impl McpManager {
 
     /// Disconnect from all servers
     pub async fn disconnect_all(&self) {
-        // Release pool handles
         {
             let mut handles = self.pool_handles.write().await;
             let names: Vec<String> = handles.keys().cloned().collect();
@@ -506,7 +500,6 @@ impl McpManager {
             }
         }
 
-        // Shutdown owned clients
         {
             let mut clients = self.owned_clients.write().await;
             for (_, mut client) in clients.drain() {
@@ -572,7 +565,6 @@ impl McpManager {
     pub async fn all_tools(&self) -> Vec<(String, McpToolDef)> {
         let mut tools = Vec::new();
 
-        // Pool handles
         for (server_name, handle) in self.pool_handles.read().await.iter() {
             if handle.is_closed() {
                 continue;
@@ -582,7 +574,6 @@ impl McpManager {
             }
         }
 
-        // Owned clients
         for (server_name, client) in self.owned_clients.read().await.iter() {
             if client.handle().is_closed() {
                 continue;
@@ -656,7 +647,6 @@ impl McpManager {
         if let Some(handle) = self.attachment().and_then(|scope| scope.handle(server)) {
             return handle.call_tool(tool, arguments).await;
         }
-        // Fast path: already connected via pool handle.
         {
             let handles = self.pool_handles.read().await;
             if let Some(handle) = handles.get(server)
@@ -665,7 +655,6 @@ impl McpManager {
                 return handle.call_tool(tool, arguments).await;
             }
         }
-        // Fast path: already connected via owned client.
         {
             let clients = self.owned_clients.read().await;
             if let Some(client) = clients.get(server)
@@ -675,7 +664,6 @@ impl McpManager {
             }
         }
 
-        // Not connected yet. If the server is configured, connect-on-first-call.
         if let Some(config) = self.config.servers.get(server).cloned() {
             crate::logging::info(&format!(
                 "MCP: connecting to '{server}' on first tool call (connect-on-first-call)"
@@ -693,7 +681,6 @@ impl McpManager {
                             observer(server.to_owned(), tools).await;
                         }
                     }
-                    // Retry once now that we should be connected.
                     {
                         let handles = self.pool_handles.read().await;
                         if let Some(handle) = handles.get(server)
@@ -752,10 +739,8 @@ impl McpManager {
 
     /// Reload config and reconnect to servers
     pub async fn reload(&mut self) -> Result<(usize, Vec<(String, String)>)> {
-        // Disconnect all (releases pool handles, shuts down owned)
         self.disconnect_all().await;
 
-        // Reload config
         self.config = McpConfig::load_for_dir(self.project_dir.as_deref());
 
         // If we have a pool, reload it too (reconnects shared servers)
@@ -763,7 +748,6 @@ impl McpManager {
             pool.reload().await;
         }
 
-        // Reconnect everything
         self.connect_all().await
     }
 
@@ -1032,7 +1016,6 @@ mod tests {
             "disabled server must not be attempted: {failures:?}"
         );
         assert!(manager.connected_servers().await.is_empty());
-        // Still present in config so it can be connected on demand by name.
         assert!(manager.config().servers.contains_key("off"));
     }
 
@@ -1045,8 +1028,6 @@ mod tests {
         config.servers.insert(
             "broken".to_string(),
             McpServerConfig {
-                // `true` exits 0 immediately: the stdio handshake gets EOF, so
-                // connect fails fast instead of waiting on the initialize bound.
                 command: "true".to_string(),
                 args: vec![],
                 env: HashMap::new(),

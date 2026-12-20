@@ -25,7 +25,6 @@ impl Queue {
                     // segments bounds each source read and normalized allocation.
                     // Query cancellation intentionally does not cancel this work.
                     if text_cache::segments(&path, &cancel).is_none() {
-                        // Uncacheable inputs retain the normal streaming search path.
                         crate::logging::debug("Transcript warmup deferred to streaming search");
                     }
                     if let Ok(mut pending) = worker_pending.lock() {

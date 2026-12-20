@@ -54,7 +54,6 @@ fn completion_is_reported_as_done() {
 fn other_notifications_are_not_progress() {
     assert!(parse_background_notification("**DM from fox** hello").is_none());
     assert!(parse_background_notification("").is_none());
-    // A malformed header (no task id) must not invent one.
     assert!(parse_background_notification("**Background task progress** no id here").is_none());
 }
 

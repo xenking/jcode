@@ -282,9 +282,6 @@ fn build_candidates(
             .filter(|token| defer_metadata || !entry.search_index().contains(token.as_str()))
             .cloned()
             .collect();
-        // Literal metadata matches still go to the worker, which upgrades
-        // their rank once it knows where in the transcript each word came from,
-        // unless every word already comes from a user-intent field.
         if !defer_metadata && missing_tokens.is_empty() && (tokens.len() < 2 || !entry.has_prompt) {
             let intent = lowercase_field(&entry.intent_text);
             if tokens.iter().all(|token| intent.contains(token.as_str())) {
@@ -409,10 +406,6 @@ impl PhraseQuery {
         let prompt = phrase_words(prompt, 2048);
         let last_idx = self.words.len() - 1;
         let contains_keywords = |prompt: &[String]| {
-            // Short keyword queries need all words in one user message, not
-            // necessarily adjacent or in the order the user remembers them.
-            // Allow prefix matching on the last token so mid-word typing keeps
-            // the phrase rank stable.
             self.words.iter().enumerate().all(|(i, word)| {
                 let needed = self.words[..=i].iter().filter(|w| *w == word).count();
                 let is_last = i == last_idx;
@@ -436,7 +429,6 @@ impl PhraseQuery {
         if prompt.len() + 1 < self.words.len() * 4 / 5 {
             return 0;
         }
-        // Missing spaces ("ofhow") should not hide an otherwise exact request.
         if self.compact.chars().count() >= 16 && prompt.concat().contains(&self.compact) {
             return self.words.len();
         }
@@ -463,8 +455,6 @@ impl PhraseQuery {
             })
             .max()
             .unwrap_or(0);
-        // A remembered cluster of keywords in one real message is still
-        // stronger than a generated title, but weaker than a retyped phrase.
         if contiguous == 0
             && user
             && self.words.len() <= 8
@@ -637,8 +627,6 @@ impl TranscriptSearch {
             .inherited
             .take()
             .filter(|inherited| inherited.query == query);
-        // Reuse every unchanged entry. Only a new or refreshed session copies
-        // its metadata index, so typing costs no per-keystroke megabytes.
         let mut previous = std::mem::take(&mut self.corpus).into_iter();
         let corpus: Vec<Arc<Entry>> = sessions
             .map(|session| match previous.next() {
@@ -657,8 +645,6 @@ impl TranscriptSearch {
             return;
         }
         self.defer_metadata = true;
-        // Candidate selection touches every index and always belongs to the
-        // worker, including tiny histories.
         if !self.corpus.is_empty() {
             self.started_at = Some(Instant::now());
         }
@@ -862,10 +848,6 @@ impl<'a> Scan<'a> {
                 && token.chars().count() >= 4
                 && token.chars().all(char::is_alphabetic)
             {
-                // Score the words that actually matched, not unrelated
-                // metadata. Bound DP work for URLs and minified output.
-                // Transcript evidence prefers the closest word length
-                // over an incidental longer prefix or suffix match.
                 if let Some(score) = self.scores.best_search_score(token, lower) {
                     *found = true;
                     *best = Some(source);
@@ -1055,8 +1037,6 @@ fn cached_paths_scan_with_scores(
         } else if !std::fs::metadata(path)
             .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
         {
-            // Missing journal/snapshot alternatives need no cold read. Other
-            // errors and existing uncached files still require normal fallback.
             all_resident = false;
         }
     }
@@ -1083,7 +1063,6 @@ fn scan_file_streaming(path: &Path, scan: &mut Scan<'_>) {
     }
     let file = match std::fs::File::open(path) {
         Ok(file) => file,
-        // Snapshot and journal paths are alternatives and may not both exist.
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
         Err(error) => {
             crate::logging::debug(&format!(
@@ -1140,7 +1119,6 @@ fn scan_file_streaming(path: &Path, scan: &mut Scan<'_>) {
         match source::Walk::new(&mut *scan).deserialize(&mut deserializer) {
             Ok(()) => {}
             Err(error) => {
-                // EOF is normal between values or in a live, partially written record.
                 if !error.is_eof() {
                     log_scan_error(path, None, scan, &error);
                 }

@@ -144,7 +144,6 @@ fn account_routing_fixture(
 ) {
     let provider = test_multi_provider_with_openai();
     let labels = ["openai-otter", "openai-fox", "openai-panda", "openai-wolf"];
-    // Import named logins explicitly. New-login allocation generates numbered IDs.
     let template = auth::codex::list_accounts().unwrap().remove(0);
     auth::codex::save_auth_file(&auth::codex::JcodeOpenAiAuthFile {
         active_openai_account: Some(labels[0].into()),
@@ -309,7 +308,6 @@ fn account_router_respects_disabled_failover() {
     });
 }
 
-// Auto-switch off on the accounts page: manual means no move without the user.
 #[test]
 fn account_router_with_auto_switch_off_never_moves_and_names_the_blocked_account() {
     with_clean_provider_test_env(|| {
@@ -998,8 +996,6 @@ fn pinned_account_prompts_use_session_identity_and_apply_without_global_override
             use futures::StreamExt;
             for split in [false, true] {
                 let (provider, attempts, _cleanup) = account_routing_fixture(&[]);
-                // Keep the global default distinct from both the pinned account
-                // and the first eligible account in the pool.
                 auth::codex::set_active_account_override(Some("openai-wolf".into()));
                 bind_fixture_account(
                     &provider,

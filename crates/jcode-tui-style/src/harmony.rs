@@ -213,18 +213,11 @@ pub(crate) const MUST_DISTINGUISH: &[(Role, Role)] = &[
     (Role::Accent, Role::System),
     (Role::Info, Role::Success),
     (Role::Queued, Role::Asap),
-    // Both are status indicators shown in the same column, so a collision here
-    // makes the status unreadable. Visual inspection of generated palettes
-    // caught them landing on the same hue, which no test had covered.
     (Role::System, Role::Queued),
 ];
 // `user`/`info` and `ai`/`accent` are deliberately *not* listed: Dracula and
 // other loved palettes make those similar on purpose, and they never appear in
 // the same column, so requiring separation would flag good palettes.
-
-// Note on omissions: `dim`/`tool` are intentionally *both* low-emphasis grays
-// in nearly every real palette (Solarized, Nord), so demanding they differ
-// would penalize good palettes for doing the right thing.
 
 /// Minimum acceptable oklab distance for a must-distinguish pair.
 pub(crate) const DISTINCT_TARGET: f32 = 0.20;
@@ -324,8 +317,6 @@ fn readability(palette: &Palette, background: (u8, u8, u8)) -> Criterion {
 
     for role in ALL_ROLES.iter().copied() {
         if role.is_background() {
-            // Backgrounds are judged by how little they fight the terminal
-            // background, not by contrast against it.
             let distance = Oklab::from_rgb(palette.rgb(role)).distance(bg);
             if distance > 0.45 {
                 findings.push(format!(
@@ -341,8 +332,6 @@ fn readability(palette: &Palette, background: (u8, u8, u8)) -> Criterion {
         }
 
         let contrast = (Oklab::from_rgb(palette.rgb(role)).l - bg.l).abs();
-        // `dim` and `pending` are intentionally low-contrast, so hold them to a
-        // reduced target instead of flagging them by design.
         let target = if matches!(role, Role::Dim | Role::Pending | Role::Border) {
             CONTRAST_TARGET * 0.55
         } else {
@@ -418,8 +407,6 @@ pub(crate) fn hue_delta(a: f32, b: f32) -> f32 {
 }
 
 fn hue_harmony(palette: &Palette) -> (Criterion, &'static str) {
-    // Only chromatic roles carry hue information; neutrals (grays, near-white
-    // text) belong to every scheme and would wash out the measurement.
     let hues: Vec<(Role, f32)> = ALL_ROLES
         .iter()
         .copied()
@@ -484,10 +471,6 @@ fn hue_harmony(palette: &Palette) -> (Criterion, &'static str) {
         }
     }
 
-    // `SCHEMES` is non-empty so a fit is always found, but express that as a
-    // fallback rather than an assertion: this runs while rendering a user's
-    // palette, and no scoring detail is worth risking a panic there. A missing
-    // fit degrades to "no hue structure detected".
     let Some(Fit {
         mean_deviation,
         scheme,
@@ -505,8 +488,6 @@ fn hue_harmony(palette: &Palette) -> (Criterion, &'static str) {
             "unknown",
         );
     };
-    // A 45 degree mean deviation is where hues stop reading as related at all;
-    // real palettes routinely sit 15-25 degrees off a textbook scheme.
     let score = 1.0 - (mean_deviation / 45.0).clamp(0.0, 1.0);
     let mut outliers: Vec<(Role, f32)> = deviations
         .into_iter()
@@ -564,22 +545,9 @@ fn chroma_coherence(palette: &Palette) -> Criterion {
         .sum::<f32>()
         / chromas.len() as f32;
     let deviation = variance.sqrt();
-    // Judge the spread *relative* to the palette's own saturation level: a
-    // vivid palette is allowed vivid variation, while a pastel palette should
-    // stay pastel. An absolute threshold mislabeled saturated-but-coherent
-    // palettes (Gruvbox, Dracula) as incoherent.
     let relative = if mean > 0.0 { deviation / mean } else { 0.0 };
     let spread_score = 1.0 - (relative / 1.4).clamp(0.0, 1.0);
 
-    // Intensity matters as much as consistency. Terminal palettes live in a
-    // comfortable chroma band: below it everything is washed-out gray, above it
-    // (fully saturated neon) long reading sessions are fatiguing and the colors
-    // stop reading as a designed set. Every palette people actually adopt sits
-    // inside this band, so grading it catches "technically distinct but
-    // unbearable" palettes that spread alone rates highly.
-    // Bounds calibrated against palettes people actually adopt: Nord and
-    // Solarized sit near the low end, Dracula and Gruvbox near the high end,
-    // and fully saturated sRGB primaries (chroma ~0.25+) fall outside.
     const COMFORTABLE_CHROMA: std::ops::RangeInclusive<f32> = 0.045..=0.20;
     let intensity_of = |chroma: f32| {
         if COMFORTABLE_CHROMA.contains(&chroma) {
@@ -633,9 +601,6 @@ fn chroma_coherence(palette: &Palette) -> Criterion {
         score: as_percent(score),
         weight: 1.5,
         findings,
-        // Critical: a palette far outside the comfortable saturation band is
-        // physically tiring to read for hours, which is a usability defect
-        // rather than a style preference.
         critical: true,
     }
 }
@@ -728,7 +693,6 @@ mod tests {
         let gray = Oklab::from_rgb((128, 128, 128)).l;
         let white = Oklab::from_rgb((255, 255, 255)).l;
         assert!(black < gray && gray < white);
-        // Perceptual, not linear: mid-gray should read near the middle.
         assert!((0.4..0.7).contains(&gray), "mid gray lightness was {gray}");
     }
 
@@ -756,7 +720,6 @@ mod tests {
     #[test]
     fn unreadable_palette_is_flagged_by_readability() {
         let mut palette = Palette::default();
-        // Near-black text on a dark terminal.
         for role in [Role::UserText, Role::AiText, Role::Accent, Role::Info] {
             palette.set(role, (20, 20, 22));
         }
@@ -800,7 +763,6 @@ mod tests {
     #[test]
     fn red_green_pairs_are_flagged_for_colorblind_users() {
         let mut palette = Palette::default();
-        // A pure red/green pair: clearly distinct to trichromats, not to others.
         palette.set(Role::Success, (0, 200, 0));
         palette.set(Role::Error, (200, 120, 0));
         let report = analyze(&palette, DARK_BG);
@@ -817,7 +779,6 @@ mod tests {
 
     #[test]
     fn a_deliberately_harmonious_palette_beats_a_random_one() {
-        // Analogous, evenly saturated, all readable on dark.
         let mut tuned = Palette::default();
         for (role, rgb) in [
             (Role::User, (120, 170, 245)),
@@ -831,7 +792,6 @@ mod tests {
             tuned.set(role, rgb);
         }
 
-        // Scattered hues, wildly mixed saturation, some unreadable.
         let mut chaotic = Palette::default();
         for (role, rgb) in [
             (Role::User, (255, 0, 255)),
@@ -876,7 +836,6 @@ mod tests {
     #[test]
     fn light_background_changes_readability_verdicts() {
         let mut palette = Palette::default();
-        // Near-white text: great on dark, unreadable on light.
         palette.set(Role::AiText, (250, 250, 250));
         let dark = analyze(&palette, (18, 18, 18));
         let light = analyze(&palette, (255, 255, 255));
@@ -1084,7 +1043,6 @@ pub(crate) mod calibration {
         // must-distinguish pairs.
         let mut broken = Palette::default();
         for role in ALL_ROLES.iter().copied() {
-            // Make this role maximally wrong and confirm the score notices.
             let mut palette = Palette::default();
             palette.set(
                 role,

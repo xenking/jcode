@@ -177,7 +177,6 @@ struct FlowInner {
     flow_id: String,
     cancelled: AtomicBool,
     finished: AtomicBool,
-    // Serializes begin/completion/cancel; cancel flag and child lock remain independent.
     state: Mutex<State>,
     child: Mutex<Option<Child>>,
     callback: Mutex<Option<Arc<callback::CallbackListener>>>,
@@ -637,7 +636,6 @@ impl Drop for FlowInner {
     fn drop(&mut self) {
         self.kill_child();
         if !self.finished.load(Ordering::Acquire) {
-            // Avoid blocking UI destruction. The cleanup process is bounded and reaped.
             let mut command = self.command(Operation::Cancel);
             std::thread::spawn(move || {
                 command

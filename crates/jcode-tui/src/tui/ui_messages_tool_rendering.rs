@@ -196,9 +196,6 @@ pub(crate) fn render_tool_message_with_status(
                 width,
             );
         }
-        // An empty todo read (the model probing the list before planning) has
-        // nothing to show. Rendering the "No tasks yet" placeholder card there
-        // just adds transcript noise, so collapse it to a compact line.
         if parsed.todos.is_empty() && parsed.goals.is_empty() {
             return vec![Line::from(vec![
                 Span::raw("  "),
@@ -220,8 +217,6 @@ pub(crate) fn render_tool_message_with_status(
     }
 
     let mut lines: Vec<Line<'static>> = Vec::new();
-    // A restored error is still actionable even if its ToolCall was lost.
-    // Give it a real row (and copy target) without inventing any arguments.
     let fallback;
     let tc = match &msg.tool_data {
         Some(tc) => tc,
@@ -468,7 +463,6 @@ pub(crate) fn render_tool_message_with_status(
     let rendered_tool_line =
         tools_ui::tool_header(&Line::from(tool_line), &token_suffix, row_width);
     lines.push(rendered_tool_line);
-    // This is the requested speech, not confirmation that the player ran.
     if tools_ui::canonical_tool_name(&tc.name) == "speak"
         && let Some(text) = tc.input.get("text").and_then(|v| v.as_str())
         && row_width > 2
@@ -503,9 +497,6 @@ pub(crate) fn render_tool_message_with_status(
         lines.extend(draft_lines);
     }
 
-    // Optionally render the full agentgrep search output inline in the
-    // transcript. Gated behind `display.show_agentgrep_output` (default false)
-    // so most users keep the compact one-line summary.
     if tools_ui::canonical_tool_name(&tc.name) == "agentgrep"
         && crate::config::config().display.show_agentgrep_output
         && !msg.content.trim().is_empty()

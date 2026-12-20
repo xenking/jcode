@@ -19,7 +19,6 @@ pub(super) fn cloud_failure_details(stderr: &str) -> String {
 }
 
 pub(super) fn cloud_failure_reason(details: &str) -> &str {
-    // Remote commands often wrap the useful cause in another Error line.
     details
         .lines()
         .rev()

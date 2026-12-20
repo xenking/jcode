@@ -172,7 +172,6 @@ fn strict_answer_mapping_and_numeric_validation() {
     ] {
         assert!(parse_scores(&invalid, 1).is_err(), "accepted {invalid}");
     }
-    // Non-finite JSON numbers are invalid JSON, or become null when built as a Value.
     assert!(
         serde_json::from_str::<Value>(r#"{"answers":{"candidate_0":{"type":"noul","noul":NaN}}}"#)
             .is_err()
@@ -456,7 +455,6 @@ async fn live_synthetic_relevance_acceptance() -> Result<()> {
     ];
     for (query, expected_id) in windows {
         let started = std::time::Instant::now();
-        // Use the real public path and configured threshold, not a mocked score.
         let selected = select(&client, query, candidates.clone(), candidates.len()).await?;
         eprintln!(
             "Jev live acceptance provider={} count={} latency_ms={}",

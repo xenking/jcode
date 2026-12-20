@@ -2,8 +2,6 @@
 use super::*;
 use serde_json::json;
 
-// Deliberately independent of both production builders: preserve the original
-// discarded delta, its setting clones, and the subsequent full-request clone.
 fn original(
     request: &Value,
     input: &[Value],
@@ -85,7 +83,6 @@ fn optimized(
     chatgpt: bool,
 ) -> Option<Value> {
     if full_replay {
-        // Production borrows input for unchanged diagnostics and emptiness checks.
         persistent_ws_full_replay_request(request, input)
     } else {
         let incremental_items = if message_count == 0 {

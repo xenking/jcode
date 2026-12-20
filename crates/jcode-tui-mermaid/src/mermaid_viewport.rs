@@ -195,11 +195,6 @@ pub(super) fn take_kitty_delete_payloads() -> String {
 }
 
 fn kitty_transmit_virtual(img: &DynamicImage, id: u32) -> String {
-    // Kitty accepts PNG payloads directly (`f=100`). Mermaid and generated
-    // images compress especially well, while the previous raw RGBA upload sent
-    // width*height*4 bytes plus base64 overhead. A 780x585 sequence diagram was
-    // 97 KiB as PNG but 2.4 MiB as base64 RGBA; a zoomed side-panel image could
-    // exceed 20 MiB and block the terminal flush for several seconds.
     let mut png = std::io::Cursor::new(Vec::new());
     if img.write_to(&mut png, image::ImageFormat::Png).is_ok() {
         return kitty_transmit_payload(png.get_ref(), id, "f=100");
@@ -919,9 +914,6 @@ pub fn inline_fit_readiness(
         Some(picker) => picker,
         None => return InlineFitReadiness::Unsupported,
     };
-    // Hot path: runs on the UI thread for every visible and prefetched image,
-    // every frame. Use the in-memory-only cache lookup so steady-state scrolling
-    // never pays a `path.exists()` stat syscall per image per frame.
     let Some(cached) = get_cached_diagram_in_memory(hash) else {
         return InlineFitReadiness::NeedsPrewarm;
     };
@@ -1008,7 +1000,7 @@ fn draw_fitted_left_border(buf: &mut Buffer, area: Rect, skip_rows: u16, full_ro
         return;
     }
     let visible = clamped.height.min(full_rows.saturating_sub(skip_rows));
-    let border_style = Style::default().fg(rgb(100, 100, 100)); // DIM_COLOR
+    let border_style = Style::default().fg(rgb(100, 100, 100));
     for row in 0..visible {
         let global_row = skip_rows.saturating_add(row);
         let ch = match (global_row == 0, global_row + 1 >= full_rows) {
@@ -1258,8 +1250,6 @@ pub fn render_image_widget_fit_stable(
     let fit_cols = target_cols.saturating_sub(border_width);
     let state_hash = kitty_classic::state_hash(hash, Some((fit_cols, target_rows)), font_size);
 
-    // Hot path: steady-state frames hit the already-transmitted state without
-    // ever touching (or re-decoding) the source image.
     let placement =
         probe_kitty_fit_state(state_hash, &source_path, fit_cols, target_rows, font_size).or_else(
             || {
@@ -1294,8 +1284,6 @@ pub fn render_image_widget_fit_stable(
         height: area.height,
     };
     if draw_border {
-        // Border hugs the fitted image: rounded ends, and no line beyond the
-        // image's last row even when the placeholder estimate ran taller.
         draw_fitted_left_border(buf, area, skip_rows, full_rows);
     }
     if image_area.width == 0 || image_area.height == 0 {
@@ -1450,8 +1438,6 @@ pub fn render_image_widget_viewport_precise(
             // the pane visually stays tiny despite a fit-fill plan.
             Resize::Scale(None)
         } else {
-            // If the requested viewport is larger than the source image on an
-            // axis, preserve aspect ratio instead of stretching the full image.
             Resize::Fit(None)
         }
     };
@@ -1962,15 +1948,13 @@ mod kitty_viewport_leak_tests {
         let full_rows = 30;
         seed_state(hash, full_cols, full_rows);
 
-        // Buffer taller/wider than the image area, with several "tag" rows on top.
         let buf_w = full_cols + 4;
         let buf_h = full_rows + 8;
-        let label_rows = 3u16; // rows 0..3 stand in for blank + label + spacer
+        let label_rows = 3u16;
 
         // Sweep: how many of the image's top rows are scrolled off (skip_rows),
         // which also drives the visible height that the draw path would request.
         for skip_rows in 0..full_rows {
-            // Re-seed each iteration: render consumes pending_transmit.
             seed_state(hash, full_cols, full_rows);
             let visible_height = full_rows - skip_rows;
 
@@ -2020,8 +2004,6 @@ mod kitty_viewport_leak_tests {
                     );
                 }
             }
-            // Sanity: the first image row should actually carry a placeholder, so
-            // the test is exercising the real emission and not a no-op.
             assert!(
                 row_has_placeholder(&buf, image_area.y),
                 "expected placeholders on first image row (skip_rows={skip_rows})"

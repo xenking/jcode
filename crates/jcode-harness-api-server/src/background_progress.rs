@@ -47,12 +47,9 @@ pub fn parse_background_notification(message: &str) -> Option<BackgroundProgress
     let mut lines = trimmed.lines();
     let header = lines.next()?.trim();
 
-    // Order matters: the progress header is a prefix-extension of the
-    // completion header, so the longer marker is tested first.
     if let Some(rest) = header.strip_prefix("**Background task progress** ") {
         let (task_id, rest) = split_backticked(rest)?;
         let label = header_label(rest);
-        // The detail is either inline after another ` · ` or on the body line.
         let detail = inline_detail(rest).map(str::to_string).or_else(|| {
             let body = lines
                 .map(str::trim)
@@ -76,8 +73,6 @@ pub fn parse_background_notification(message: &str) -> Option<BackgroundProgress
     if let Some(rest) = header.strip_prefix("**Background task** ") {
         let (task_id, rest) = split_backticked(rest)?;
         let label = header_label(rest);
-        // The completion header is `label · status · 1.2s · exit 0`; the status
-        // and duration are the whole story for a finished task.
         let summary = rest
             .split(" · ")
             .skip(1)

@@ -33,8 +33,6 @@ fn startup_slots_keep_changes_at_same_row_as_runtime_then_usage_arrive() {
     let mut runtime = initial.clone();
     runtime.startup_runtime_pending = false;
     runtime.service_tier = Some("priority".into());
-    // The first snapshot fills both reserved runtime slots with detail facts.
-    // Session names and connection types no longer occupy runtime rows.
     runtime.upstream_provider = Some("upstream".into());
     let mut ready = runtime.clone();
     ready.startup_usage_pending = false;

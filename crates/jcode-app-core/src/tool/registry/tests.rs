@@ -165,17 +165,14 @@ async fn test_tool_definitions_are_sorted() {
     let provider: Arc<dyn Provider> = Arc::new(MockProvider);
     let registry = Registry::new(provider).await;
 
-    // Get definitions multiple times and verify they're always in the same order
     let defs1 = registry.definitions(None).await;
     let defs2 = registry.definitions(None).await;
 
-    // Should have the same order
     assert_eq!(defs1.len(), defs2.len());
     for (d1, d2) in defs1.iter().zip(defs2.iter()) {
         assert_eq!(d1.name, d2.name);
     }
 
-    // Verify they're sorted alphabetically
     let names: Vec<&str> = defs1.iter().map(|d| d.name.as_str()).collect();
     let mut sorted_names = names.clone();
     sorted_names.sort();
@@ -729,9 +726,6 @@ async fn print_tool_definition_token_report() {
 /// Exemptions must be justified inline.
 #[tokio::test]
 async fn tool_descriptions_stay_under_token_cap() {
-    // A length policy: the longest description that counted as 20 tokens on the
-    // old bytes/4 rule. Kept as bytes so it does
-    // not loosen or tighten when the token estimator is recalibrated.
     const DESCRIPTION_BYTE_CAP: usize = 83;
     // swarm appends the user-tunable swarm-prompt.md by design.
     // batch carries a deliberate parallel-call example (2f4abae33, pinned by
@@ -1058,7 +1052,6 @@ fn test_accepts_large_output_requires_an_unambiguous_yes() {
     assert!(accepts_large_output(
         &serde_json::json!({ "accept_large_output": true })
     ));
-    // Models routinely stringify booleans, so accept the string spelling too.
     assert!(accepts_large_output(
         &serde_json::json!({ "accept_large_output": "true" })
     ));
@@ -1113,11 +1106,9 @@ fn closest_tool_names_suggests_near_misses() {
     let s = Registry::closest_tool_names("end_ambient_cyle", &available);
     assert!(s.iter().any(|n| n == "end_ambient_cycle"), "got {s:?}");
 
-    // Case-insensitive containment.
     let s = Registry::closest_tool_names("Bash", &available);
     assert_eq!(s.first().map(String::as_str), Some("bash"));
 
-    // A wildly unrelated name should yield no confident suggestion.
     let s = Registry::closest_tool_names("xyzzy_quux", &available);
     assert!(s.is_empty(), "got {s:?}");
 }
@@ -1286,9 +1277,6 @@ async fn tool_schemas_are_sendable_to_every_provider_dialect() {
             {
                 failures.push(format!("[{}] tool `{}` {error}", spec.id, def.name));
             }
-            // Over-stripping is the hazard an allow-list introduces: a dialect
-            // that forgot to list `description` would produce requests that
-            // succeed while silently deleting every tool's prompt text.
             for error in jcode_schema_dialect::must_preserve_meaning(&def.input_schema, &normalized)
             {
                 failures.push(format!(
@@ -1358,10 +1346,6 @@ fn the_dialect_sweep_catches_the_issue_754_schema() {
 /// name disappearing means a tool became strict-eligible and the list is stale.
 #[tokio::test]
 async fn only_the_known_open_world_tools_are_ineligible_for_openai_strict_mode() {
-    // Applet views (including ask forms), applet state, and patches accept open objects.
-    // todo's update items are open on purpose: repeating every item field a
-    // third time cost ~230 tokens per request. apply_todo_patch rejects
-    // unknown fields instead.
     const KNOWN_OPEN_WORLD_TOOLS: &[&str] = &["applet", "ask", "batch", "browser", "todo"];
 
     let provider: Arc<dyn Provider> = Arc::new(MockProvider);

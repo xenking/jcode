@@ -116,7 +116,6 @@ impl App {
         );
         if automatic {
             let config = crate::config::Config::load().provider;
-            // Never let an excluded preferred route hide an approved later one.
             let approved = ranked.iter().map(|index| &routes[*index]).find(|route| {
                 let selection = crate::provider::RouteSelection::from_model_route(route);
                 jcode_provider_core::failover::automatic_failover_model_allowed(
@@ -172,9 +171,6 @@ impl App {
 
         let remote_resend = if self.is_remote { remote_resend } else { None };
 
-        // The raw error was already shown by the caller just above this offer,
-        // so only name the failed route here instead of echoing the error text
-        // a second time.
         let key_label = crate::tui::keybind::fallback_switch_key_label();
         self.push_display_message(DisplayMessage::system(format!(
             "↪ Press {} to switch to {} and resend.",
@@ -348,8 +344,6 @@ impl App {
                     )));
                 }
                 if immediate {
-                    // Reuse the normal switch path, including target/pool revalidation
-                    // and remote route acknowledgement before resending the payload.
                     self.maybe_progress_provider_failover_countdown();
                     if self.pending_automatic_failover_route.is_some() {
                         self.push_display_message(DisplayMessage::system(
@@ -509,17 +503,17 @@ impl App {
         let current_index = current
             .as_ref()
             .and_then(|c| efforts.iter().position(|e| *e == c.as_str()))
-            .unwrap_or(efforts.len() - 1); // default to last (highest)
+            .unwrap_or(efforts.len() - 1);
 
         let len = efforts.len();
         let next_index = if direction > 0 {
             if current_index + 1 >= len {
-                current_index // already at max
+                current_index
             } else {
                 current_index + 1
             }
         } else if current_index == 0 {
-            0 // already at min
+            0
         } else {
             current_index - 1
         };
@@ -635,7 +629,6 @@ impl App {
         self.context_limit = limit as u64;
         self.context_warning_shown = false;
 
-        // Also update compaction manager's budget
         {
             let compaction = self.registry.compaction();
             if let Ok(mut manager) = compaction.try_write() {
@@ -821,7 +814,6 @@ impl App {
             return;
         }
         if !self.input.is_empty() {
-            // User already started a new prompt; do not overwrite it.
             return;
         }
         self.restored_failed_input = Some(prompt.clone());
@@ -888,9 +880,6 @@ impl App {
 
         let visible_error = Self::compact_provider_failure(&error);
         if is_request_payload_too_large_error(&error) {
-            // 413 is a request body-size rejection driven by inline images.
-            // Strip oversized images now so a manual resubmit (or auto-poke
-            // retry) goes through, and keep auto-poke alive.
             let stripped = self
                 .session
                 .strip_oversized_images(crate::compaction::PAYLOAD_IMAGE_CHAR_BUDGET);
@@ -934,7 +923,6 @@ impl App {
             // does not silently keep retrying a path that needs a human decision.
             let offered = self.offer_fallback_after_error(&error);
             if offered && self.pending_provider_failover.is_some() {
-                // The countdown notice already includes the compact cause.
             } else if offered {
                 self.push_turn_notice(
                     DisplayMessage::error(format!("Error: {}", visible_error)),
@@ -1238,7 +1226,6 @@ impl App {
                         .is_some_and(|title| title == "Usage" || title.starts_with("Usage · ")))
         };
         let Some(end) = self.display_messages.iter().rposition(is_report) else {
-            // A cleared transcript or a new session no longer owns this reset.
             if self.usage_reset.display_source_key.is_some() {
                 return;
             }
@@ -1365,7 +1352,6 @@ impl App {
             );
         }
 
-        // Held resets lead the gauges, the way every other client shows them.
         if let Some(resets) = crate::usage::provider_resets_line(provider) {
             lines.push(one_line(&resets));
         }

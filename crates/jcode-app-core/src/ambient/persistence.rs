@@ -14,10 +14,6 @@ use crate::storage;
 #[path = "queue_transaction_tests.rs"]
 mod queue_transaction_tests;
 
-// ---------------------------------------------------------------------------
-// AmbientState persistence
-// ---------------------------------------------------------------------------
-
 impl AmbientState {
     pub fn load() -> Result<Self> {
         Self::load_from(&state_path()?)
@@ -86,10 +82,6 @@ impl FileRevision {
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// ScheduledQueue
-// ---------------------------------------------------------------------------
 
 /// Read the queue entry by entry. Timed todo reviews (`todo_review` targets)
 /// were removed with item-level blockers, and one unreadable legacy entry must
@@ -320,8 +312,6 @@ fn sort_ready(items: &mut [ScheduledItem]) {
     });
 }
 
-// Best-effort ambient work is not a user reminder. Let it catch up after
-// downtime, but never reintroduce week-old context to a later cycle.
 const AMBIENT_EXPIRY: TimeDelta = TimeDelta::days(7);
 
 #[derive(PartialEq, Eq, Hash)]
@@ -369,10 +359,6 @@ fn stale_ambient_items(items: &[ScheduledItem], now: DateTime<Utc>) -> HashSet<u
     discard
 }
 
-// ---------------------------------------------------------------------------
-// AmbientLock  (single-instance guard)
-// ---------------------------------------------------------------------------
-
 pub struct AmbientLock {
     pub(crate) lock_path: PathBuf,
 }
@@ -384,18 +370,16 @@ impl AmbientLock {
     pub fn try_acquire() -> Result<Option<Self>> {
         let path = lock_path()?;
 
-        // Check existing lock
         if path.exists() {
             if let Ok(contents) = std::fs::read_to_string(&path)
                 && let Ok(pid) = contents.trim().parse::<u32>()
                 && is_pid_alive(pid)
             {
-                return Ok(None); // Another instance is running
+                return Ok(None);
             }
             let _ = std::fs::remove_file(&path);
         }
 
-        // Write our PID
         let pid = std::process::id();
         if let Some(parent) = path.parent() {
             storage::ensure_dir(parent)?;
@@ -407,7 +391,6 @@ impl AmbientLock {
 
     pub fn release(self) -> Result<()> {
         let _ = std::fs::remove_file(&self.lock_path);
-        // Drop runs, but we already cleaned up
         std::mem::forget(self);
         Ok(())
     }

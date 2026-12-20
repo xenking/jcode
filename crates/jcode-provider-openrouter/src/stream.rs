@@ -304,9 +304,6 @@ impl OpenRouterStream {
                 continue;
             }
 
-            // Each `data:` line is its own JSON payload here. Push the extras
-            // back onto the front of the buffer as standalone events so none of
-            // them is dropped, then handle the first one now.
             let data = data_lines[0].to_string();
             let mut requeued = String::new();
             for extra in &data_lines[1..] {
@@ -345,8 +342,6 @@ impl OpenRouterStream {
                             requeued.push_str("\n\n");
                         }
                         if let Some(partial) = &split.trailing_partial {
-                            // Hold the truncated object back and prepend it to the
-                            // next event's payload rather than dropping it.
                             self.partial_json = Some(partial.clone());
                         }
                         if !requeued.is_empty() {
@@ -406,7 +401,6 @@ impl OpenRouterStream {
                 });
             }
 
-            // Check for error
             if let Some(error) = parsed.get("error").filter(|value| !value.is_null()) {
                 let message = jcode_tool_types::recovery::error_envelope_stop(&parsed)
                     .map(|stop| stop.marker())
@@ -420,7 +414,6 @@ impl OpenRouterStream {
                 });
             }
 
-            // Parse choices
             if let Some(choices) = parsed.get("choices").and_then(|c| c.as_array()) {
                 for choice in choices {
                     if let Some(delta) = choice.get("delta").or_else(|| choice.get("message")) {
@@ -453,7 +446,6 @@ impl OpenRouterStream {
                             }
                         }
 
-                        // Text content
                         if let Some(content) = delta.get("content").and_then(|c| c.as_str())
                             && !content.is_empty()
                         {
@@ -461,7 +453,6 @@ impl OpenRouterStream {
                                 .push_back(StreamEvent::TextDelta(content.to_string()));
                         }
 
-                        // Tool calls
                         if let Some(tool_calls) = delta.get("tool_calls").and_then(|t| t.as_array())
                         {
                             for tc in tool_calls {
@@ -494,7 +485,6 @@ impl OpenRouterStream {
                         }
                     }
 
-                    // Check for finish reason
                     if let Some(finish_reason) =
                         choice.get("finish_reason").and_then(|f| f.as_str())
                     {
@@ -509,7 +499,6 @@ impl OpenRouterStream {
                 }
             }
 
-            // Extract usage if present
             if let Some(usage) = parsed.get("usage") {
                 let input_tokens = usage.get("prompt_tokens").and_then(|t| t.as_u64());
                 let output_tokens = usage.get("completion_tokens").and_then(Value::as_u64);
@@ -546,7 +535,6 @@ impl OpenRouterStream {
                     })
                     .or_else(|| usage.get("cache_write_tokens").and_then(Value::as_u64));
 
-                // Refresh cache pin when we see cache activity
                 if (cache_read_input_tokens.is_some() || cache_creation_input_tokens.is_some())
                     && let Some(provider) = parsed.get("provider").and_then(|p| p.as_str())
                 {
@@ -606,7 +594,6 @@ impl Stream for OpenRouterStream {
                             return Poll::Ready(Some(Ok(event)));
                         }
                     }
-                    // Stream ended - emit any pending tool call
                     self.flush_tool_call_accumulators();
                     if let Some(event) = self.pending.pop_front() {
                         return Poll::Ready(Some(Ok(event)));

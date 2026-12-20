@@ -13,9 +13,6 @@ pub(super) struct RemoteSwarmPlanSnapshot {
 
 impl RemoteSwarmPlanSnapshot {
     pub fn status_notice(&self) -> String {
-        // The graph summary is authoritative for how many items the plan holds:
-        // `items` can lag or be trimmed in transit, so prefer `summary.item_count`
-        // whenever a summary is present.
         let item_count = self
             .summary
             .as_ref()
@@ -26,9 +23,6 @@ impl RemoteSwarmPlanSnapshot {
             self.version, item_count
         );
         if let Some(summary) = &self.summary {
-            // Task-DAG progress breakdown: how the graph currently partitions by
-            // scheduling state. Only show segments that are non-empty so the line
-            // stays compact.
             let mut segments = Vec::new();
             if !summary.completed_ids.is_empty() {
                 segments.push(format!("{} done", summary.completed_ids.len()));

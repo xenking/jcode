@@ -489,7 +489,6 @@ async fn target_subscribe_reports_corrupt_persisted_state_without_using_process_
     let _home = Home::new();
     let session = crate::session::Session::create(None, None);
     let path = crate::session::session_path(session.id()).unwrap();
-    // Empty sessions are lazily persisted. Seed an actual broken snapshot.
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, b"{broken session json").unwrap();
     let cause = crate::session::Session::load_startup_stub(session.id()).unwrap_err();
@@ -605,7 +604,6 @@ async fn target_subscribe_reattaches_unpersisted_empty_session_after_server_relo
     );
     assert!(crate::session::has_reload_handoff(&session_id));
 
-    // Simulate the fresh daemon process after exec: sessions map is empty.
     let post_reload_sessions = Arc::new(crate::server::session_manager::SessionManager::new());
     let mut request = subscribe(&session_id);
     resolve_target_subscribe_working_dir(
@@ -683,7 +681,6 @@ async fn duplicate_live_attach_is_rejected_before_a_temporary_session_is_built()
         socket.clone(),
         sockets.path().join("debug.sock"),
     );
-    // The owner still claims the session, but no runtime is published for it.
     let now = Instant::now();
     server.handles.client_connections.write().await.insert(
         "conn_owner".into(),

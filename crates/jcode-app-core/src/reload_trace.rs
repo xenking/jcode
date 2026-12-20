@@ -197,7 +197,6 @@ mod tests {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        // Pre-fill the trace file beyond the cap so the next append is dropped.
         std::fs::write(&path, vec![b'x'; MAX_TRACE_FILE_BYTES as usize + 1])?;
         let size_before = std::fs::metadata(&path)?.len();
 

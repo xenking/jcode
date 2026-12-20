@@ -25,8 +25,6 @@ pub(super) struct ServingState {
     pub model: Option<String>,
     pub auth_method: Option<jcode_provider_core::ServingAuth>,
     pub started: bool,
-    // A route change (including away and back) or another call in this same
-    // session invalidates queued receipts without changing the worker.
     epoch: u64,
 }
 
@@ -215,8 +213,6 @@ pub(super) fn worker_stream(
                 routes.mark_changed();
             }
             if matches!(event, Event(Ok(StreamEvent::MessageEnd { .. }))) {
-                // Sent before MessageEnd on a separate in-process path. Never
-                // wait on a worker after the turn or accept a gateway claim.
                 if let Ok(Some(response)) = usage_rx.try_recv() {
                     for nanos in response.receipts {
                         yield Event(Ok(StreamEvent::MeteredCost(nanos)));
@@ -429,7 +425,6 @@ impl LiveRelay {
                 ];
             }
             Progress::Handoff => {
-                // Reset offsets after all previous snapshots, but keep per-turn notices.
                 *self = Self {
                     preview_shown: self.preview_shown,
                     ..Self::default()
@@ -478,7 +473,6 @@ impl LiveRelay {
             });
         }
         if self.events_seen == 0 && p.events.is_empty() {
-            // Older gateway: only cumulative text is available.
             if let Some(overlap) = self.legacy_text.get(start.text..)
                 && let Some(delta) = p.text.strip_prefix(overlap)
                 && !delta.is_empty()
@@ -508,8 +502,6 @@ impl LiveRelay {
                     });
                 }
                 L::RetryRollback { attempt, max } => {
-                    // Cumulative text offsets stay monotone across attempts.
-                    // Only the current uncommitted answer is replaced.
                     self.segment.clear();
                     out.push(StreamEvent::RetryRollback { attempt, max });
                 }
@@ -594,8 +586,6 @@ impl LiveRelay {
         if self.segment.trim() == reply.trim() {
             return String::new();
         }
-        // The final reply diverged from the live text (e.g. a retry); append
-        // it rather than lose content.
         format!("\n\n{reply}")
     }
 }

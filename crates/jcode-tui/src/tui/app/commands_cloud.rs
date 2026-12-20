@@ -670,8 +670,6 @@ impl App {
         let Some(pending) = self.pending_cloud_handoff.as_ref() else {
             return;
         };
-        // Only cloud moves get a continue message on arrival. `/local` keeps
-        // waiting for the turn so an interrupted task is not silently dropped.
         let ready = matches!(
             pending.command,
             CloudCommand::Move { .. } | CloudCommand::MoveSelected { .. }
@@ -784,8 +782,6 @@ impl App {
             .map(|result| result.as_ref().is_ok_and(|output| output.status.success()));
         let content = render_cloud_steps(&job.steps, frame, finished);
         if redraw || done.is_some() {
-            // Keep the live checklist next to the composer instead of leaving
-            // it stranded above output that arrived while the turn continued.
             let old_index = job.progress_message;
             let index = self.move_display_message_to_end(old_index);
             if let Some(job) = self.cloud_job.as_mut() {
@@ -881,7 +877,6 @@ fn cloud_failure_details(stderr: &str) -> String {
 }
 
 fn cloud_failure_reason(details: &str) -> &str {
-    // Remote commands often wrap the useful cause in another Error line.
     details
         .lines()
         .rev()
@@ -1121,7 +1116,6 @@ fn format_cloud_failure(command: &str, stderr: &str) -> String {
         message.push_str("\n\nNo error details were returned by the cloud command.");
         return message;
     }
-    // Error rows render verbatim, one per line, so no Markdown fence is needed.
     message.push_str(&format!("\n\n{}", details.replace("\r\n", "\n")));
     if (details.contains("Saved account '") && details.contains("' no longer exists."))
         || ((details.contains("No account with label '")

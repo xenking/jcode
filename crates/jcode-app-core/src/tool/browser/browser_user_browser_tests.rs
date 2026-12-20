@@ -144,7 +144,6 @@ async fn closed_agent_window_restarts_the_session_and_retries_once() {
 
     assert_eq!(result["windowId"], 902, "retried on a fresh daemon");
     assert_eq!(fixture.lines("starts").len(), 2);
-    // Later calls stay on the new daemon.
     let again = firefox_run_bridge_command("getActiveTab", json!({}), Some("chrome"), &ctx)
         .await
         .unwrap();

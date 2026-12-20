@@ -72,8 +72,6 @@ fn client_detected_older_server_always_defers() {
         true,
         false
     ));
-    // Same-release/newer server (client could not prove it is older) that
-    // self-reports "no newer binary" -> trust it, do not force a reload loop.
     assert!(!should_defer_history_for_runtime_identity_with_allow(
         Some(false),
         false,
@@ -93,12 +91,10 @@ fn parse_release_semver_refuses_unorderable_dev_builds() {
 
 #[test]
 fn server_release_older_than_client_is_selfdev_safe() {
-    // Clean release older than clean client -> stale.
     assert!(server_release_is_older_than_client(
         Some("v0.14.2 (38452185)"),
         "v0.17.0 (d741696f)"
     ));
-    // Equal or newer -> not stale.
     assert!(!server_release_is_older_than_client(
         Some("v0.17.0"),
         "v0.17.0"
@@ -107,8 +103,6 @@ fn server_release_older_than_client_is_selfdev_safe() {
         Some("v0.18.0"),
         "v0.17.0"
     ));
-    // Either side dev/dirty/unparseable -> never claim staleness (protects
-    // self-dev and branched daemons from a forced downgrade).
     assert!(!server_release_is_older_than_client(
         Some("v0.14.2-dev (abc, dirty)"),
         "v0.17.0"

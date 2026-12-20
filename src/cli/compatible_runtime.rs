@@ -97,7 +97,5 @@ async fn init_muse_subscription_runtime(
     }
     let resolved = resolve_openai_compatible_profile(profile);
     crate::provider::activation::apply_openai_compatible_runtime(resolved.default_model.clone())?;
-    // The requested/default model is applied by the caller's post-match model
-    // policy, exactly like the inlined arm this replaces.
     Ok(Arc::new(provider::MultiProvider::new_fast()))
 }

@@ -18,6 +18,5 @@ fn repeated_failures_back_off_exponentially_and_cap() {
         profile_catalog_retry_delay_secs(3),
         MODEL_CATALOG_REFRESH_RETRY_SECS * 8
     );
-    // Capped at one hour no matter how many failures accumulate.
     assert_eq!(profile_catalog_retry_delay_secs(20), 60 * 60);
 }

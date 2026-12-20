@@ -243,11 +243,11 @@ pub(super) async fn openai_access_token(
         let should_refresh = tokens.expires_at.is_some_and(|expiry| {
             expiry < now + 300_000
                 && !tokens.refresh_token.is_empty()
-                // A rejected refresh grant is not a rejection of the bearer.
-                // Keep using it until expiry or an actual 401/403 response.
-                && (expiry <= now || !jcode_base::auth::refresh_state::refresh_token_is_known_rejected(
-                    "openai", &tokens.refresh_token,
-                ))
+                && (expiry <= now
+                    || !jcode_base::auth::refresh_state::refresh_token_is_known_rejected(
+                        "openai",
+                        &tokens.refresh_token,
+                    ))
         });
 
         (
@@ -540,9 +540,6 @@ pub(super) async fn try_persistent_ws_continuation(
         &mut attempt.phase,
     )
     .await;
-    // Invalidate under the same lock that protected the attempt. Clearing in
-    // the caller after unlocking lets a queued request reuse the failed chain
-    // and can later erase a replacement connection belonging to another turn.
     if matches!(
         result,
         PersistentWsResult::Failed(_)
@@ -683,7 +680,6 @@ async fn continue_persistent_ws_locked(
         return reset_socket(tx, WebSocketReset::CacheKeyChanged).await;
     }
 
-    // Check connection age - reconnect before the 60-min server limit
     if state.connected_at.elapsed() >= Duration::from_secs(WEBSOCKET_PERSISTENT_MAX_AGE_SECS) {
         jcode_base::logging::info("Persistent WS connection too old; forcing reconnect");
         *guard = None;
@@ -1222,7 +1218,6 @@ async fn continue_persistent_ws_locked(
         )
     });
 
-    // Stream the response, extracting the new response_id
     let mut saw_text_delta = false;
     let mut saw_thinking_delta = false;
     let mut streaming_tool_calls = HashMap::new();
@@ -1338,7 +1333,6 @@ async fn continue_persistent_ws_locked(
                     observe_turn_state(value, &state.turn_state);
                 }
 
-                // Extract response_id from response.created event
                 if new_response_id.is_none()
                     && let Some(val) = classification.value()
                     && val.get("type").and_then(|t| t.as_str()) == Some("response.created")
@@ -1488,7 +1482,6 @@ async fn continue_persistent_ws_locked(
         return PersistentWsResult::Success;
     }
 
-    // Update persistent state for next turn
     if let Some(resp_id) = new_response_id {
         state.last_response_id = resp_id;
         state.last_input_item_count = input_item_count;
@@ -1524,7 +1517,6 @@ async fn continue_persistent_ws_locked(
         *recovery_phase = RecoveryPhase::Idle;
         PersistentWsResult::Success
     } else {
-        // Got response but no response_id - can't chain further
         jcode_base::logging::warn("Persistent WS: no response_id in response; breaking chain");
         *guard = None;
         log_openai_stream_lifecycle(
@@ -1823,8 +1815,6 @@ async fn stream_response_websocket_authenticated(
     let ws_completion_timeout_secs = effective_ws_completion_timeout_secs(request);
 
     loop {
-        // Only inactivity ends the stream (see the persistent path above):
-        // no wall-clock cap on a response that is still producing events.
         if !saw_api_activity
             && ws_started_at.elapsed() >= Duration::from_secs(WEBSOCKET_FIRST_EVENT_TIMEOUT_SECS)
         {
@@ -1905,7 +1895,6 @@ async fn stream_response_websocket_authenticated(
                         observe_turn_state(value, &turn_state);
                     }
 
-                    // Extract response_id from response.created event
                     if response_id.is_none()
                         && let Some(val) = classification.value()
                         && val.get("type").and_then(|t| t.as_str()) == Some("response.created")

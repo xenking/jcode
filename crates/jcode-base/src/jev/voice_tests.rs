@@ -187,11 +187,9 @@ async fn voice_twenty_candidates_cross_real_transport_in_bounded_same_state_batc
         JevProvider::Aimlapi,
         JevProvider::Jcode,
     ] {
-        // All batches participate in ranking, with no competing-score veto.
         for competing in [0.01, 0.9, 0.99, 1.0] {
             let batches = questions.chunks(provider.max_questions()).count();
             let per_batch = if provider == JevProvider::Jcode { 2 } else { 1 };
-            // Batches run concurrently, so answer whatever each request asks.
             let (base, worker) = mock_server_with(batches * per_batch, move |request| {
                 if request.starts_with("GET ") {
                     let me = json!({"capabilities": {"memory_jev": true}});
@@ -338,7 +336,6 @@ async fn voice_later_batch_errors_never_return_partial_classification() {
     wrong_ids.insert("invented".into(), json!({"type": "noul", "noul": 0.99}));
     failures.push((200, json!({"answers": wrong_ids}).to_string(), vec![]));
     for failure in failures {
-        // Batches run concurrently, so reply by which batch was requested.
         let later = questions[MAX_QUESTIONS].id.clone();
         let good = json!({"answers": first}).to_string();
         let mut failure = Some(failure);

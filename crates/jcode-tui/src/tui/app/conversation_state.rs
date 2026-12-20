@@ -370,8 +370,6 @@ impl App {
     ) {
         self.commit_pending_streaming_assistant_message();
         if event.method.as_deref() == Some(crate::session::CACHE_COLD_DIVIDER_METHOD) {
-            // A cold-cache notice: the transcript is unchanged, so only the
-            // divider is shown.
             if let Some(divider) = divider {
                 self.push_compaction_divider(divider);
             }
@@ -379,8 +377,6 @@ impl App {
         }
         self.invalidate_kv_cache_after_compaction();
         self.reannounce_pinned_skill();
-        // Remote clients hold a transcript-stripped stub; the server owns the
-        // session file and already persisted the compaction.
         if !self.is_remote
             && let Err(err) = self.session.save()
         {
@@ -543,8 +539,6 @@ impl App {
     }
 
     pub(crate) fn set_remote_startup_phase(&mut self, phase: super::RemoteStartupPhase) {
-        // Serverless launches show one steady phase until connected, then a
-        // single "connected in Xs" line, instead of a run of state changes.
         let phase = if super::remote::serverless_quiet_startup_active()
             && !matches!(phase, super::RemoteStartupPhase::WaitingForReload)
         {
@@ -729,7 +723,6 @@ impl App {
             return true;
         }
 
-        // First press or timeout expired - show warning
         self.quit_pending = Some(Instant::now());
         self.set_status_notice("Press Ctrl+C again to quit");
         false
@@ -954,13 +947,6 @@ impl App {
 
         self.clear_provider_messages();
         self.clear_display_messages();
-        // Ctrl+R is reachable mid-stream (turn.rs key handling); drop the
-        // in-flight streaming render state (including the ephemeral mermaid
-        // preview slot) so it cannot leak into the recovered session's
-        // transcript. ACTIVE_DIAGRAMS deliberately survives: recovery keeps
-        // every text block, so registered diagrams still back retained
-        // messages, and body-cache prefix reuse (ui_prepare.rs) would skip
-        // re-registering them if we cleared the registry here.
         self.clear_streaming_render_state();
         self.queued_messages.clear();
         self.queued_images.clear();
@@ -1066,7 +1052,6 @@ mod tests {
         assert!(detail.contains("messages archived: 100"), "{detail}");
         assert!(detail.contains("messages kept verbatim: 10"), "{detail}");
 
-        // A running divider exists for the same compaction and is then replaced.
         let mut app = create_test_app();
         app.is_remote = true;
         app.show_compaction_running("idle_precompact".to_string(), 476_000);

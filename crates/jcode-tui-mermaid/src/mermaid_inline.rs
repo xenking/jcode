@@ -80,7 +80,6 @@ pub fn inline_image_dims(media_type: &str, data_b64: &str) -> Option<(u64, u32, 
         return Some((id, dims.width, dims.height));
     }
 
-    // Header-only fast path: decode just a prefix of the base64 payload.
     if let Some((w, h)) = dims_from_b64_prefix(data_b64) {
         let dims = InlineDims {
             width: w,
@@ -90,7 +89,6 @@ pub fn inline_image_dims(media_type: &str, data_b64: &str) -> Option<(u64, u32, 
         return Some((id, w, h));
     }
 
-    // Fallback: full decode (only happens once per image, then cached).
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(data_b64)
         .ok()?;
@@ -246,12 +244,8 @@ pub(crate) fn mermaid_inline_extension_for_test(media_type: &str) -> &'static st
 /// Decode a bounded prefix of the base64 payload and try to read image
 /// dimensions straight from the container header (PNG/JPEG/GIF/BMP/WEBP).
 fn dims_from_b64_prefix(data_b64: &str) -> Option<(u32, u32)> {
-    // 16 KB of base64 -> 12 KB of header bytes, plenty for every supported
-    // container's dimension fields while staying far cheaper than a full decode.
     const PREFIX_B64_CHARS: usize = 16 * 1024;
     let take = data_b64.len().min(PREFIX_B64_CHARS);
-    // base64 decodes in 4-char groups; trim to a group boundary so the prefix
-    // is self-consistent without trailing padding.
     let take = take - (take % 4);
     if take == 0 {
         return None;
@@ -276,7 +270,6 @@ pub(crate) fn dimensions_from_header(data: &[u8]) -> Option<(u32, u32)> {
         }
     }
 
-    // JPEG: scan for a Start-Of-Frame marker.
     if data.len() > 2 && data[0] == 0xFF && data[1] == 0xD8 {
         let mut i = 2;
         while i + 9 < data.len() {
@@ -285,7 +278,6 @@ pub(crate) fn dimensions_from_header(data: &[u8]) -> Option<(u32, u32)> {
                 continue;
             }
             let marker = data[i + 1];
-            // SOF0 (baseline) / SOF1 / SOF2 (progressive) etc.
             if (0xC0..=0xCF).contains(&marker) && marker != 0xC4 && marker != 0xC8 && marker != 0xCC
             {
                 let height = u16::from_be_bytes([data[i + 5], data[i + 6]]) as u32;
@@ -304,7 +296,6 @@ pub(crate) fn dimensions_from_header(data: &[u8]) -> Option<(u32, u32)> {
         }
     }
 
-    // GIF: logical screen descriptor (little-endian u16).
     if data.len() > 10 && (&data[0..6] == b"GIF87a" || &data[0..6] == b"GIF89a") {
         let width = u16::from_le_bytes([data[6], data[7]]) as u32;
         let height = u16::from_le_bytes([data[8], data[9]]) as u32;
@@ -313,7 +304,6 @@ pub(crate) fn dimensions_from_header(data: &[u8]) -> Option<(u32, u32)> {
         }
     }
 
-    // BMP: DIB header (BITMAPINFOHEADER) width/height at offset 18/22.
     if data.len() > 26 && &data[0..2] == b"BM" {
         let width = i32::from_le_bytes([data[18], data[19], data[20], data[21]]);
         let height = i32::from_le_bytes([data[22], data[23], data[24], data[25]]);
@@ -322,7 +312,6 @@ pub(crate) fn dimensions_from_header(data: &[u8]) -> Option<(u32, u32)> {
         }
     }
 
-    // WEBP (VP8X/VP8L/VP8): "RIFF"...."WEBP".
     if data.len() > 30 && &data[0..4] == b"RIFF" && &data[8..12] == b"WEBP" {
         let fourcc = &data[12..16];
         if fourcc == b"VP8X" && data.len() > 30 {
@@ -333,7 +322,6 @@ pub(crate) fn dimensions_from_header(data: &[u8]) -> Option<(u32, u32)> {
             return Some((w, h));
         }
         if fourcc == b"VP8 " && data.len() > 30 {
-            // Lossy: dimensions live in the key-frame header.
             let w = (u16::from_le_bytes([data[26], data[27]]) & 0x3FFF) as u32;
             let h = (u16::from_le_bytes([data[28], data[29]]) & 0x3FFF) as u32;
             if w > 0 && h > 0 {
@@ -350,7 +338,6 @@ mod tests {
     use super::*;
 
     fn tiny_png_b64() -> String {
-        // 1x1 transparent PNG.
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==".to_string()
     }
 
@@ -359,7 +346,6 @@ mod tests {
         let b64 = tiny_png_b64();
         let (id, w, h) = inline_image_dims("image/png", &b64).expect("dims");
         assert_eq!((w, h), (1, 1));
-        // Cached and id-stable.
         let again = inline_image_dims("image/png", &b64).expect("dims again");
         assert_eq!(again.0, id);
     }

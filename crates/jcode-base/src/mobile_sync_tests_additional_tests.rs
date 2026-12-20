@@ -57,7 +57,6 @@ async fn benchmark_unchanged_reconciliation() {
         );
     }
     save_state(&state).unwrap();
-    // Enabling increments the fence, so seed progress in the current generation.
     state.generation = load_state().generation;
     save_state(&state).unwrap();
     let client = reqwest::Client::new();
@@ -404,7 +403,6 @@ async fn persistence_notifications_upload_under_one_second_and_retain_inflight_w
     })
     .unwrap();
     let background = tokio::spawn(background_sync());
-    // Consume the initial reconciliation while disabled.
     tokio::time::sleep(Duration::from_millis(30)).await;
     let mut session = Session::create_with_id("event-sync".into(), None, None);
     session.add_message(
@@ -450,7 +448,6 @@ async fn persistence_notifications_upload_under_one_second_and_retain_inflight_w
     assert!(started.elapsed() < Duration::from_secs(1));
     assert_eq!(first["messages"].as_array().unwrap().len(), 2);
     assert_eq!(first["title"], "coalesce final");
-    // Persist while the first upload is still blocked in the network.
     session.add_message(
         Role::User,
         vec![ContentBlock::Text {
@@ -496,8 +493,6 @@ async fn persistence_notifications_upload_under_one_second_and_retain_inflight_w
     assert_eq!(external["messages"][0]["text"], "external writer");
     release.send(()).unwrap();
     assert_eq!(reconcile.await.unwrap().messages_uploaded, 1);
-    // Old snapshots have no local dirty hints, as with another process's
-    // backlog. Block the first old upload, then durably save a fresh session.
     for id in ["old-a", "old-b", "old-c"] {
         let mut old = Session::create_with_id(id.into(), None, None);
         old.set_custom_title_for_tests(Some(id.into()));
@@ -540,8 +535,6 @@ async fn persistence_notifications_upload_under_one_second_and_retain_inflight_w
     assert_eq!(load_state().sessions[&old_id].uploaded, 1);
     release.send(()).unwrap();
     tokio::time::sleep(Duration::from_millis(220)).await;
-    // The next periodic-style pass resumes the unvisited backlog, without
-    // uploading the completed old session again.
     let resume = tokio::spawn(async { sync_once(&reqwest::Client::new()).await.unwrap() });
     for _ in 0..2 {
         let (remaining, release) = tokio::time::timeout(Duration::from_secs(1), requests.recv())

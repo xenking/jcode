@@ -226,7 +226,6 @@ fn status_rank(status: &str) -> u8 {
         "waiting" => 0,
         "blocked" | "waiting_network" | "failed" | "crashed" => 1,
         "completed" | "done" | "stopped" => 3,
-        // ready/spawned/unknown: idle but not finished.
         _ => 2,
     }
 }
@@ -359,8 +358,6 @@ pub fn render_gallery(
         ..Default::default()
     };
     let mut out = render_swarm_gallery(&tiles, width, &cfg, Some(header));
-    // The grid cells are width-bounded already, but the header (and any
-    // degenerate-width artifacts) are not. Enforce the bound uniformly.
     for line in &mut out {
         clamp_line_to_width(line, width);
     }
@@ -547,7 +544,6 @@ pub fn render_swarm_panel(
     let mut out: Vec<Line<'static>> = Vec::new();
     out.push(panel_header(members.len(), active, focused));
 
-    // Reserve at least 3 lines for the detail viewport when there is room.
     let detail_budget = if max_height >= 7 {
         (max_height / 2).max(3)
     } else {
@@ -555,9 +551,7 @@ pub fn render_swarm_panel(
     };
     let list_budget = max_height.saturating_sub(1).saturating_sub(detail_budget);
 
-    // ---- Agent list ----
     let list_rows = list_budget.min(ordered.len());
-    // Scroll the list so the selection stays visible.
     let first = if selected >= list_rows {
         selected + 1 - list_rows
     } else {
@@ -572,7 +566,6 @@ pub fn render_swarm_panel(
         out.push(list_row(member, idx == selected, focused, width));
     }
 
-    // ---- Detail viewport for the selected agent ----
     if detail_budget >= 3
         && let Some(tile) = tiles.get(display_index_to_tile_index(&ordered, members, selected))
     {
@@ -580,8 +573,6 @@ pub fn render_swarm_panel(
         out.extend(detail);
     }
 
-    // Hard bound: the header carries a fixed hint and list rows budget by
-    // display width, but never let any line exceed the panel width.
     for line in &mut out {
         clamp_line_to_width(line, width);
     }
@@ -641,7 +632,6 @@ pub fn render_swarm_strip(
         .filter(|m| is_active_status(&m.status))
         .count();
 
-    // ---- Leading "🐝 swarm" label ----
     let lead: Vec<Span<'static>> = vec![
         Span::styled("🐝 ", Style::default().fg(rgb(255, 200, 100))),
         Span::styled("swarm", Style::default().fg(rgb(160, 160, 170))),
@@ -656,7 +646,7 @@ pub fn render_swarm_strip(
     let tally_w = disp_w(&tally);
     let hint_text = if focused { None } else { enter_hint };
     let hint_sep = " · ";
-    let gap = 2usize; // minimum gap between chips and the right tail
+    let gap = 2usize;
     let hint_w = hint_text.map(|h| disp_w(h) + disp_w(hint_sep)).unwrap_or(0);
 
     // ---- Chips: "<glyph> <name>[·task][ done/total]" ----
@@ -763,7 +753,6 @@ pub fn render_swarm_strip(
             .filter(|c| c.task.is_some())
             .count();
         if shown == chips.len() && task_count > 0 {
-            // +1 per label for the '·' separator.
             let per = leftover / task_count;
             if per > CHIP_TASK_MIN_W {
                 (per - 1).min(CHIP_TASK_MAX_W)
@@ -779,7 +768,6 @@ pub fn render_swarm_strip(
     let mut task_used = 0usize;
 
     let used: usize = if shown == 0 && !chips.is_empty() {
-        // Degenerate width: show the first chip truncated.
         let budget = width.saturating_sub(lead_w + if show_tally { tail_w + gap } else { 0 });
         let c = &chips[0];
         let avail = budget.saturating_sub(disp_w(&c.glyph) + 1);
@@ -827,7 +815,6 @@ pub fn render_swarm_strip(
         chips_used + task_used
     };
 
-    // ---- Right-align the tail (tally [+ hint]) ----
     if show_tally {
         let consumed = lead_w + used;
         if consumed + gap + tail_w <= width {
@@ -856,11 +843,7 @@ pub fn render_swarm_strip(
 
     let mut out = vec![Line::from(spans)];
 
-    // ---- Focused extras: expanded detail viewport + hint line ----
     if focused {
-        // Budget: chips line (already emitted) + hint line are fixed; the
-        // detail viewport gets the rest. Degrade to one inline line when the
-        // budget is too small for the expanded view.
         let hint_rows = usize::from(!hints.is_empty());
         let detail_budget = max_height.saturating_sub(1 + hint_rows);
         if let Some(m) = ordered.get(selected) {
@@ -872,7 +855,6 @@ pub fn render_swarm_strip(
                     detail_budget,
                 ));
             } else {
-                // Compact fallback: a single inline line of the latest output.
                 let detail = m
                     .body
                     .iter()
@@ -906,7 +888,6 @@ pub fn render_swarm_strip(
                     Style::default().fg(rgb(120, 120, 130)),
                 ));
             }
-            // Trim to width.
             let mut total = 0usize;
             let mut trimmed: Vec<Span<'static>> = Vec::new();
             for s in hint_spans {
@@ -921,8 +902,6 @@ pub fn render_swarm_strip(
         }
     }
 
-    // Hard bound: no matter how the budgeting above worked out, never emit a
-    // line wider than the strip (degenerate widths, wide glyphs, etc.).
     for line in &mut out {
         clamp_line_to_width(line, width);
     }
@@ -975,7 +954,6 @@ pub fn render_swarm_strip_vertical(
         .filter(|m| is_active_status(&m.status))
         .count();
 
-    // Row budget: reserve one row for "+N more" when not everything fits.
     let shown = if ordered.len() <= max_rows {
         ordered.len()
     } else {
@@ -990,7 +968,6 @@ pub fn render_swarm_strip_vertical(
         0
     };
 
-    // ---- First-row right tail: "M/N active" plus the controls hint. ----
     let tally = format!("{active}/{} active", members.len());
     let tally_w = disp_w(&tally);
     let hint_text = if focused { None } else { enter_hint };
@@ -1002,7 +979,6 @@ pub fn render_swarm_strip_vertical(
     const INDENT: &str = "   ";
 
     let mut out: Vec<Line<'static>> = Vec::new();
-    // Where the selected agent's row landed in `out` (focused accordion).
     let mut selected_row_at: Option<usize> = None;
     for (row, m) in ordered.iter().enumerate().skip(start).take(shown) {
         let first = out.is_empty();
@@ -1060,8 +1036,6 @@ pub fn render_swarm_strip_vertical(
         };
         let body_budget = body_budget.saturating_sub(meta_w);
 
-        // Expanded workers use the full-width information card header approved
-        // for the inline swarm view. Compact rows retain the older chip layout.
         if focused && is_sel && !m.todo_items.is_empty() {
             let left = format!("{} ", m.label);
             spans.push(Span::styled(
@@ -1101,13 +1075,10 @@ pub fn render_swarm_strip_vertical(
             continue;
         }
 
-        // <glyph> [icon ]<name>[ · task][ done/total]
         let mut style = Style::default().fg(color);
         if is_sel && focused {
             style = style.add_modifier(Modifier::BOLD);
         }
-        // The worker icon occupies the left-edge slot before the spinner.
-        // Only workers without an icon need a textual identity in the body.
         let ident = if icon.is_some() {
             String::new()
         } else {
@@ -1128,9 +1099,6 @@ pub fn render_swarm_strip_vertical(
         let mut used = head_w;
         spans.push(Span::styled(head, style));
 
-        // What the agent is doing right now beats what it was spawned for:
-        // working agents show their active todo step, falling back to the
-        // spawn-derived task label when they keep no todo list (or are done).
         let activity = if is_active_status(&m.status) {
             m.todo_items
                 .iter()
@@ -1162,7 +1130,6 @@ pub fn render_swarm_strip_vertical(
             ));
         }
 
-        // ---- Right-align the per-worker meta (and first-row tail) ----
         if !meta.is_empty() {
             let tail_w = if row_tail_w > 0 { row_tail_w + gap } else { 0 };
             let consumed = lead_w + used;
@@ -1217,18 +1184,12 @@ pub fn render_swarm_strip_vertical(
         ]));
     }
 
-    // ---- Accordion detail under the selected row ----
-    // Expanded details belong to the explicitly focused control surface. The
-    // always-visible live card is rendered in chat beneath the spawning tool
-    // call, so the persistent status strip stays compact.
     if focused {
         let hint_rows = usize::from(focused && !hints.is_empty());
         let detail_budget = max_height.saturating_sub(out.len() + hint_rows);
         if let (Some(m), Some(at)) = (ordered.get(selected), selected_row_at)
             && detail_budget >= 1
         {
-            // Insert directly beneath the selected row so the list expands in
-            // place (accordion) instead of jumping to a detached pane below.
             let detail = hovered_detail_body(m, Some(spinner_frame), width, detail_budget, true);
             for (i, line) in detail.into_iter().enumerate() {
                 out.insert(at + 1 + i, line);
@@ -1310,7 +1271,6 @@ pub fn render_swarm_dock(
     let mut out: Vec<Line<'static>> = Vec::new();
     out.push(dock_header(members.len(), active, attention, plan, width));
 
-    // ---- Line budget: header (emitted) + rows + selected tail + hints ----
     let hint_rows = usize::from(focused);
     let budget = max_height.saturating_sub(1 + hint_rows);
     let n = ordered.len();
@@ -1622,7 +1582,6 @@ fn clamp_line_to_width(line: &mut Line<'static>, max_width: usize) {
             clamped.push(span);
             continue;
         }
-        // Partial span: take chars while they fit.
         let mut taken = String::new();
         for ch in span.content.chars() {
             let cw = ch.width().unwrap_or(0);
@@ -1665,7 +1624,6 @@ fn render_hovered_detail(
     let dim = rgb(120, 120, 130);
     const GUTTER: &str = "   ";
 
-    // The age hint the adapter appends ('·'-prefixed meta) moves into the header.
     let age: Option<String> = m
         .body
         .iter()
@@ -1675,7 +1633,6 @@ fn render_hovered_detail(
 
     let mut out: Vec<Line<'static>> = Vec::new();
 
-    // ---- Header ----
     let mut header: Vec<Span<'static>> = vec![
         Span::raw(GUTTER),
         Span::styled(
@@ -1840,7 +1797,6 @@ fn hovered_detail_body(
         return out;
     }
 
-    // No todos yet: retain the live transcript fallback.
     let transcript: Vec<&str> = m
         .body
         .iter()
@@ -1947,7 +1903,6 @@ fn display_index_to_tile_index(
     _members: &[GalleryMember],
     display_idx: usize,
 ) -> usize {
-    // tiles are produced by the same sort, so display order == tile order.
     let _ = ordered;
     display_idx
 }
@@ -1961,8 +1916,6 @@ fn list_row(member: &GalleryMember, selected: bool, focused: bool, width: usize)
         .map(|g| format!("{g} "))
         .unwrap_or_default();
 
-    // Badge + age live on the right; build them first to know how much room the
-    // label gets.
     let badge = format!("[{}]", member.status);
     let age = member
         .body
@@ -1975,7 +1928,6 @@ fn list_row(member: &GalleryMember, selected: bool, focused: bool, width: usize)
     let glyph_w = disp_w(&glyph);
     let badge_w = disp_w(&badge);
     let age_w = age.as_ref().map(|a| disp_w(a) + 1).unwrap_or(0);
-    // Reserve: marker + glyph + label + space + badge + space + age.
     let reserved = marker_w + glyph_w + 1 + badge_w + age_w + 1;
     let label_budget = width.saturating_sub(reserved).max(4);
     let label = truncate_label(&member.label, label_budget);
@@ -1994,7 +1946,6 @@ fn list_row(member: &GalleryMember, selected: bool, focused: bool, width: usize)
         Style::default().fg(rgb(90, 90, 100))
     };
 
-    // Compute filler so the badge/age right-align.
     let used = marker_w + glyph_w + label_w;
     let right_w = badge_w + age_w;
     let filler = width.saturating_sub(used + right_w).max(1);

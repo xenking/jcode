@@ -457,7 +457,6 @@ mod tests {
             cli_provider_arg_for_session_key("grok-build-acp"),
             Some("grok-build")
         );
-        // Case-insensitive and whitespace tolerant.
         assert_eq!(
             cli_provider_arg_for_session_key("  Anthropic-API-Key "),
             Some("anthropic-api")
@@ -784,7 +783,6 @@ mod tests {
     /// 1 of a session worked and turn 2 always failed, for every model.
     #[test]
     fn strip_own_model_prefix_covers_the_routing_spec_state_space() {
-        // (case, input, own prefix) -> stored model id
         let cases: [(&str, &str, &str, &str); 9] = [
             (
                 "own prefix is stripped",

@@ -52,7 +52,6 @@ pub fn ensure_browser_session_for(session_id: &str, browser: Option<&str>) -> Op
         return Some(session_name);
     }
 
-    // Only calls for the same daemon should wait for its startup.
     static STARTUP_LOCKS: LazyLock<Mutex<HashMap<String, Weak<Mutex<()>>>>> =
         LazyLock::new(|| Mutex::new(HashMap::new()));
     let startup_lock = {

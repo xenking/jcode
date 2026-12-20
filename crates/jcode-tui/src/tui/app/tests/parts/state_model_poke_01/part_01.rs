@@ -19,7 +19,6 @@ fn test_request_payload_too_large_error_detection() {
     assert!(!is_request_payload_too_large_error(
         "rate limit exceeded, retry after 20s"
     ));
-    // A plain token-context overflow is not a payload-size error.
     assert!(!is_request_payload_too_large_error(
         "This model's maximum context length is 200000 tokens"
     ));
@@ -136,7 +135,7 @@ fn test_strip_oversized_images_drops_oldest_first() {
         let mut app = create_test_app();
         app.session.replace_messages(Vec::new());
 
-        let big = "a".repeat(8 * 1024 * 1024); // 8 MiB base64 image each
+        let big = "a".repeat(8 * 1024 * 1024);
         for _ in 0..3 {
             app.session.add_message(
                 Role::User,
@@ -147,7 +146,6 @@ fn test_strip_oversized_images_drops_oldest_first() {
             );
         }
 
-        // 24 MiB of images, budget 12 MiB → drop the two oldest, keep the newest.
         let stripped = app
             .session
             .strip_oversized_images(crate::compaction::PAYLOAD_IMAGE_CHAR_BUDGET);
@@ -451,7 +449,6 @@ fn test_initial_state() {
 fn test_handle_key_typing() {
     let mut app = create_test_app();
 
-    // Type "hello"
     app.handle_key(KeyCode::Char('h'), KeyModifiers::empty())
         .unwrap();
     app.handle_key(KeyCode::Char('e'), KeyModifiers::empty())
@@ -533,7 +530,6 @@ fn test_super_space_toggles_next_prompt_new_session_routing() {
 fn test_meta_space_toggles_next_prompt_new_session_routing() {
     let mut app = create_test_app();
 
-    // Some terminal keyboard protocols encode Command/Super as META.
     app.handle_key(KeyCode::Char(' '), KeyModifiers::META)
         .unwrap();
     assert!(app.route_next_prompt_to_new_session);
@@ -590,18 +586,15 @@ fn test_diagram_focus_toggle_and_pan() {
     crate::tui::mermaid::register_active_diagram(0x1, 100, 80, None);
     crate::tui::mermaid::register_active_diagram(0x2, 120, 90, None);
 
-    // Ctrl+L focuses diagram when available
     app.handle_key(KeyCode::Char('l'), KeyModifiers::CONTROL)
         .unwrap();
     assert!(app.diagram.focus);
 
-    // Pan should update scroll offsets and not type into input
     app.handle_key(KeyCode::Char('j'), KeyModifiers::empty())
         .unwrap();
     assert_eq!(app.diagram.scroll_y, 3);
     assert!(app.input.is_empty());
 
-    // Ctrl+H returns focus to chat
     app.handle_key(KeyCode::Char('h'), KeyModifiers::CONTROL)
         .unwrap();
     assert!(!app.diagram.focus);
@@ -1089,11 +1082,6 @@ fn test_pinned_diagram_not_shown_when_terminal_too_narrow() {
 
 #[test]
 fn test_pinned_tall_diagram_does_not_crush_transcript() {
-    // Regression: a very tall diagram (portrait aspect) must not make the
-    // pinned side pane balloon past the configured ratio and crush the
-    // transcript. The pane is capped at `diagram_pane_ratio`; the diagram
-    // scales down to fit instead of eating the chat column. The transcript
-    // still renders the diagram inline, so a wide chat area keeps it visible.
     let _render_lock = scroll_render_test_lock();
     let mut app = create_test_app();
     app.diagram.mode = crate::config::DiagramDisplayMode::Pinned;
@@ -1122,8 +1110,6 @@ fn test_pinned_tall_diagram_does_not_crush_transcript() {
         "pinned pane exceeded configured ratio: width={} (ratio cap=48)",
         diagram.width
     );
-    // The transcript keeps the majority of the width so the inline diagram
-    // and text stay readable.
     assert!(
         messages.width >= 72,
         "transcript crushed by pinned pane: messages width={}",

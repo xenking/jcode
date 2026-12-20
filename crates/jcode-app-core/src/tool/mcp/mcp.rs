@@ -142,7 +142,6 @@ fn fit_search_results(matches: &[McpSearchResult], budget: usize) -> Result<(Str
         }
         chars /= 2;
     }
-    // Keep full detail for as many leading matches as fit.
     let (mut lo, mut hi) = (0usize, matches.len());
     while lo < hi {
         let mid = (lo + hi).div_ceil(2);
@@ -217,8 +216,6 @@ impl Tool for McpSearchTool {
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty());
-        // Tokenize the optional query directly, avoiding a lowercased copy of
-        // the entire query and an artificial empty-query sentinel.
         let query_terms: BTreeSet<String> = params
             .query
             .iter()
@@ -282,8 +279,6 @@ impl Tool for McpSearchTool {
             })
             .collect();
 
-        // Stronger matches get the detailed schemas and references first.
-        // Keep the catalog order for ties.
         ranked.sort_by_key(|(rank, _)| std::cmp::Reverse(*rank));
         let matches: Vec<McpSearchResult> = ranked.into_iter().map(|(_, result)| result).collect();
         let total = matches.len();
@@ -378,7 +373,6 @@ impl Tool for McpCallTool {
             arguments,
         } = serde_json::from_value(input.clone()).ok()?;
         let manager = self.manager.read().await;
-        // A tool absent from the catalog counts as unannotated (not read-only).
         let tool_def = manager
             .searchable_tools()
             .await
@@ -761,7 +755,6 @@ impl Tool for McpManagementTool {
     }
 }
 
-// Helper for tests to update cached server names
 impl McpManagementTool {
     pub fn manager(&self) -> &Arc<RwLock<McpManager>> {
         &self.manager
@@ -865,7 +858,6 @@ impl McpManagementTool {
         let names = crate::mcp::dispatch_names(&all_tools);
         let registry = self.registry.as_ref().and_then(|r| r.upgrade());
         for server in &servers {
-            // Callable aliases, which differ from raw names when servers collide.
             let server_tools: Vec<String> = all_tools
                 .iter()
                 .zip(&names)
@@ -925,8 +917,6 @@ impl McpManagementTool {
             .clone()
             .ok_or_else(|| anyhow::anyhow!("'server' is required for connect action"))?;
 
-        // Explicit command/URL is ad hoc. Otherwise use the named config,
-        // including disabled entries, without changing persistent configuration.
         let configured = self
             .manager
             .read()
@@ -939,7 +929,6 @@ impl McpManagementTool {
 
         let manager = self.manager.read().await;
 
-        // Check if already connected
         let connected = manager.connected_servers().await;
         if connected.contains(&server_name) {
             return Ok(ToolOutput::new(format!(
@@ -950,7 +939,6 @@ impl McpManagementTool {
         }
         drop(manager);
 
-        // Connect: an explicit request overrides the automatic retry backoff.
         crate::mcp::failure_ledger::clear(&server_name);
         let manager = self.manager.read().await;
         match crate::mcp::interactive_connect(manager.connect(&server_name, &config)).await {
@@ -1072,7 +1060,6 @@ impl McpManagementTool {
         manager.disconnect(&server_name).await?;
         drop(manager);
 
-        // Unregister tools for this server
         if let Some(registry) = self
             .registry
             .as_ref()
@@ -1140,7 +1127,6 @@ impl McpManagementTool {
         let all_tools = manager.all_tools().await;
         drop(manager);
 
-        // Re-register tools from fresh connections
         if let Some(registry) = self
             .registry
             .as_ref()
@@ -1167,7 +1153,6 @@ impl McpManagementTool {
             ));
         }
 
-        // Show failures first
         if !failures.is_empty() {
             crate::logging::event_warn(
                 "MCP_LIFECYCLE",

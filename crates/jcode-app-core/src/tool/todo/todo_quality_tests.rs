@@ -94,8 +94,6 @@ fn low_intent_is_plan_level_and_independent_of_goals() {
             state: Some("partial".to_string()),
         }]
     );
-    // 95 is below threshold but nowhere near severe, so exploration is
-    // given the chance to resolve it rather than being interrupted.
     assert!(nudges.is_empty());
 }
 
@@ -264,7 +262,6 @@ fn plan_and_goal_score_histories_are_tool_maintained() {
         &stored,
         Some(TodoPlan {
             understands_user_intent: Some(crate::todo::IntentUnderstanding::Clear),
-            // Forged trail: discarded in favor of the stored one.
             understands_user_intent_history: vec![
                 crate::todo::IntentUnderstanding::Uncertain,
                 crate::todo::IntentUnderstanding::Uncertain,
@@ -455,11 +452,9 @@ fn history_todo(id: &str, confidence: Option<CS>, history: Vec<CS>) -> TodoItem 
 #[test]
 fn confidence_history_appends_changes_and_skips_repeats() {
     let previous = vec![history_todo("1", Some(CS::Plausible), vec![CS::Plausible])];
-    // Same confidence again: no new entry.
     let mut incoming = vec![history_todo("1", Some(CS::Plausible), Vec::new())];
     merge_confidence_history(&previous, &mut incoming);
     assert_eq!(incoming[0].confidence_history, vec![CS::Plausible]);
-    // Raised confidence: appended.
     let mut incoming = vec![history_todo("1", Some(CS::Validated), Vec::new())];
     merge_confidence_history(&previous, &mut incoming);
     assert_eq!(
@@ -476,7 +471,6 @@ fn confidence_history_records_completion_confidence() {
     done.completion_confidence = Some(CS::Verified);
     let mut incoming = vec![done];
     merge_confidence_history(&previous, &mut incoming);
-    // 75 (planning) -> 100 (final bulk stamp): the spike stays visible.
     assert_eq!(
         incoming[0].confidence_history,
         vec![CS::Plausible, CS::Verified]

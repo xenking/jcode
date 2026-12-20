@@ -418,8 +418,6 @@ pub fn log_provider_canonical_input_fields(
     debug_assert!(fields.windows(2).all(|pair| pair[0].0 < pair[1].0));
     let fingerprints = object_fingerprints(fields.iter().copied(), items, system, tools)
         .unwrap_or_else(|| CanonicalFingerprints {
-            // Value-to-Vec encoding is infallible in normal use. Match the
-            // historical empty encoding fallback rather than retaining a prefix.
             request: (stable_hash_str(""), 0),
             items: item_fingerprints(items),
             system: system.map(stable_json_fingerprint),

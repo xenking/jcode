@@ -207,7 +207,6 @@ fn stored_server_blocks_become_text_without_the_tool() {
 fn paused_server_tool_turn_is_not_given_a_continuation_user_turn() {
     let mut messages = stored_search_turn();
     messages.pop();
-    // Drop the trailing answer text: the turn paused right after the search.
     messages.last_mut().unwrap().content.pop();
     let formatted =
         jcode_provider_anthropic::format_messages_with_native(&messages, false, &[], true);
@@ -215,8 +214,6 @@ fn paused_server_tool_turn_is_not_given_a_continuation_user_turn() {
     assert_eq!(last["role"], "assistant");
     assert_eq!(last["content"][1]["type"], "web_search_tool_result");
 
-    // Without native replay the text fallback is ordinary assistant text, so
-    // the turn is sent as an assistant prefill continuation.
     let formatted =
         jcode_provider_anthropic::format_messages_with_native(&messages, false, &[], false);
     assert_eq!(formatted.last().unwrap().role, "assistant");
@@ -227,9 +224,6 @@ fn paused_server_tool_turn_is_not_given_a_continuation_user_turn() {
 
 #[test]
 fn interrupted_turn_after_search_text_is_sent_as_prefill() {
-    // A turn that searched and then started answering (e.g. the user
-    // interrupted it) ends on text, not a server block. It is not a paused
-    // server-tool turn, so it continues from its own assistant text.
     let mut messages = stored_search_turn();
     messages.pop();
     let formatted =

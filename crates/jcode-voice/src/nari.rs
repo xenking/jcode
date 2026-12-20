@@ -76,7 +76,6 @@ const BUILTIN_VOCABULARY: &[&str] = &[
     "GPT",
     "Qwen",
     "Ollama",
-    // Coding agent vocabulary.
     "MCP",
     "LLM",
     "API",
@@ -154,7 +153,6 @@ const ECHO_NGRAM: usize = 5;
 fn prompt_ngrams() -> &'static HashSet<Vec<String>> {
     static NGRAMS: std::sync::OnceLock<HashSet<Vec<String>>> = std::sync::OnceLock::new();
     NGRAMS.get_or_init(|| {
-        // Compare in corrected form, since transcripts are corrected first.
         let prompt = corrections()
             .iter()
             .fold(build_prompt(&[]), |text, (pattern, fixed)| {
@@ -491,7 +489,6 @@ impl NariSession {
             let mut more = false;
             loop {
                 if samples >= limit_samples {
-                    // Segment is full: leave the rest queued for the next session.
                     more = true;
                     break;
                 }
@@ -527,8 +524,6 @@ impl NariSession {
         let mut more = false;
         let mut first_text = false;
         let mut state = TranscriptState::default();
-        // Capture owns its normal five-minute stop. Allow queued PCM and filter
-        // tail to drain rather than racing that stop with a network timeout.
         let mut deadline = Instant::now() + MAX_RECORDING_DURATION + IO_TIMEOUT;
         loop {
             tokio::select! {
@@ -630,9 +625,7 @@ where
                     _ => VoiceError::Network,
                 });
             }
-            Some(Ok(Message::Ping(_) | Message::Pong(_))) => {
-                // Tungstenite queues automatic pong responses on read.
-            }
+            Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
             _ => return Err(VoiceError::Network),
         }
     }
@@ -734,8 +727,6 @@ mod tests {
 
     #[test]
     fn bundled_tls_roots_are_complete_without_native_store() {
-        // No native loader or environment override participates in this store.
-        // Run with SSL_CERT_FILE/SSL_CERT_DIR pointing to missing paths as well.
         let roots = bundled_root_store();
         assert!(!roots.is_empty());
         assert_eq!(roots.len(), webpki_roots::TLS_SERVER_ROOTS.len());

@@ -14,8 +14,6 @@ fn path(id: &str) -> Result<std::path::PathBuf> {
     if id.is_empty() || id.contains('/') || id.contains('\\') || id == ".." {
         bail!("Invalid session id");
     }
-    // A distinct stem keeps this file's `.bak` (written by `write_json`) from
-    // replacing the transcript snapshot backup at `<id>.bak`.
     Ok(super::storage_paths::session_path(id)?.with_file_name(format!("{id}.agent-models.meta")))
 }
 
@@ -138,7 +136,6 @@ mod tests {
             let transcript_backup = super::super::storage_paths::session_path("bak_owner")
                 .unwrap()
                 .with_extension("bak");
-            // Stand-in for the snapshot backup written by transcript saves.
             std::fs::write(&transcript_backup, b"transcript backup").unwrap();
             let before = std::fs::read(&transcript_backup).unwrap();
             for model in ["a", "b", "c"] {
@@ -176,7 +173,6 @@ mod tests {
                 loaded.effective_agent_model("swarm", Some("global".into())),
                 Some("global".into())
             );
-            // An explicit write replaces the damaged file.
             loaded
                 .set_agent_model_override("swarm", Some("fresh".into()))
                 .unwrap();

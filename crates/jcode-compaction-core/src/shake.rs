@@ -306,7 +306,6 @@ fn is_protected(tool: Option<&(&str, &serde_json::Value)>, protected: &[&str]) -
     if protected.iter().any(|candidate| candidate == name) {
         return true;
     }
-    // A read of a skill file is the skill itself.
     let path = input
         .get("path")
         .or_else(|| input.get("file_path"))
@@ -380,8 +379,6 @@ fn collect_candidates(
                         }
                         let placeholder = match kind {
                             BlockKind::Fence => {
-                                // Keep the fence's info string in the placeholder
-                                // body so the language stays visible.
                                 let body_start = slice.find("```").map(|at| at + 3).unwrap_or(0);
                                 let body_end = slice
                                     .rfind("```")
@@ -488,7 +485,6 @@ pub fn shake_recoverable<E>(
 }
 
 fn apply_candidates(messages: &mut [Message], candidates: Vec<Candidate>) {
-    // Apply back to front so code-block byte offsets within a block stay valid.
     for c in candidates.into_iter().rev() {
         match c {
             Candidate::ToolResult {

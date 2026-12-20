@@ -351,8 +351,6 @@ pub(crate) fn materialize_visible(id: u64) -> bool {
     if let Some((media_type, data_b64)) = PAYLOAD_REGISTRY.lock().ok().and_then(|reg| reg.get(id)) {
         let materialized = mermaid::materialize_inline_image_by_id(id, &media_type, &data_b64);
         if materialized.is_some() {
-            // The decoded bytes now live in the render cache and cache dir;
-            // holding the base64 copy too would double-count every image.
             release_payload(id);
             return true;
         }
@@ -365,10 +363,6 @@ pub(crate) fn materialize_visible(id: u64) -> bool {
     if mermaid::rediscover_inline_image(id).is_some() {
         return true;
     }
-    // Externally rendered images (LaTeX formulas, `read` of an image file) live
-    // at a content-named path rather than a `{hash}_inline.*` file, so they need
-    // their own recovery hook. Without it an LRU eviction of the render-cache
-    // entry left the reserved placeholder rows permanently blank.
     if mermaid::rediscover_external_image(id).is_some() {
         return true;
     }
@@ -631,18 +625,12 @@ fn schedule_prewarm(id: u64, target_cols: u16, target_rows: u16) {
     match prewarm_sender().try_send(req) {
         Ok(()) => {}
         Err(mpsc::TrySendError::Full(req)) => {
-            // Keep the UI thread non-blocking without dropping the newest
-            // request. The single worker drains this coalesced slot after every
-            // channel job, including failed ones that do not publish a repaint.
             coalesce_overflow(req);
         }
         Err(mpsc::TrySendError::Disconnected(req)) => {
             if let Ok(mut inflight) = PREWARM_INFLIGHT.lock() {
                 inflight.remove(&id);
             }
-            // Thread creation failure is rare; preserve correctness by doing the
-            // complete preparation synchronously instead of leaving Kitty images
-            // permanently blank after materialization alone.
             match prepare_prewarm_request(req) {
                 PrewarmOutcome::Prepared => {
                     crate::bus::Bus::global().publish(crate::bus::BusEvent::MermaidRenderCompleted);
@@ -1117,9 +1105,6 @@ pub(crate) fn build_section(
         }
 
         if images_visible {
-            // The bottom (unanchored) section is rebuilt every frame, not body
-            // cached, so a viewport-relative default fit is fine here. Expanded
-            // levels use the discrete fixed caps so they grow predictably.
             let (rows, cols) = match level {
                 ImageExpandLevel::Fit => fit,
                 _ => mermaid::inline_fit_geometry_upscaled(
@@ -1145,7 +1130,6 @@ pub(crate) fn build_section(
                 lines.push(image_fallback_note_line(width));
             }
         }
-        // Trailing spacer between images.
         lines.push(Line::from(""));
     }
 

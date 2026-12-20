@@ -207,7 +207,6 @@ if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
     '
 fi
 
-# Package into temp dir so we never dirty the repo working tree.
 current_step="package_archive"
 artifact=jcode-linux-x86_64
 stage="$work/stage"

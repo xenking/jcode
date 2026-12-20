@@ -143,7 +143,7 @@ async fn reconnect_keeps_only_undrained_swarm_notices_even_after_a_cancel() -> R
     let old_queue = old.launch.as_ref().unwrap().queue.clone();
     start_member(&room, "first")?;
     room.finish("first", "completed", "already consumed".into())?;
-    old_queue.lock().unwrap().clear(); // agent's last safe point
+    old_queue.lock().unwrap().clear();
     start_member(&room, "second")?;
     room.finish("second", "failed", "late report".into())?;
     deliver(&old_queue, "unrelated background task".into());
@@ -187,7 +187,7 @@ async fn reconnect_keeps_only_undrained_swarm_notices_even_after_a_cancel() -> R
             .len(),
         3
     );
-    drop(replacement); // cancelled before its first injection
+    drop(replacement);
     drop(room);
 
     let room = Hub::default().room(&ctx, "reports")?;
@@ -471,7 +471,7 @@ async fn failed_wait_persistence_never_leaves_a_phantom_watcher() -> Result<()> 
     let ctx = TenantContext::local(dir.path().to_owned());
     let mut room = Hub::default().room(&ctx, "save-error")?;
     start_member(&room, "one")?;
-    Arc::get_mut(&mut room).unwrap().path = PathBuf::new(); // rejected by the scoped store
+    Arc::get_mut(&mut room).unwrap().path = PathBuf::new();
     let endpoint = coordinator(&room, &ctx)?;
     assert!(
         endpoint

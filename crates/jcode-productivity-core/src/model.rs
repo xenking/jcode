@@ -93,7 +93,6 @@ pub struct ProductivityReport {
     /// Window the report covers ("all time" today).
     pub generated_at: String,
 
-    // Volume ---------------------------------------------------------------
     pub total_sessions: u64,
     pub total_messages: u64,
     pub user_prompts: u64,
@@ -115,12 +114,10 @@ pub struct ProductivityReport {
     #[serde(default)]
     pub cache_reads_complete: bool,
 
-    // Human effort ---------------------------------------------------------
     pub user_chars: u64,
     pub user_words: u64,
     pub assistant_chars: u64,
 
-    // Time -----------------------------------------------------------------
     pub first_day: Option<String>,
     pub last_day: Option<String>,
     pub active_days: u64,
@@ -133,14 +130,12 @@ pub struct ProductivityReport {
     pub peak_hour: u8,
     pub chronotype: String,
 
-    // Breakdowns -----------------------------------------------------------
     pub top_projects: Vec<Tally>,
     pub distinct_projects: u64,
     pub top_tools: Vec<Tally>,
     pub top_models: Vec<Tally>,
     pub top_providers: Vec<Tally>,
 
-    // Derived activity buckets --------------------------------------------
     pub code_edits: u64,
     pub commands_run: u64,
     pub searches: u64,
@@ -154,7 +149,6 @@ pub struct ProductivityReport {
     pub power_score: u64,
     pub badges: Vec<String>,
 
-    // Meta -----------------------------------------------------------------
     pub scanned_files: u64,
     pub parse_errors: u64,
     pub scan_secs: f64,

@@ -276,8 +276,6 @@ impl PrewarmSlot {
                     let _ = tx.send(state);
                 }
                 _ => {
-                    // Warmup is optional. Do not surface its output/errors or
-                    // poison the foreground request's transport cooldown.
                     drop(tx);
                     log_openai_stream_lifecycle(
                         jcode_base::logging::LogLevel::Debug,
@@ -568,7 +566,6 @@ mod tests {
         });
         let expected_wire = serde_json::to_string(&prewarm_request(&request)).unwrap();
         let credentials = Arc::new(RwLock::new(credentials()));
-        // Keep the task suspended before any network activity.
         let _credentials_guard = credentials.write().await;
         let slot = Arc::new(PrewarmSlot::default());
         slot.start(

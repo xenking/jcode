@@ -164,8 +164,6 @@ fn test_disconnected_key_handler_runs_effort_locally() {
 fn test_disconnected_key_handler_runs_model_picker_locally() {
     let mut app = create_test_app();
     configure_test_remote_models(&mut app);
-    // A model is listed once; its reasoning levels are the picker's second
-    // step, so the row itself is the current one.
     app.remote_reasoning_effort = Some("high".to_string());
     app.input = "/model".to_string();
     app.cursor_pos = app.input.len();
@@ -273,7 +271,6 @@ fn test_remote_scroll_cmd_j_k_fallback() {
     let _guard = rt.enter();
     let mut remote = crate::tui::backend::RemoteConnection::dummy();
 
-    // Seed max scroll estimates before key handling.
     render_and_snap(&app, &mut terminal);
 
     let (up_code, up_mods) = scroll_up_fallback_key(&app);

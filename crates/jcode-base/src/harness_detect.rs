@@ -38,7 +38,6 @@ pub(crate) fn env_truthy(key: &str) -> bool {
 
 fn is_test_harness_path(path: &str) -> bool {
     let path = path.replace('\\', "/");
-    // Preserve detection for the default target tree, including custom runners.
     if path.contains("/target/") && path.contains("/deps/") {
         return true;
     }

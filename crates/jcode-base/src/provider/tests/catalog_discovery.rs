@@ -46,8 +46,6 @@ fn openai_compatible_api_key_setup_survives_process_restart_without_relogin() {
     with_clean_provider_test_env(|| {
         save_test_openai_compatible_login_config("restart-visible-model");
 
-        // Simulate a fresh process: the login command wrote the config file, but
-        // none of the runtime env vars from the login process remain populated.
         clear_openai_compatible_runtime_env();
 
         let resolved = crate::provider_catalog::resolve_openai_compatible_profile(
@@ -230,9 +228,6 @@ fn building_direct_profile_routes_does_not_schedule_catalog_refreshes() {
             )
             .expect("save openrouter key");
 
-            // Deliberately leave every profile cache missing/stale: under the
-            // old behavior this was the worst case that scheduled a refresh
-            // for each configured profile.
             jcode_provider_openrouter_runtime::reset_profile_catalog_refresh_tracker_for_tests();
 
             for profile in crate::provider_catalog::openai_compatible_profiles()
@@ -317,7 +312,6 @@ fn api_key_binding_reaches_only_the_active_compatible_profile() {
         ProviderRegistry::new(&provider).install_compatible_profile("probe", probe.clone());
         ProviderRegistry::new(&provider).set_active_compatible_profile("probe");
 
-        // Another slot is active: there is no labelled-key runtime to bind.
         *provider.active.write().unwrap() = ActiveProvider::OpenAI;
         assert!(provider.set_api_key_account(Some("second")).is_err());
         assert_eq!(provider.serving_api_key_account(), None);

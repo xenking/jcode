@@ -254,7 +254,6 @@ pub async fn rerank_candidates_consensus_attributed(
         .await;
     }
     if candidates.is_empty() {
-        // No candidates at all is not a conversion (there was nothing to judge).
         return (Vec::new(), RerankOutcome::Judged);
     }
     // NOTE: a single candidate is still JUDGED (no bypass). The judge is the only
@@ -266,12 +265,11 @@ pub async fn rerank_candidates_consensus_attributed(
     );
     let n = candidates.len();
 
-    // Fire `votes` independent reranks concurrently.
     let futures = (0..votes).map(|_| {
         let prompt = &prompt;
         async move {
             match sidecar.complete(LLM_RERANK_SYSTEM, prompt).await {
-                Ok(resp) => extract_ranking(&resp, n), // Some([]) = nothing relevant
+                Ok(resp) => extract_ranking(&resp, n),
                 Err(e) => {
                     match crate::sidecar::classify_error(&e) {
                         SidecarErrorKind::Transient => {
@@ -286,7 +284,7 @@ pub async fn rerank_candidates_consensus_attributed(
                         }
                         SidecarErrorKind::Permanent => report_permanent_failure_once(&e),
                     }
-                    None // transport error = no vote
+                    None
                 }
             }
         }
@@ -295,9 +293,6 @@ pub async fn rerank_candidates_consensus_attributed(
 
     let usable = ballots.iter().filter(|b| b.is_some()).count();
     if usable == 0 {
-        // Every judge failed (transport). Surface NOTHING from this rerank; the
-        // caller carries the last judge-verified set rather than injecting
-        // unvetted hybrid order.
         crate::logging::info(
             "Memory consensus rerank: all judges failed; surfacing nothing (caller carries verified set)",
         );
@@ -374,7 +369,6 @@ pub async fn rerank_candidates_with_mode_attributed(
     mode: RerankMode,
 ) -> (Vec<MemoryEntry>, RerankOutcome) {
     if candidates.is_empty() {
-        // Nothing to judge: not a conversion.
         return (Vec::new(), RerankOutcome::Judged);
     }
     // NOTE: a single candidate is still JUDGED (no bypass) so the judge stays the
@@ -387,8 +381,6 @@ pub async fn rerank_candidates_with_mode_attributed(
     let n = candidates.len();
 
     let order = match sidecar.complete(LLM_RERANK_SYSTEM, &prompt).await {
-        // Case 1 failure: network/transport error. Surface NOTHING; the caller
-        // carries the last judge-verified set (never unvetted hybrid order).
         Err(e) => {
             crate::logging::info(&format!(
                 "Memory rerank failed ({e}); surfacing nothing (caller carries verified set)"
@@ -398,8 +390,6 @@ pub async fn rerank_candidates_with_mode_attributed(
         Ok(resp) => match extract_ranking(&resp, n) {
             Some(order) => order,
             None => {
-                // Case 3: model replied but with no usable JSON array (garbage).
-                // Treat as failure, not as "nothing relevant".
                 crate::logging::info(
                     "Memory rerank: unparseable response; surfacing nothing (caller carries verified set)",
                 );
@@ -409,10 +399,6 @@ pub async fn rerank_candidates_with_mode_attributed(
     };
 
     if order.is_empty() {
-        // Case 2: model returned a genuine empty array -> it judged NOTHING
-        // relevant. Precision mode honors that (inject nothing); Recall mode
-        // still surfaces the hybrid set. This IS a judge verdict (Judged), not a
-        // failure conversion.
         return match mode {
             RerankMode::Precision => (Vec::new(), RerankOutcome::Judged),
             RerankMode::Recall => (
@@ -443,7 +429,6 @@ fn compose_reranked(
         candidates.into_iter().map(|(e, _)| Some(e)).collect();
 
     let mut out: Vec<MemoryEntry> = Vec::with_capacity(n);
-    // Model-ranked (relevant) candidates first, in model order.
     for &idx in order {
         if let Some(entry) = entries.get_mut(idx).and_then(Option::take) {
             out.push(entry);
@@ -473,7 +458,6 @@ mod tests {
 
     #[test]
     fn parse_rerank_response_dedups_and_bounds() {
-        // 9 is out of range (n=3), duplicate 1 dropped, 0 invalid (1-based).
         assert_eq!(parse_rerank_response("[1, 9, 1, 2, 0]", 3), vec![0, 1]);
     }
 
@@ -493,13 +477,11 @@ mod tests {
 
     #[test]
     fn extract_ranking_distinguishes_empty_array_from_no_array() {
-        // Genuine empty array -> Some(empty): model judged nothing relevant.
         assert_eq!(extract_ranking("[]", 5), Some(vec![]));
         assert_eq!(extract_ranking("nothing relevant: []", 5), Some(vec![]));
         // No array at all -> None: unparseable, caller must treat as failure.
         assert_eq!(extract_ranking("I could not find anything", 5), None);
         assert_eq!(extract_ranking("][", 5), None);
-        // Valid ranking -> Some(indices).
         assert_eq!(extract_ranking("[2,1]", 2), Some(vec![1, 0]));
     }
 
@@ -538,7 +520,6 @@ mod tests {
         let pool = cands(&["a", "b", "c", "d"]);
         let out = compose_reranked(pool, &[2, 0], RerankMode::Recall);
         let ids: Vec<&str> = out.iter().map(|e| e.id.as_str()).collect();
-        // ranked (c,a) first, then omitted (b,d) in original order.
         assert_eq!(ids, vec!["c", "a", "b", "d"]);
     }
 
@@ -554,7 +535,6 @@ mod tests {
         assert!(p.contains("2. second memory"));
     }
 
-    // Frozen pre-borrowing implementation, to guard byte-for-byte prompt parity.
     fn legacy_prompt(query: &str, candidates: &[(String, String)]) -> String {
         let count = query.chars().count();
         let q: String = query.chars().skip(count.saturating_sub(4000)).collect();
@@ -627,20 +607,15 @@ mod tests {
 
     #[test]
     fn tally_consensus_requires_agreement() {
-        // Two judges. Candidate 0 picked by both, 1 by one, 2 by neither.
         let ballots = vec![Some(vec![0, 1]), Some(vec![0])];
         // min_agree=2: only candidate 0 survives.
         assert_eq!(tally_consensus(&ballots, 3, 2), vec![0]);
-        // min_agree=1: 0 and 1 survive (0 first: more votes).
         assert_eq!(tally_consensus(&ballots, 3, 1), vec![0, 1]);
     }
 
     #[test]
     fn tally_consensus_orders_by_votes_then_rank() {
-        // 3 judges. c2 gets 3 votes, c0 gets 2, c1 gets 2 but ranked worse.
         let ballots = vec![Some(vec![2, 0, 1]), Some(vec![2, 0]), Some(vec![2, 1])];
-        // votes: c2=3, c0=2, c1=2. c0 ranked above c1 (best_rank 1 vs 1? c0 best
-        // rank 1, c1 best rank 1 too) -> stable by index. Top should be c2.
         let kept = tally_consensus(&ballots, 3, 2);
         assert_eq!(kept[0], 2, "unanimous candidate leads");
         assert!(kept.contains(&0) && kept.contains(&1));
@@ -648,8 +623,6 @@ mod tests {
 
     #[test]
     fn tally_consensus_ignores_failed_ballots() {
-        // One real judge + one failed (None). min_agree=1 still works off the
-        // single usable ballot; a failed judge contributes no votes.
         let ballots = vec![Some(vec![1, 0]), None];
         assert_eq!(tally_consensus(&ballots, 2, 1), vec![1, 0]);
         // min_agree=2 with only one usable judge -> nothing meets the bar.

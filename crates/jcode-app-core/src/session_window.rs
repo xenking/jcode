@@ -165,7 +165,6 @@ fn plan_column_move(
         // Alone in the focused column: it is the focused window already.
         return None;
     }
-    // Taking a column out from the left shifts the focused one down by one.
     let index = if current < focused {
         focused
     } else {
@@ -356,7 +355,6 @@ mod tests {
 
     #[test]
     fn far_column_on_the_same_workspace_is_brought_beside_the_focused_one() {
-        // Session to the right of the picker: lands right after it.
         let right = json!([tiled(1, 900, 3, true), tiled(2, 600, 9, false)]);
         assert_eq!(
             column_plan(right),
@@ -365,8 +363,6 @@ mod tests {
                 index: Some(4)
             })
         );
-        // Session to the left: removing it shifts the picker down to 6, so
-        // index 7 is again right after the picker.
         let left = json!([tiled(1, 900, 7, true), tiled(2, 600, 2, false)]);
         assert_eq!(
             column_plan(left),
@@ -405,7 +401,6 @@ mod tests {
                 index: Some(8)
             })
         );
-        // Stacked with the picker itself: the expel alone puts it beside it.
         let stacked = json!([tiled(1, 900, 5, true), tiled(2, 600, 5, false)]);
         assert_eq!(
             column_plan(stacked),

@@ -33,7 +33,6 @@ fn borrowed_commit_matches_materialized_merge_bytes() {
                         .map(|id| (id.to_string(), old.clone()))
                         .into(),
                 };
-                // New keys before, between and after existing keys, and one untouched key.
                 let updates = ["a", "b", "c", "f", "z"]
                     .map(|id| (id.to_string(), update.clone()))
                     .into();
@@ -94,7 +93,6 @@ fn benchmark_borrowed_progress_commit() {
         ..Default::default()
     };
     let updates = [("session-02000".into(), progress(Some([21, 1, 0, 0]), 4, 1))].into();
-    // Warm both implementations before timing identical serialization work.
     let baseline = || {
         let mut next = black_box(&state).clone();
         merge_progress(&mut next, black_box(&updates));

@@ -14,8 +14,6 @@
 /// A state whose only "live" element is a piece of static text chrome.
 fn static_chrome_state(notice: Option<&str>) -> TestState {
     TestState {
-        // A started conversation, so the decorative idle donut (which legitimately
-        // wants animation cadence) is not what we end up measuring.
         display_messages: vec![DisplayMessage {
             role: "user".to_string(),
             content: "a real prompt".to_string(),
@@ -117,8 +115,6 @@ fn a_status_notice_still_requires_periodic_frames() {
 #[test]
 fn an_idle_empty_session_still_animates_smoothly() {
     let _idle_animation = IdleAnimationEnvGuard::enable();
-    // Pin the tier: the auto-detected one depends on host load, and a
-    // Reduced/Minimal host legitimately disables the decorative animation.
     crate::perf::pin_full_profile_for_tests();
     let policy = full_tier_policy();
     let idle = TestState {
@@ -160,8 +156,6 @@ fn active_typing_backs_the_decorative_animation_off() {
 #[test]
 fn a_paused_draft_lets_the_animation_recover() {
     let _idle_animation = IdleAnimationEnvGuard::enable();
-    // Pin the tier: the auto-detected one depends on host load, and a
-    // Reduced/Minimal host legitimately disables the decorative animation.
     crate::perf::pin_full_profile_for_tests();
     let policy = full_tier_policy();
     let paused = TestState {
@@ -188,8 +182,6 @@ fn a_paused_draft_lets_the_animation_recover() {
 #[test]
 fn the_decorative_animation_is_capped_below_the_configured_animation_rate() {
     let _idle_animation = IdleAnimationEnvGuard::enable();
-    // Pin the tier: the auto-detected one depends on host load, and a
-    // Reduced/Minimal host legitimately disables the decorative animation.
     crate::perf::pin_full_profile_for_tests();
     let policy = full_tier_policy();
     assert_eq!(
@@ -207,7 +199,6 @@ fn the_decorative_animation_is_capped_below_the_configured_animation_rate() {
         interval > configured,
         "the decoration must not run at the full configured rate (got {interval:?})"
     );
-    // Still smooth enough to read as motion rather than stepping.
     assert!(
         interval <= Duration::from_millis(40),
         "the decoration must still look like motion (got {interval:?})"
@@ -219,8 +210,6 @@ fn the_decorative_animation_is_capped_below_the_configured_animation_rate() {
 #[test]
 fn a_lower_configured_animation_rate_is_respected() {
     let _idle_animation = IdleAnimationEnvGuard::enable();
-    // Pin the tier: the auto-detected one depends on host load, and a
-    // Reduced/Minimal host legitimately disables the decorative animation.
     crate::perf::pin_full_profile_for_tests();
     let mut policy = full_tier_policy();
     policy.animation_fps = 10;

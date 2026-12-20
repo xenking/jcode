@@ -69,8 +69,6 @@ def run(binary: str, session: str, fps: int | None, window_s: float,
         client = flick.launch(binary, env, session, cmd_path, resp_path)
         if not flick.settle(cmd_path, resp_path, timeout_s=90.0):
             return {"fps": fps, "error": "client never came up"}
-        # Let the launch burst (config parse, catalog, memory index) drain so it
-        # is not attributed to the animation.
         time.sleep(9.0)
 
         def anim_counters() -> tuple[int, dict]:
@@ -88,7 +86,6 @@ def run(binary: str, session: str, fps: int | None, window_s: float,
         partial1, _ = anim_counters()
         cpu1 = cpu_seconds(client.proc.pid)
 
-        # Keystroke latency under exactly this animation load.
         lat: list[float] = []
         for ch in "the quick brown fox jumps":
             mark = len(client.output_events)

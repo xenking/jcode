@@ -21,7 +21,6 @@ fn resize_snaps_tail_follow_to_new_bottom_without_animating() {
     app.auto_scroll_paused = false;
     app.scroll_offset = 0;
 
-    // Establish the resolved position while following the tail at 100 columns.
     render_and_snap(&app, &mut wide_terminal);
     let wide_bottom = crate::tui::ui::last_resolved_chat_scroll();
     assert_eq!(
@@ -30,8 +29,6 @@ fn resize_snaps_tail_follow_to_new_bottom_without_animating() {
         "tail-follow should start pinned to the bottom"
     );
 
-    // No leftover snap: without the resize arming one, the narrow frame below
-    // takes the animated catch-up path and lands short of the bottom.
     let _ = crate::tui::ui::take_tail_follow_snap_request();
 
     // A resize event is the production signal that commits the new geometry.
@@ -55,9 +52,6 @@ fn resize_snaps_tail_follow_to_new_bottom_without_animating() {
         !crate::tui::ui::tail_catchup_active(),
         "a snap must not leave the catch-up animation running"
     );
-    // Observable outcome: the rendered transcript is showing its tail. The
-    // catch-up path lands up to a viewport short of the bottom, which hides the
-    // last lines.
     let chat = rendered_chat_area(&narrow_terminal);
     assert!(
         chat.contains("Intro line 60"),
@@ -92,7 +86,6 @@ fn debounced_resize_burst_arms_the_snap_on_its_trailing_frame() {
 
     let _ = crate::tui::ui::take_tail_follow_snap_request();
     assert!(app.should_redraw_after_resize());
-    // Consume the first event's snap so the render below isolates the flush.
     assert!(
         crate::tui::ui::take_tail_follow_snap_request(),
         "the first resize event must arm the snap"

@@ -39,7 +39,6 @@ def main():
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     sock.connect(DEBUG_SOCKET)
 
-    # Create a test session
     ok, output, err = send_cmd(sock, "create_session:/tmp/cache-test")
     if not ok:
         print(f"Failed to create session: {err}")
@@ -49,7 +48,6 @@ def main():
     session_id = session_data.get("session_id")
     print(f"Session: {session_id}\n")
 
-    # Define a multi-step task
     messages = [
         "List the files in /tmp and tell me how many there are.",
         "Now read the contents of /etc/hostname",
@@ -78,7 +76,6 @@ def main():
         print(f"Time: {elapsed:.2f}s")
         print(f"Response: {response[:200]}...")
 
-        # Get usage
         ok, usage_output, _ = send_cmd(sock, "usage", session_id)
         if ok:
             try:
@@ -99,7 +96,6 @@ def main():
                 print(f"  Cache read: {cache_read:,}")
                 print(f"  Cache creation: {cache_creation:,}")
 
-                # Calculate cache efficiency
                 total_input_this_turn = input_tokens + cache_read + cache_creation
                 if total_input_this_turn > 0:
                     cache_hit_rate = (cache_read / total_input_this_turn) * 100
@@ -108,7 +104,6 @@ def main():
             except json.JSONDecodeError:
                 print(f"Usage parse error: {usage_output}")
 
-    # Summary
     print(f"\n{'='*70}")
     print("SUMMARY")
     print("=" * 70)
@@ -123,11 +118,9 @@ def main():
         overall_cache_rate = (total_cache_read / total_all) * 100
         print(f"\nOverall cache hit rate: {overall_cache_rate:.1f}%")
 
-    # Effective tokens (cache reads at 10%)
     effective = total_input + (total_cache_read * 0.1) + total_output
     print(f"Effective tokens (cache @ 10%): {effective:,.0f}")
 
-    # Check for anomalies
     print(f"\n{'='*70}")
     print("ANALYSIS")
     print("=" * 70)
@@ -142,7 +135,6 @@ def main():
     if avg_non_cached > 1000:
         print("NOTE: High non-cached input suggests dynamic content or cache misses")
 
-    # Cleanup
     send_cmd(sock, f"destroy_session:{session_id}")
     sock.close()
 

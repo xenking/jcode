@@ -1,5 +1,3 @@
-// Scroll testing with rendering verification
-// ====================================================================
 
 /// Extract plain text from a TestBackend buffer after rendering.
 fn buffer_to_text(terminal: &ratatui::Terminal<ratatui::backend::TestBackend>) -> String {
@@ -15,7 +13,6 @@ fn buffer_to_text(terminal: &ratatui::Terminal<ratatui::backend::TestBackend>) -
         }
         lines.push(line.trim_end().to_string());
     }
-    // Trim trailing empty lines
     while lines.last().is_some_and(|l| l.is_empty()) {
         lines.pop();
     }
@@ -68,7 +65,6 @@ fn create_scroll_test_app(
     app.is_processing = false;
     app.streaming.streaming_text_mut().clear();
     app.status = ProcessingStatus::Idle;
-    // Set deterministic session name for snapshot stability
     app.session.short_name = Some("test".to_string());
 
     let backend = ratatui::backend::TestBackend::new(width, height);
@@ -1012,7 +1008,6 @@ fn test_images_do_not_drive_side_panel_visibility() {
             anchor: None,
         });
 
-    // Auto-hide bookkeeping is now a no-op for images.
     assert!(!app.update_pinned_images_auto_hide());
     assert!(app.pinned_images_auto_hide_deadline.is_none());
     assert!(!app.side_panel_user_hidden);
@@ -1229,7 +1224,6 @@ fn test_prompt_jump_ctrl_brackets() {
     let _render_lock = scroll_render_test_lock();
     let (mut app, mut terminal) = create_scroll_test_app(100, 30, 1, 20);
 
-    // Seed max scroll estimates before key handling.
     render_and_snap(&app, &mut terminal);
 
     assert_eq!(app.scroll_offset, 0);
@@ -1245,10 +1239,6 @@ fn test_prompt_jump_ctrl_brackets() {
         .unwrap();
     assert!(app.scroll_offset <= after_up);
 }
-
-// NOTE: test_prompt_jump_ctrl_digits_by_recency was removed because it relied on
-// pre-render prompt positions that no longer exist. The render-based version
-// test_prompt_jump_ctrl_digit_is_recency_rank_in_app covers this functionality.
 
 #[cfg(target_os = "macos")]
 #[test]
@@ -1327,9 +1317,6 @@ fn renderer_publishes_the_prepared_frame_as_geometry() {
 
 #[test]
 fn retained_frame_row_matches_the_rendered_screen() {
-    // Integration check across the draw boundary: a consumer outside `draw`
-    // resolves a row index against the retained frame, so that row has to be
-    // what is actually rendered at the top of the chat viewport.
     let _lock = scroll_render_test_lock();
     let (mut app, mut terminal) = create_scroll_test_app(100, 30, 0, 60);
     app.auto_scroll_paused = false;

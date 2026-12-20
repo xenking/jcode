@@ -100,9 +100,6 @@ struct Entry {
     append_messages: Vec<crate::session::StoredMessage>,
 }
 
-// Every save writes a complete metadata record. Require the non-optional
-// fields, notably is_debug. If title is null, backfilling it can require an
-// old prompt, so deliberately fall back to the normal loader in that case.
 #[cfg_attr(test, derive(Clone))]
 #[derive(Deserialize)]
 struct Metadata {
@@ -130,8 +127,6 @@ impl Metadata {
             model: session.model().map(field),
             working_dir: session.working_dir().map(field),
             _is_canary: session.is_canary(),
-            // Require a valid status when parsing a record but never retain
-            // an arbitrary error payload in the display metadata cache.
             _status: Default::default(),
             is_debug: session.is_debug(),
             saved: session.is_saved(),
@@ -244,8 +239,6 @@ impl Cursor {
                 crate::logging::debug("Mobile journal needs a full reload after an invalid entry");
                 return None;
             };
-            // Stale or duplicate entries, torn writes and image decay require
-            // the canonical loader's repair, dedupe and visibility policies.
             if entry.meta.is_debug || entry.meta.updated_at <= self.meta.updated_at {
                 return None;
             }

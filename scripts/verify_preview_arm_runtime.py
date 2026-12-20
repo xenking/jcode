@@ -39,7 +39,6 @@ def verify(archive, version):
         result = subprocess.run(args + ["--version"], check=True, text=True,
                                 capture_output=True, timeout=60)
         print(result.stdout, end="")
-        # Bound both ends so preview.12 cannot accept preview.123 or .12-extra.
         if not re.search(r"(?<![\w.-])v?" + re.escape(version.lstrip("v"))
                          + r"(?![\w.-])", result.stdout):
             raise ValueError("uploaded ARM archive has the wrong preview version")

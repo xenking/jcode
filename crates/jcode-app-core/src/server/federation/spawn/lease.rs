@@ -123,14 +123,11 @@ mod tests {
     fn lease_is_anchored_at_challenge_start_and_expires_without_renewal() {
         let mut lease = Lease::new(ms(10_000));
         lease.begin(1, ms(1_000));
-        // A delayed answer still ends at challenge_start + L, not receipt + L.
         assert!(lease.accept(1, ms(4_000)));
         assert_eq!(lease.deadline(), Some(ms(11_000)));
         assert!(lease.live(ms(10_999)));
         assert!(!lease.live(ms(11_000)));
-        // A second answer for the same one-shot challenge is refused.
         assert!(!lease.accept(1, ms(4_500)));
-        // An answer arriving after the challenge bound grants nothing.
         lease.begin(2, ms(20_000));
         assert!(!lease.accept(2, ms(30_001)));
         assert!(!lease.live(ms(30_001)));
@@ -139,18 +136,15 @@ mod tests {
     #[test]
     fn expired_lease_starts_no_turn_and_renewal_runs_the_deferred_turn_once() {
         let mut gate = TurnGate::new(ms(10_000));
-        // Before any answer the lease is not live: the wake is deferred.
         assert!(!gate.wake_arrives(ms(500)));
         assert_eq!(gate.deferred(), 1);
         assert_eq!(gate.turns_started, 0);
         assert!(gate.renew(1, ms(1_000)));
         assert_eq!(gate.turns_started, 1, "the deferred turn runs once");
         assert_eq!(gate.deferred(), 0);
-        // After expiry a new wake parks again.
         assert!(!gate.wake_arrives(ms(11_000)));
         assert_eq!(gate.deferred(), 1);
         assert_eq!(gate.turns_started, 1);
-        // Renewal resumes it once, never twice for the same wake.
         assert!(gate.renew(2, ms(12_000)));
         assert_eq!(gate.turns_started, 2);
         assert_eq!(gate.deferred(), 0);

@@ -102,7 +102,6 @@ def _load_openrouter_key() -> str | None:
             line = line.strip()
             if not line or line.startswith("#"):
                 continue
-            # Support both "KEY=value" and bare "value" formats.
             if "=" in line:
                 _, _, value = line.partition("=")
                 value = value.strip().strip('"').strip("'")

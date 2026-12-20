@@ -492,8 +492,6 @@ pub fn embedded_substitutions(command: &str) -> Vec<String> {
                 }
                 body.push_str(raw);
             }
-            // An unquoted heredoc body still expands `$(...)` and backticks,
-            // but quotes inside it are literal text.
             if !quoted {
                 scan_substitutions(&body, false, &mut found);
             }
@@ -648,7 +646,6 @@ fn heredoc_delimiters(line: &str) -> Vec<(String, bool, bool)> {
         }
 
         index += 2;
-        // `<<<` is a here-string, not a multiline heredoc.
         if bytes.get(index) == Some(&b'<') {
             index += 1;
             continue;

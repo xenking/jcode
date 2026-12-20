@@ -162,7 +162,6 @@ impl ServerRuntime {
                 };
                 match accepted {
                     Ok((stream, _)) => {
-                        // Debug clients do not participate in idle-timeout accounting.
                         if !runtime
                             .spawn_debug_client_task(stream, server_start_time)
                             .await
@@ -198,8 +197,6 @@ impl ServerRuntime {
                         "Gateway client connected: {} ({})",
                         gw_client.device_name, gw_client.device_id
                     ));
-                    // Preserve prior behavior: gateway sessions do not nudge the
-                    // ambient runner on disconnect.
                     if !runtime.spawn_gateway_client_task(gw_client).await {
                         runtime.decrement_client_count().await;
                         break;
@@ -627,7 +624,6 @@ mod tests {
         );
         drop(peer);
         let bound = if pipelined {
-            // Buffered request bytes hide EOF until the bounded wait expires.
             tokio::time::pause();
             Duration::from_secs(31)
         } else {

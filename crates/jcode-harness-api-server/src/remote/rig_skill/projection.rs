@@ -87,8 +87,6 @@ fn parse_skill(wire: InstallRigSkill, scope: Scope) -> Result<InstallRequest, St
     if skill.version != 1 {
         return Err(format!("unsupported skill version {}", skill.version));
     }
-    // `required` only tells the sender how to treat a failure, so it is not
-    // read here: the install is the same either way.
     check_name(&skill.name)?;
     if skill.files.is_empty() || skill.files.len() > MAX_FILES {
         return Err(format!("a skill needs 1 to {MAX_FILES} files"));

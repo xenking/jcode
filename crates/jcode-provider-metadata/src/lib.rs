@@ -336,7 +336,7 @@ pub fn ip_addr_from_host(host: &str) -> Option<std::net::IpAddr> {
     )]
     match host.split('%').next()?.parse() {
         Ok(address) => Some(address),
-        Err(_) => None, // DNS names and malformed literals are not IP addresses.
+        Err(_) => None,
     }
 }
 
@@ -488,12 +488,10 @@ mod tests {
 
     #[test]
     fn resolve_login_provider_loose_matches_id_alias_and_display_name() {
-        // id
         assert_eq!(
             resolve_login_provider_loose("anthropic-api").map(|d| d.id),
             Some("anthropic-api")
         );
-        // alias
         assert_eq!(
             resolve_login_provider_loose("claude-api").map(|d| d.id),
             Some("anthropic-api")
@@ -503,12 +501,10 @@ mod tests {
             resolve_login_provider_loose("Anthropic API").map(|d| d.id),
             Some("anthropic-api")
         );
-        // display name is matched case-insensitively
         assert_eq!(
             resolve_login_provider_loose("anthropic api").map(|d| d.id),
             Some("anthropic-api")
         );
-        // unknown input stays unresolved
         assert_eq!(resolve_login_provider_loose("not-a-provider"), None);
     }
 
@@ -542,7 +538,6 @@ mod tests {
         assert_eq!(provider, MUSE_SUBSCRIPTION_LOGIN_PROVIDER);
         assert_eq!(provider.auth_kind, LoginProviderAuthKind::DeviceCode);
         assert_eq!(provider.display_name, "Muse subscription (experimental)");
-        // The bare `muse` alias stays with pay-as-you-go meta-muse.
         assert_eq!(
             resolve_login_provider("muse").map(|provider| provider.id),
             Some("meta-muse")

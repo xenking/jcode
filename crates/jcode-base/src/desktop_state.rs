@@ -174,8 +174,6 @@ impl DesktopStateStore {
                     |row| row.get(0),
                 )
                 .optional()?;
-            // A repeat of what is stored (or deleting what is absent) is not a
-            // change: it must not wake every subscriber with a new revision.
             if stored.as_ref().is_some_and(|stored| *stored == encoded)
                 || (stored.is_none() && encoded.is_none())
             {
@@ -412,7 +410,6 @@ impl DesktopStateHub {
         if let Ok(PutOutcome::Applied { rev, changed }) = &outcome
             && !changed.is_empty()
         {
-            // No receiver is not an error: nobody is watching.
             let _ = self.changes.send(Arc::new(StateChange {
                 space: space.to_string(),
                 rev: *rev,
@@ -493,7 +490,6 @@ mod tests {
                 .collect::<Vec<_>>(),
             [("draft/p1", 2), ("draft/p2", 2)]
         );
-        // Spaces are independent.
         assert_eq!(store.snapshot("other").unwrap().rev, 0);
     }
 
@@ -510,7 +506,6 @@ mod tests {
                 .put("main", 1, &[set("draft/p1", draft("from B"))])
                 .unwrap(),
         );
-        // Client A is still based on revision 1.
         let outcome = store
             .put("main", 1, &[set("draft/p1", draft("from A"))])
             .unwrap()
@@ -520,7 +515,6 @@ mod tests {
         };
         assert_eq!((rev, full), (2, false));
         assert_eq!(entries[0].value, Some(draft("from B")));
-        // The refused put changed nothing.
         assert_eq!(
             store.snapshot("main").unwrap().entries[0].value,
             Some(draft("from B"))
@@ -648,7 +642,6 @@ mod tests {
             refused(store.put("main", 0, &[]).unwrap()),
             DesktopStateRejection::Invalid
         );
-        // One put cannot fill a space past its byte budget.
         let big = "x".repeat(3 * 1024 * 1024);
         let mut rev = 0;
         let mut last = DesktopStateRejection::Unavailable;
@@ -666,7 +659,6 @@ mod tests {
             }
         }
         assert_eq!(last, DesktopStateRejection::TooLarge);
-        // The refused put left no partial write behind.
         assert!(store.snapshot("main").unwrap().entries.len() < 6);
         assert_eq!(store.snapshot("bad space").map(|s| s.rev).unwrap_or(0), 0);
     }
@@ -722,7 +714,6 @@ mod tests {
             (1, 1, "laptop")
         );
         assert_eq!(pushed.entries[0].value, Some(draft("a")));
-        // An identical put and a conflict push nothing.
         put(2, 1, "a");
         assert!(matches!(put(2, 0, "other"), PutOutcome::Conflict { .. }));
         assert!(watcher.try_recv().is_err());

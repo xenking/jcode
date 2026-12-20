@@ -29,7 +29,6 @@ fn most_specific_model_pattern_wins() {
     let pick = |source: &str, model: &str| {
         configured_cost_override_with(&config, source, model).map(|cost| cost.input)
     };
-    // An exact id beats a prefix glob, which beats the catch-all.
     assert_eq!(
         pick("openai-compatible:opencode-go", "kimi-k2.5"),
         Some(Some(1.0))
@@ -78,10 +77,8 @@ fn cost_override_changes_the_priced_estimate_and_the_recorded_spend() {
     assert_eq!(estimate.output_price_per_mtok_micros, Some(2 * MTOK));
     assert_eq!(estimate.cache_read_price_per_mtok_micros, Some(MTOK / 2));
     let first = usage(source).expect("priced");
-    // 1M fresh x $1 + 1M out x $2 + 1M read x $0.5 + 1M write x $4.
     assert!((first - 7.5).abs() < 1e-9, "{first}");
 
-    // Spend is recorded under the exact account id of the active labelled key.
     crate::auth::save_labelled_api_key("opencode-go", "second", "sk-second").unwrap();
     crate::auth::set_active_api_key_account("opencode-go", Some("second")).unwrap();
     record_for_active_key(source, first);
@@ -91,7 +88,6 @@ fn cost_override_changes_the_priced_estimate_and_the_recorded_spend() {
     assert!((recorded.all_time_usd - 7.5).abs() < 1e-9, "{recorded:?}");
     assert!(crate::provider_activity::spend_snapshot(source).is_none());
 
-    // Doubling the configured prices doubles what gets recorded next.
     write_config(
         r#"
         [api_key_profiles.opencode-go.costs."kimi-k2.5"]
@@ -107,7 +103,6 @@ fn cost_override_changes_the_priced_estimate_and_the_recorded_spend() {
     let recorded = crate::provider_activity::spend_snapshot_for_account(&account).unwrap();
     assert!((recorded.all_time_usd - 22.5).abs() < 1e-9, "{recorded:?}");
 
-    // Back on the unlabelled key, spend lands under the original source key.
     crate::auth::set_active_api_key_account("opencode-go", None).unwrap_or_else(|_| {
         // No unlabelled key exists in this sandbox: drop the label instead.
         crate::auth::remove_labelled_api_key("opencode-go", "second").unwrap();
@@ -130,8 +125,6 @@ fn partial_override_keeps_the_rest_of_the_catalog_price() {
         output = 3.0
         "#,
     );
-    // Nothing else prices this route, so an override with no input price
-    // cannot invent one.
     assert!(metered_pricing_for_source("my-gateway", "model-x").is_none());
 
     write_config(

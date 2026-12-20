@@ -163,7 +163,6 @@ pub(crate) fn run_migrate(
             todos_sha256: None,
         });
     }
-    // Dry runs have no persistent transaction and never fence source leases.
     let temporary = tempfile::tempdir()?;
     let stage = if dry_run {
         temporary.path().to_path_buf()
@@ -344,8 +343,6 @@ fn finish_activation(
     host: &str,
 ) -> Result<MoveReport> {
     let group = &journal.group;
-    // Even partially written source fences are completed before retrying a
-    // possibly successful remote activation. Never resurrect a source member.
     mark_members(group)?;
     for member in &group.members {
         write_lease(&member_lease(member, Some(host.to_owned())))?;

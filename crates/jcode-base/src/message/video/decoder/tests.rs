@@ -97,8 +97,6 @@ fn video_probe_falls_back_to_track_duration_but_never_wraps_dimensions() {
     assert!(Source::from_probe(&probe).is_err());
 }
 
-// No checked-in media or network fixtures. Hosted builds without ffmpeg still
-// exercise the parser tests. Local runs exercise the real executable boundary.
 async fn fixture(silent: bool) -> Option<Vec<u8>> {
     for tool in [Tool::Probe, Tool::Decode] {
         let path = tool.executable().ok()?;

@@ -3,8 +3,6 @@ use crate::serverless::gateway::client_view::{Action, Choice, Header, MAX_ACTION
 use crate::serverless_client::{SERVERLESS_RUNTIME_ENV, SERVERLESS_TENANT_ENV};
 use ratatui::{Terminal, backend::TestBackend};
 
-// Use real draw, command and session-switch paths, but no grant, telemetry
-// upload, or connection to a daemon. The test publisher is a local watch.
 fn with_hosted_ui(f: impl FnOnce(&mut App, &mut Terminal<TestBackend>)) {
     with_temp_jcode_home(|| {
         let _offline = EnvRestoreGuard::set("JCODE_NO_TELEMETRY", "1");

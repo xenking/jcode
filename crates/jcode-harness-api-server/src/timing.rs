@@ -30,7 +30,6 @@ pub fn log(line: &str) {
         {
             diag!("Cannot create API timing log directory: {error}");
         }
-        // Keep one previous generation instead of growing forever.
         if std::fs::metadata(&path).is_ok_and(|m| m.len() > MAX_BYTES)
             && let Err(error) = std::fs::rename(&path, path.with_extension("log.1"))
         {

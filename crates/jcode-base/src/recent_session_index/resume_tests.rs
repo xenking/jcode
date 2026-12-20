@@ -109,7 +109,6 @@ fn generic_metadata_upsert_invalidates_all_resume_fields() -> Result<()> {
         assert_eq!(fields, (None, None, None));
         Ok(())
     })?;
-    // A subsequent real session save makes the row usable again.
     session.save()?;
     assert!(resume_entries()?.contains_key(session.id()));
     Ok(())
@@ -166,7 +165,6 @@ fn malformed_timestamp_does_not_discard_other_resume_entries() -> Result<()> {
         assert!(entries.contains_key(healthy.id()));
         assert!(!entries.contains_key(corrupt.id()));
     }
-    // Skipped rows remain recoverable from the authoritative snapshot.
     assert_eq!(
         crate::session::find_session_by_name_or_id("Corrupt title")?,
         corrupt.id()
@@ -179,7 +177,6 @@ fn malformed_timestamp_does_not_discard_other_resume_entries() -> Result<()> {
 fn concurrent_schema_migrations_are_idempotent() -> Result<()> {
     let home = tempfile::tempdir()?;
     let path = home.path().join("index.sqlite3");
-    // Initialize WAL before racing the additive migrations themselves.
     let connection = Connection::open(&path)?;
     connection.execute_batch(
         "PRAGMA journal_mode=WAL;

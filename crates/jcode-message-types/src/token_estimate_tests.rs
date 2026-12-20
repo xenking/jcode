@@ -150,7 +150,6 @@ fn growing_text_never_shrinks_and_concatenation_is_additive() {
             let (a, b) = (fixture_text(&fixtures, a), fixture_text(&fixtures, b));
             let joined = estimate_text(family, &format!("{a}\n{b}"));
             let apart = estimate_text(family, &a) + estimate_text(family, &b);
-            // One newline between them, plus rounding of each part.
             assert!(
                 joined.abs_diff(apart) <= 3,
                 "{family:?}: {joined} vs {apart}"

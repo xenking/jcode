@@ -1042,8 +1042,6 @@ impl BedrockProvider {
             let resp = match page {
                 Ok(resp) => resp,
                 Err(err) => {
-                    // Never replace a complete warm profile catalog with the
-                    // prefix of a paginated response after a later-page error.
                     if received_profile_page {
                         return Err(anyhow::anyhow!(Self::classify_error_message(
                             &Self::sdk_error_message(&err)
@@ -1225,8 +1223,6 @@ impl Provider for BedrockProvider {
             }
             let mut stream = resp.stream;
             let mut current_tool: Option<(String, String, String)> = None;
-            // Converse delivers usage metadata *after* MessageStop. A caller
-            // may stop polling at MessageEnd, so defer it until metadata lands.
             let mut stop_reason = None;
             let mut usage = None;
             loop {

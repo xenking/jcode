@@ -85,7 +85,6 @@ fn strip_cache_control(mut value: Value) -> Value {
 
 #[test]
 fn effort_change_keeps_top_level_and_replays_a_stable_control() {
-    // Turn 1 at medium.
     let mut history = vec![user("one")];
     let (plan1, wire1) = request(&history, "medium");
     assert_eq!(plan1.top_level, "medium");
@@ -99,7 +98,6 @@ fn effort_change_keeps_top_level_and_replays_a_stable_control() {
     );
     history.push(assistant("first", Some(&plan1.record)));
 
-    // Turn 2 after switching to high.
     history.push(user("two"));
     let (plan2, wire2) = request(&history, "high");
     assert_eq!(
@@ -125,8 +123,6 @@ fn effort_change_keeps_top_level_and_replays_a_stable_control() {
     );
     history.push(assistant("second", Some(&plan2.record)));
 
-    // Turn 3 at high: the control stays exactly where turn 2 put it, and no
-    // new one is added.
     history.push(user("three"));
     let (plan3, wire3) = request(&history, "high");
     assert_eq!(plan3.top_level, "medium");
@@ -141,7 +137,6 @@ fn effort_change_keeps_top_level_and_replays_a_stable_control() {
         1
     );
 
-    // Restart: a fresh planner over the persisted history derives the same request.
     let (replanned, rewire) = request(&history, "high");
     assert_eq!(replanned, plan3);
     assert_eq!(rewire, wire3);
@@ -175,12 +170,10 @@ fn control_mid_tool_loop_lands_after_the_tool_result() {
 fn turn_control_precedes_injected_trailing_user_messages() {
     let first = plan_effort_controls(&[user("a")], MODEL, Some("low")).unwrap();
     let base = vec![user("a"), assistant("ok", Some(&first.record)), user("b")];
-    // The request that made the change also carried an unsaved memory message.
     let mut sent = base.clone();
     sent.push(user("<memory>"));
     let at_change = plan_effort_controls(&sent, MODEL, Some("high")).unwrap();
     assert_eq!(at_change.inserts, vec![(2, "high".to_string())]);
-    // Persisted history drops the memory message; the slot is unchanged.
     let mut later = base;
     later.push(assistant("done", Some(&at_change.record)));
     later.push(user("c"));

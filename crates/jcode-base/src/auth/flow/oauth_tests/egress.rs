@@ -29,7 +29,6 @@ async fn openai_refresh_follows_the_accounts_egress() {
         }
     };
 
-    // (a) The assigned account refreshes through its proxy.
     let tokens = refresh("work").await.unwrap();
     assert_eq!(tokens.access_token, "at");
     assert!(
@@ -39,7 +38,6 @@ async fn openai_refresh_follows_the_accounts_egress() {
     );
     assert_eq!(upstream.count(), 1);
 
-    // (b) Another account refreshes directly.
     refresh("solo").await.unwrap();
     assert_eq!(proxy.seen().len(), 1);
     assert_eq!(upstream.count(), 2);

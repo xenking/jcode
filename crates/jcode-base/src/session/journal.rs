@@ -301,7 +301,6 @@ impl Session {
         self.status = meta.status;
         self.last_pid = meta.last_pid;
         self.last_active_at = meta.last_active_at;
-        // Pre-cache-expiry journals did not record these timestamps.
         self.last_provider_request_at = meta
             .last_provider_request_at
             .or(self.last_provider_request_at);

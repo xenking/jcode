@@ -251,7 +251,6 @@ fn canonical_compaction_model_id(value: &str) -> String {
     if let Some((_, rest)) = v.rsplit_once('/') {
         v = rest.to_string();
     }
-    // `route:model` or `model:effort`; keep the part that looks like a model id.
     let parts: Vec<&str> = v
         .split(':')
         .map(str::trim)

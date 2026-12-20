@@ -12,8 +12,6 @@ mod guided_choice_events {
 
     fn with_choices(f: impl FnOnce(&mut App)) {
         with_temp_jcode_home(|| {
-            // Only the in-memory observer is enabled. Keep the separate setup
-            // milestone telemetry off and run without an async login runtime.
             let _offline = EnvRestoreGuard::set("JCODE_NO_TELEMETRY", "1");
             let mut app = onboarding_test_app();
             app.capture_setup_for_test();
@@ -41,7 +39,6 @@ mod guided_choice_events {
             app.onboarding_flow = Some(OnboardingFlow::begin_at_login(Some(review())));
             press(app, &[Right, Enter, Down, Enter]);
             assert_eq!(app.setup_choices(), [Choice::ImportLess]);
-            // Importing the remaining row fails cleanly without an async runtime.
             press(app, &[Char('c')]);
             assert_eq!(
                 app.setup_choices(),

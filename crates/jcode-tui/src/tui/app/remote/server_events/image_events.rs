@@ -39,8 +39,6 @@ pub(super) fn handle_user_image_ids(
         }
         app.replace_display_message_content(index, display);
     } else if image_catalog::contains_markers(&original_content) {
-        // Peer-forwarded images have no local composer slot or echoed prompt.
-        // History owns the receiving prompt and its user-image anchors.
         remote.request_forwarded_image_history(true);
     }
 }

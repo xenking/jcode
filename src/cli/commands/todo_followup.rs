@@ -64,7 +64,6 @@ impl RunDeliveryBudget {
         goals: impl FnOnce() -> anyhow::Result<Vec<crate::todo::TodoGoal>>,
         turn_limit_reached: bool,
     ) -> anyhow::Result<Option<Result<String, &'static str>>> {
-        // Existing incomplete-work and pause handling takes precedence.
         if todos.iter().any(crate::todo::is_incomplete_todo) {
             return Ok(None);
         }
@@ -121,7 +120,6 @@ pub(super) fn run_actionable_todos(
         .iter()
         .filter(|todo| {
             !crate::todo::is_incomplete_todo(todo)
-                // Handed to a swarm worker: the owner works it and reports back.
                 || (!crate::todo::todo_assigned_elsewhere(todo, session_id)
                     && !crate::todo::todo_requires_user_auth(todo)
                     && !crate::todo::todo_goal_cannot_complete(todo, &goals)
@@ -251,7 +249,6 @@ pub(super) async fn prepare_run_todo_follow_up(
                 id,
                 session_id,
             ) {
-                // This CLI owns continuation, just as for process-backed jobs.
                 if let Err(error) =
                     crate::server::set_await_dependency_delivery(id, session_id, true, false)
                 {
@@ -275,8 +272,6 @@ pub(super) async fn prepare_run_todo_follow_up(
             .filter(|task| run_task_is_waitable(task, session_id))
             .collect();
         for task in &waiting {
-            // Prevent a second, daemon-owned turn for the same completion. Do this
-            // even for mixed work, whose independent todos remain actionable.
             if task.wake
                 && let Err(error) = manager
                     .update_delivery(&task.task_id, task.notify, false)
@@ -478,8 +473,6 @@ pub(super) fn build_run_auto_poke_follow_up_from_todos(
     if !quality_reviews_enabled {
         return None;
     }
-    // Verify the weak points before judging completion confidence: the digest
-    // may prompt work that changes those very assessments.
     if let Some(message) = gate_digest {
         return Some(RunAutoPokeFollowUp::GateDigest { message });
     }
@@ -519,8 +512,6 @@ pub(super) fn build_run_todo_validation_message(
         allow_confidence_spike_challenge && !crate::todo::spike_completed_todos(todos).is_empty();
 
     if !completion_confidence_needs_validation && !confidence_spike_detected {
-        // Nothing actionable: completing the loop with a generic summary just
-        // spends tokens on "all good" theater, so send nothing and end the run.
         return None;
     }
 
@@ -547,7 +538,6 @@ pub(super) fn run_turn_had_tool_calls<'a>(
     let Some(new) = new else {
         return true;
     };
-    // A `user_response` call is the turn's reply, not work.
     new.into_iter().any(|message| {
         message.content.iter().any(|block| {
             matches!(block, crate::message::ContentBlock::ToolUse { name, .. }

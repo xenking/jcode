@@ -404,8 +404,6 @@ fn returned_session_state_does_not_block_a_new_session() {
         .unwrap()
         .unwrap();
     let stage = incoming;
-    // The earlier session edited files on the cloud and was then returned:
-    // export recorded exactly this working state as its outgoing snapshot.
     std::fs::write(root.path().join("file.txt"), "returned cloud work\n").unwrap();
     std::fs::write(root.path().join("untracked.txt"), "also returned\n").unwrap();
     let returned = tempfile::tempdir().unwrap();

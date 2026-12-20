@@ -223,7 +223,6 @@ mod tests {
         use crossterm::event::{KeyCode, KeyModifiers};
         use ratatui::{Terminal, backend::TestBackend};
         let mut picker = SessionPicker::new(vec![session(1, 1), session(2, 1)]);
-        // Avoid filesystem probes: these previews are already available.
         for id in ["performance-1", "performance-2"] {
             picker
                 .preview_extras
@@ -259,7 +258,6 @@ mod tests {
             .unwrap();
         terminal.draw(|f| picker.render(f)).unwrap();
         assert_eq!(picker.debug_resume_latency()["started"], 2);
-        // Reseeding is not an input event, even if the selected row disappears.
         picker.reseed_grouped(Vec::new(), vec![session(3, 1)]);
         picker
             .preview_extras

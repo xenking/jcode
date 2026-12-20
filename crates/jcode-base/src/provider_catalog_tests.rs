@@ -301,8 +301,6 @@ fn auth_issue_lan_openai_compatible_bases_are_valid_for_local_model_servers() {
         normalize_api_base("http://[2001:db8::1]:8000/v1").as_deref(),
         Some("http://[2001:db8::1]:8000/v1")
     );
-    // A bare IP is a direct endpoint on one machine, so it needs no key by
-    // default, like loopback.
     assert!(api_base_uses_localhost("http://127.0.0.1:11434/v1"));
     assert!(api_base_uses_localhost("http://10.0.0.42:8080/v1"));
     assert!(api_base_uses_localhost("http://203.0.113.10:8080/v1"));
@@ -1038,7 +1036,6 @@ fn load_api_key_accepts_legacy_zai_key_name() {
 
 #[test]
 fn quality_tier_ranks_flagship_above_bare_above_cheap() {
-    // Flagship-marked ids (max/pro/opus/coder/large/huge-param) -> tier 2.
     assert_eq!(openai_compatible_model_quality_tier("qwen3-max"), 2);
     assert_eq!(openai_compatible_model_quality_tier("claude-opus-4-8"), 2);
     assert_eq!(openai_compatible_model_quality_tier("qwen3-coder-480b"), 2);
@@ -1048,13 +1045,11 @@ fn quality_tier_ranks_flagship_above_bare_above_cheap() {
         2
     );
 
-    // Bare frontier ids (no tier marker) -> tier 1.
     assert_eq!(openai_compatible_model_quality_tier("gpt-5.5"), 1);
     assert_eq!(openai_compatible_model_quality_tier("minimax-m2.7"), 1);
     assert_eq!(openai_compatible_model_quality_tier("kimi-k2.5"), 1);
     assert_eq!(openai_compatible_model_quality_tier("glm-4.6"), 1);
 
-    // Cheap/small/fast-marked ids -> tier 0.
     assert_eq!(openai_compatible_model_quality_tier("gpt-5.5-mini"), 0);
     assert_eq!(openai_compatible_model_quality_tier("deepseek-v4-flash"), 0);
     assert_eq!(openai_compatible_model_quality_tier("glm-4.6-air"), 0);
@@ -1068,7 +1063,6 @@ fn quality_tier_ranks_flagship_above_bare_above_cheap() {
     // whole-token matcher: `minimax` is not `mini`/`max`.
     assert_eq!(openai_compatible_model_quality_tier("minimax-m2.7"), 1);
 
-    // Flagship marker beats a co-occurring size token.
     assert_eq!(
         openai_compatible_model_quality_tier("qwen3-coder-30b-a3b"),
         2
@@ -1098,9 +1092,9 @@ fn newest_release_picker_prefers_strongest_tier_over_newest_cheap() {
     jcode_provider_openrouter::save_disk_cache_with_source_for_namespace(
         "deepseek",
         &[
-            mk("deepseek-v4-flash", 1_900_000_000), // newest, but cheap tier
-            mk("deepseek-v4", 1_850_000_000),       // bare frontier
-            mk("deepseek-v4-coder", 1_800_000_000), // flagship tier, oldest
+            mk("deepseek-v4-flash", 1_900_000_000),
+            mk("deepseek-v4", 1_850_000_000),
+            mk("deepseek-v4-coder", 1_800_000_000),
         ],
         Some("https://api.deepseek.com"),
     );
@@ -1178,12 +1172,11 @@ fn newest_release_picker_uses_recency_within_a_tier() {
         ..Default::default()
     };
 
-    // All same (bare frontier) tier: recency decides.
     jcode_provider_openrouter::save_disk_cache_with_source_for_namespace(
         "deepseek",
         &[
             mk("deepseek-v3", 1_700_000_000),
-            mk("deepseek-v4", 1_900_000_000), // newest within the same tier
+            mk("deepseek-v4", 1_900_000_000),
             mk("deepseek-v3.1", 1_800_000_000),
         ],
         Some("https://api.deepseek.com"),
@@ -1247,7 +1240,6 @@ fn every_static_profile_model_has_a_known_context_limit() {
 fn open_weight_family_context_limits_match_published_windows() {
     use jcode_provider_core::models::open_weight_family_context_limit as f;
 
-    // GLM family spelling variants across gateways.
     assert_eq!(f("glm-4.5"), Some(128_000));
     assert_eq!(f("glm-4.7"), Some(200_000));
     assert_eq!(f("zai-org/glm-4.7"), Some(200_000));
@@ -1257,7 +1249,6 @@ fn open_weight_family_context_limits_match_published_windows() {
     assert_eq!(f("zai-glm-5-1"), Some(200_000));
     assert_eq!(f("glm-5.2"), Some(1_000_000));
 
-    // Other open-weight families.
     assert_eq!(f("kimi-k2.5"), Some(262_144));
     assert_eq!(f("minimax-m2.7"), Some(204_800));
     assert_eq!(f("mimo-v2.5"), Some(262_144));

@@ -71,16 +71,12 @@ impl SessionPicker {
             }
         }
         self.preview_extras.retain(|id, _| unchanged.contains(id));
-        // A fresh scan is also an opportunity to retry a previously unreadable
-        // transcript, rather than keeping a permanent failure for this picker.
         self.preview_load_failures.clear();
         if self
             .pending_preview_load
             .as_ref()
             .is_some_and(|pending| !unchanged.contains(&pending.session_id))
         {
-            // Dropping the receiver prevents an old in-flight read from being
-            // applied to a newer transcript with the same session ID.
             self.pending_preview_load = None;
         }
     }

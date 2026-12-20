@@ -331,8 +331,6 @@ impl<W: Wakes> Inbox<W> {
             return Reply::OutcomeUnknown { op };
         }
         log.last = record.accepted;
-        // Publish under the lock that allocated the cursor, so live events
-        // leave in cursor order.
         self.publish(sender, record.events().next());
         let delivery = record.delivery.clone();
         log.records.insert(op, record);

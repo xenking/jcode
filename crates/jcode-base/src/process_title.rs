@@ -255,8 +255,6 @@ mod tests {
             "Generated title (fox)"
         );
 
-        // A todo group is a lane label ("resume title sync"), so it only names
-        // sessions that have no generated title at all.
         let mut untitled = crate::session::Session::load(session_id).expect("load session");
         untitled.apply_titles(crate::session::Titles {
             title: None,

@@ -59,7 +59,6 @@ fn is_login_error(message: &str) -> bool {
         || message.contains("rejected the configured Authorization header")
 }
 
-// Used when no jcode home resolves (test builds refuse the real one).
 static MEMORY: Mutex<BTreeMap<String, FailureRecord>> = Mutex::new(BTreeMap::new());
 
 fn path() -> Option<PathBuf> {

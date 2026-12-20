@@ -52,7 +52,6 @@ fn remove_from_file(path: &Path) -> Result<bool> {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(err) => return Err(err).with_context(|| format!("reading {}", path.display())),
     };
-    // Cheap pre-check so unrelated (or unparseable) files are never rewritten.
     if !String::from_utf8_lossy(&bytes).contains(HOOK_COMMAND_MARKER) {
         return Ok(false);
     }

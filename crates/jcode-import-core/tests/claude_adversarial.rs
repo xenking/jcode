@@ -62,8 +62,6 @@ fn tool_result_array_text_imports_text() {
 
 #[test]
 fn tool_result_array_mixed_text_and_image_uses_placeholder_not_base64() {
-    // Array form with text + image. Target behavior: keep the text, replace the
-    // image with a compact "[image]" placeholder, and NEVER embed base64.
     let line = r#"{"type":"user","uuid":"u1","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":[{"type":"text","text":"hello"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"BASE64DATA"}}]}]}}"#;
     let content = first_tool_result_content(parse_ok(line));
     assert!(
@@ -111,8 +109,6 @@ fn tool_result_content_plain_string_still_supported() {
 
 #[test]
 fn tool_result_array_nested_content_string_blocks_preserved() {
-    // Some array blocks carry their text under a "content" string field rather
-    // than "text". Target: preserve that text too.
     let line = r#"{"type":"user","uuid":"u1","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":[{"type":"tool_result","content":"nested output"}]}]}}"#;
     let content = first_tool_result_content(parse_ok(line));
     assert!(
@@ -120,10 +116,6 @@ fn tool_result_array_nested_content_string_blocks_preserved() {
         "nested string content must survive, got {content:?}"
     );
 }
-
-// ---------------------------------------------------------------------------
-// Large base64 image: explicit memory-bloat guard (edge case 9)
-// ---------------------------------------------------------------------------
 
 #[test]
 fn large_base64_image_does_not_bloat_imported_text() {
@@ -146,10 +138,6 @@ fn large_base64_image_does_not_bloat_imported_text() {
     assert!(content.contains("screenshot"));
     assert!(content.contains("[image]"));
 }
-
-// ---------------------------------------------------------------------------
-// Edge case 2: thinking / redacted_thinking / unknown blocks
-// ---------------------------------------------------------------------------
 
 #[test]
 fn thinking_block_without_signature_parses() {
@@ -186,8 +174,6 @@ fn redacted_thinking_block_is_skipped_not_dropped() {
 
 #[test]
 fn unknown_block_type_does_not_drop_sibling_text() {
-    // An unknown block type (e.g. server_tool_use / web_search_tool_result)
-    // must degrade to Unknown and NOT cause the whole line to fail.
     let line = r#"{"type":"assistant","uuid":"a1","message":{"role":"assistant","content":[{"type":"server_tool_use","id":"s1","name":"web_search","input":{}},{"type":"text","text":"visible answer"}]}}"#;
     let entry = parse_ok(line);
     assert_eq!(
@@ -222,8 +208,6 @@ fn message_content_missing_defaults_to_empty() {
 
 #[test]
 fn entry_with_system_role_parses_but_is_excluded_from_ordering() {
-    // role/type = system should parse fine, but ordered_* only keeps
-    // user/assistant entries.
     let entries = vec![
         parse_ok(
             r#"{"type":"system","uuid":"sys","message":{"role":"system","content":"system notice"}}"#,
@@ -261,13 +245,8 @@ fn sidechain_entries_excluded_from_message_ordering() {
             r#"{"type":"assistant","uuid":"m2","parentUuid":"m1","message":{"role":"assistant","content":"main reply"}}"#,
         ),
     ];
-    // Sidechain s1 must not appear; main chain m1 -> m2 must.
     assert_eq!(ordered_uuids(&entries), vec![Some("m1"), Some("m2")]);
 }
-
-// ---------------------------------------------------------------------------
-// Edge case 5: parent_uuid chains - branching, cycles, multi-root, self-parent
-// ---------------------------------------------------------------------------
 
 #[test]
 fn parent_chain_cycle_does_not_infinite_loop_and_keeps_all() {
@@ -340,8 +319,6 @@ fn multiple_roots_all_preserved() {
 
 #[test]
 fn missing_root_orphan_chain_is_not_dropped() {
-    // All entries reference parents that do NOT exist among message entries.
-    // They should be treated as roots (orphans) and preserved, not dropped.
     let entries = vec![
         parse_ok(
             r#"{"type":"assistant","uuid":"o1","parentUuid":"ghost","message":{"role":"assistant","content":"O1"}}"#,
@@ -405,7 +382,6 @@ fn malformed_json_line_fails_to_parse_in_isolation() {
     // (validated at the importer level in the jcode-base integration test).
     assert!(parse("{this is not valid json}").is_err());
     assert!(parse("").is_err());
-    // ...but a well-formed line still parses.
     assert!(
         parse(r#"{"type":"user","uuid":"u1","message":{"role":"user","content":"ok"}}"#).is_ok()
     );

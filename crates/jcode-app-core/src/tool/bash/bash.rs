@@ -1074,7 +1074,6 @@ impl Tool for BashTool {
             }
         }
 
-        // Foreground execution with stdin detection
         let hint = file_edit_hint(&params.command);
         let mut output = self.execute_foreground(&params, &ctx).await?;
         if let Some(hint) = hint {
@@ -1095,7 +1094,6 @@ fn search_read_hint(session_id: &str, command: &str) -> Option<&'static str> {
     let policy = super::session_tool_policy(session_id);
     let sdk = super::sdk::config(session_id);
     let mut counts = super::read_hint::counts();
-    // Bound memory for direct invocations without Agent lifecycle registration.
     if counts.len() >= 4096 && !counts.contains_key(session_id) {
         return None;
     }
@@ -1238,8 +1236,6 @@ impl BashTool {
             .clone()
             .unwrap_or_else(|| params.command.clone());
         let title_for_work = title.clone();
-        // Track progress parsed from output so a timeout promotion starts the
-        // background task at the real percentage instead of 0%.
         let promoted_progress = std::sync::Arc::new(PromotedCommandProgress::default());
         let stdout_progress = std::sync::Arc::clone(&promoted_progress);
         let stderr_progress = std::sync::Arc::clone(&promoted_progress);
@@ -1266,8 +1262,6 @@ impl BashTool {
                     stderr_progress,
                 ));
 
-                // Commands are always non-interactive: stdin is /dev/null, so
-                // anything that reads it gets EOF immediately.
                 drop(stdin_handle);
 
                 let shutdown_requested = async {
@@ -1341,13 +1335,8 @@ impl BashTool {
                 }
             }
             Err(_) => {
-                // The command keeps running on purpose, so drop the kill guard
-                // with the work handle it no longer owns.
                 #[cfg(unix)]
                 process_group_guard.disarm();
-                // Timed out, but the command is still running. Instead of killing
-                // it, promote it to a background task so it keeps running, renders
-                // as a background-task card, and the agent is told where to find it.
                 let display_name =
                     summarize_background_command(params.intent.as_deref(), &params.command);
                 let info = self
@@ -1361,9 +1350,6 @@ impl BashTool {
                         work_handle,
                     )
                     .await;
-                // Route progress parsed from the still-running command's output
-                // to the new background task, including any update seen before
-                // promotion, so the task row shows real progress from the start.
                 promoted_progress.attach_task(&info.task_id).await;
 
                 let output = format!(
@@ -1594,8 +1580,6 @@ impl BashTool {
                         cmd.envs(cloud_environment);
                         cmd.envs(session_environment);
                         cmd.env("JCODE_SESSION_ID", &session_id_env);
-                        // build_shell_command runs the child in its own session
-                        // (setsid), so it is already its own process group leader.
                         cmd.kill_on_drop(true);
                         configure_background_command_stdio(&mut cmd);
                         if let Some(ref dir) = working_dir {
@@ -1607,7 +1591,6 @@ impl BashTool {
                         #[cfg(unix)]
                         let mut process_group_guard = ProcessGroupKillGuard::new(child.id());
 
-                        // Stream output to file
                         let mut file = tokio::fs::File::create(&output_path)
                             .await
                             .map_err(|e| anyhow::anyhow!("Failed to create output file: {}", e))?;
@@ -1692,7 +1675,6 @@ impl BashTool {
                         process_group_guard.disarm();
                         let exit_code = status.code();
 
-                        // Write final status line
                         let status_line = format!(
                             "\n--- Command finished with exit code: {} ---\n",
                             exit_code.unwrap_or(-1)

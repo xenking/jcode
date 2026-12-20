@@ -308,22 +308,16 @@ fn assess_segment(
             }
         }
     }
-    // Strip wrapper programs (`sudo`, `env`, `xargs`, ...) so the destructive
-    // verb underneath is the one we classify. Without this, any common prefix
-    // is a complete bypass.
     let words = command_words(tokens);
     let mut tokens = words.as_ref();
     while tokens.len() > 1
         && tokens.first().is_some_and(|token| {
             SHELL_CONTROL_PREFIXES.contains(&token.text.as_str())
-                // `{ rm -rf ~; }` and `! rm -rf ~` still run `rm`.
                 || matches!(token.text.as_str(), "{" | "!")
         })
     {
         tokens = &tokens[1..];
     }
-    // `X=1 rm -rf ~` puts an assignment where the program name belongs. Skip
-    // those words, or the destructive verb is never seen at all.
     while tokens.len() > 1 && assign::starts_with_assignment(tokens) {
         tokens = &tokens[1..];
     }
@@ -331,7 +325,6 @@ fn assess_segment(
     let mut chdir: Option<Option<std::path::PathBuf>> = None;
     loop {
         let Some(first) = tokens.first() else {
-            // Ran off the end while unwrapping: the payload is invisible.
             if let Some(wrapper) = wrapped_by {
                 findings.push(RiskFinding {
                     level: RiskLevel::Confirm,
@@ -348,8 +341,6 @@ fn assess_segment(
         if !WRAPPER_COMMANDS.contains(&name.as_str()) {
             break;
         }
-        // `command -v/-V` describes names, including names of wrappers. Only
-        // inspect the option prefix, never options belonging to its payload.
         if name == "command"
             && tokens
                 .iter()
@@ -362,14 +353,10 @@ fn assess_segment(
             return;
         }
         wrapped_by = Some(name.clone());
-        // Skip the wrapper plus its own options and `VAR=value` assignments,
-        // landing on the wrapped program. Options that take a separate value
-        // (`nice -n 10`, `timeout 5`) must consume that value too.
         let rest = &tokens[1..];
         let mut idx = 0;
         while idx < rest.len() {
             let token = &rest[idx];
-            // `env -C DIR` and `sudo -D DIR` run the program in DIR.
             let chdir_flag = match name.as_str() {
                 "env" => ["-C", "--chdir"],
                 "sudo" => ["-D", "--chdir"],
@@ -421,14 +408,11 @@ fn assess_segment(
             }
             if token.is_flag() {
                 idx += 1;
-                // A short flag known to take an argument consumes the next word.
                 if wrapper_flag_takes_value(&name, &token.text) && idx < rest.len() {
                     idx += 1;
                 }
                 continue;
             }
-            // A bare number is an operand of the wrapper itself (`timeout 5`),
-            // not the program to run.
             if token.text.chars().all(|c| c.is_ascii_digit() || c == '.') {
                 idx += 1;
                 continue;
@@ -459,7 +443,6 @@ fn assess_segment(
     };
 
     let Some(program) = tokens.first() else {
-        // A wrapper with nothing recognizable after it hides its payload.
         if let Some(wrapper) = wrapped_by {
             findings.push(RiskFinding {
                 level: RiskLevel::Confirm,
@@ -520,10 +503,6 @@ fn assess_segment(
         .filter(|t| !t.is_flag() && !t.is_operator)
         .collect();
 
-    // A destructive command fed by a pipe takes its operands from the previous
-    // command's output, which we cannot enumerate. `find ~ -type f | xargs rm`
-    // is a real deletion of home contents that neither segment reveals on its
-    // own, so escalate rather than trust the visible arguments.
     if triggered && tokens.first().is_some_and(|t| t.receives_pipe) {
         findings.push(RiskFinding {
             level: RiskLevel::Confirm,
@@ -536,8 +515,6 @@ fn assess_segment(
         });
     }
 
-    // A destructive program with no parsable target is more suspicious, not
-    // less: we could not see what it would touch.
     if triggered && targets.is_empty() {
         findings.push(RiskFinding {
             level: RiskLevel::Confirm,
@@ -550,13 +527,9 @@ fn assess_segment(
         return;
     }
 
-    // Flags belonging to a read-only command are not deletion flags. In
-    // particular, the `r` in `find -printf` must not turn a redirect into a
-    // recursive deletion.
     let recursive = triggered && tokens.iter().any(|t| t.is_recursive_flag());
 
     for target in targets {
-        // `dd`-style `key=value` operands hide the path from a naive scan.
         let raw = target
             .text
             .split_once('=')
@@ -670,10 +643,11 @@ fn discards_whole_tree(subcommand: &str, args: &[Token]) -> bool {
 }
 
 fn is_force_push_token(text: &str) -> bool {
-    matches!(text, "--force" | "--force-if-includes" | "--mirror" | "--delete")
-        || (text.starts_with('-') && !text.starts_with("--") && text[1..].contains('f'))
+    matches!(
+        text,
+        "--force" | "--force-if-includes" | "--mirror" | "--delete"
+    ) || (text.starts_with('-') && !text.starts_with("--") && text[1..].contains('f'))
         || text.starts_with("--force-with-lease")
-        // `push origin +main` is a forced refspec.
         || (text.starts_with('+') && text.len() > 1)
 }
 
@@ -740,7 +714,6 @@ fn assess_find(tokens: &[Token], ctx: &RiskContext, simple: bool, findings: &mut
                     1
                 };
             }
-            // These predicates consume literal data, not another action.
             "-name" | "-iname" | "-path" | "-ipath" | "-wholename" | "-iwholename" | "-regex"
             | "-iregex" | "-lname" | "-ilname" | "-printf" => index += 1,
             "-exec" | "-execdir" | "-ok" | "-okdir" => {
@@ -835,7 +808,6 @@ const READ_ONLY_FIND_PAYLOADS: &[&str] = &[
 /// or executes, so the program cannot be trusted as a `find` payload.
 fn find_payload_option_escapes(program: &str, args: &[&str]) -> bool {
     match program {
-        // `rg --pre COMMAND` runs a program for every file it searches.
         "rg" => args
             .iter()
             .any(|arg| *arg == "--pre" || arg.starts_with("--pre=")),

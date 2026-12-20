@@ -42,7 +42,6 @@ wait_for_build_slot() {
   done
 }
 
-# The staged copy wraps each published sync, merge, and install command.
 if [ "${1:-}" = --with-build-slot ]; then
   shift
   (($#)) || exit 2
@@ -375,7 +374,6 @@ if $ship && { $openbot_ship || [ "${action[3]}" = sync ]; } && [[ ${action[3]} =
   else
     printf '%s\n' "${after[3]}" > "$STATE/.openbot-ship-attempt-$id"
     mv "$STATE/.openbot-ship-attempt-$id" "$STATE/openbot-ship-attempt"
-    # The shipped script gets its own pinned checkout and cannot encounter the agent's edits.
     bot_ship_work="$WT/openbot-ship-$id"
     if source_git 3 fetch -q origin main && [ "$(source_git 3 rev-parse origin/main)" = "${after[3]}" ] &&
        source_git 3 worktree add --detach "$bot_ship_work" "${after[3]}" &&

@@ -88,7 +88,6 @@ pub(super) fn transcript(ctx: &TenantContext, id: &str) -> Result<StoredTranscri
     }
 }
 
-// Never import a checkpoint prompt, worker binding, system override or route.
 #[derive(Deserialize)]
 struct Checkpoint {
     tenant_id: String,
@@ -157,7 +156,6 @@ impl Settings {
         if let Some(settings) = Self::saved(ctx.store(), id)? {
             return Ok(settings);
         }
-        // A guessed ID or a checkpoint alone is not an existing Cloud session.
         ensure!(
             summary(ctx.store(), id, MAX_TRANSCRIPT)?.bytes != 0,
             super::UnknownSession
@@ -182,7 +180,6 @@ impl Settings {
         Ok(settings)
     }
 
-    // Serialize preference read/modify/write across overlapping gateway processes.
     pub fn lock(ctx: &TenantContext) -> Result<SettingsLock> {
         let lock = ctx
             .store()
@@ -248,7 +245,6 @@ impl Settings {
         let cp = checkpoint(ctx, id)?;
         ensure!(!cp.as_ref().is_some_and(|cp| cp.unfinished), BUSY);
         let saved = transcript_file(store, id)?.is_some();
-        // Retain routing and the directory even for a pre-mobile conversation.
         self.save(ctx, id)?;
         if cp.is_some() {
             store

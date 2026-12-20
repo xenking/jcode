@@ -173,7 +173,6 @@ fn aggregates_basic_totals() {
     assert_eq!(r.assistant_messages, 10);
     // read 6 + edit 2 + bash 4 + apply_patch 3 + agentgrep 7 + browser 1 = 23
     assert_eq!(r.total_tool_calls, 23);
-    // edit 2 + apply_patch 3 = 5
     assert_eq!(r.code_edits, 5);
     assert_eq!(r.commands_run, 4);
     assert_eq!(r.searches, 7);
@@ -231,7 +230,6 @@ fn renders_markdown_and_png() {
     assert!(svg.starts_with("<svg"));
     assert!(svg.contains("</text>"));
 
-    // PNG rendering depends on system fonts; ensure it produces a valid PNG.
     let png = render_png(&r).expect("png render");
     assert!(png.len() > 1000, "png too small: {}", png.len());
     assert_eq!(&png[1..4], b"PNG");

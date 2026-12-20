@@ -210,8 +210,6 @@ impl Attempt {
     }
 
     pub(super) fn rollback(&mut self, app: &mut App) {
-        // Inline fences differ from remote ones. Keep the common buffer reset
-        // but use the request-specific boundaries for transcript removal.
         app.attempt_committed_assistant_messages = 0;
         app.rollback_streaming_attempt();
         self.discard_drafts(app, true);

@@ -295,7 +295,6 @@ pub(super) fn env_hint(session_id: &str) -> String {
 
 pub(super) const SWARM_CHILD_PREFIX: &str = "gateway-swarm:::";
 
-// Pin the attached slot, not its current stream or the parent's mutable selection.
 pub(super) struct SwarmTarget {
     parent: String,
     name: String,

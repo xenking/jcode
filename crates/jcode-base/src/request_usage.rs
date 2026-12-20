@@ -288,7 +288,6 @@ mod tests {
         let path = dir.path().join("usage.sqlite3");
         record_at(&path, &request("r1", 0, 1000, None)).unwrap();
         record_at(&path, &request("r2", 1000, 40, None)).unwrap();
-        // A new process (the daemon restarted) keeps counting on the same file.
         record_at(
             &path,
             &request("r3", 200, 900, Some("input_prefix_changed")),
@@ -339,7 +338,6 @@ mod tests {
             (route.expected_rewrites, route.rewritten_tokens),
             (2, 220_000)
         );
-        // The ids the SQL list spells are exactly the ones the monitor calls expected.
         for id in ["compaction", "daily_rollover"] {
             assert!(crate::kv_cache_monitor::MissReason::id_is_expected_rewrite(
                 id

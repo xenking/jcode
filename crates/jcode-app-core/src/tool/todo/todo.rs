@@ -77,7 +77,6 @@ async fn prepare_background_dependencies(
             && !crate::todo::todo_status_is_cancelled(&todo.status)
             && !crate::todo::todo_requires_user_auth(todo);
         for id in &todo.waiting_on {
-            // Check before the manager constructs any filesystem path.
             if id.is_empty()
                 || !id
                     .bytes()
@@ -916,8 +915,6 @@ fn record_reframe_observations(
                 .understands_user_intent
                 .map(|state| state.as_str().to_string()),
         });
-        // Only on the first observation of the plan, so a persistently low
-        // assessment is reported once at turn end rather than on every write.
         let first_assessment = plan.understands_user_intent_history.len() <= 1;
         if first_assessment
             && plan
@@ -1278,8 +1275,6 @@ impl Tool for TodoTool {
         });
         schema["properties"]["add"]["items"]["properties"] = add_properties;
         schema["properties"]["add"]["items"]["additionalProperties"] = json!(false);
-        // Like update, phase items refer to add rather than repeating its
-        // fields. Runtime validation rejects unknown fields and membership.
         let item = json!({
             "type": "object",
             "required": ["name", "status", "priority", "confidence"],
@@ -1317,9 +1312,6 @@ impl Tool for TodoTool {
         schema["properties"]["add"]["description"] = json!(
             "Phase/lane inherit from after, matching lane/phase, or last todo; initial 1/default."
         );
-        // Item fields repeat across phases, add, and update, and every word is
-        // paid on every request. Describe them once, on add (the superset),
-        // and point the other two routes at it.
         let phase_items = &mut schema["properties"]["phases"]["items"]["properties"]["lanes"]["items"]
             ["properties"]["items"];
         phase_items["description"] = json!("As in add without placement or lane_* fields.");
@@ -1349,8 +1341,6 @@ impl TodoTool {
             .flatten();
         let model_view = view_path.as_deref().and_then(output::load_model_view);
         let first_echo = model_call && model_view.is_none();
-        // A receipt points at read_result, so it is only for sessions that
-        // can call it. Others keep the compact echo and its bare-todo hint.
         let receipt_base =
             model_view.filter(|_| crate::tool::session_allows_tool(&ctx.session_id, "read_result"));
         let stored_goals = load_goals(&ctx.session_id)?;
@@ -1368,7 +1358,6 @@ impl TodoTool {
             || params.plan.is_some();
         let operation = if is_write { "write" } else { "read" };
         let result = if is_write {
-            // Goals/plan-only writes keep the stored todo list.
             let mut todos = params.todos.unwrap_or_else(|| previous.clone());
             if let Some(todo) = todos.iter().find(|todo| {
                 crate::todo::todo_status_is_cancelled(&todo.status)
@@ -1463,17 +1452,12 @@ impl TodoTool {
                     };
                     crate::telemetry::record_todo_gate(kind);
                 }
-                // Best-effort: a failure to persist the observation log must not
-                // fail the todo write itself. The cost is a missing reminder.
                 if let Err(err) = append_gate_observations(&ctx.session_id, &observations) {
                     crate::logging::warn(&format!(
                         "[tool:todo] failed to record gate observations session_id={} error={}",
                         ctx.session_id, err
                     ));
                 }
-                // Assessment-only writes, especially quality-gate retries,
-                // should render the fields that changed instead of repeating an
-                // otherwise identical todo plan.
                 let assessment_only = todos == previous;
                 let goal_changes = goal_changes(&stored_goals, &goals);
                 let concise_goal_changes = assessment_only.then(|| goal_changes.clone());

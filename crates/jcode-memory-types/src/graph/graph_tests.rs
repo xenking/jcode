@@ -29,11 +29,9 @@ fn test_add_memory_with_tags() {
     let entry = make_test_memory("Uses tokio").with_tags(vec!["rust".into(), "async".into()]);
     let id = graph.add_memory(entry);
 
-    // Tags should be created
     assert!(graph.tags.contains_key("tag:rust"));
     assert!(graph.tags.contains_key("tag:async"));
 
-    // Edges should exist
     let edges = graph.get_edges(&id);
     assert_eq!(edges.len(), 2);
     assert!(edges.iter().any(|e| e.target == "tag:rust"));
@@ -148,9 +146,7 @@ fn test_node_and_edge_counts() {
     graph.add_memory(entry1);
     graph.add_memory(entry2);
 
-    // 2 memories + 2 tags = 4 nodes
     assert_eq!(graph.node_count(), 4);
-    // M1->t1, M2->t1, M2->t2 = 3 edges
     assert_eq!(graph.edge_count(), 3);
 }
 
@@ -158,22 +154,17 @@ fn test_node_and_edge_counts() {
 fn test_cascade_retrieval_through_tags() {
     let mut graph = MemoryGraph::new();
 
-    // Create: A --HasTag--> tag:rust <--HasTag-- B
-    //         A --HasTag--> tag:async <--HasTag-- C
     let id_a = graph
         .add_memory(make_test_memory("Memory A").with_tags(vec!["rust".into(), "async".into()]));
     let id_b = graph.add_memory(make_test_memory("Memory B").with_tags(vec!["rust".into()]));
     let id_c = graph.add_memory(make_test_memory("Memory C").with_tags(vec!["async".into()]));
 
-    // Start from A with score 1.0
     let results = graph.cascade_retrieve(std::slice::from_ref(&id_a), &[1.0], 2, 10);
 
-    // Should find A (seed), B (via rust tag), C (via async tag)
     assert!(results.iter().any(|(id, _)| id == &id_a));
     assert!(results.iter().any(|(id, _)| id == &id_b));
     assert!(results.iter().any(|(id, _)| id == &id_c));
 
-    // A should have highest score (seed)
     let a_score = results
         .iter()
         .find(|(id, _)| id == &id_a)
@@ -214,18 +205,15 @@ fn test_cascade_retrieval_respects_result_limit_and_order() {
 fn test_cascade_retrieval_respects_depth() {
     let mut graph = MemoryGraph::new();
 
-    // Create chain: A --tag:t1--> B --tag:t2--> C --tag:t3--> D
     let id_a = graph.add_memory(make_test_memory("A").with_tags(vec!["t1".into()]));
     let id_b = graph.add_memory(make_test_memory("B").with_tags(vec!["t1".into(), "t2".into()]));
     let id_c = graph.add_memory(make_test_memory("C").with_tags(vec!["t2".into(), "t3".into()]));
     let _id_d = graph.add_memory(make_test_memory("D").with_tags(vec!["t3".into()]));
 
-    // Depth 1: should find A, B (via t1)
     let results_d1 = graph.cascade_retrieve(std::slice::from_ref(&id_a), &[1.0], 1, 10);
     assert!(results_d1.iter().any(|(id, _)| id == &id_a));
     assert!(results_d1.iter().any(|(id, _)| id == &id_b));
 
-    // Depth 2: should find A, B, C (via t1->t2)
     let results_d2 = graph.cascade_retrieve(std::slice::from_ref(&id_a), &[1.0], 2, 10);
     assert!(results_d2.iter().any(|(id, _)| id == &id_c));
 }
@@ -238,13 +226,11 @@ fn test_cascade_retrieval_via_relates_to() {
     let id_b = graph.add_memory(make_test_memory("Memory B"));
     let id_c = graph.add_memory(make_test_memory("Memory C"));
 
-    // A --RelatesTo(0.8)--> B --RelatesTo(0.7)--> C
     graph.link_memories(&id_a, &id_b, 0.8);
     graph.link_memories(&id_b, &id_c, 0.7);
 
     let results = graph.cascade_retrieve(std::slice::from_ref(&id_a), &[1.0], 2, 10);
 
-    // Should find all three
     assert!(results.iter().any(|(id, _)| id == &id_a));
     assert!(results.iter().any(|(id, _)| id == &id_b));
     assert!(results.iter().any(|(id, _)| id == &id_c));
@@ -257,54 +243,43 @@ fn test_migration_from_legacy() {
     old_store.add(make_test_memory("Memory 1").with_tags(vec!["tag1".into(), "tag2".into()]));
     old_store.add(make_test_memory("Memory 2").with_tags(vec!["tag1".into()]));
 
-    // Migrate
     let graph = MemoryGraph::from_legacy_store(old_store);
 
-    // Check version
     assert_eq!(graph.graph_version, GRAPH_VERSION);
 
-    // Check memories migrated
     assert_eq!(graph.memories.len(), 2);
 
-    // Check tags created
     assert!(graph.tags.contains_key("tag:tag1"));
     assert!(graph.tags.contains_key("tag:tag2"));
     assert_eq!(graph.tags.get("tag:tag1").unwrap().count, 2);
     assert_eq!(graph.tags.get("tag:tag2").unwrap().count, 1);
 
-    // Check edges exist
     let edges_total: usize = graph.edges.values().map(|v| v.len()).sum();
-    assert_eq!(edges_total, 3); // 2 edges for M1, 1 for M2
+    assert_eq!(edges_total, 3);
 }
 
 #[test]
 fn test_graph_serialization_roundtrip() {
     let mut graph = MemoryGraph::new();
 
-    // Add a memory with tags
     let entry = make_test_memory("Test memory").with_tags(vec!["rust".into()]);
     let id = graph.add_memory(entry);
 
-    // Manually add a tag edge to verify serialization
     graph.tag_memory(&id, "extra");
 
-    // Serialize
     let json = serde_json::to_string_pretty(&graph).expect("serialize");
     eprintln!("Serialized graph:\n{}", json);
 
-    // Check edges appear in JSON
     assert!(json.contains("\"edges\""), "JSON should contain edges key");
     assert!(
         json.contains("tag:rust") || json.contains("tag:extra"),
         "JSON should contain tag references"
     );
 
-    // Deserialize
     let parsed: MemoryGraph = serde_json::from_str(&json).expect("deserialize");
 
-    // Verify
     assert_eq!(parsed.memories.len(), 1);
-    assert_eq!(parsed.tags.len(), 2); // rust and extra
+    assert_eq!(parsed.tags.len(), 2);
     assert_eq!(
         parsed.edge_count(),
         graph.edge_count(),

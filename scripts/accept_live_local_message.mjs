@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Real own-account acceptance. No mock host, cloud attach, transfer or POST retry.
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { createConnection } from 'node:net'
@@ -118,8 +117,6 @@ async function main() {
   assert.equal(state.version, 1)
   assert.equal(state.working_dir, join(dir, 'workspace'))
   assert.match(state.session_id, /^session_[a-zA-Z0-9_-]+$/)
-  // `sessions` only enumerates connected UI clients. A successful targeted
-  // agent:info round trip proves this headless agent is registered in the daemon.
   checkpoint = 'registered-headless-agent'
   const info = JSON.parse(debug('agent:info', state.session_id))
   assert.equal(info.session.id, state.session_id, 'Dedicated session not registered in actual daemon')
@@ -137,7 +134,6 @@ async function main() {
     state.daemon_socket = created.socket
     state.phase = 'created'
     persist(state)
-    // Only the newly returned ID can be configured or messaged.
     debug('set_provider:openai', state.session_id)
     debug('set_model:gpt-6.1-sol', state.session_id)
     console.log(JSON.stringify({ phase: 'created', session_id: state.session_id, transport: 'normal-subscribe' }))
@@ -232,7 +228,7 @@ async function main() {
   assert.equal(state.phase, 'prepared', 'Never repeat an attempted enqueue, inspect saved evidence instead')
   state.phase = 'enqueue_attempted'
   state.prompt = prompt(state.token)
-  persist(state) // Persist BEFORE POST, including ambiguous network failures. Never auto-retry.
+  persist(state)
   const result = await api('/mobile/commands', { kind: 'message', session_id: state.session_id, text: state.prompt })
   const command = result.command
   assert.equal(result.host?.state, 'local', 'Enqueue must not wake a cloud host')

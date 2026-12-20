@@ -94,7 +94,6 @@ impl<'a> SkillReceipt<'a> {
             return None;
         }
         let handle = if let Some(notice) = tail.strip_prefix(": ") {
-            // Preview fragments are optional and never determine the displayed body.
             let first_line = notice.lines().next()?;
             first_line
                 .strip_suffix(". Use read_result.")
@@ -276,7 +275,6 @@ pub(in crate::session) fn link_inherited_snapshots(
                 }
                 let target = tool_result_dir(child.id())?;
                 fs::create_dir_all(&target)?;
-                // Each child owns its link even if the parent is later pruned.
                 match fs::hard_link(source, target.join(digest.as_ref())) {
                     Ok(()) => {}
                     Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}

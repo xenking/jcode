@@ -101,7 +101,6 @@ impl SessionPicker {
 
         let width_of =
             |spans: &[Span<'static>]| -> u16 { spans.iter().map(|s| s.width() as u16).sum() };
-        // "<review>   or   <start>"
         let side_by_side_width = width_of(&review) + 8 + width_of(&start);
         let row = |y: u16| Rect {
             x: inner.x,
@@ -177,11 +176,8 @@ impl SessionPicker {
         }
         self.reserved_panel_area = None;
 
-        // Build vertical constraints
         let mut v_constraints = Vec::new();
         if has_onboarding {
-            // Reserve ~20% of the height for the onboarding prompt and actions,
-            // clamped to a sensible band.
             let total = frame.area().height;
             let reserved = ((total as u32 * 20 / 100) as u16).clamp(7, total.saturating_sub(6));
             v_constraints.push(Constraint::Length(reserved.max(7)));
@@ -201,19 +197,16 @@ impl SessionPicker {
 
         let mut chunk_idx = 0;
 
-        // Render the onboarding band (prompt + action rows) if present.
         if has_onboarding {
             self.render_onboarding_band(frame, v_chunks[chunk_idx]);
             chunk_idx += 1;
         }
 
-        // Render banner if present
         if has_banner {
             self.render_crash_banner(frame, v_chunks[chunk_idx]);
             chunk_idx += 1;
         }
 
-        // Render search bar if active
         if has_search {
             let search_area = v_chunks[chunk_idx];
             chunk_idx += 1;
@@ -241,7 +234,6 @@ impl SessionPicker {
 
         let main_area = v_chunks[chunk_idx];
 
-        // Keep the transcript on the left and the session sidebar on the right.
         let chunks = Layout::default()
             .direction(Direction::Horizontal)
             .constraints([Constraint::Percentage(60), Constraint::Percentage(40)])

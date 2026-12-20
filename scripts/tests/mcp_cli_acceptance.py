@@ -307,7 +307,6 @@ def main():
                 require(not fixture.errors, 'HTTP fixture rejected request')
                 result = {'name': name, 'pass': True}
             except Exception as exc:
-                # Assertion messages are fixed strings. Never capture CLI output or urllib URLs.
                 result = {'name': name, 'pass': False,
                           'error': str(exc) if isinstance(exc, AssertionError) else type(exc).__name__}
             result['seconds'] = round(time.monotonic() - start, 4)

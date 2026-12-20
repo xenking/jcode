@@ -123,7 +123,6 @@ def print_history(history):
         content = msg.get('content', [])
         text = extract_text_from_content(content)[:80]
         
-        # Check for tool_use/tool_result
         has_tool_use = any(
             isinstance(b, dict) and b.get('type') == 'tool_use'
             for b in (content if isinstance(content, list) else [])
@@ -206,7 +205,6 @@ def test_soft_interrupt_during_streaming():
     print(f"Created session: {session_id}")
     
     try:
-        # Start a message that should take a moment
         result_q = queue_mod.Queue()
         thread = threading.Thread(
             target=send_message_async,
@@ -214,7 +212,6 @@ def test_soft_interrupt_during_streaming():
         )
         thread.start()
         
-        # Wait a moment for streaming to start, then queue interrupt
         time.sleep(1.0)
         print("Queueing soft interrupt: 'What is 5+5?'")
         ok = queue_interrupt(session_id, "What is 5+5? Just the number.")
@@ -223,7 +220,6 @@ def test_soft_interrupt_during_streaming():
         else:
             print("⚠️ Failed to queue interrupt (may have finished already)")
         
-        # Wait for message to complete
         thread.join(timeout=120)
         
         if thread.is_alive():
@@ -237,13 +233,11 @@ def test_soft_interrupt_during_streaming():
         
         print(f"Response: {output[:150]}...")
         
-        # Check history
         history = get_history(session_id)
         roles = [m.get('role') for m in history]
         print(f"\nHistory ({len(history)} messages):")
         print_history(history)
         
-        # Look for our interrupt message in history
         found_interrupt = False
         for msg in history:
             text = extract_text_from_content(msg.get('content', []))
@@ -255,14 +249,10 @@ def test_soft_interrupt_during_streaming():
             print("✅ Interrupt message found in history")
         else:
             print("⚠️ Interrupt might have arrived after response completed")
-            # This is OK - timing dependent
         
-        # The key check: message order should still be valid
-        # User messages should be followed by assistant messages
         valid_order = True
         for i in range(len(roles) - 1):
             if roles[i] == 'user' and roles[i+1] == 'user':
-                # Check if second user is tool_result
                 content = history[i+1].get('content', [])
                 is_tool_result = any(
                     isinstance(b, dict) and b.get('type') == 'tool_result'
@@ -300,7 +290,6 @@ def test_soft_interrupt_with_tools():
     print(f"Created session: {session_id}")
     
     try:
-        # Create a test file
         test_file = "/tmp/test_interrupt_tools.txt"
         with open(test_file, 'w') as f:
             f.write("apple\nbanana\ncherry\ndate\nelderberry")
@@ -313,12 +302,10 @@ def test_soft_interrupt_with_tools():
         )
         thread.start()
         
-        # Wait for tool execution to start, then queue interrupt
         time.sleep(0.5)
         print("Queueing soft interrupt: 'How many fruits are there?'")
         queue_interrupt(session_id, "How many fruits are there in total?")
         
-        # Wait for completion
         thread.join(timeout=180)
         
         if thread.is_alive():
@@ -335,12 +322,10 @@ def test_soft_interrupt_with_tools():
         
         print(f"Response: {output[:150]}...")
         
-        # Check history
         history = get_history(session_id)
         print(f"\nHistory ({len(history)} messages):")
         print_history(history)
         
-        # Verify tool was used
         has_tool_use = False
         for msg in history:
             content = msg.get('content', [])
@@ -354,7 +339,6 @@ def test_soft_interrupt_with_tools():
         else:
             print("⚠️ No tool use detected (AI may have guessed)")
         
-        # Check for our interrupt
         found_interrupt = False
         for msg in history:
             text = extract_text_from_content(msg.get('content', []))
@@ -390,7 +374,6 @@ def test_urgent_interrupt_skips_tools():
     print(f"Created session: {session_id}")
     
     try:
-        # Create multiple files so AI might try to read them all
         files = []
         for i in range(3):
             f = f"/tmp/test_urgent_{i}.txt"
@@ -398,7 +381,6 @@ def test_urgent_interrupt_skips_tools():
                 fp.write(f"Content of file {i}")
             files.append(f)
         
-        # Ask to read all files
         result_q = queue_mod.Queue()
         thread = threading.Thread(
             target=send_message_async,
@@ -406,15 +388,12 @@ def test_urgent_interrupt_skips_tools():
         )
         thread.start()
         
-        # Send urgent interrupt quickly
         time.sleep(0.3)
         print("Queueing URGENT interrupt: 'Stop! Just tell me hi.'")
         queue_interrupt(session_id, "Stop! Just tell me hi.", urgent=True)
         
-        # Wait
         thread.join(timeout=180)
         
-        # Cleanup files
         for f in files:
             if os.path.exists(f):
                 os.remove(f)
@@ -430,12 +409,10 @@ def test_urgent_interrupt_skips_tools():
         
         print(f"Response: {output[:150]}...")
         
-        # Check history
         history = get_history(session_id)
         print(f"\nHistory ({len(history)} messages):")
         print_history(history)
         
-        # Look for skipped tools
         found_skipped = False
         for msg in history:
             text = extract_text_from_content(msg.get('content', []))
@@ -469,7 +446,6 @@ def test_interrupt_during_long_response():
     print(f"Created session: {session_id}")
     
     try:
-        # Ask for something that takes time
         result_q = queue_mod.Queue()
         thread = threading.Thread(
             target=send_message_async,
@@ -477,14 +453,12 @@ def test_interrupt_during_long_response():
         )
         thread.start()
         
-        # Queue interrupt after a delay
         time.sleep(2.0)
         print("Queueing interrupt: 'STOP - just say OK'")
         ok = queue_interrupt(session_id, "STOP - just say 'OK' and nothing else.")
         if ok:
             print("✓ Interrupt queued")
         
-        # Wait for completion
         thread.join(timeout=180)
         
         if thread.is_alive():
@@ -496,12 +470,10 @@ def test_interrupt_during_long_response():
             print("❌ Message failed")
             return False
         
-        # Check history
         history = get_history(session_id)
         print(f"\nHistory ({len(history)} messages):")
         print_history(history)
         
-        # Look for our interrupt
         found_stop = False
         for msg in history:
             if msg.get('role') == 'user':
@@ -513,7 +485,6 @@ def test_interrupt_during_long_response():
         if found_stop:
             print("✅ Interrupt found in history")
             
-            # Verify order: first assistant response should come BEFORE the STOP message
             first_assistant_idx = None
             stop_idx = None
             for i, msg in enumerate(history):
@@ -533,7 +504,6 @@ def test_interrupt_during_long_response():
                     return False
         else:
             print("⚠️ Interrupt not found - response may have completed too fast")
-            # Not a failure, just timing
             return True
             
     finally:
@@ -555,7 +525,6 @@ def test_message_order_preserved():
     print(f"Created session: {session_id}")
     
     try:
-        # Send message
         result_q = queue_mod.Queue()
         thread = threading.Thread(
             target=send_message_async,
@@ -563,7 +532,6 @@ def test_message_order_preserved():
         )
         thread.start()
         
-        # Queue interrupt
         time.sleep(0.5)
         queue_interrupt(session_id, "Also write one about debugging.")
         
@@ -578,13 +546,10 @@ def test_message_order_preserved():
             print("❌ Failed")
             return False
         
-        # Check history
         history = get_history(session_id)
         print(f"\nHistory ({len(history)} messages):")
         print_history(history)
         
-        # Key check: find the interrupt message
-        # It should be AFTER an assistant message, not before
         interrupt_idx = None
         for i, msg in enumerate(history):
             text = extract_text_from_content(msg.get('content', []))
@@ -594,7 +559,6 @@ def test_message_order_preserved():
         
         if interrupt_idx is not None:
             print(f"Found interrupt at index {interrupt_idx}")
-            # Check what's before it
             if interrupt_idx > 0:
                 prev_role = history[interrupt_idx - 1].get('role')
                 if prev_role == 'assistant':
@@ -608,10 +572,9 @@ def test_message_order_preserved():
                 return False
         else:
             print("⚠️ Interrupt not found (may have arrived after completion)")
-            # Check general order
             roles = [m.get('role') for m in history]
             print(f"Roles: {roles}")
-            return True  # Can't verify but not a failure
+            return True
             
     finally:
         destroy_session(session_id)
@@ -647,7 +610,6 @@ def main():
             traceback.print_exc()
             results.append((name, False))
     
-    # Summary
     print("\n" + "="*60)
     print("SUMMARY")
     print("="*60)

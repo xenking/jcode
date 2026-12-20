@@ -50,7 +50,6 @@ def change_notes(repository, sha, tag, gh):
     highlights = []
     for pattern in (r"(?:feat(?:\([^)]*\))?!?:|add\b|implement\b)",
                     r"(?:fix(?:\([^)]*\))?!?:|fix\b|repair\b|resolve\b)"):
-        # Two recent titles per category keep the summary grounded and brief.
         highlights.extend([subject for _, subject in reversed(commits)
                            if re.match(pattern, subject, re.I)][:2])
     if highlights:
@@ -60,9 +59,7 @@ def change_notes(repository, sha, tag, gh):
             lines.append(f"- {literal}")
         lines.append("")
     lines.extend(["## Commits", ""])
-    # Newest commits first, so announcements lead with the latest changes.
     for index, (commit_sha, subject) in enumerate(reversed(commits)):
-        # Keep arbitrary commit titles literal, with no injected HTML/Markdown.
         subject = ''.join('\\' + char if char in '\\`*_{}[]()<>#' else char for char in subject)
         line = f"- [{commit_sha[:8]}](https://github.com/{repository}/commit/{commit_sha}) {subject}"
         if sum(len(item) + 1 for item in lines) + len(line) > 55000:

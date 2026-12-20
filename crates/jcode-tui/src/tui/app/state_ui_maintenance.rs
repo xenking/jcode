@@ -222,10 +222,7 @@ impl App {
 
         let action = ClientMaintenanceAction::Update;
         match status {
-            UpdateStatus::Checking => {
-                // Background update checks run at startup for normal sessions. Keep the
-                // UI quiet unless there is an update to report or work to perform.
-            }
+            UpdateStatus::Checking => {}
             UpdateStatus::Available { current, latest } => {
                 self.set_status_notice(format!("Update available: {} → {}", current, latest));
                 self.set_client_maintenance_message(
@@ -339,8 +336,6 @@ impl App {
         self.save_input_for_reload(&session_id);
         #[cfg(not(test))]
         if let Ok(now) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
-            // Survives exec and lets the replacement measure the complete period
-            // from the old client's final interactive state to its first frame.
             crate::env::set_var("JCODE_RELOAD_GAP_STARTED_MS", now.as_millis().to_string());
         }
         self.reload_requested = Some(session_id);

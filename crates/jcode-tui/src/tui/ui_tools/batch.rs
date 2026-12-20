@@ -81,8 +81,6 @@ impl<'a> ToolStatus<'a> {
                 && failure.is_none()
                 && !(tally.succeeded == 0 && tally.total() == children.len())
             {
-                // The footer is authoritative about failure, not about which
-                // of several missing sections it came from.
                 failure = Some("Batch reported a failure without a diagnostic".into());
             }
         }

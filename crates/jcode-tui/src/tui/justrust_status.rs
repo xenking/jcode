@@ -250,7 +250,6 @@ fn spawn_stream(
             if let Err(error) = stream(&program, &sender).await {
                 crate::logging::debug(&format!("Build status stream ended: {error:#}"));
             }
-            // Some(None) tells the poller the stream is gone.
             if sender.send(Some(None)).is_err() {
                 crate::logging::debug("Build status receiver closed");
             }
@@ -366,8 +365,6 @@ impl Poller {
             self.snapshot = None;
             self.next_start = Some(now + RETRY_INTERVAL);
         }
-        // A live stream's snapshot stays current until the next line: an
-        // active build prints every second, an idle one never needs to.
         self.row = self.snapshot.as_ref().and_then(|snapshot| {
             let age = self
                 .received

@@ -71,9 +71,6 @@ pub(super) fn classify_openai_model_unavailable(status: StatusCode, body: &str) 
         || lower.contains("unsupported model")
         || lower.contains("invalid model");
 
-    // A transient access check ("unable to verify model access right now,
-    // please retry") is not a denial. Recording it would make the next turn
-    // silently swap the user's selected model for a fallback.
     use crate::provider::is_transient_model_access_message;
     if !mentions_model || !unavailable || is_transient_model_access_message(&lower) {
         return None;
@@ -176,7 +173,6 @@ async fn collect_openai_sse_text(
         let bytes = chunk.context("Error reading SSE stream")?;
         buf.push_str(&String::from_utf8_lossy(&bytes));
 
-        // Process all complete lines in the buffer
         while let Some(newline_pos) = buf.find('\n') {
             let line = buf[..newline_pos].trim_end_matches('\r').to_string();
             buf = buf[newline_pos + 1..].to_string();

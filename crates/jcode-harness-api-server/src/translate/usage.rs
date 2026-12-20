@@ -21,8 +21,6 @@ impl TurnUsage {
     }
 
     pub(super) fn finish(&mut self, session_id: &str) -> Option<ServerFrame> {
-        // Wait for the actual turn terminal: a correction (including explicit
-        // zeroes) can still arrive after message_end. No receipt stays absent.
         if !matches!(std::mem::take(self), Self::Superseded) {
             return None;
         }
@@ -41,7 +39,6 @@ impl TurnUsage {
 }
 
 fn write_ttls(value: &Value) -> Option<CacheWriteTtls> {
-    // An incomplete split is unknown, not a zero count for the missing TTL.
     Some(CacheWriteTtls {
         five_minutes: value["five_minutes"].as_u64()?,
         one_hour: value["one_hour"].as_u64()?,

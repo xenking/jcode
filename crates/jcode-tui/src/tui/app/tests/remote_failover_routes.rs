@@ -219,8 +219,6 @@ fn test_remote_failover_first_generic_failure_is_instant_then_countdown_and_boun
         assert_eq!(app.display_messages().len(), count);
         assert_eq!(app.automatic_failover_targets.len(), 1);
 
-        // Simulate the acknowledged fallback failing. New targets wait rather
-        // than immediately chaining, even if they report definitive exhaustion.
         app.pending_automatic_failover_route = None;
         app.pending_fallback_resend = None;
         prompt.reason = "OAuth usage exhausted".into();
@@ -340,7 +338,6 @@ fn test_remote_generic_quota_error_arms_countdown_for_exact_pool_route() {
         let _guard = rt.enter();
         let (mut app, _remote) = remote_exact_failover_fixture();
         let payload = app.pending_provider_failover.take().unwrap().remote_resend;
-        // Discard the fixture's staged switch before testing a fresh error.
         app.automatic_failover_targets.clear();
         assert!(app.offer_fallback_after_error_with_payload(USAGE_EXHAUSTED_ERROR, payload));
         assert!(app.pending_fallback_offer.is_none());
@@ -821,7 +818,6 @@ fn test_generic_auto_fallback_skips_excluded_preferred_and_checks_source_pool() 
         let _guard = rt.enter();
         let (mut app, _remote) = remote_exact_failover_fixture();
         let payload = app.pending_provider_failover.take().unwrap().remote_resend;
-        // Discard the fixture's staged switch before testing a fresh error.
         app.automatic_failover_targets.clear();
         app.session.apply_route(crate::session::Route {
             route_api_method: Some("claude-api".into()),
@@ -890,7 +886,6 @@ fn test_generic_auto_fallback_respects_explicit_pool_account_order() {
         let _guard = rt.enter();
         let (mut app, _remote) = remote_exact_failover_fixture();
         let payload = app.pending_provider_failover.take().unwrap().remote_resend;
-        // Discard the fixture's staged switch before testing a fresh error.
         app.automatic_failover_targets.clear();
         let mut earlier_catalog_route = openai_oauth_route("gpt-5.4");
         earlier_catalog_route.api_method = "openai-oauth@openai-otter".into();
@@ -926,7 +921,6 @@ fn test_generic_quota_fallback_skips_exhausted_account_sibling_model() {
         let _guard = rt.enter();
         let (mut app, _remote) = remote_exact_failover_fixture();
         let payload = app.pending_provider_failover.take().unwrap().remote_resend;
-        // Discard the fixture's staged switch before testing a fresh error.
         app.automatic_failover_targets.clear();
         app.remote_provider_name = Some("OpenAI".into());
         app.remote_provider_model = Some("gpt-5.4".into());
@@ -1372,7 +1366,6 @@ fn test_remote_fallback_offer_accept_stages_switch_and_resends() {
         .expect("accept should stage the failed payload for resend");
     assert_eq!(staged.content, "hi");
 
-    // Server confirms the switch.
     app.pending_route_selection = None;
     app.remote_model_switch_in_flight = true;
     app.handle_server_event(
@@ -1392,7 +1385,6 @@ fn test_remote_fallback_offer_accept_stages_switch_and_resends() {
     );
     assert!(!app.remote_model_switch_in_flight);
 
-    // The followup dispatcher resends the failed payload on the new route.
     rt.block_on(remote::process_remote_followups(&mut app, &mut remote));
     assert!(app.pending_fallback_resend.is_none());
     assert!(app.is_processing, "resend should start a new turn");

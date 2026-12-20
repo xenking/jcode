@@ -1094,7 +1094,6 @@ async fn resume_all_skips_session_with_completed_turn() {
     let agent = Arc::new(Mutex::new(Agent::new(provider, registry)));
     let session_id = {
         let mut guard = agent.lock().await;
-        // A completed turn: last visible message is from the assistant.
         guard.add_message(
             Role::User,
             vec![ContentBlock::Text {
@@ -1183,7 +1182,6 @@ async fn daemon_saved_flag_survives_later_session_writes() {
         .set_session_saved(true, Some("investor catch up".to_string()))
         .expect("save session");
     assert_eq!(label.as_deref(), Some("investor catch up"));
-    // A later daemon-owned write, such as the next turn, must keep the bookmark.
     agent
         .lock()
         .await

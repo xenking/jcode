@@ -61,7 +61,6 @@ pub fn debug_stats() -> MermaidDebugStats {
         MermaidDebugStats::default()
     };
 
-    // Fill runtime fields
     if let Ok(cache) = RENDER_CACHE.lock() {
         out.cache_entries = cache.entries.len();
         out.cache_dir = Some(cache.cache_dir.to_string_lossy().to_string());
@@ -380,8 +379,6 @@ pub fn debug_image_scroll_benchmark(
     frames: usize,
     visible_per_frame: usize,
 ) -> ImageScrollBenchmark {
-    // Force a Kitty picker so the stable-fit fast path (the one used for real
-    // inline screenshots) is exercised even in a headless benchmark process.
     force_test_kitty_picker();
     clear_image_state();
 
@@ -395,8 +392,6 @@ pub fn debug_image_scroll_benchmark(
     let image_area = Rect::new(0, 0, content_width, image_rows);
     let mut buf = Buffer::empty(image_area);
 
-    // Materialize the synthetic transcript: each image is decoded + cached once,
-    // exactly like the first time a screenshot scrolls into view.
     let mut ids: Vec<u64> = Vec::with_capacity(images);
     for seed in 0..images as u32 {
         let b64 = synth_png_b64(seed, 1280, 800);
@@ -405,11 +400,6 @@ pub fn debug_image_scroll_benchmark(
         }
     }
 
-    // A single synchronous "draw a visible image" step: the readiness probe the
-    // viewport runs via ensure_drawable, then the stable-fit draw. On a cold
-    // image this also performs the decode+scale+transmit inline (the work the
-    // real app pushes to its prewarm worker); on a warm image it is the cheap
-    // placeholder re-address that every steady-state scroll frame pays.
     let draw_visible = |buf: &mut Buffer, id: u64| {
         let _ = inline_fit_readiness(id, content_width, image_rows, true);
         let _ = render_image_widget_fit_stable(
@@ -424,15 +414,11 @@ pub fn debug_image_scroll_benchmark(
         );
     };
 
-    // Rows occupied per image in the simulated transcript (image + label + gaps).
     let row_stride: usize = image_rows as usize + 3;
     let viewport_rows: usize = visible_per_frame * row_stride;
     let prefetch_margin_images: usize = visible_per_frame * 2;
     let total_rows = images.saturating_mul(row_stride);
 
-    // Warm the entire transcript once so the steady-state measurement below is
-    // not polluted by unavoidable first-touch decodes. This mirrors scrolling
-    // through the whole history once before settling.
     for &id in &ids {
         draw_visible(&mut buf, id);
     }
@@ -458,7 +444,6 @@ pub fn debug_image_scroll_benchmark(
 
         let start = Instant::now();
 
-        // Visible images: probe + draw.
         for &id in &ids[first_visible..last_visible] {
             draw_visible(&mut buf, id);
         }

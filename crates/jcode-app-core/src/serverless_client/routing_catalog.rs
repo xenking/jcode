@@ -397,7 +397,6 @@ async fn refresh_key(key: &str, force: bool) -> anyhow::Result<()> {
                     .unwrap_or_else(|| provider::openai_catalog_scope_for_credential(true, ""))
             });
             if let Some(scope) = &oauth_scope {
-                // A disk cache hit populates the in-memory freshness state.
                 drop(provider::cached_openai_model_ids_for_scope(scope));
                 if !force && !provider::should_refresh_openai_model_catalog_for_scope(scope) {
                     return Ok(());

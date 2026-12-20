@@ -49,7 +49,6 @@ pub fn clear_cache() -> Result<(), String> {
         std::env::temp_dir()
     };
 
-    // Clear in-memory caches
     if let Ok(mut cache) = RENDER_CACHE.lock() {
         cache.entries.clear();
         cache.order.clear();
@@ -81,7 +80,6 @@ pub fn clear_cache() -> Result<(), String> {
     bump_deferred_render_epoch();
     clear_streaming_preview_diagram();
 
-    // Remove cached files on disk
     let entries = fs::read_dir(&cache_dir).map_err(|e| e.to_string())?;
     for entry in entries.flatten() {
         let path = entry.path();
@@ -160,7 +158,7 @@ pub fn debug_test_render() -> TestRenderResult {
 /// Render arbitrary mermaid content and return detailed results
 pub fn debug_render(content: &str) -> TestRenderResult {
     let start = Instant::now();
-    let result = render_mermaid_sized(content, Some(80)); // Use 80 cols as test width
+    let result = render_mermaid_sized(content, Some(80));
 
     let render_ms = start.elapsed().as_secs_f32() * 1000.0;
     let protocol = protocol_type().map(|p| format!("{:?}", p));
@@ -172,7 +170,6 @@ pub fn debug_render(content: &str) -> TestRenderResult {
             width,
             height,
         } => {
-            // Check what resize mode was assigned
             let resize_mode = if let Ok(state) = IMAGE_STATE.lock() {
                 state.get(&hash).map(|s| match s.resize_mode {
                     ResizeMode::Fit => "Fit".to_string(),
@@ -305,7 +302,6 @@ pub struct ScrollFrameInfo {
 /// 3. Skip-redundant-render optimization
 /// 4. Clearing when scrolled off-screen
 pub fn debug_test_scroll(content: Option<&str>) -> ScrollTestResult {
-    // First, render a test diagram
     let test_content = content.unwrap_or(
         r#"flowchart TD
     A[Start] --> B{Decision}
@@ -332,14 +328,12 @@ pub fn debug_test_scroll(content: Option<&str>) -> ScrollTestResult {
         }
     };
 
-    // Get initial skipped_renders count
     let initial_skipped = if let Ok(debug) = MERMAID_DEBUG.lock() {
         debug.stats.skipped_renders
     } else {
         0
     };
 
-    // Create a test buffer (simulating a terminal)
     let term_width = 100u16;
     let term_height = 40u16;
     let mut buf = Buffer::empty(Rect {
@@ -349,20 +343,17 @@ pub fn debug_test_scroll(content: Option<&str>) -> ScrollTestResult {
         height: term_height,
     });
 
-    let image_height = 20u16; // Simulated image height in rows
+    let image_height = 20u16;
     let mut frames: Vec<ScrollFrameInfo> = Vec::new();
     let mut modes_seen: Vec<String> = Vec::new();
     let mut border_ok = true;
 
-    // Simulate scrolling: image starts at y=5, then scrolls up and eventually off-screen
     let scroll_positions: Vec<i32> = vec![5, 3, 1, 0, -5, -10, -15, -20, -25];
 
     for (frame_idx, &y_offset) in scroll_positions.iter().enumerate() {
-        // Calculate visible area of the image
         let image_top = y_offset;
         let image_bottom = y_offset + image_height as i32;
 
-        // Check if any part is visible
         let visible_top_i32 = image_top.max(0);
         let visible_bottom_i32 = image_bottom.min(term_height as i32);
 
@@ -383,7 +374,6 @@ pub fn debug_test_scroll(content: Option<&str>) -> ScrollTestResult {
         };
 
         if visible && visible_rows > 0 {
-            // Render at this position
             let area = Rect {
                 x: 0,
                 y: visible_top,
@@ -395,7 +385,6 @@ pub fn debug_test_scroll(content: Option<&str>) -> ScrollTestResult {
             let rows_used = render_image_widget(hash, area, &mut buf, false, crop_top);
             frame_info.rendered = rows_used > 0;
 
-            // Check resize mode
             if let Ok(state) = IMAGE_STATE.lock()
                 && let Some(img_state) = state.get(&hash)
             {
@@ -410,7 +399,6 @@ pub fn debug_test_scroll(content: Option<&str>) -> ScrollTestResult {
                 modes_seen.push(mode.to_string());
             }
 
-            // Check border was rendered (first column should have │)
             if area.x < buf.area().width && area.y < buf.area().height {
                 let cell = &buf[(area.x, area.y)];
                 if cell.symbol() != "│" {
@@ -418,7 +406,6 @@ pub fn debug_test_scroll(content: Option<&str>) -> ScrollTestResult {
                 }
             }
         } else {
-            // Image scrolled off-screen, clear should be called
             clear_image_area(
                 Rect {
                     x: 0,
@@ -433,10 +420,8 @@ pub fn debug_test_scroll(content: Option<&str>) -> ScrollTestResult {
         frames.push(frame_info);
     }
 
-    // Check resize mode stability
     let mode_changes = modes_seen.windows(2).filter(|w| w[0] != w[1]).count();
 
-    // Get final skipped count
     let final_skipped = if let Ok(debug) = MERMAID_DEBUG.lock() {
         debug.stats.skipped_renders
     } else {

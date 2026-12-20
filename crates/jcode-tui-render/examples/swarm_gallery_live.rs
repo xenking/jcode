@@ -67,7 +67,6 @@ impl MockWorker {
         }
         if self.cooldown > 0 {
             self.cooldown -= 1;
-            // While waiting, alternate running/thinking to show the badge change.
             if self.transcript.is_empty() {
                 self.status = "thinking".to_string();
             }
@@ -267,7 +266,6 @@ fn draw(f: &mut Frame, workers: &[MockWorker], max_pct: usize, paused: bool) {
         f.render_widget(Paragraph::new(lines), band);
     }
 
-    // Mock chat / instructions below the band.
     let help = vec![
         Line::from(vec![Span::styled(
             "  inline swarm gallery — live demo (no real agents touched)",
@@ -383,11 +381,9 @@ fn run(terminal: &mut Terminal<CrosstermBackend<Stdout>>) -> io::Result<()> {
                 for w in workers.iter_mut() {
                     w.tick();
                 }
-                // When everything is done, loop the demo after a short beat.
                 if workers.iter().all(|w| w.status == "completed")
                     && workers.iter().all(|w| w.age_secs() > 1)
                 {
-                    // restart so the demo keeps streaming
                     workers = make_workers(n_agents);
                 }
             }

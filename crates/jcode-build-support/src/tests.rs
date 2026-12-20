@@ -157,13 +157,11 @@ fn test_binary_choice_for_canary_session() {
         ..Default::default()
     };
 
-    // Canary session should get canary binary
     match manifest.binary_for_session("session_test") {
         BinaryChoice::Canary(hash) => assert_eq!(hash, "abc123"),
         _ => panic!("Expected canary binary"),
     }
 
-    // Other sessions should get stable (or current if no stable)
     match manifest.binary_for_session("other_session") {
         BinaryChoice::Current => {}
         _ => panic!("Expected current binary"),
@@ -633,7 +631,6 @@ fn simulate_stable_update_channel_swap(new_version: &str) {
 fn daemon_reload_target_version() -> Option<String> {
     let (candidate, _label) = shared_server_update_candidate(false)?;
     let canonical = std::fs::canonicalize(&candidate).unwrap_or(candidate);
-    // versions/<version>/jcode -> <version>
     canonical
         .parent()
         .and_then(|p| p.file_name())
@@ -656,11 +653,9 @@ fn daemon_reload_target_version() -> Option<String> {
 #[test]
 fn update_leaves_daemon_reload_target_stale_when_shared_server_pinned_to_selfdev() {
     with_temp_jcode_home(|| {
-        // Field state: client + server both on an old self-dev build.
         let old_selfdev = "3f160da1-dirty-e756d52efca9";
         install_binary_at_version(std::env::current_exe().as_ref().unwrap(), old_selfdev)
             .expect("install old selfdev");
-        // `stable` lags behind (a previously released version).
         let old_stable = "0.14.3";
         install_binary_at_version(std::env::current_exe().as_ref().unwrap(), old_stable)
             .expect("install old stable");
@@ -668,11 +663,9 @@ fn update_leaves_daemon_reload_target_stale_when_shared_server_pinned_to_selfdev
         update_current_symlink(old_selfdev).expect("current selfdev");
         update_shared_server_symlink(old_selfdev).expect("shared-server selfdev");
 
-        // User runs `/update`: a newer release ships and the client installs it.
         let new_release = "0.15.0";
         simulate_stable_update_channel_swap(new_release);
 
-        // Client side is upgraded: current + stable now point at the release.
         assert_eq!(
             read_current_version().unwrap().as_deref(),
             Some(new_release),
@@ -765,8 +758,6 @@ fn selfdev_reload_target_diverges_from_update_probe_when_shared_server_pinned() 
         let new_release = "0.15.0";
         simulate_stable_update_channel_swap(new_release);
 
-        // The "is there a server update?" probe (false flavor) self-heals and
-        // sees the new release, so the daemon advertises an update.
         let update_probe = candidate_version(shared_server_update_candidate(false));
         assert_eq!(
             update_probe.as_deref(),
@@ -977,7 +968,6 @@ fn install_local_release_installs_binary_built_from_head() {
         let head = current_git_hash(repo.path()).expect("head hash");
         write_fake_jcode(&release_binary_path(repo.path()), &head);
 
-        // The untracked target/ directory makes the fixture a dirty checkout.
         let version = repo_build_version(repo.path()).expect("version label");
 
         install_local_release(repo.path()).expect("matching binary installs");
@@ -1001,7 +991,6 @@ fn update_leaves_channels_to_newer_selfdev_build() {
         update_current_symlink(selfdev).expect("current");
         update_shared_server_symlink(selfdev).expect("shared");
 
-        // The update target was committed before the self-dev build was made.
         let outcome = advance_update_channels(update, Some(base)).expect("advance");
         assert!(
             matches!(outcome, ChannelAdvance::Held { .. }),
@@ -1092,7 +1081,6 @@ fn update_advances_channels_past_release_and_older_selfdev_builds() {
         update_current_symlink("262206c61").expect("current");
         update_shared_server_symlink("0.17.0").expect("shared");
 
-        // The update target was committed after the self-dev build was made.
         let outcome = advance_update_channels(update, Some(base + Duration::from_secs(600)))
             .expect("advance");
         assert_eq!(outcome, ChannelAdvance::Advanced);

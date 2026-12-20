@@ -337,7 +337,7 @@ fn gen_inline(rng: &mut Rng, depth: usize) -> String {
             rng.below(99)
         ),
         6 => format!("${}+{}$", rng.pick(WORDS), rng.pick(WORDS)),
-        7 => format!("${}", rng.below(999)), // currency
+        7 => format!("${}", rng.below(999)),
         _ => format!(
             "{} {} {}",
             gen_words(rng, 2),
@@ -356,7 +356,6 @@ fn gen_block(rng: &mut Rng, depth: usize) -> String {
             format!("{} {}", "#".repeat(level), gen_inline(rng, 0))
         }
         2 => {
-            // unordered list
             let n = 1 + rng.below(3);
             (0..n)
                 .map(|_| format!("- {}", gen_inline(rng, 0)))
@@ -364,7 +363,6 @@ fn gen_block(rng: &mut Rng, depth: usize) -> String {
                 .join("\n")
         }
         3 => {
-            // ordered list
             let n = 1 + rng.below(3);
             (0..n)
                 .map(|i| format!("{}. {}", i + 1, gen_inline(rng, 0)))
@@ -372,7 +370,6 @@ fn gen_block(rng: &mut Rng, depth: usize) -> String {
                 .join("\n")
         }
         4 => {
-            // fenced code block
             let lang = if rng.chance(2) { "rust" } else { "" };
             let n = 1 + rng.below(3);
             let body = (0..n)
@@ -383,7 +380,6 @@ fn gen_block(rng: &mut Rng, depth: usize) -> String {
         }
         5 => "---".to_string(),
         6 => {
-            // table
             let cols = 1 + rng.below(3);
             let header: Vec<String> = (0..cols).map(|_| gen_words(rng, 1)).collect();
             let sep: Vec<&str> = (0..cols).map(|_| "---").collect();
@@ -396,7 +392,6 @@ fn gen_block(rng: &mut Rng, depth: usize) -> String {
             out
         }
         7 => {
-            // blockquote (possibly nested / multiline)
             let n = 1 + rng.below(3);
             (0..n)
                 .map(|_| {
@@ -407,7 +402,6 @@ fn gen_block(rng: &mut Rng, depth: usize) -> String {
                 .join("\n")
         }
         8 => {
-            // task list
             let n = 1 + rng.below(3);
             (0..n)
                 .map(|_| {
@@ -418,11 +412,9 @@ fn gen_block(rng: &mut Rng, depth: usize) -> String {
                 .join("\n")
         }
         9 => {
-            // definition list
             format!("{}\n: {}", gen_words(rng, 2), gen_inline(rng, 0))
         }
         _ => {
-            // footnote
             format!(
                 "{}[^{n}]\n\n[^{n}]: {}",
                 gen_inline(rng, 0),

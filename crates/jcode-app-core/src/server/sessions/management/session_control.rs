@@ -395,7 +395,6 @@ impl SessionControlHandle {
         {
             item.editing_by = None;
         }
-        // Editing holds are connection-scoped, never persisted.
         drop(queue);
         Ok(())
     }
@@ -1073,7 +1072,6 @@ pub(super) async fn queue_message_for_session(
         guard.get(session_id).and_then(|agent| {
             agent
                 .try_lock()
-                // A busy Agent is normal; persist below and restore on its next turn.
                 .ok()
                 .map(|agent_guard| agent_guard.soft_interrupt_queue())
         })

@@ -328,7 +328,6 @@ fn parse_file_activity_notice_entry(line: &str) -> Option<FileActivityEdit> {
 /// `file_activity` display role in both live delivery and restored history.
 pub(super) fn parse_file_activity_notice(content: &str) -> Option<Vec<FileActivityEdit>> {
     let content = content.trim();
-    // Notices delivered before the prefix was dropped.
     let legacy = content.strip_prefix("⚠ File activity: ");
     let rest = legacy.unwrap_or(content);
     let parse_entry = |line: &str| {
@@ -440,8 +439,6 @@ pub(super) fn present_swarm_notification(
         presentation.message = content;
         return presentation;
     }
-    // Sender-provided tldr: store the full body but render it collapsed to the
-    // tldr line with an expand control. The status line shows the tldr too.
     if let NotificationType::Message {
         tldr: Some(tldr), ..
     } = notification_type
@@ -456,8 +453,6 @@ pub(super) fn present_swarm_notification(
                 jcode_tui_messages::encode_collapsible_swarm_content(&tldr, &presentation.message);
         }
     }
-    // Never render long agent prose inline: anything beyond one short row is
-    // collapsed behind a derived one-row preview, expandable on demand.
     if collapses_to_one_row(notification_type) {
         presentation.message =
             jcode_tui_messages::collapse_long_swarm_content(&presentation.message);
@@ -515,7 +510,6 @@ pub(super) fn file_activity_delivery_display_message(
         let (_, activity) = rest.split_once(" \u{2014} ")?;
         (path, activity)
     } else {
-        // Older messages used a hyphen and had no scope segment.
         rest.split_once(" - ")?
     };
     let (sender, activity) = activity.split_once(' ')?;
@@ -707,7 +701,6 @@ mod tests {
         );
         assert_eq!(super::swarm_display_full_body(&restored.content), handoff);
 
-        // Live notifications agree, and a sender tldr replaces the derived line.
         let live = |tldr: Option<&str>| {
             present_swarm_notification(
                 "panda",
@@ -743,8 +736,6 @@ mod tests {
         );
         assert!(!text.contains("finished their work"));
 
-        // Abnormal outcomes stay visible, extra lanes are counted, and a
-        // handoff with nothing to summarize keeps its original wording.
         let failed = "Agent owl crashed while working.\n\nLane plan:\nparser: 0/1 completed\n- [in_progress] Parse\nPhase 3 · docs: 0/2 completed\n\nFinal response:\nNo final assistant response was captured.";
         let failed = super::swarm_delivery_display_message(failed).expect("swarm row");
         assert_eq!(tldr_of(&failed.content), "parser 0/1 +1 · crashed");
@@ -1054,7 +1045,6 @@ mod tests {
         let mut stack = Vec::new();
         super::stack_file_activity_edit(&mut stack, edit("moss", "src/a.rs", (3, 1), "first"));
         super::stack_file_activity_edit(&mut stack, edit("moss", "src/a.rs", (2, 0), "second"));
-        // Same agent and file: still a single-agent row, counts summed.
         let message = super::file_activity_stack_message(&stack, false);
         assert_eq!(message.title.as_deref(), Some("File activity · moss"));
         assert_eq!(collapsed(&message).0, "+5 -1 · 2 edits · second");
@@ -1106,7 +1096,6 @@ mod tests {
         assert_eq!(row.title.as_deref(), Some("File activity"));
         assert!(collapsed(&row).0.contains("+4 -1 · 2 edits"));
 
-        // Anything else in the transcript ends the stack.
         app.push_display_message(crate::tui::DisplayMessage::system("unrelated"));
         assert!(
             app.push_file_activity(edit("moss", "src/a.rs", (9, 9), "four"))

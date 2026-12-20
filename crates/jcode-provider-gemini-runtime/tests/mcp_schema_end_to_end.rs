@@ -79,8 +79,6 @@ fn playwright_schema_reaches_gemini_without_the_keyword_that_caused_issue_754() 
     // stripped before #754; assert it too so a dialect edit cannot regress it.
     assert!(!contains_key(&wire, "additionalProperties"), "{wire}");
 
-    // The tool is still usable: both parameters, their types, and the
-    // prompt-visible descriptions survive.
     let parameters = &built[0].function_declarations[0].parameters;
     assert_eq!(parameters["properties"]["element"]["type"], "string");
     assert_eq!(parameters["properties"]["data"]["type"], "object");

@@ -85,8 +85,6 @@ pub fn anthropic_context_mode(model: &str) -> AnthropicContextMode {
     };
 
     match family {
-        // Opus/Sonnet: 4.7+ and 5+ are native 1M; 4.6 opts in via the
-        // context-1m beta; 4.5 and older are hard-capped at 200K.
         Some("opus") | Some("sonnet") => {
             if version >= (4, 7) {
                 AnthropicContextMode::Native1M
@@ -96,11 +94,7 @@ pub fn anthropic_context_mode(model: &str) -> AnthropicContextMode {
                 AnthropicContextMode::Standard
             }
         }
-        // Haiku 4.5 is 200K. Newer small models are covered by the
-        // version-5 optimistic default below.
         Some("haiku") if version < (5, 0) => AnthropicContextMode::Standard,
-        // Optimistic default for new generations (Fable 5, Haiku 5, future
-        // families): assume native 1M from version 5 on.
         _ => {
             if version >= (5, 0) {
                 AnthropicContextMode::Native1M
@@ -140,8 +134,6 @@ pub fn anthropic_context_mode_is_verified(model: &str) -> bool {
         return false;
     };
     match family {
-        // Opus/Sonnet 3.x-4.8 and Sonnet 5 were probed with raw long-context
-        // requests on a live subscription. Opus 5.5 is documented as native 1M.
         Some("opus") => version <= (4, 8) || version == (5, 5),
         Some("sonnet") => version <= (5, 0),
         Some("haiku") => version <= (4, 5),
@@ -224,7 +216,6 @@ pub fn anthropic_max_output_tokens(model: &str) -> u32 {
         return 128_000;
     }
 
-    // Haiku 4.5 tops out at 64K.
     if base.starts_with("claude-haiku-4-5") || base.starts_with("claude-haiku-4.5") {
         return 64_000;
     }
@@ -398,8 +389,6 @@ pub fn anthropic_reasoning_caps(model: &str) -> AnthropicReasoningCaps {
                 AnthropicReasoningCaps::NONE
             }
         }
-        // Optimistic default for new generations (Fable 5, Haiku 5, future
-        // families): assume the modern full ladder from version 5 on.
         _ => {
             if version >= (5, 0) {
                 AnthropicReasoningCaps::FULL
@@ -559,8 +548,6 @@ mod tests {
 
     #[test]
     fn reasoning_caps_match_live_verified_generations() {
-        // Full ladder: Fable 5 (live 2026-07-01), Sonnet 5 (live 2026-07-07),
-        // Opus 5 (live 2026-07-24), Opus 4.7/4.8.
         for model in [
             "claude-fable-5-1",
             "claude-fable-5",
@@ -577,7 +564,6 @@ mod tests {
             assert!(!caps.manual_thinking);
         }
 
-        // Effort without xhigh: Opus/Sonnet 4.6, Mythos.
         for model in ["claude-opus-4-6", "claude-sonnet-4-6", "claude-mythos"] {
             let caps = anthropic_reasoning_caps(model);
             assert!(caps.output_effort, "{model} should support output effort");
@@ -586,7 +572,6 @@ mod tests {
             assert!(caps.max_effort, "{model} still supports max");
         }
 
-        // Manual thinking generations.
         let opus_4_5 = anthropic_reasoning_caps("claude-opus-4-5");
         assert!(opus_4_5.output_effort && opus_4_5.manual_thinking);
         assert!(!opus_4_5.adaptive_thinking && !opus_4_5.xhigh_effort && !opus_4_5.max_effort);
@@ -598,7 +583,6 @@ mod tests {
             "version-first and version-last forms must match"
         );
 
-        // No reasoning-effort support.
         for model in [
             "claude-sonnet-4-5",
             "claude-haiku-4-5",
@@ -615,7 +599,6 @@ mod tests {
 
     #[test]
     fn max_output_tokens_match_published_model_limits() {
-        // 128K-output generations, including dotted and [1m]/dated aliases.
         for model in [
             "claude-opus-5",
             "claude-opus-4-8",
@@ -634,7 +617,6 @@ mod tests {
             );
         }
 
-        // Haiku 4.5 is a 64K-output model.
         assert_eq!(anthropic_max_output_tokens("claude-haiku-4-5"), 64_000);
         assert_eq!(
             anthropic_max_output_tokens("claude-haiku-4-5-20251001"),
@@ -683,9 +665,6 @@ mod tests {
 
     #[test]
     fn reasoning_caps_are_optimistic_for_future_generations() {
-        // New 5.x+ models default to the full ladder (the runtime self-heals
-        // on 400 by stripping reasoning fields), instead of silently
-        // disabling effort until someone probes them.
         for model in [
             "claude-sonnet-5-1",
             "claude-sonnet-6",
@@ -701,7 +680,6 @@ mod tests {
                 "{model} should default to the full modern ladder"
             );
         }
-        // But old/unversioned ids stay conservative.
         assert!(!anthropic_reasoning_caps("claude-haiku-4-5").supports_reasoning_effort());
         assert!(!anthropic_reasoning_caps("claude-instant").supports_reasoning_effort());
     }

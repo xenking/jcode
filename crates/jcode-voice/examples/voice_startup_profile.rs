@@ -38,7 +38,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::thread::sleep(Duration::from_millis(20));
     }
     if let Some(r) = early {
-        // Setup or network failure before the simulated release.
         r?;
         eprintln!("finished before release");
         return Ok(());

@@ -350,8 +350,6 @@ fn test_mask_email_censors_local_part() {
 
 #[test]
 fn usage_bars_fill_with_what_is_used_and_say_which_way_the_number_reads() {
-    // Info-widget convention: the bar always fills with usage; the word follows
-    // `display.usage_display`, `left` by default.
     let bar = format_usage_bar(10.0, 10, false);
     assert!(bar.starts_with("█░░░░░░░░░ "), "{bar}");
     assert!(bar.ends_with("90% left"), "{bar}");
@@ -1008,7 +1006,6 @@ fn test_activity_sweeper_skips_sources_with_dedicated_reports() {
         "openai:oauth:openai-1"
     ));
     assert!(activity_source_has_dedicated_report("openai:api-key"));
-    // Unknown/uncovered sources fall through to the sweeper.
     assert!(!activity_source_has_dedicated_report("bedrock"));
     // The Jcode subscription has its own report once signed in.
     assert_eq!(
@@ -1054,7 +1051,6 @@ fn attach_activity_refreshes_openai_oauth_totals_even_on_error() {
             );
         }
         assert!(report.oauth_source_key.as_deref().unwrap().ends_with(label));
-        // The fork keeps the account label visible beside the masked email.
         assert!(
             report
                 .extra_info
@@ -1103,7 +1099,6 @@ fn attach_activity_refreshes_anthropic_oauth_totals_even_on_error() {
             );
         }
         assert!(report.oauth_source_key.as_deref().unwrap().ends_with(label));
-        // The fork keeps the account label visible beside the masked email.
         assert!(
             report
                 .extra_info
@@ -1139,7 +1134,6 @@ fn kimi_usage_limits_shape_parses_windowed_quotas() {
     assert!((limits[0].usage_percent - 8.0).abs() < f32::EPSILON);
     assert_eq!(limits[0].resets_at.as_deref(), Some("2026-10-04T10:00:00Z"));
     assert_eq!(limits[1].name, "Weekly");
-    // Remaining-derived usage: 100 - 28 = 72%.
     assert!((limits[1].usage_percent - 72.0).abs() < 0.01);
     assert_eq!(limits[2].name, "Monthly");
     assert!((limits[2].usage_percent - 45.0).abs() < f32::EPSILON);
@@ -1193,7 +1187,6 @@ fn cursor_plan_usage_report_builds_named_limits() {
     assert_eq!(report.limits[0].name, "Included");
     assert!((report.limits[0].usage_percent - 27.0).abs() < f32::EPSILON);
     assert_eq!(report.limits[2].name, "API");
-    // Out-of-range percentages are clamped.
     assert!((report.limits[2].usage_percent - 100.0).abs() < f32::EPSILON);
     let reset = report.limits[0]
         .resets_at
@@ -1271,7 +1264,6 @@ fn cursor_cycle_only_period_takes_its_meters_from_the_web_summary() {
     let spend = report.credits.expect("credits");
     assert_eq!((spend.used, spend.limit), (Some(4.0), Some(700.0)));
     assert_eq!(spend.balance, Some(696.0));
-    // Zero team on-demand spend is a known zero against its cap.
     assert_eq!(
         spend.on_demand,
         Some(jcode_usage_types::SpendCap {
@@ -1280,14 +1272,12 @@ fn cursor_cycle_only_period_takes_its_meters_from_the_web_summary() {
         })
     );
 
-    // Zero personal spend reads as 0%, not as missing meters.
     summary["individualUsage"]["overall"]["used"] = serde_json::json!(0);
     let zero = credits::cursor_period_from_summary(&period, &summary).expect("summary meters");
     let report = provider_fetch::cursor_plan_usage_report(&zero);
     assert_eq!(report.limits.len(), 1);
     assert_eq!(report.limits[0].usage_percent, 0.0);
 
-    // A summary with no enabled meters adds nothing.
     let none = serde_json::json!({"individualUsage": {"overall": {"enabled": false}}});
     assert!(credits::cursor_period_from_summary(&period, &none).is_none());
 }
@@ -1337,7 +1327,6 @@ fn zai_coding_plan_limits_parse_token_and_time_windows() {
     assert_eq!(limits[1].name, "Weekly");
     assert!((limits[1].usage_percent - 72.0).abs() < f32::EPSILON);
     assert_eq!(limits[2].name, "MCP monthly");
-    // TIME_LIMIT without percentage falls back to currentValue/usage.
     assert!((limits[2].usage_percent - 15.0).abs() < 0.01);
 }
 
@@ -1352,7 +1341,6 @@ fn zai_coding_plan_limits_tolerate_unwrapped_payload() {
     assert_eq!(limits.len(), 1);
     assert_eq!(limits[0].name, "Weekly");
     assert_eq!(limits[0].resets_at, None);
-    // Unknown rows and empty payloads yield no limits (caller falls back).
     let empty =
         api_keys::parse_zai_coding_plan_limits(&serde_json::json!({"data": {"limits": []}}));
     assert!(empty.is_empty());
@@ -1396,7 +1384,6 @@ fn zai_quota_url_follows_profile_region() {
         api_keys::zai_quota_url("https://open.bigmodel.cn/api/coding/paas/v4"),
         "https://open.bigmodel.cn/api/monitor/usage/quota/limit"
     );
-    // Custom proxies and unparsable bases default to the international host.
     assert_eq!(
         api_keys::zai_quota_url("https://proxy.example.com/v1"),
         "https://api.z.ai/api/monitor/usage/quota/limit"
@@ -1550,7 +1537,6 @@ fn test_openai_credit_balance_keeps_a_spent_plan_usable() {
         !usage.exhausted(),
         "credits fund overage past the spent plan window"
     );
-    // The plan verdict itself is still shown truthfully.
     assert!(usage.hard_limit_reached);
 
     for (credits, spend_reached) in [

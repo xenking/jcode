@@ -177,8 +177,6 @@ fn walk(
         state.env.untrust_variables();
     }
     if plan.variables_unknown() {
-        // A nameref or an unreadable declaration writes any variable, but it
-        // does not change what a command name runs.
         state.env.pin_all();
     }
     if plan.shell_startup() {
@@ -196,7 +194,6 @@ fn walk(
     }
     state.env.pin_unknown(plan.unknown_names());
     let mut modified_ifs = plan.assigns("IFS");
-    // A function, trap or `eval` may turn errexit off before a `cd` fails.
     let errexit_trusted = plan.errexit_trusted();
     for (i, (segment, end)) in segments.iter().enumerate() {
         let end = end.as_str();
@@ -206,7 +203,6 @@ fn walk(
         if skip_until.is_some_and(|last| i <= last) {
             continue;
         }
-        // After its `done` a literal loop's variable is unknown again.
         while let Some(position) = open_loops.iter().position(|(_, done)| *done == i) {
             let (name, _) = open_loops.remove(position);
             state.env.pin_unknown([name.as_str()]);
@@ -255,7 +251,6 @@ fn walk(
             && end == "("
             && let Some(last) = plan.body_end(i)
         {
-            // `f() ( ... )`: a subshell body that runs when called.
             pending_name = None;
             walk_later(&segments[i..=last], i, &plan, &state, ctx, findings, scope);
             skip_until = Some(last);
@@ -266,7 +261,6 @@ fn walk(
             && !segment.is_empty()
             && !texts.contains(&"{")
         {
-            // `f() ( ... )` has no brace body to record.
             pending_name = None;
         }
         // A body runs when the function is called, so it is assessed here,
@@ -306,8 +300,6 @@ fn walk(
                 errexit = enabled && errexit_trusted;
             }
         }
-        // `! cmd` inverts success: neither `&&`, `|| exit` nor errexit then
-        // prove that `cmd` ran, so a negated `cd` leaves both directories.
         let negated = texts
             .iter()
             .take_while(|word| SHELL_CONTROL_PREFIXES.contains(word) || matches!(**word, "{" | "!"))
@@ -346,7 +338,6 @@ fn walk(
                     ..ctx.clone()
                 };
                 let mut local_findings = Vec::new();
-                // `name()` writes a definition; its header word is not a call.
                 if !defining_function {
                     assess_segment(&expanded, &local, state.simple, &mut local_findings);
                 }
@@ -374,10 +365,6 @@ fn walk(
                 while assign::starts_with_assignment(program_words) {
                     program_words = &program_words[1..];
                 }
-                // A script the same command wrote is code no one has reviewed.
-                // A script in a fresh clone is the repository's own code, like
-                // any other script in a checkout, so cloning alone is not a
-                // reason to refuse.
                 if let [program, args @ ..] = program_words
                     && let Some(script) = executed_script(program, args)
                     && written.contains(&paths::expand(&script.text, &local))
@@ -406,8 +393,6 @@ fn walk(
                 }
             }
         }
-        // `cd "$V"` with an unchecked `mktemp` V is `cd ""` on failure, which
-        // stays in the current directory.
         let unchecked_cd = !changes.is_empty()
             && words
                 .iter()
@@ -446,7 +431,6 @@ fn walk(
                 scope,
             );
             if program.as_deref() == Some("trap") {
-                // The action runs later, so it may see any PATH change.
                 let mut at_call = state.clone();
                 if plan.path_changed_anywhere() {
                     at_call.env.note_path_change();
@@ -466,9 +450,7 @@ fn walk(
                 add_directories(&mut state.directories, [None]);
             }
         }
-        // A function or `eval` may have assigned IFS.
         modified_ifs |= state.env.value("IFS").is_some();
-        // A `cd` in a pipeline element or background job stays in its subshell.
         if subshell {
             changes.clear();
         }
@@ -489,7 +471,6 @@ fn walk(
         {
             state.join(other);
         }
-        // `a && for ...; do ...; done` keeps the list open until the loop ends.
         if !matches!(end, "&&" | "||")
             && !(segment.is_empty() && end == "\n")
             && compound <= branch_depth
@@ -712,7 +693,6 @@ fn directory_change(
         if program.text != "time" {
             break;
         }
-        // Skip the wrapper's own options (`time -p`, `--`).
         let mut next = words.next()?;
         while next.is_flag() {
             next = words.next()?;
@@ -750,8 +730,6 @@ fn directory_change(
     if paths::disposable_escape(&target.text, ctx) {
         return Some(None);
     }
-    // With CDPATH set, `cd name` may enter a directory found on CDPATH; with
-    // `cdable_vars`, it may enter the directory the variable `name` names.
     let explicit = target.text.starts_with(['/', '~'])
         || matches!(target.text.as_str(), "." | "..")
         || target.text.starts_with("./")

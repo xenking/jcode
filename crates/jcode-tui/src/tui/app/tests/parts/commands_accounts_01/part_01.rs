@@ -137,8 +137,6 @@ fn slash_command_submit_retains_pending_images() {
     app.input = "/help".to_string();
     app.submit_input();
 
-    // Slash commands are handled locally and must not consume attached images;
-    // the images stay pending and go out with the next real prompt submission.
     assert_eq!(app.pending_images.len(), 1);
     assert_eq!(app.pending_images[0].0, "image/png");
     assert!(app.input.is_empty());
@@ -374,7 +372,6 @@ fn slash_provider_test_coverage_overlay_scrolls_with_mouse_wheel() {
 #[test]
 fn session_picker_preview_wheel_uses_shared_scroll_momentum() {
     use crate::tui::session_picker::{PreviewMessage, SessionInfo, SessionSource};
-    // Build a session whose preview overflows a small pane so it can scroll.
     let mut messages = Vec::new();
     for i in 0..40 {
         messages.push(PreviewMessage {
@@ -470,7 +467,6 @@ fn session_picker_preview_wheel_uses_shared_scroll_momentum() {
         scroll_only,
         "preview wheel should be classified as scroll-only"
     );
-    // Drain any remaining queued momentum so the move completes.
     for _ in 0..32 {
         app.progress_mouse_scroll_animation();
     }
@@ -793,7 +789,6 @@ fn test_catchup_brief_reveals_side_panel_the_user_hid() {
     with_temp_jcode_home(|| {
         let mut app = create_test_app();
         app.side_panel = test_side_panel_snapshot("plan", "Plan");
-        // The user dismissed the panel before opening Catch Up.
         app.dismiss_side_panel();
         assert!(app.side_panel.focused_page_id.is_none());
 
@@ -1519,7 +1514,6 @@ fn test_initiatives_commands_reopen_a_closed_side_panel() {
             "/initiatives resume".to_string(),
             format!("/initiatives show {}", goal.id),
         ] {
-            // The user closed the panel, then asks for initiatives.
             app.dismiss_side_panel();
             assert!(!app.diff_pane_visible());
             app.input = command.clone();

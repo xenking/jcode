@@ -73,7 +73,6 @@ async fn test_available_models() {
     let provider = AnthropicProvider::new();
     let models = provider.available_models();
     assert!(models.contains(&"claude-opus-4-8"));
-    // Opus 4.8 is native-1M, so there is no redundant `[1m]` alias.
     assert!(!models.contains(&"claude-opus-4-8[1m]"));
     assert!(models.contains(&"claude-opus-4-6"));
     assert!(models.contains(&"claude-opus-4-6[1m]"));
@@ -298,9 +297,6 @@ async fn live_anthropic_reasoning_smoke() -> Result<()> {
 
     let provider = AnthropicProvider::new();
     provider.set_model(&model)?;
-    // Some models (e.g. Fable 5) legitimately reject any reasoning effort. Treat
-    // that as "use the model default" so the live call still exercises the model
-    // rather than aborting the smoke test before any request is sent.
     if let Err(err) = provider.set_reasoning_effort(&effort) {
         eprintln!(
             "model {model} does not support reasoning effort '{effort}' ({err}); using model default"
@@ -342,7 +338,6 @@ async fn live_anthropic_reasoning_smoke() -> Result<()> {
 async fn test_dangling_tool_use_repair() {
     let provider = AnthropicProvider::new();
 
-    // Create messages with a dangling tool_use (no corresponding tool_result)
     let messages = vec![
         Message {
             role: Role::User,
@@ -378,23 +373,16 @@ async fn test_dangling_tool_use_repair() {
             timestamp: None,
             tool_duration_ms: None,
         },
-        // Missing tool_results for tool_123 and tool_456!
     ];
 
     let formatted = provider.format_messages(&messages, false, &[]);
 
-    // Should have 3 messages:
-    // 1. User: "Hello"
-    // 2. Assistant: text + tool_uses
-    // 3. User: synthetic tool_results for the dangling tool_uses
     assert_eq!(formatted.len(), 3);
 
-    // Check the synthetic tool_result message
     let synthetic_msg = &formatted[2];
     assert_eq!(synthetic_msg.role, "user");
     assert_eq!(synthetic_msg.content.len(), 2);
 
-    // Verify both tool_results are present
     let mut found_ids = std::collections::HashSet::new();
     for block in &synthetic_msg.content {
         if let ApiContentBlock::ToolResult {
@@ -558,8 +546,6 @@ async fn test_displaced_tool_result_still_answers_tool_use_in_place() {
     let next = &formatted[2];
     assert_eq!(formatted[1].role, "assistant");
     assert_eq!(next.role, "user");
-    // The late result is now moved up to directly follow its call (real
-    // output, not a synthetic error), ahead of the interjected user text.
     assert!(matches!(
         &next.content[0],
         ApiContentBlock::ToolResult { tool_use_id, is_error: false, .. } if tool_use_id == "tool_x"
@@ -621,10 +607,8 @@ async fn test_no_repair_when_tool_results_present() {
 
     let formatted = provider.format_messages(&messages, false, &[]);
 
-    // Should have exactly 3 messages (no synthetic ones added)
     assert_eq!(formatted.len(), 3);
 
-    // The last message should be the actual tool_result, not synthetic
     let last_msg = &formatted[2];
     if let ApiContentBlock::ToolResult { content, .. } = &last_msg.content[0] {
         match content {
@@ -705,7 +689,6 @@ async fn test_parallel_image_tool_results_stay_contiguous() {
 
     let formatted = provider.format_messages(&messages, false, &[]);
 
-    // assistant message + merged user tool_result message
     assert_eq!(formatted.len(), 2);
     let user_msg = &formatted[1];
     assert_eq!(user_msg.role, "user");
@@ -721,7 +704,6 @@ async fn test_parallel_image_tool_results_stay_contiguous() {
                 ..
             } => {
                 seen.insert(tool_use_id.clone());
-                // Each image tool_result should carry its image and folded label text.
                 match content {
                     ToolResultContent::Blocks(blocks) => {
                         assert!(
@@ -760,7 +742,6 @@ async fn test_parallel_image_tool_results_stay_contiguous() {
 fn test_cache_breakpoint_no_messages() {
     let mut messages: Vec<ApiMessage> = vec![];
     add_message_cache_breakpoint(&mut messages);
-    // Should not panic, just return early
     assert!(messages.is_empty());
 }
 
@@ -1053,7 +1034,6 @@ fn test_anthropic_fable_5_sends_reasoning_fields() {
         Some("max")
     );
 
-    // The effort picker surfaces levels for Fable 5.
     assert!(AnthropicProvider::model_supports_reasoning_effort(
         "claude-fable-5"
     ));
@@ -1061,21 +1041,17 @@ fn test_anthropic_fable_5_sends_reasoning_fields() {
 
 #[test]
 fn detects_anthropic_reasoning_unsupported_errors() {
-    // The real 400 bodies returned when Fable 5 is sent reasoning fields.
     let thinking_400 = "anthropic api error (400 bad request): {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"adaptive thinking is not supported on this model\"}}";
     assert!(is_reasoning_unsupported_error(thinking_400));
     let effort_400 = "anthropic api error (400 bad request): {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"this model does not support the effort parameter.\"}}";
     assert!(is_reasoning_unsupported_error(effort_400));
 
-    // Unrelated 400s must not trigger the reasoning self-heal path.
     assert!(!is_reasoning_unsupported_error(
         "anthropic api error (400 bad request): {\"type\":\"invalid_request_error\",\"message\":\"max_tokens too large\"}"
     ));
-    // A thinking-mentioning error that is not a 400 must not match either.
     assert!(!is_reasoning_unsupported_error(
         "anthropic api error (429 too many requests): rate_limit on thinking budget"
     ));
-    // Model-not-found is a different recovery path.
     assert!(!is_reasoning_unsupported_error(
         "anthropic api error (404 not found): {\"type\":\"not_found_error\",\"message\":\"model not found\"}"
     ));
@@ -1083,11 +1059,9 @@ fn detects_anthropic_reasoning_unsupported_errors() {
 
 #[test]
 fn detects_anthropic_model_not_found_errors() {
-    // The real 404 body returned when a model id was retired (e.g. Fable 5).
     let real = "anthropic api error (404 not found): {\"type\":\"error\",\"error\":{\"type\":\"not_found_error\",\"message\":\"claude fable 5 is not available. please use opus 4.8.\"}}";
     assert!(is_model_not_found_error(real));
 
-    // Structural marker alone (lowercased error chain).
     assert!(is_model_not_found_error(
         "model claude-foo not found (not_found_error)"
     ));
@@ -1137,7 +1111,6 @@ fn anthropic_fallback_prefers_best_available_and_skips_tried_and_retired() {
         .expect("another fallback should exist");
     assert!(!anthropic_model_is_retired(&next));
 
-    // Exhausting every viable known model yields None.
     let exhausted = anthropic_fallback_model(&known, "");
     assert!(
         exhausted.is_none(),
@@ -1152,8 +1125,6 @@ fn anthropic_fallback_honors_server_recommendation() {
     // (e.g. claude-opus-5-preview) cannot outrank the real catalog entries.
     let _guard = jcode_base::storage::lock_test_env();
     jcode_base::provider::models::reset_model_catalog_services_for_tests();
-    // The real 404 body recommends a specific replacement model. We must honor
-    // it over the generic quality ranking.
     let body = "anthropic api error (404 not found): {\"type\":\"error\",\"error\":{\"type\":\"not_found_error\",\"message\":\"claude fable 5 is not available. please use opus 4.8. learn more: https://anthropic.com\"}}";
     let recommended =
         anthropic_recommended_model_from_error(body).expect("should parse a recommendation");
@@ -1175,8 +1146,6 @@ fn anthropic_fallback_honors_server_recommendation() {
         "claude-opus-5-5"
     );
 
-    // A recommendation pointing at a retired model is ignored (falls through to
-    // quality ranking).
     let retired_rec = "model x not available. please use mythos 1.";
     assert!(
         anthropic_recommended_model_from_error(retired_rec).is_none()
@@ -1185,7 +1154,6 @@ fn anthropic_fallback_honors_server_recommendation() {
             )
     );
 
-    // No recommendation phrase -> None.
     assert!(anthropic_recommended_model_from_error("429 too many requests").is_none());
 }
 
@@ -1195,7 +1163,6 @@ fn anthropic_quality_rank_orders_opus_before_haiku_and_retired_last() {
     let sonnet = anthropic_model_quality_rank("claude-sonnet-4-6");
     let haiku = anthropic_model_quality_rank("claude-haiku-4-5");
     let retired = anthropic_model_quality_rank("claude-mythos-1");
-    // Fable 5 is live again and curated as the flagship, so it ranks first.
     let fable = anthropic_model_quality_rank("claude-fable-5");
     assert!(
         fable <= opus,
@@ -1326,7 +1293,6 @@ fn test_anthropic_opus_5_low_effort_reaches_the_wire() {
         AnthropicProvider::normalize_reasoning_effort("low").as_deref(),
         Some("low"),
     );
-    // Downward selection is never clamped upward toward the model default.
     assert_eq!(
         AnthropicProvider::actual_effort_for_model("claude-opus-5", "low"),
         "low",
@@ -1352,7 +1318,6 @@ fn test_anthropic_opus_5_low_effort_reaches_the_wire() {
             .effort,
         "low",
     );
-    // Opus 5 rejects `thinking.type.enabled`; it requires adaptive thinking.
     assert!(matches!(thinking, Some(ApiThinking::Adaptive { .. })));
 }
 
@@ -1362,8 +1327,6 @@ fn test_anthropic_opus_5_low_effort_reaches_the_wire() {
 /// `stop_reason: tool_use` with no tool call for the agent to run.
 #[test]
 fn test_anthropic_unknown_content_block_start_does_not_drop_event() {
-    // Server tool blocks (`server_tool_use`, `web_search_tool_result`) are
-    // captured for replay; see native_web_search_sse_tests.rs.
     for block_type in ["some_future_block", "code_execution_tool_result_future"] {
         let mut state = SseStreamState::default();
         let event = SseEvent {

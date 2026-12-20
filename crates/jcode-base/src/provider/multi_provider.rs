@@ -299,7 +299,6 @@ impl MultiProvider {
                 keys.push((key.clone(), true));
             }
         }
-        // Reconsider recovered accounts ahead of the failed source before metered routes.
         let order = pool.partition(&keys).0;
         let configured_model = crate::config::Config::load().provider.default_model;
         let target = order
@@ -354,8 +353,6 @@ impl MultiProvider {
                 {
                     return Some(*best);
                 }
-                // Capacity is eligibility, not quality. Never pick an unknown
-                // model by maximum context, catalog position or lexical order.
                 None
             })?;
         let mut prompt = self.build_failover_prompt(from, target.1, reason, chars, tokens);
@@ -547,7 +544,6 @@ fn claude_saved_account_readiness_uses_live_access_or_usable_refresh() {
         (now - 60_000, "saved-account-fresh-refresh", true),
     ] {
         crate::auth::claude::upsert_account(crate::auth::claude::AnthropicAccount {
-            // Fork stores animal labels; numbered labels migrate on load.
             label: "claude-otter".into(),
             access: "saved-access".into(),
             refresh: refresh.into(),

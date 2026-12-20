@@ -5,7 +5,6 @@ use serde_json::json;
 use std::path::Path;
 use std::time::Duration;
 
-// Count actual process starts rather than relying on connected-server counts.
 const SERVER: &str = r#"
 echo started >> "$1"
 while IFS= read -r line; do
@@ -84,8 +83,6 @@ async fn independent_daemons_share_cold_discovery_and_defer_warm_calls() {
         pool.disconnect_all().await;
     }
 
-    // Advertise a now-obsolete tool alongside echo. First actual use must
-    // replace this server's catalog, not keep obsolete entries in search.
     let mut defs = McpSchemaCache::load()
         .tools_for("local", &config.servers["local"])
         .unwrap()
@@ -172,8 +169,6 @@ async fn concurrent_pools_multiplex_matching_stdio_only() {
         assert_eq!(connected, (1, vec![]));
     }
     assert_eq!(starts(), 1);
-    // Both peers start with the same request ID. Never deliver a reply to a
-    // different request, even with multiple calls in flight on each stream.
     futures::future::join_all((0..18).map(|n| {
         let pool = &pools[n % 3];
         async move {

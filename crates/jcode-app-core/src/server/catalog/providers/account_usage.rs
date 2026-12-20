@@ -7,8 +7,6 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, mpsc};
 
-// Re-enumerate accounts promptly. Individual endpoint caches own their five
-// minute freshness and fifteen minute 429 backoff, independently per account.
 const REFRESH: Duration = Duration::from_secs(30);
 const WORKER_BACKOFF: Duration = Duration::from_secs(300);
 // The TUI polls every five minutes while unfocused. A headless daemon must
@@ -145,7 +143,6 @@ fn mobile_usage_from(state: Option<&Mutex<State>>) -> LiveAccountUsage {
     let generation = crate::auth::auth_status_generation();
     let guard = match state.map(Mutex::try_lock) {
         Some(Ok(guard)) => Some(guard),
-        // Never wait for a refresh in the presence path.
         Some(Err(_)) | None => None,
     };
     let snapshot = guard.as_ref().filter(|state| {
@@ -183,7 +180,6 @@ where
 {
     let mut state = state.lock().await;
     if force || state.due(Instant::now()) {
-        // A logout during the fetch invalidates the result for presence too.
         let generation = crate::auth::auth_status_generation();
         match tokio::time::timeout(Duration::from_secs(120), fetch()).await {
             Ok(snapshot) => {
@@ -195,7 +191,6 @@ where
             Err(error) => {
                 crate::logging::warn(&format!("Account usage worker failed: {error}"));
                 state.next_fetch = Some(Instant::now() + WORKER_BACKOFF);
-                // A worker failure is unknown usage, never an old quota presented as fresh.
                 state.snapshot = Snapshot::default();
                 state.sample = None;
             }

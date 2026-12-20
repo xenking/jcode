@@ -142,10 +142,6 @@ fn main() {
         .collect::<Vec<_>>()
         .join("\x1f");
 
-    // Build version string:
-    //   Release: v0.2.17 (abc1234)
-    //   Dev:     v0.2.17-dev (abc1234)
-    //   Dirty:   v0.2.17-dev (abc1234, dirty)
     let is_release = std::env::var("JCODE_RELEASE_BUILD").is_ok();
     let version = if is_release {
         format!("v{} ({})", build_semver, git_hash)
@@ -155,7 +151,6 @@ fn main() {
         format!("v{}.{}.{}-dev ({})", major, minor, patch, git_hash)
     };
 
-    // Set environment variables for compilation
     println!("cargo:rustc-env=JCODE_GIT_HASH={}", git_hash);
     println!("cargo:rustc-env=JCODE_GIT_DATE={}", git_date);
     println!("cargo:rustc-env=JCODE_GIT_DIRTY={}", u8::from(dirty));
@@ -168,7 +163,6 @@ fn main() {
     println!("cargo:rustc-env=JCODE_CHANGELOG={}", changelog);
     println!("cargo:rustc-env=JCODE_PKG_VERSION={}", pkg_version);
 
-    // Forward JCODE_RELEASE_BUILD env var if set (CI sets this for release binaries)
     if std::env::var("JCODE_RELEASE_BUILD").is_ok() {
         println!("cargo:rustc-env=JCODE_RELEASE_BUILD=1");
     }
@@ -203,8 +197,6 @@ fn main() {
     );
     println!("cargo:rerun-if-env-changed=JCODE_RELEASE_BUILD");
     println!("cargo:rerun-if-env-changed=JCODE_BUILD_SEMVER");
-    // Allow callers to force a metadata refresh (e.g. install scripts) without a
-    // full clean, by bumping this env var.
     println!("cargo:rerun-if-env-changed=JCODE_BUILD_GIT_HASH");
     println!("cargo:rerun-if-env-changed=JCODE_BUILD_GIT_DATE");
     println!("cargo:rerun-if-env-changed=JCODE_BUILD_GIT_DIRTY");
@@ -221,7 +213,6 @@ fn repo_root() -> PathBuf {
     let manifest_dir = std::env::var("CARGO_MANIFEST_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from("."));
-    // crates/jcode-build-meta -> crates -> <repo root>
     manifest_dir
         .parent()
         .and_then(|p| p.parent())

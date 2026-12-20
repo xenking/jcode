@@ -49,7 +49,6 @@ fn test_cycle_result_store_and_take() {
     assert!(taken.is_some());
     assert_eq!(taken.unwrap().summary, "test");
 
-    // Second take should be None
     assert!(take_cycle_result().is_none());
 }
 

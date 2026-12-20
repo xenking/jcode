@@ -63,7 +63,6 @@ pub(super) fn fork(
     crate::todo::save_session_fork(&mut child, &parent_id, parent.display_name())?;
     crate::session_env::inherit_session_env(&parent_id, child.id());
     let id = child.id().to_owned();
-    // A failure intentionally retains the new child so its transcript is recoverable.
     let moved = super::run_move(Some(&id), target, false, false)
         .with_context(|| format!("fork {id} was saved locally, but could not be moved"))?;
     if let Some(message) = prompt {
@@ -240,7 +239,6 @@ fn lock_file(path: &Path) -> Result<File> {
     Ok(options.open(path)?)
 }
 
-// Bounded I/O even for very large logs. Keep at most the last MiB.
 fn tail(path: &Path, lines: usize) -> Result<String> {
     if lines == 0 {
         return Ok(String::new());
@@ -404,7 +402,6 @@ pub(super) fn run_detached(reference: &str, message: &str) -> Result<()> {
         if let Some(cwd) = &sess.working_dir() {
             command.current_dir(cwd);
         }
-        // Duplicate above the reserved destinations first to avoid descriptor overlap.
         let duplicate =
             |file: &File| -> Result<File> { Ok(jcode_sys::dup_cloexec_at_least(file, 64)?) };
         let migration_fd = duplicate(&migration[0])?;
@@ -425,7 +422,6 @@ pub(super) fn run_detached(reference: &str, message: &str) -> Result<()> {
             "{}",
             serde_json::json!({"session_id": id, "state": "running", "pid": child.id()})
         );
-        // Do not wait: the supervisor owns both locks until it records completion.
         Ok(())
     }
 }

@@ -236,7 +236,6 @@ fn serve_fake_connection(sock: UnixStream, state: Arc<FakeHarnessState>) {
                 state.send_count.fetch_add(1, Ordering::SeqCst);
                 let emit_accept = *state.emit_accept.lock().unwrap();
                 if !emit_accept {
-                    // Simulate transport drop before acceptance.
                     break;
                 }
                 let _ = write_frame(
@@ -338,11 +337,9 @@ fn path_allowlist_enforces_canonical_containment_and_blocks_symlink_escape() {
     )
     .unwrap();
 
-    // Valid nested path succeeds
     let ok = cfg.validate_working_dir(nested.to_str().unwrap()).unwrap();
     assert_eq!(ok, std::fs::canonicalize(&nested).unwrap());
 
-    // Direct outside path fails
     assert!(cfg.validate_working_dir(outside.to_str().unwrap()).is_err());
 
     // Parent traversal escaping allowed root fails
@@ -405,11 +402,9 @@ fn concurrent_duplicate_task_id_submits_only_once_and_persists_0600() {
     assert_eq!(reused_count, 5);
     assert!(results.iter().all(|r| r["state"] == json!("completed")));
 
-    // State file mode is 0600
     let mode = std::fs::metadata(&state_path).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o600);
 
-    // Submitting same task_id with a different prompt is rejected
     let conflict = engine.call_tool(
         "jcode_submit_task",
         json!({
@@ -427,7 +422,6 @@ fn ambiguous_submit_detected_without_resubmitting() {
     let store = TaskStore::new(state_path.clone());
     let prompt = "check status";
 
-    // Simulate a crash after recording submitted=false and before MessageAccepted.
     {
         let lock = store.lock().unwrap();
         let mut map = BTreeMap::new();
@@ -463,7 +457,6 @@ fn ambiguous_submit_detected_without_resubmitting() {
     assert_eq!(res["reused_existing"], json!(true));
     assert_eq!(fake.send_count.load(Ordering::SeqCst), 0);
 
-    // Get task also reports ambiguous_submit (never silently "idle").
     let get = engine
         .call_tool("jcode_get_task", json!({ "task_id": "crash-task" }))
         .unwrap();
@@ -626,11 +619,9 @@ fn waiting_user_surfaces_ask_and_routing_gate_without_auto_approving() {
         status["pending_routing_gates"][0]["gate_id"],
         json!("gate-7")
     );
-    // Never auto-approved
     assert!(fake.ask_responses.lock().unwrap().is_empty());
     assert!(fake.routing_answers.lock().unwrap().is_empty());
 
-    // Explicit human response forwards cleanly
     let resp_ask = engine
         .call_tool(
             "jcode_respond",

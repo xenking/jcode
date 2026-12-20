@@ -6,7 +6,6 @@ impl App {
         &mut self,
         memory_prompt: Option<&str>,
     ) -> crate::prompt::SplitSystemPrompt {
-        // Ambient mode: use the full override prompt directly
         if let Some(ref prompt) = self.ambient_system_prompt {
             return crate::prompt::SplitSystemPrompt {
                 static_part: prompt.clone(),
@@ -63,7 +62,6 @@ impl App {
         } else {
             format!("🧠 auto-recalled {} memories", count)
         };
-        // Record to session for replay visualization
         self.session.record_memory_injection(
             summary.clone(),
             display_prompt.clone(),
@@ -103,9 +101,6 @@ impl App {
             return None;
         }
 
-        // Take pending memory if available (computed in background during last turn)
-        // Typed notifications wake the model without a human turn, so they
-        // neither take pending recall nor start a lookup.
         let fresh_user_turn = crate::message::ends_with_fresh_user_turn(messages)
             && !self.session.ends_with_notification_only_turn();
         let pending = if fresh_user_turn {
@@ -131,13 +126,11 @@ impl App {
             );
         }
 
-        // Return pending memory from previous turn
         pending
     }
 
     /// Extract and store memories from the session transcript at end of session
     pub(super) async fn extract_session_memories(&self) {
-        // Skip if remote mode or not enough messages
         let provider_messages = self.materialized_provider_messages();
         if self.is_remote || !self.memory_enabled || provider_messages.len() < 4 {
             return;
@@ -148,7 +141,6 @@ impl App {
             provider_messages.len()
         ));
 
-        // Build transcript from messages
         let mut transcript = String::new();
         for msg in &provider_messages {
             let role = match msg.role {
@@ -169,7 +161,6 @@ impl App {
                         transcript.push_str(&format!("[Used tool: {}]\n", name));
                     }
                     ContentBlock::ToolResult { content, .. } => {
-                        // Truncate long results
                         let preview = if content.len() > 200 {
                             format!("{}...", crate::util::truncate_str(content, 200))
                         } else {
@@ -203,7 +194,6 @@ impl App {
             return;
         }
 
-        // Extract memories using sidecar (with existing context for dedup)
         let manager = self
             .session
             .working_dir()
@@ -222,7 +212,6 @@ impl App {
             .filter(|e| e.active)
             .map(|e| e.content)
             .collect();
-        // Honor this session's `/agents memory` choice, like server-side extraction.
         let sidecar = crate::sidecar::Sidecar::for_session(&self.session);
         match sidecar
             .extract_memories_with_existing(&transcript, &existing)
@@ -239,19 +228,16 @@ impl App {
                 for memory in extracted {
                     let category = crate::memory::MemoryCategory::from_extracted(&memory.category);
 
-                    // Map trust string to enum
                     let trust = match memory.trust.as_str() {
                         "high" => crate::memory::TrustLevel::High,
                         "low" => crate::memory::TrustLevel::Low,
                         _ => crate::memory::TrustLevel::Medium,
                     };
 
-                    // Create memory entry
                     let entry = crate::memory::MemoryEntry::new(category, memory.content)
                         .with_source(self.session.id().to_owned())
                         .with_trust(trust);
 
-                    // Store memory
                     if manager.remember_project(entry).is_ok() {
                         stored_count += 1;
                     }
@@ -264,9 +250,7 @@ impl App {
                     ));
                 }
             }
-            Ok(_) => {
-                // No memories extracted, that's fine
-            }
+            Ok(_) => {}
             Err(e) => {
                 crate::logging::info(&format!("Memory extraction skipped: {}", e));
             }

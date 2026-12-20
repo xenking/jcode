@@ -578,7 +578,6 @@ mod tests {
         let grant_a = signer.issue(&tenant_a, "anthropic", 60);
         let grant_b = signer.issue(&tenant_b, "anthropic", 60);
 
-        // Concurrent requests from Tenant A and Tenant B.
         let (resp_a, resp_b) = tokio::join!(
             send_proxy_request(proxy.addr(), Some(grant_a.expose()), Some("anthropic")),
             send_proxy_request(proxy.addr(), Some(grant_b.expose()), Some("anthropic")),

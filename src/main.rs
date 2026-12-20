@@ -32,7 +32,6 @@ static GLOBAL: jcode_tui::serverless::alloc_meter::CountingAlloc =
     not(feature = "jemalloc-prof"),
     any(target_os = "macos", target_os = "linux")
 ))]
-// Prefixed tikv-jemalloc reads this symbol before main.
 #[unsafe(export_name = "_rjem_malloc_conf")]
 pub static MALLOC_CONF: Option<&'static [u8; 50]> =
     Some(b"dirty_decay_ms:1000,muzzy_decay_ms:1000,narenas:4\0");
@@ -42,7 +41,6 @@ pub static MALLOC_CONF: Option<&'static [u8; 50]> =
     feature = "jemalloc-prof",
     any(target_os = "macos", target_os = "linux")
 ))]
-// Prefixed tikv-jemalloc reads this symbol before main.
 #[unsafe(export_name = "_rjem_malloc_conf")]
 pub static MALLOC_CONF: Option<&'static [u8; 78]> =
     Some(b"dirty_decay_ms:1000,muzzy_decay_ms:1000,narenas:4,prof:true,prof_active:false\0");
@@ -178,7 +176,6 @@ fn run_main() -> Result<()> {
         return jcode::cli::macos_notification_broker::run();
     }
 
-    // Exit-mode hibernation waiter: stay tiny until a key press, then resume.
     if jcode::cli::hibernate_wait::is_invocation() {
         return jcode::cli::hibernate_wait::run();
     }
@@ -228,7 +225,6 @@ mod tests {
         assert_eq!(parse_alloc_tuning(Some("not-a-number"), 4), 4);
         assert_eq!(parse_alloc_tuning(Some("0"), 4), 4);
         assert_eq!(parse_alloc_tuning(Some("-1"), 4), 4);
-        // i32 overflow falls back to default rather than wrapping.
         assert_eq!(parse_alloc_tuning(Some("4294967296"), 4), 4);
     }
 

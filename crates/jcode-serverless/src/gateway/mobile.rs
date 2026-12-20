@@ -38,7 +38,6 @@ fn check_provider(provider: &str) -> Result<()> {
     Ok(())
 }
 
-// This is a guest path, never a directory to resolve on the gateway host.
 fn check_dir(dir: Option<&str>) -> Result<()> {
     if let Some(dir) = dir {
         ensure!(
@@ -374,8 +373,6 @@ pub(super) fn prepare_turn(
         "Unsupported or invalid Cloud attachment"
     );
     let message = Message::user_with_images(&content, images);
-    // No context from the client or a prior executor. The gateway fills history
-    // from the committed transcript *after* it takes the session lease.
     let context = TurnContext {
         current_message: Some(
             serde_json::to_value(message).map_err(|_| anyhow!("Invalid Cloud message"))?,

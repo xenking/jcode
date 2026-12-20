@@ -192,8 +192,6 @@ impl PromptContext {
             Some(snapshot) => StaticPromptState::Frozen(snapshot),
             None => StaticPromptState::bootstrap(working_dir),
         };
-        // Skills installed since then are announced in the transcript, which
-        // leaves the cached system prefix untouched.
         self.announced_skills = self.skills.iter().map(|skill| skill.name.clone()).collect();
         self.announced_skills_scanned = 0;
     }

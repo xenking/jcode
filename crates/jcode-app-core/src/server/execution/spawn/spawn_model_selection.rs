@@ -100,8 +100,6 @@ pub(super) async fn resolve_coordinator_spawn_identity(
         };
     }
 
-    // Agent busy (mid-turn) or not resident: read the authoritative persisted
-    // session snapshot instead of falling back to config defaults.
     match Session::load_startup_stub(req_session_id) {
         Ok(session) => {
             let identity = CoordinatorSpawnIdentity {
@@ -266,8 +264,6 @@ pub(super) fn resolve_swarm_spawn_selection(
     configured_swarm_model: Option<String>,
     coordinator: &CoordinatorSpawnIdentity,
 ) -> SwarmSpawnSelection {
-    // An explicit per-worker choice overrides the configured default. The
-    // inheritance sentinels bypass even a concrete configured model.
     if let Some(model) = requested_model
         .map(|model| model.trim().to_string())
         .filter(|model| !model.is_empty())
@@ -309,7 +305,6 @@ pub(super) fn pick_available_swarm_model(
         || routes.is_empty()
         || !crate::provider::model_subset::allows_automatic(&primary, None)
     {
-        // A hidden but explicitly configured default is not a failed route.
         return Some(primary);
     }
     let available = |candidate: &str| {

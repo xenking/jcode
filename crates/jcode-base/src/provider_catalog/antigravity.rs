@@ -27,7 +27,6 @@ pub fn load_persisted_catalog() -> Option<PersistedCatalog> {
         })
 }
 
-// Keep field order and omission rules identical to PersistedCatalog.
 #[derive(serde::Serialize)]
 struct PersistedCatalogRef<'a> {
     models: &'a [CatalogModel],

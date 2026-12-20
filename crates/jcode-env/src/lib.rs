@@ -243,7 +243,6 @@ mod tests {
             }
         }
         assert!(var(key).is_err());
-        // removal masks real env
         let _g = EnvVarGuard::remove("PATH");
         assert!(var_os("PATH").is_none());
         assert!(!vars_os().any(|(k, _)| k == "PATH"));

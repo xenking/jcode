@@ -126,7 +126,6 @@ async fn serverless_worker_defers_login_but_not_missing_runtime_turns() -> Resul
     crate::env::set_var("JCODE_NON_INTERACTIVE", "1");
     crate::env::set_var("JCODE_DEFERRED_AUTH_BOOTSTRAP", "1");
 
-    // A saved vault pin must not displace the worker transport, even after /model.
     let mut config = crate::config::Config::default();
     config.provider.default_model = Some("openai-oauth@work:gpt-future".into());
     config.save()?;
@@ -149,7 +148,6 @@ async fn serverless_worker_defers_login_but_not_missing_runtime_turns() -> Resul
             .is_err()
     );
 
-    // Enable a keyless local profile and retry on this same daemon session.
     crate::env::set_var("JCODE_OPENAI_COMPAT_LOCAL_ENABLED", "1");
     session.on_auth_changed();
     session.set_model("ollama:llama3.2")?;

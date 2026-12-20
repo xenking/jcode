@@ -1,5 +1,3 @@
-// These harnesses call the verbatim production version comparator extracted by
-// check.py. The comparison implementation is not duplicated in this module.
 #[kani::proof]
 #[kani::unwind(3)]
 fn two_component_versions_are_lexicographic() {

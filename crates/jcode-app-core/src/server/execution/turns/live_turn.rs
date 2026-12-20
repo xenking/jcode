@@ -156,9 +156,6 @@ async fn drivable_agent(
     if !can_drive && !agent.restored_from_idle_unload && !requested {
         return None;
     }
-    // A session that moved to another machine (or a stale copy) cannot run
-    // turns here. Starting one only produces a lease error per wake, so leave
-    // the wake queued for whichever copy is runnable.
     if agent.session_lease_blocked() {
         return None;
     }
@@ -309,11 +306,6 @@ pub(super) async fn spawn_live_turn(
             }
         };
         let completion_report = agent.recent_assistant_output_tail_after(start_message_index);
-        // Keep the reservation until after the terminal status is published.
-        // Releasing it earlier lets a follow-up wake reserve the agent and
-        // publish `running`, which this turn's later `ready`/`failed` would
-        // then overwrite, hiding the newer turn and suppressing its
-        // coordinator completion notification.
         let mut reservation = agent;
         let pending = pending_queue.lock().map(|queue| queue.len()).unwrap_or(0);
         if pending > 0 {
@@ -883,7 +875,6 @@ mod durable_error_tests {
                 .count(),
             1
         );
-        // Join the agent reservation before dropping the isolated test home.
         drop(agent.lock().await);
     }
 }

@@ -527,7 +527,6 @@ fn on_limit_ask_holds_the_session_even_with_a_fallback() {
         matches!(&options[0], GateOption::Switch { account, .. } if account.as_str() == "claude:b")
     );
 
-    // The default `switch` moves without asking.
     let policy = self::policy(
         vec![
             account("claude:a", AccountKind::Subscription, 1),
@@ -745,7 +744,6 @@ fn same_priority_prefers_lighter_load_and_equal_price_keeps_current() {
         )),
         "opencode-go:b"
     );
-    // Equal load, equal price: the account the session runs on keeps it.
     let even = snapshot(vec![
         ("opencode-go:a", vec![pct(Window::hours(5), 40.0)]),
         ("opencode-go:b", vec![pct(Window::hours(5), 40.0)]),
@@ -885,8 +883,6 @@ fn ready(account: AccountId, readings: Vec<Reading>) -> (AccountId, AccountState
     )
 }
 
-// Rule 4: without demand history priority decides and no account is
-// use-or-lose, however near its reset its spare room is.
 #[test]
 fn without_forecast_history_priority_decides_and_nothing_is_use_or_lose() {
     let policy = policy(
@@ -926,8 +922,6 @@ fn without_forecast_history_priority_decides_and_nothing_is_use_or_lose() {
         "claude:high",
         "no history: priority only"
     );
-    // Once a forecast exists, low's 40 units outlast the 10h demand it can
-    // absorb, so the use-or-lose account goes first.
     assert_eq!(
         used(&decide(
             &policy,
@@ -974,7 +968,6 @@ fn credits_behind_their_pace_line_are_preferred() {
     );
 }
 
-// The incident: a 38k-token warm session on an account that still serves.
 fn warm_pair(a: AccountState) -> (Policy, Snapshot, AccountId) {
     let policy = policy(
         vec![
@@ -1114,11 +1107,8 @@ fn pace_pair() -> (Policy, Snapshot, AccountId) {
     let mut snap = Snapshot::default();
     snap.accounts.insert(
         id("claude:otter"),
-        // 10 units of room against 100h of demand: it will all be used, so
-        // there is nothing to lose by waiting.
         capacity_state(two_readings(90.0, NOW + 100 * 3_600), vec![]),
     );
-    // 40 units of room with its weekly reset in 10h: use-or-lose.
     snap.accounts.insert(
         id("claude:fox"),
         capacity_state(two_readings(60.0, NOW + 10 * 3_600), vec![]),
@@ -1147,7 +1137,6 @@ fn a_warm_session_is_never_moved_for_use_or_lose() {
     };
     assert_eq!(account.as_str(), "claude:otter");
     assert_eq!(pending.as_ref().map(AccountId::as_str), Some("claude:fox"));
-    // The same account is taken once the cache is cold.
     let cold = decide(
         &policy,
         &snap,
@@ -1175,8 +1164,6 @@ fn a_new_session_starts_on_the_use_or_lose_account_without_leaving_anything() {
         reason_of(&decision)
     );
 }
-
-// ---- Use-or-lose on absolute capacity -------------------------------------
 
 fn hourly(rate: f64) -> Option<f64> {
     Some(rate / 3_600.0)
@@ -1256,9 +1243,6 @@ fn u2_room_a_light_account_can_absorb_does_not_beat_an_urgent_large_plan() {
     );
 }
 
-// U3: personal Max has 60% of a 20x week left and resets in 8h. Its 1200
-// units are use-or-lose even though the higher-priority team seat is behind
-// its weekly pace line.
 #[test]
 fn u3_low_priority_large_room_resetting_soon_is_use_or_lose() {
     let policy = policy(
@@ -1326,8 +1310,6 @@ fn u6_heavy_week_grant_on_low_priority_drains_first() {
     );
 }
 
-// U8: both accounts are use-or-lose; the team grant expires in 62h, sooner
-// than the higher-priority personal Max resets in 90h.
 #[test]
 fn u8_earlier_grant_deadline_beats_higher_priority_plan() {
     let policy = policy(
@@ -1362,9 +1344,6 @@ fn u8_earlier_grant_deadline_beats_higher_priority_plan() {
     );
 }
 
-// Hysteresis: the current account stays use-or-lose until its room falls
-// below 0.7 of what it can absorb, so spending it does not bounce the session
-// straight back to the higher-priority account.
 #[test]
 fn current_use_or_lose_account_stays_through_hysteresis_without_flapping() {
     let policy = policy(
@@ -1395,12 +1374,8 @@ fn current_use_or_lose_account_stays_through_hysteresis_without_flapping() {
         };
         used(&decide(&policy, &snap, &Intents::default(), request, NOW)).to_string()
     };
-    // low: 75 units of room, absorb 100 -> 0.7 x absorb = 70, so as current it
-    // remains use-or-lose and its 10h deadline wins.
     assert_eq!(choose(25.0, Some("claude:low")), "claude:low");
-    // At 69 units of room it is below 0.7 x absorb and the priority account wins.
     assert_eq!(choose(31.0, Some("claude:low")), "claude:high");
-    // Without being current, 75 units of room is not enough to be urgent.
     assert_eq!(choose(25.0, None), "claude:high");
 }
 
@@ -1426,7 +1401,6 @@ fn measured_scale_refines_the_plan_prior() {
         ],
         5.0,
     );
-    // 6% x 1x = 6 units < 40 absorbed in 8h: not urgent, priority wins.
     assert_eq!(
         used(&decide(
             &policy,
@@ -1441,7 +1415,6 @@ fn measured_scale_refines_the_plan_prior() {
     own.measured_scale = Some(20.0);
     own.effective_scale = Some(20.0);
     own.scale_source = crate::ScaleSource::Measured;
-    // 6% x 20x = 120 units >= 40 absorbed in 8h: use-or-lose wins.
     assert_eq!(
         used(&decide(
             &policy,

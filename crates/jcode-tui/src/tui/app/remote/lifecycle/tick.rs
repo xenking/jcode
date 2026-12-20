@@ -99,7 +99,6 @@ pub(in super::super) async fn handle_tick(app: &mut App, remote: &mut RemoteConn
     app.maybe_release_idle_heap();
     needs_redraw |= app.poll_idle_hibernation();
     if std::mem::take(&mut app.idle_hibernation.history_reload_needed) {
-        // Transcript-mode hibernation released the transcript; refetch it.
         match remote.request_history().await {
             Ok(_) => app.set_status_notice("Reloading transcript after hibernation…"),
             Err(err) => {
@@ -108,13 +107,10 @@ pub(in super::super) async fn handle_tick(app: &mut App, remote: &mut RemoteConn
         }
         needs_redraw = true;
     }
-    // Surface the cold-cache transcript warning the moment the TTL expires
-    // while idle, not only when the next request starts.
     needs_redraw |= app.maybe_push_idle_cold_cache_warning();
     needs_redraw |= app.progress_copy_selection_edge_autoscroll();
     app.progress_mouse_scroll_animation();
     needs_redraw |= app.update_pinned_images_auto_hide();
-    // Dissolve stale (off-screen) reasoning traces with zero visible motion.
     needs_redraw |= app.gc_offscreen_reasoning_traces();
     needs_redraw |= app.maybe_backfill_expanded_prompt_history();
     needs_redraw |= dispatch_compacted_history_load(app, remote).await;
@@ -123,9 +119,6 @@ pub(in super::super) async fn handle_tick(app: &mut App, remote: &mut RemoteConn
     needs_redraw |= app.reconcile_history_anchor();
     // Same for a resize: adopt the resolved row once the rewrap has rendered.
     needs_redraw |= app.reconcile_resize_anchor();
-    // Reveal buffered streaming text at the smooth paced rate on each tick, the
-    // same as the local turn loop. When Done arrived with a backlog, leave one
-    // rendered live frame after the final reveal before committing the turn.
     let stream_backlog_was_empty = app.stream_buffer.is_empty();
     let ops = app.stream_buffer.flush_smooth_frame();
     if app.apply_stream_ops(ops) {
@@ -298,8 +291,6 @@ pub(in super::super) async fn handle_tick(app: &mut App, remote: &mut RemoteConn
 
     let hold_queue = !app.is_processing && followups::hold_unsupported_video(app, remote);
     if !app.is_processing && !hold_queue && !app.queued_commands.is_empty() {
-        // Commands queued with Ctrl+Enter run before queued prompts. Hand them
-        // to the follow-up dispatcher, which runs them one at a time.
         app.pending_queued_dispatch = true;
         needs_redraw = true;
     } else if !app.is_processing
@@ -328,7 +319,6 @@ pub(in super::super) async fn handle_tick(app: &mut App, remote: &mut RemoteConn
             app.push_display_message(DisplayMessage::system(msg));
         }
         for msg in &messages {
-            // Synthetic continuations are for the model, not user prompts.
             let display = match crate::todo::auto_poke_display_summary(msg) {
                 Some(summary) => DisplayMessage::system(summary.to_string()),
                 None => DisplayMessage::user(msg.clone()),
@@ -506,8 +496,6 @@ pub(in super::super) async fn dispatch_due_remote_retry(
             "RECOVERY_RETRY_SEND_FAILED",
             "transport_write_failed",
         );
-        // User turns held by a rate limit were explicitly scheduled for retry
-        // even if their initial send was not auto-retry.
         if let Some(pending) = app.rate_limit_pending_message.as_mut() {
             pending.auto_retry = true;
         }

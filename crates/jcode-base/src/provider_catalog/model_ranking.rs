@@ -46,11 +46,6 @@ pub(super) fn rank_newest_released_model(
             let tier = openai_compatible_model_quality_tier(&id);
             Some((tier, created, std::cmp::Reverse(index), id))
         })
-        // Pick the strongest tier first, then the newest within that tier, then
-        // catalog order. Ranking by quality *before* recency stops a brand-new
-        // cheap/small model (e.g. a freshly released `*-flash`/`*-mini`) from
-        // becoming the default of a heterogeneous proxy catalog (OpenCode Zen,
-        // Groq, ...) when a stronger sibling is available.
         .max_by_key(|(tier, created, reverse_index, _)| (*tier, *created, *reverse_index))
         .map(|(_, _, _, id)| id)
 }
@@ -131,7 +126,6 @@ fn model_name_is_likely_non_chat(model: &str) -> bool {
         .filter(|t| !t.is_empty())
         .collect();
 
-    // Substring markers that are unambiguous regardless of token boundaries.
     const SUBSTRING_MARKERS: &[&str] = &[
         "embed",
         "embedding",
@@ -158,7 +152,6 @@ fn model_name_is_likely_non_chat(model: &str) -> bool {
         return true;
     }
 
-    // Whole-token markers (avoid false positives like "vits" inside a word).
     const TOKEN_MARKERS: &[&str] = &[
         "vits",
         "pegasus",
@@ -519,7 +512,6 @@ pub(crate) fn normalize_model_for_preference(model: &str) -> String {
         id = stripped;
     }
 
-    // Drop a trailing release-date suffix.
     id = jcode_provider_core::model_id::strip_date_suffix(&id).to_string();
 
     // Drop a trailing `-preview`/`-exp`/`-latest` marketing suffix so Gemini
@@ -723,7 +715,7 @@ fn parse_frontier_version_for_family(
                 {
                     continue;
                 }
-                let number: u64 = part.parse().ok()?; // any other word => reject
+                let number: u64 = part.parse().ok()?;
                 version.push(number);
             }
             if !saw_flagship_token || version.is_empty() {
@@ -823,7 +815,6 @@ pub(crate) fn newest_frontier_release(
                 .max_by(|a, b| version_cmp(a, b))
         })?;
 
-    // Compare within one family and retain catalog order at equal versions.
     let mut best: Option<(&str, Vec<u64>)> = None;
     for &model in models {
         if let Some(version) = parse(model, false)
@@ -878,26 +869,22 @@ mod flagship_tests {
                 flagship_token: None,
             },
         ];
-        // Clean flagship ids parse with a version vector.
         let opus = parse_frontier_model("claude-opus-4-8", fams).expect("opus parses");
         assert_eq!(opus.family, "claude-opus");
         assert_eq!(opus.version, vec![4, 8]);
         let gpt = parse_frontier_model("gpt-5.5", fams).expect("gpt parses");
         assert_eq!(gpt.family, "gpt");
         assert_eq!(gpt.version, vec![5, 5]);
-        // Dated id parses on the canonical base.
         assert_eq!(
             parse_frontier_model("claude-opus-4-9-20260101", fams)
                 .expect("dated opus parses")
                 .version,
             vec![4, 9]
         );
-        // Specialized/cheap tiers and other families are rejected.
         assert!(parse_frontier_model("claude-haiku-5", fams).is_none());
         assert!(parse_frontier_model("gpt-6-mini", fams).is_none());
         assert!(parse_frontier_model("gpt-5-codex", fams).is_none());
         assert!(parse_frontier_model("claude-sonnet-5", fams).is_none());
-        // Version comparison is component-wise with zero-padding.
         assert_eq!(version_cmp(&[4, 8], &[4, 9]), std::cmp::Ordering::Less);
         assert_eq!(version_cmp(&[5], &[5, 1]), std::cmp::Ordering::Less);
         assert_eq!(version_cmp(&[6], &[5, 9]), std::cmp::Ordering::Greater);

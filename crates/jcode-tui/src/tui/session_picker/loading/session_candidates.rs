@@ -515,12 +515,10 @@ pub(super) fn collect_recent_session_candidates(
         raw.push((stem.to_string(), has_snapshot, entry.path()));
     }
 
-    // Phase 2: stat each file's modification time in parallel.
     let stamped = parallel_map(raw, |(stem, has_snapshot, path)| {
         (stem, has_snapshot, path_modified_sort_key(&path))
     });
 
-    // Phase 3: merge per-stem metadata (snapshot + newest journal/snapshot mtime).
     let mut by_stem: HashMap<String, SessionCandidateMeta> = HashMap::new();
     for (stem, has_snapshot, modified) in stamped {
         by_stem
@@ -607,12 +605,6 @@ pub(super) fn file_tail_contains_saved_true(path: &Path) -> bool {
 pub(super) fn session_snapshot_or_journal_has_saved_metadata(snapshot_path: &Path) -> bool {
     let journal_path = session::session_journal_path_from_snapshot(snapshot_path);
 
-    // This runs across every historical session during cold `/resume` load, so
-    // never parse whole journals here. Saved metadata is persisted in snapshots
-    // and repeated in journal meta updates; a bounded tail scan is enough to
-    // keep saved sessions discoverable without making old multi-MB journals
-    // dominate startup. A later full summary load still computes the exact
-    // saved state for candidates that make it into the list.
     file_tail_contains_saved_true(snapshot_path) || file_tail_contains_saved_true(&journal_path)
 }
 

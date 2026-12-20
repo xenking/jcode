@@ -118,7 +118,6 @@ pub struct Cache {
 impl Cache {
     pub fn cost(self, usage: Usage) -> u64 {
         let rates = self.rates;
-        // Rates are microdollars per million tokens. Round the total up.
         let cost = u128::from(usage.input) * u128::from(rates.input) * 100
             + u128::from(usage.read) * u128::from(rates.read) * 100
             + u128::from(usage.write)
@@ -158,7 +157,6 @@ pub fn decide(
     if beyond.is_zero() {
         return Decision::Stop;
     }
-    // Each ping buys one more TTL, minus the margin it is sent ahead of expiry.
     let refresh = (ttl - cache.tier.margin()).as_secs_f64();
     let pings = (beyond.as_secs_f64() / refresh).ceil().max(1.0);
     let read = cache.cost(Usage {
@@ -178,7 +176,6 @@ pub fn decide(
     if pings * ping >= rebuild as f64 {
         return Decision::Stop;
     }
-    // A miss rewrites the whole prefix, so the daily limit reserves a rebuild.
     if rebuild > config.max_daily_usd_micros.saturating_sub(daily_micros) {
         return Decision::Stop;
     }
@@ -188,7 +185,6 @@ pub fn decide(
     let Some(left) = ttl.checked_sub(age) else {
         return Decision::Stop;
     };
-    // Do not start a large upload at the expiry boundary.
     if left <= Duration::from_secs(15) {
         Decision::Stop
     } else if left >= cache.tier.margin() {

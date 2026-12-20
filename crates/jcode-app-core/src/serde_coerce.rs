@@ -62,7 +62,6 @@ pub fn opt_u32_from_string_or_number<'de, D>(deserializer: D) -> Result<Option<u
 where
     D: Deserializer<'de>,
 {
-    // Accept null, missing, number, or string.
     let value: Option<serde_json::Value> = Option::deserialize(deserializer)?;
     match value {
         None | Some(serde_json::Value::Null) => Ok(None),

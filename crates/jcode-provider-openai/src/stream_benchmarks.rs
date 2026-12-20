@@ -13,10 +13,6 @@ fn legacy_activity(data: &str) -> bool {
         .is_some_and(|kind| kind.starts_with("response.") || kind == "error")
 }
 
-// The former steady-state delta path performed these four independent Value
-// parses: opaque rejection, runtime fallback, runtime activity, stream fallback.
-// The final typed parse is common to both paths. Response-ID/output bookkeeping
-// does not parse this fixture once the response ID is known.
 fn legacy_delta(data: &str) -> Option<StreamEvent> {
     let envelope: Value = serde_json::from_str(data).unwrap();
     black_box(envelope.get("error"));
@@ -90,7 +86,6 @@ fn representative_delta_parsing() {
     let mut legacy_times = Vec::new();
     let mut optimized_times = Vec::new();
     for round in 0..7 {
-        // Alternate order to reduce systematic frequency/thermal bias.
         for legacy in if round % 2 == 0 {
             [true, false]
         } else {
@@ -122,5 +117,4 @@ fn representative_delta_parsing() {
         before / after,
         100.0 * (before - after) / before
     );
-    // No timing assertion: load and CPU frequency are outside test control.
 }

@@ -20,7 +20,6 @@ pub struct PendingSavedClaudeReset {
     expires_at: Option<String>,
 }
 
-// Never expose bearer tokens in client state or logs.
 impl std::fmt::Debug for PendingSavedClaudeReset {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PendingSavedClaudeReset")

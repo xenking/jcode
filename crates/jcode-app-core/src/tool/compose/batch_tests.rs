@@ -341,8 +341,6 @@ fn description_is_compact_and_explains_nested_and_flat_calls() {
     assert!(BATCH_DESCRIPTION.contains("Flat calls still work"));
     assert!(BATCH_DESCRIPTION.contains("tool, intent"));
     assert!(BATCH_DESCRIPTION.contains("Do not batch dependent calls or nest batch"));
-    // `batch` is where a model lands when it wants several calls in one turn,
-    // which is exactly when a `codemode` script fits better. It has to say so.
     assert!(
         BATCH_DESCRIPTION
             .contains("dependent chains, loops over results, or 10+ calls use `codemode`")
@@ -484,9 +482,6 @@ fn test_schema_exposes_optional_child_parameters() {
 
     assert_eq!(
         schema["properties"]["tool_calls"]["items"]["required"],
-        // Nested batch entries require `intent` alongside `tool` so every
-        // fanned-out call carries a display label, matching the central
-        // intent requirement in `ensure_intent_in_schema` (8505080a6).
         json!(["tool", "intent"])
     );
     assert_eq!(
@@ -520,10 +515,6 @@ fn test_schema_keeps_flat_generic_subcall_shape() {
 
 #[test]
 fn subcall_level_accept_large_output_is_forwarded_into_parameters() {
-    // Models place the flag beside `tool` rather than inside `parameters`, the
-    // same mistake they already make with `intent`. The guard runs per sub-call
-    // on that sub-call's parameters, so a flag left at the wrong level is
-    // silently dropped and the sub-call withheld again.
     let input = serde_json::json!({
         "tool_calls": [{
             "tool": "agentgrep",
@@ -541,8 +532,6 @@ fn subcall_level_accept_large_output_is_forwarded_into_parameters() {
 
 #[test]
 fn subcall_level_accept_large_output_does_not_override_an_explicit_value() {
-    // An explicit `false` inside parameters is a deliberate choice for that one
-    // sub-call and must win over a blanket flag beside `tool`.
     let input = serde_json::json!({
         "tool_calls": [{
             "tool": "agentgrep",

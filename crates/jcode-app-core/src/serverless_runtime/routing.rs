@@ -401,7 +401,6 @@ mod tests {
         assert!(!state.ready(route, 30));
         state.mark_success(route, 21);
         assert!(state.ready(route, 30));
-        // Another tenant's state is independent, even with identical keys.
         let tenant_b = RoutingState::default();
         state.mark_unavailable(route, 100, 40);
         assert!(tenant_b.ready(route, 50));

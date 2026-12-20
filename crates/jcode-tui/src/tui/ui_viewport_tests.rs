@@ -44,7 +44,6 @@ fn handterm_native_latex_cell_symbol_moves_invokes_and_restores_cursor() {
 
 #[test]
 fn tail_follow_small_appends_snap_to_bottom() {
-    // Streaming-sized appends (<= min jump) snap directly; no animation.
     crate::tui::ui::set_last_resolved_chat_scroll(100);
     let scroll = super::resolve_tail_follow_scroll(103, 30);
     assert_eq!(scroll, 103);
@@ -53,8 +52,6 @@ fn tail_follow_small_appends_snap_to_bottom() {
 
 #[test]
 fn tail_follow_large_append_slides_in_bounded_steps() {
-    // A 12-row jump advances by at most TAIL_CATCHUP_MAX_STEP per frame
-    // and reports an active catch-up until it reaches the bottom.
     crate::tui::ui::set_last_resolved_chat_scroll(100);
     let first = super::resolve_tail_follow_scroll(112, 30);
     assert!(first < 112, "must not snap: {first}");
@@ -64,7 +61,6 @@ fn tail_follow_large_append_slides_in_bounded_steps() {
     );
     assert!(crate::tui::ui::tail_catchup_active());
 
-    // Subsequent frames converge to the bottom and clear the flag.
     let mut scroll = first;
     let mut guard = 0;
     while scroll < 112 {
@@ -90,8 +86,6 @@ fn explicit_tail_follow_request_skips_content_catch_up_animation() {
 
 #[test]
 fn tail_follow_caps_lag_to_one_viewport() {
-    // A huge append (way beyond a screen) starts at most one viewport
-    // behind the bottom so the catch-up never replays pages of content.
     crate::tui::ui::set_last_resolved_chat_scroll(100);
     let scroll = super::resolve_tail_follow_scroll(400, 30);
     assert!(scroll >= 400 - 30, "lag capped to viewport: {scroll}");
@@ -100,7 +94,6 @@ fn tail_follow_caps_lag_to_one_viewport() {
 
 #[test]
 fn tail_follow_backward_motion_snaps() {
-    // Content shrank (commit collapsed reasoning): snap, don't animate.
     crate::tui::ui::set_last_resolved_chat_scroll(100);
     let scroll = super::resolve_tail_follow_scroll(80, 30);
     assert_eq!(scroll, 80);
@@ -129,7 +122,6 @@ fn copy_badge_alt_label_uses_trimmed_config_override() {
 fn expanded_prompt_preview_lists_recent_offscreen_prompts_oldest_first() {
     let starts: Vec<usize> = (0..10).map(|i| i * 10).collect();
     let texts: Vec<String> = (0..10).map(|i| format!("prompt  {i}\nline")).collect();
-    // Scroll 75: prompts 0..=7 start above the viewport.
     let items = super::expanded_prompt_preview_items(&starts, &texts, 75, 0);
     assert_eq!(items.len(), super::EXPANDED_PROMPT_PREVIEW_COUNT);
     assert_eq!(items.first().unwrap().0, "3");
@@ -150,7 +142,6 @@ fn expand_badge_uses_footer_for_inline_and_tool_row_for_hidden_diffs() {
     };
     assert_eq!(super::expand_badge_target_line(&active, true), 24);
     assert_eq!(super::expand_badge_target_line(&active, false), 10);
-    // The footer remains the target even when the tool row has scrolled away.
     let scroll = 20;
     assert!(super::expand_badge_target_line(&active, true) >= scroll);
     assert!(super::expand_badge_target_line(&active, false) < scroll);

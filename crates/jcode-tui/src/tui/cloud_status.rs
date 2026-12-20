@@ -213,7 +213,6 @@ fn apply_result(
         info.last_success = Some(now);
         info.state = CloudProbeState::Ready;
     } else {
-        // Keep last_success and machine to let the UI show explicitly stale values.
         info.state = CloudProbeState::Unavailable;
     }
 }
@@ -528,7 +527,6 @@ mod tests {
                 .await
                 .is_none()
         );
-        // Test fixed script framing without sampling the local host's process data.
         assert!(SCRIPT.contains("jcode-machine-v1"));
     }
 }

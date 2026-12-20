@@ -6,7 +6,6 @@ async fn test_multi_turn_conversation() -> Result<()> {
     let _env = setup_test_env()?;
     let provider = MockProvider::new();
 
-    // First turn response
     provider.queue_response(vec![
         StreamEvent::TextDelta("I'll remember that.".to_string()),
         StreamEvent::MessageEnd {
@@ -15,7 +14,6 @@ async fn test_multi_turn_conversation() -> Result<()> {
         StreamEvent::SessionId("session-abc".to_string()),
     ]);
 
-    // Second turn response
     provider.queue_response(vec![
         StreamEvent::TextDelta("You said hello earlier.".to_string()),
         StreamEvent::MessageEnd {
@@ -28,11 +26,9 @@ async fn test_multi_turn_conversation() -> Result<()> {
     let registry = Registry::new(provider.clone()).await;
     let mut agent = Agent::new(provider, registry);
 
-    // First turn
     let response1 = agent.run_once_capture("Hello").await?;
     assert_eq!(response1, "I'll remember that.");
 
-    // Second turn - should use session resume
     let response2 = agent.run_once_capture("What did I say?").await?;
     assert_eq!(response2, "You said hello earlier.");
 
@@ -422,7 +418,6 @@ async fn test_resume_all_sessions_skips_attached_closed_session_without_reload_i
     ));
     std::fs::create_dir_all(&runtime_dir)?;
 
-    // An unanswered prompt in a closed transcript is not evidence of a reload.
     let mut session = Session::create(None, Some("Interrupted Session".to_string()));
     session.apply_route(jcode::session::Route {
         model: Some("model-a".to_string()),
@@ -886,7 +881,6 @@ async fn test_model_switch_is_per_session() -> Result<()> {
     let mut client2 = server::Client::connect_with_path(socket_path.clone()).await?;
     subscribe_client(&mut client2).await?;
 
-    // Give server time to set up both client sessions
     tokio::time::sleep(Duration::from_millis(100)).await;
 
     let msg1 = client1.send_message("hello").await?;
@@ -953,7 +947,6 @@ async fn test_system_prompt_no_claude_code_identity() -> Result<()> {
     let _env = setup_test_env()?;
     let provider = Arc::new(MockProvider::new());
 
-    // Queue a simple response
     provider.queue_response(vec![
         StreamEvent::TextDelta("I'm a coding assistant.".to_string()),
         StreamEvent::MessageEnd {
@@ -968,10 +961,8 @@ async fn test_system_prompt_no_claude_code_identity() -> Result<()> {
     let registry = Registry::new(provider_dyn.clone()).await;
     let mut agent = Agent::new(provider_dyn, registry);
 
-    // Run a simple query - we just need to trigger a complete() call
     let _ = agent.run_once_capture("Who are you?").await?;
 
-    // Get the captured system prompt from our Arc<MockProvider>
     let captured_prompts = provider_for_check.captured_system_prompts.lock().unwrap();
 
     assert!(
@@ -998,7 +989,6 @@ async fn test_system_prompt_no_claude_code_identity() -> Result<()> {
         identity_portion
     );
 
-    // Should identify as jcode
     assert!(
         lower_identity.contains("jcode"),
         "System prompt should identify as jcode. Found: {}",

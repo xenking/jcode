@@ -26,7 +26,6 @@ fn test_active_filter_shows_only_live_sessions_ready_before_working() {
         .visible_session_iter()
         .map(|session| session.id.as_str())
         .collect();
-    // Only live sessions appear; the ready one is triaged above the working one.
     assert_eq!(visible, vec!["session_ready", "session_working"]);
 
     let ready = picker
@@ -99,7 +98,6 @@ fn test_running_rows_show_spinner_state_and_ready_rows_show_age() {
         !ready_text.contains("ready"),
         "unexpected ready badge: {ready_text}"
     );
-    // Live presence overrides the stale persisted "closed" status.
     assert!(
         !ready_text.contains("closed"),
         "live session must not render as closed: {ready_text}"
@@ -214,7 +212,6 @@ fn test_maybe_refresh_live_presence_throttles_and_detects_changes() {
     let session = make_session("session_live", "live", false, SessionStatus::Active);
     let mut picker = SessionPicker::new(vec![session]);
     picker.activate_active_filter();
-    // Freshly injected snapshot: refresh is throttled, nothing changes.
     picker.set_live_presence_for_test(vec![live_presence("session_live", true)]);
     assert!(!picker.maybe_refresh_live_presence());
 }

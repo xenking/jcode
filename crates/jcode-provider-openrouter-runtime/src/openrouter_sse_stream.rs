@@ -174,8 +174,6 @@ fn affordable_output_limit(body: &str) -> Option<u32> {
         // Out-of-range reservations cannot authorize a retry.
         return None;
     };
-    // Do not spend a tiny remaining allowance on a likely truncated answer,
-    // or reserve a large fraction of a new account's balance on a first chat.
     (affordable >= 512 && affordable < requested).then_some(affordable.min(4096))
 }
 
@@ -326,7 +324,6 @@ pub(super) async fn run_stream_with_retries(
                     let _ = tx.send(Err(e)).await;
                     return;
                 }
-                // A corrected POST already consumed the one re-reservation.
                 let adjusted_limit = can_adjust_limit && request.get("max_tokens").is_some();
                 if !adjusted_limit && retryable_stream_failure(&e) && attempt + 1 < max_retries {
                     if jcode_provider_core::request_scope::retry_requires_replay(saw_output) {
@@ -580,7 +577,7 @@ async fn stream_response(
                 auth.label(),
                 e
             ),
-            Ok(None) => break, // stream ended normally
+            Ok(None) => break,
             Err(_) => {
                 jcode_base::logging::warn(&format!(
                     "OpenRouter SSE stream timed out (no data for {}s)",
@@ -1044,7 +1041,6 @@ mod tests {
             http_status_hint(404, "http://localhost:11434/v1", "llama3.2", "")
                 .contains("ollama pull")
         );
-        // Server errors keep the endpoint-specific advice.
         assert!(
             http_status_hint(503, "http://localhost:11434/v1", "llama3.2", "")
                 .contains("ollama serve")

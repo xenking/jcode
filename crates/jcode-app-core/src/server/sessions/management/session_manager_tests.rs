@@ -85,7 +85,7 @@ async fn last_turn_failure_requires_the_live_lease_and_unchanged_tail() -> Resul
     let signal = owner.graceful_shutdown_signal();
     assert!(!lease.was_interrupted(&signal));
     signal.fire();
-    signal.reset(); // ActiveTurnGuard resets this before the producer reports.
+    signal.reset();
     manager.record_turn_failure(sid, &owner, &lease, FailureCategory::Failed);
     drop(lease);
     assert!(manager.last_turn_failure(sid, &owner).is_none());

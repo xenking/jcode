@@ -282,7 +282,6 @@ fn the_view_never_serializes_a_key_value() {
     assert_eq!(back, view);
 }
 
-// The retired-key note is for the log and `routing status`, not a settings problem.
 #[test]
 fn retired_keys_never_reach_the_settings_view() {
     let routing: RoutingConfig =

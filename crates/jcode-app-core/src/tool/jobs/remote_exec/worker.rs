@@ -188,8 +188,6 @@ where
     let mut draining = false;
     let mut deadline = std::pin::pin!(tokio::time::sleep(TOOL_REPLY_TIMEOUT));
     loop {
-        // Pin across task completions. Recreating a partially read frame here
-        // could discard its prefix or accidentally accept a different request.
         let mut next = std::pin::pin!(transport::read_frame(&mut reader));
         let frame = loop {
             if draining && tasks.is_empty() {
@@ -227,8 +225,6 @@ where
             if lifecycle.retire.is_cancelled() {
                 continue;
             }
-            // IDs may arrive out of order under parallel dispatch. Retain the
-            // ledger after completion and cancellation, not just while running.
             anyhow::ensure!(
                 id != 0 && seen.len() < 1_000_000 && seen.insert(id),
                 "duplicate or invalid worker request ID"
@@ -328,8 +324,6 @@ where
             } => {
                 let callbacks = callbacks.clone();
                 let results = results.clone();
-                // Claim the coordinator generation in frame order, not in task
-                // scheduling order. Even a cancelled, unpolled root starts empty.
                 let bound = match &binding {
                     Some((session, _)) if !capability.trim().is_empty() => {
                         crate::serverless_client::bound_inference_provider(
@@ -681,7 +675,6 @@ pub(crate) async fn connect_worker_to_gateway_controlled(
     if let Err(error) = tcp.set_nodelay(true) {
         crate::logging::warn(&format!("serverless worker: TCP_NODELAY failed: {error}"));
     }
-    // Keep NAT and proxies from silently dropping an idle worker link.
     let sock = socket2::SockRef::from(&tcp);
     let keepalive = socket2::TcpKeepalive::new()
         .with_time(std::time::Duration::from_secs(30))

@@ -195,7 +195,6 @@ fn selfdev_prerelease_update_logic_handles_same_commit_explicit_and_auto() {
     )
     .release;
 
-    // Already running the exact commit -> never reinstall.
     assert!(
         !preview_release_is_update_with(
             &candidate,
@@ -209,7 +208,6 @@ fn selfdev_prerelease_update_logic_handles_same_commit_explicit_and_auto() {
         .unwrap()
     );
 
-    // Explicit switch from stable -> always installs.
     assert!(
         preview_release_is_update_with(
             &candidate,
@@ -223,7 +221,6 @@ fn selfdev_prerelease_update_logic_handles_same_commit_explicit_and_auto() {
         .unwrap()
     );
 
-    // Automatic preview check from older release -> installs.
     assert!(
         preview_release_is_update_with(
             &candidate,
@@ -237,7 +234,6 @@ fn selfdev_prerelease_update_logic_handles_same_commit_explicit_and_auto() {
         .unwrap()
     );
 
-    // Automatic preview check from a newer commit -> does not downgrade.
     assert!(
         !preview_release_is_update_with(
             &candidate,

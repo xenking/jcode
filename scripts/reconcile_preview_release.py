@@ -23,7 +23,6 @@ def reconcile(repository=REPOSITORY, api=None, emit=print):
     sha = api(f"repos/{repository}/git/ref/heads/master")["object"]["sha"]
     if not re.fullmatch(r"[0-9a-f]{40}", sha):
         raise ValueError("Invalid master SHA")
-    # The stable tag ends automation, even if an old preview job failed.
     pages = api(f"repos/{repository}/git/matching-refs/tags/v1.0.0?per_page=100", paginated=True)
     if not isinstance(pages, list) or not all(isinstance(page, list) for page in pages):
         raise ValueError("Malformed preview tag response")

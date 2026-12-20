@@ -126,7 +126,6 @@ fn benchmark_resume_typing_experience() {
             terminal.draw(|frame| picker.render(frame)).unwrap();
             key_frame.push(start.elapsed());
             observe(&terminal);
-            // A 64 ms typing cadence observed at the 16 ms poll interval.
             for _ in 0..4 {
                 std::thread::sleep(Duration::from_millis(16));
                 let start = Instant::now();
@@ -175,7 +174,6 @@ fn list_refresh_keeps_current_search_results_visible() {
     assert!(top.is_some(), "search should produce a result");
     assert!(!picker.visible_sessions.is_empty());
 
-    // A background session-list refresh lands with the same query active.
     let sessions = picker.all_sessions.clone();
     picker.reseed_grouped(Vec::new(), sessions);
     assert!(

@@ -87,10 +87,6 @@ def main() -> int:
         "JCODE_DEBUG_CONTROL": "1", "JCODE_TEMP_SERVER": "1",
         "JCODE_SERVER_OWNER_PID": str(os.getpid()), "JCODE_PERF_TIER": "full",
         "JCODE_THEME": "dark",
-        # The donut is opt-in since the config default flipped to false
-        # (17e075fb2), and this verifier's temp JCODE_HOME gets the default
-        # config. Without the explicit opt-in the "animation expected" half of
-        # this verifier silently verifies nothing.
         "JCODE_IDLE_ANIMATION": "1",
     })
     env.setdefault("ANTHROPIC_API_KEY", "sk-ant-donut-verify")
@@ -208,7 +204,7 @@ def main() -> int:
         print("\n== with the /resume overlay up ==")
         flick.client_cmd(cmd_path, resp_path, "set_input:")
         time.sleep(0.4)
-        client.send(b"\x1b")  # close the palette
+        client.send(b"\x1b")
         time.sleep(0.3)
         flick.client_cmd(cmd_path, resp_path, "message:/resume")
         time.sleep(2.0)
@@ -218,7 +214,6 @@ def main() -> int:
         print(f"  area         : {overlay['area']}")
         print(f"  moving rows  : {len(overlay_churn)}")
         if overlay["area"] is not None and overlay["interval_ms"] == 16:
-            # Only a real problem if it is animation cadence with nothing to show.
             failures.append("the overlay screen is paced at animation cadence")
 
         print()

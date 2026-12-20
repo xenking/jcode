@@ -81,8 +81,6 @@ def run_once(binary: str, session: str, animation: bool, window_s: float,
         client = flick.launch(binary, env, session, cmd_path, resp_path)
         if not flick.settle(cmd_path, resp_path, timeout_s=90.0):
             return {"error": "client never came up", "animation": animation}
-        # Let the launch burst (config parse, catalog, memory index) drain.
-        # Those run once and would otherwise be attributed to the animation.
         time.sleep(10.0)
 
         sched = (json.loads(flick.client_cmd(cmd_path, resp_path, "draw-stats 1"))
@@ -97,7 +95,6 @@ def run_once(binary: str, session: str, animation: bool, window_s: float,
         anim = (json.loads(flick.client_cmd(cmd_path, resp_path, "draw-stats 1"))
                 .get("idle_animation") or {})
 
-        # Keystroke latency under exactly this load.
         lat: list[float] = []
         for ch in "the quick brown fox":
             mark = len(client.output_events)
@@ -172,7 +169,6 @@ def main() -> int:
             warn = ""
             load = r.get("load_average")
             if load is not None and load == load and load > 4.0:
-                # A busy machine makes millisecond latency numbers meaningless.
                 warn = f"  [!] load={load}, latency unreliable"
             print(f"  {label}: cpu={r.get('cpu_cores')} cores  "
                   f"interval={r.get('interval_ms')}ms  "

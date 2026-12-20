@@ -311,14 +311,11 @@ fn test_init_provider_jcode_delegates_runtime_profile_to_wrapper() {
         crate::subscription_catalog::JCODE_PROVIDER_DISPLAY_NAME
     );
     assert!(crate::subscription_catalog::is_runtime_mode_enabled());
-    // This fork serves no curated models; the base is the only model source.
     assert!(crate::subscription_catalog::default_model().is_none());
     assert_eq!(
         jcode_env::var("JCODE_OPENROUTER_API_BASE").ok().as_deref(),
         Some("https://gateway.example/v1")
     );
-    // With no curated model there is nothing to activate; the account base is
-    // the only runtime identity this fork binds.
     assert_eq!(
         jcode_env::var("JCODE_OPENROUTER_API_BASE").ok().as_deref(),
         Some("https://gateway.example/v1")
@@ -1045,7 +1042,6 @@ async fn auto_provider_noninteractive_skips_untrusted_external_auth_instead_of_b
         "{request_error}"
     );
 
-    // Serve opts in locally, rather than leaking a process-wide exemption.
     assert!(jcode_env::var_os("JCODE_DEFERRED_AUTH_BOOTSTRAP").is_none());
     assert!(init_provider(&ProviderChoice::Auto, None).await.is_err());
 

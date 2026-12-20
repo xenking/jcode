@@ -496,7 +496,6 @@ impl Agent {
         };
         let t = Instant::now();
         agent.refresh_prompt_skills_snapshot();
-        // An existing session keeps the inputs its prompt was built from.
         agent.adopt_recorded_prompt_inputs();
         agent.restore_pinned_skill();
         agent.refresh_tool_call_snapshot();
@@ -639,8 +638,6 @@ impl Agent {
         self.cache_tracker.reset();
         self.kv_cache_monitor.reset();
         self.last_usage = TokenUsage::default();
-        // A new or restored session starts cold; a restore re-reads the
-        // sent tool list afterwards.
         self.tool_lock.unlock_cold();
         self.sent_tool_surface = None;
         self.compaction_persist_pending = false;
@@ -940,8 +937,6 @@ impl Agent {
             );
             return Some((detail, event));
         }
-        // Nothing was trimmed. When a fold follows, its divider tells the
-        // story; otherwise report the estimated cold request size once.
         if fold_planned || matches!(boundary, CompactionBoundary::Idle) {
             return None;
         }
@@ -964,7 +959,6 @@ impl Agent {
             ) && (chrono::Utc::now() - last.timestamp).num_seconds() < 120
         });
         if already_noted {
-            // A retried request is the same cold cache, not a second one.
             return Some((detail, None));
         }
         let event = CompactionEvent {
@@ -991,8 +985,6 @@ impl Agent {
         target: Option<usize>,
         fold_planned: bool,
     ) -> bool {
-        // One cold cache, one reduction. Do not trim a prefix that the fold
-        // would rewrite anyway.
         fold_planned
             && target.is_some_and(|target| {
                 !manager.cold_shake_reaches_request_target(self.session.provider_messages(), target)
@@ -1079,8 +1071,6 @@ impl Agent {
         if let Some((route_switch, starts_background)) = self.prepare_compaction_replay() {
             let compaction = self.registry.compaction();
             {
-                // Never fall back to the full transcript if a diagnostics
-                // reader happens to hold the manager at this boundary.
                 let mut manager = compaction.write().await;
                 let discarded_oversized_native =
                     manager.discard_oversized_openai_native_compaction();
@@ -1124,9 +1114,6 @@ impl Agent {
                 } else {
                     None
                 };
-                // A completed cold reduction covers the old prefix. A large
-                // new user message is handled by the normal context cap, not
-                // by paying for a second reduction of the same cold cache.
                 if starts_background
                     && route_switch.is_none()
                     && !self.cache_expiry_already_compacted(&manager, now, ttl)
@@ -1571,8 +1558,6 @@ impl Agent {
             guard.finish_background();
         }
         self.mark_closed_with_reason(crate::telemetry::SessionEndReason::Superseded);
-        // The adopted session continues under whatever telemetry state this
-        // Agent had. An uncommitted placeholder's never-begun session is moot.
         self.telemetry_session_deferred = false;
     }
 
@@ -1660,8 +1645,6 @@ impl Agent {
         if self.concurrency_session.is_some() {
             return;
         }
-        // Provisional agents defer their presence markers, telemetry session,
-        // and context message until committed.
         if self.session.status() == crate::session::SessionStatus::Active {
             self.session.register_presence_markers();
         }

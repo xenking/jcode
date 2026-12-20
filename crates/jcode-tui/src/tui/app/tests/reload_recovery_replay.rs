@@ -557,8 +557,6 @@ fn reload_recovery_delayed_history_after_dispatch_does_not_send_again() {
     assert!(app.current_message_id.is_none());
     let after_first_send = remote.next_request_id_for_test();
 
-    // The server assembled this snapshot before accepting the first request.
-    // It arrives after the local queue and retry slot have both been consumed.
     let directive = ReloadContext::recovery_directive(Some(&ctx), true, "", None).unwrap();
     app.handle_server_event(reload_replay_history(&session_id, directive), &mut remote);
     assert_eq!(app.remote_context_meter_request, Some(after_first_send));

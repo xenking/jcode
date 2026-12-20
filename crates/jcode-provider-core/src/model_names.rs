@@ -36,9 +36,6 @@ pub fn pretty_model_display_name(model: &str) -> String {
     // a parenthetical, since they are jcode-side route markers rather than part
     // of the upstream family/version name.
     let (core, bracket_suffix) = split_bracket_suffix(model);
-    // Dated snapshots (`-20251001`) stay visible so a snapshot row is never
-    // confused with its floating alias, but read as a date instead of being
-    // glued onto the version number.
     let (core, snapshot_date) = split_snapshot_date(core);
 
     let lower = core.to_ascii_lowercase();
@@ -86,7 +83,6 @@ fn split_bracket_suffix(model: &str) -> (&str, Option<String>) {
 
 /// Split a trailing `-YYYYMMDD` snapshot date into a `YYYY-MM-DD` label.
 fn split_snapshot_date(model: &str) -> (&str, Option<String>) {
-    // Compact form: `-20251001`.
     if let Some((head, tail)) = model.rsplit_once('-')
         && !head.is_empty()
         && tail.len() == 8
@@ -221,9 +217,6 @@ fn split_bedrock_revision(model_part: &str) -> Option<(&str, String)> {
     if major.is_empty() || !major.chars().all(|c| c.is_ascii_digit()) {
         return None;
     }
-    // Remaining segments are the revision minor and an optional context or
-    // modality variant (`200k`, `mm`); accept alphanumerics so new variants do
-    // not silently fall back to a raw id.
     for segment in segments {
         if segment.is_empty() || !segment.chars().all(|c| c.is_ascii_alphanumeric()) {
             return None;
@@ -236,8 +229,6 @@ fn split_bedrock_revision(model_part: &str) -> Option<(&str, String)> {
 /// `Claude Opus 4 (2025-05-14, us, v1:0)`.
 fn prettify_bedrock(model: &str) -> Option<String> {
     let (region, vendor, model_part, revision) = split_bedrock_model_id(model)?;
-    // Only render when the model portion is a family we know how to format;
-    // otherwise the raw id is more informative than a half-prettified one.
     let base = match vendor {
         // `Amazon Nova Pro` is the official product name, and unlike `Claude`
         // the family slug alone would not identify the vendor.
@@ -300,7 +291,6 @@ fn prettify_claude(core: &str) -> String {
     let mut i = 0;
     while i < parts.len() {
         let part = parts[i];
-        // Collapse a `<major>-<minor>` numeric pair into `<major>.<minor>`.
         if part.chars().all(|c| c.is_ascii_digit())
             && i + 1 < parts.len()
             && parts[i + 1].chars().all(|c| c.is_ascii_digit())
@@ -522,12 +512,10 @@ fn pretty_picker_token(token: &str) -> String {
                 .all(|c| c.is_ascii_digit() || c == '.' || c == 'x')
             && lower.starts_with(|c: char| c.is_ascii_digit())
     };
-    // Parameter and context sizes: `70b` -> `70B`, `8x7b` -> `8x7B`, `200k`.
     if digits_then(b"bmkt") {
         let (head, unit) = lower.split_at(lower.len() - 1);
         return format!("{head}{}", unit.to_ascii_uppercase());
     }
-    // Active-parameter counts: `a35b` -> `A35B`.
     if bytes.len() > 2
         && bytes[0] == b'a'
         && bytes[bytes.len() - 1] == b'b'
@@ -541,14 +529,12 @@ fn pretty_picker_token(token: &str) -> String {
     if bytes[0] == b'o' && lower[1..].chars().all(|c| c.is_ascii_digit()) && bytes.len() > 1 {
         return lower;
     }
-    // Single-letter generations: `k2.5` -> `K2.5`, `v4` -> `V4`, `m2` -> `M2`.
     if bytes.len() > 1
         && bytes[0].is_ascii_alphabetic()
         && lower[1..].chars().all(|c| c.is_ascii_digit() || c == '.')
     {
         return lower.to_ascii_uppercase();
     }
-    // Mixed tokens: keep digits, capitalize a leading word (`qwen3` -> `Qwen3`).
     if token.chars().any(|c| c.is_ascii_digit()) {
         if token.starts_with(|c: char| c.is_ascii_lowercase()) {
             let letters: String = token
@@ -563,7 +549,6 @@ fn pretty_picker_token(token: &str) -> String {
         }
         return token.to_string();
     }
-    // Preserve deliberate mixed case (`MiniMax`), title-case plain words.
     if token.chars().any(|c| c.is_ascii_uppercase()) {
         return token.to_string();
     }
@@ -635,12 +620,10 @@ mod tests {
             pretty_model_display_name("gpt-5.1-codex-max"),
             "GPT-5.1 Codex Max"
         );
-        // Bracketed route markers become a parenthetical instead of leaking `[web]`.
         assert_eq!(
             pretty_model_display_name("gpt-5.6-pro[web]"),
             "GPT-5.6 Pro (web)"
         );
-        // Dated snapshots read as a date, not as extra version digits.
         assert_eq!(
             pretty_model_display_name("claude-haiku-4-5-20251001"),
             "Claude Haiku 4.5 (2025-10-01)"
@@ -673,7 +656,6 @@ mod tests {
 
     #[test]
     fn pretty_known_model_family_gates_to_versioned_known_families() {
-        // Known families with a version are prettified.
         assert_eq!(
             pretty_known_model_family("claude-opus-4-8").as_deref(),
             Some("Claude Opus 4.8")
@@ -686,8 +668,6 @@ mod tests {
             pretty_known_model_family("gpt-5.6-pro[web]").as_deref(),
             Some("GPT-5.6 Pro (web)")
         );
-        // Open-weights, third-party, namespaced, and profile-scoped ids stay raw so
-        // they remain copy-pasteable and unambiguous in the picker.
         for raw in [
             "gpt-oss-120b-medium",
             "composer-2.5",
@@ -764,7 +744,6 @@ mod tests {
             pretty_known_model_family("anthropic.claude-3-haiku-20240307-v1:0").as_deref(),
             Some("Claude 3 Haiku (2024-03-07, v1:0)")
         );
-        // Undated ids stay clean rather than gaining an empty group.
         assert_eq!(
             pretty_known_model_family("anthropic.claude-sonnet-4-6").as_deref(),
             Some("Claude Sonnet 4.6")

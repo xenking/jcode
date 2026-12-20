@@ -950,7 +950,6 @@ impl KvCacheMonitor {
             && let (Some(before), Some(read)) = (rewrite, read_tokens)
         {
             let prefix = prefix_tokens.unwrap_or(0);
-            // A request that read most of its prefix back rewrote nothing.
             if prefix > 0 && read < prefix - prefix / 20 {
                 miss = Some(KvCacheMiss {
                     reason: MissReason::Compaction,
@@ -1412,7 +1411,6 @@ mod tests {
 
     #[test]
     fn openai_tail_block_rounding_is_not_a_miss() {
-        // Observed: byte-identical append, 1024-token-block cache read shortfall.
         let mut monitor = KvCacheMonitor::new();
         monitor.begin_request(openai_route(), sig(&[10]));
         assert_eq!(monitor.finish_request(74_368, Some(73_344)), None);
@@ -1490,7 +1488,6 @@ mod tests {
     fn implicit_cache_regression_is_a_miss() {
         let mut monitor = KvCacheMonitor::new();
         let mut calls = ANTIGRAVITY_SESSION.to_vec();
-        // Read falls back to ~the system/tools prefix: a real loss.
         calls.push((41_800, 12_000));
         assert_eq!(replay(&mut monitor, &calls), vec![calls.len() - 1]);
     }
@@ -1499,9 +1496,6 @@ mod tests {
     fn implicit_cache_stall_is_caught_as_outlier_gap() {
         let mut monitor = KvCacheMonitor::new();
         let mut calls = ANTIGRAVITY_SESSION.to_vec();
-        // Reads stop growing while the conversation grows. The first stalled
-        // call is within the learned tail gap; once the gap balloons past
-        // anything this session normally shows, it is flagged.
         calls.push((48_000, 39_064));
         calls.push((55_000, 39_064));
         assert_eq!(replay(&mut monitor, &calls), vec![calls.len() - 1]);
@@ -1557,7 +1551,6 @@ mod tests {
             "the provider was still writing the prefix the expired request sent"
         );
 
-        // A backend that stays cold is reported again.
         monitor.begin_request(openai_oauth_route(), sig(&[10, 11, 12, 13]));
         let still_cold = monitor
             .finish_request_with_prefix(257_486, Some(257_486), Some(4_224))
@@ -1696,7 +1689,6 @@ mod tests {
         assert_eq!((miss.expected_tokens, miss.read_tokens), (404_000, 0));
         assert_eq!(miss.missed_tokens, 130_000);
 
-        // Only the first request is a rewrite; the next one reads it back.
         monitor.begin_request(route(), sig(&[9, 10]));
         assert!(
             monitor
@@ -1799,7 +1791,7 @@ mod tests {
             monitor.finish_request(52_000, Some(0)).unwrap().reason,
             MissReason::ZeroRead
         );
-        monitor.note_provider_compaction(); // No pending request: no effect.
+        monitor.note_provider_compaction();
         monitor.reset();
         warm(&mut monitor);
         monitor.begin_request(route(), sig(&[10, 11, 12]));
@@ -1832,7 +1824,6 @@ mod tests {
 
     #[test]
     fn utc_midnight_straddle_is_a_provider_daily_rollover() {
-        // Real incident: 621K-token prefix, 31K read after crossing 00:00 UTC.
         let mut monitor = KvCacheMonitor::new();
         monitor.begin_request_on_day(route(), sig(&[10, 11]), 20_744);
         monitor.finish_request(621_788, Some(620_865));
@@ -1873,14 +1864,12 @@ mod tests {
         monitor.begin_request(route(), sig(&[10, 11]));
         monitor.finish_request(433_676, Some(430_021));
 
-        // Inflated report (server-side tool accounting doubles the prefix).
         monitor.begin_request(route(), sig(&[10, 11, 12]));
         assert_eq!(
             monitor.finish_request_with_prefix(883_823, Some(883_966), Some(871_082)),
             None
         );
 
-        // The next request carries its real 447K prefix and reads 98% of it.
         monitor.begin_request(route(), sig(&[10, 11, 12, 13]));
         assert_eq!(
             monitor.finish_request_with_prefix(446_774, Some(447_092), Some(437_406)),
@@ -1888,8 +1877,6 @@ mod tests {
             "do not turn a 98% read into a cache-loss alarm"
         );
 
-        // The baseline followed the real figure, so the next genuine loss is
-        // still reported.
         monitor.begin_request(route(), sig(&[10, 11, 12, 13, 14]));
         let miss = monitor
             .finish_request_with_prefix(9_000, Some(450_000), Some(0))
@@ -1902,7 +1889,6 @@ mod tests {
         let mut monitor = KvCacheMonitor::new();
         warm(&mut monitor);
         monitor.begin_request(route(), sig(&[10, 11, 12]));
-        // Writes are small next to the prefix; the request itself did not shrink.
         let miss = monitor
             .finish_request_with_prefix(9_368, Some(52_000), Some(0))
             .expect("miss");

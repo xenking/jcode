@@ -519,7 +519,6 @@ impl Drop for EnvRestoreGuard {
 /// takes no lock, so without it a concurrent `with_temp_jcode_home` test swapping
 /// `JCODE_HOME` sends the load to a different home than the save (empty transcript).
 struct TempJcodeHome {
-    // Drop order matters: restore the env before the temp dir goes, release the lock last.
     _env: EnvRestoreGuard,
     _temp: tempfile::TempDir,
     _provider_env: ProviderEnvGuard,
@@ -714,7 +713,6 @@ fn test_handle_turn_error_failover_prompt_countdown_can_switch_and_retry() {
         assert!(app.pending_turn);
         assert_eq!(active_provider.lock().unwrap().as_str(), "openai");
         assert_eq!(app.session.model(), Some("gpt-5.4"));
-        // Cause, switch and retry collapse into one line.
         let added = &app.display_messages[before..];
         assert_eq!(added.len(), 1, "{added:?}");
         assert!(
@@ -752,8 +750,6 @@ fn test_first_failure_immediate_switch_and_manual_safety() {
         (
             "countdown",
             true,
-            // Since 1cf6c1402 the first automatic failover is instant for any
-            // cause. Only later hops wait for the countdown.
             "429 rate_limit_error: This request would exceed your account's rate limit. Please try again later.",
             true,
         ),

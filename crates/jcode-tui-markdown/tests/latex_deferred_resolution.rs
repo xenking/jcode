@@ -69,8 +69,6 @@ fn assert_formula_resolves(text: impl Into<String>) {
         return;
     }
 
-    // Poll for the worker to publish the artifact. Generous bound: this is a
-    // real TeX invocation, and the point is that the *draw thread* never waits.
     let deadline = Instant::now() + Duration::from_secs(90);
     loop {
         let lines = render();

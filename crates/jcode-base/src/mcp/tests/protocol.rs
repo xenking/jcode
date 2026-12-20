@@ -128,7 +128,6 @@ fn test_mcp_config_timeout_secs_defaults_to_none_and_accepts_override() {
         crate::mcp::request_timeout_for(slow),
         std::time::Duration::from_secs(120)
     );
-    // Zero is treated as "unset" rather than an instant timeout.
     let zero = McpServerConfig {
         timeout_secs: Some(0),
         ..slow.clone()
@@ -452,7 +451,6 @@ fn test_load_project_locals_resolves_against_given_dir_not_cwd() {
     assert_eq!(server.command, "npx");
     assert!(server.is_stdio());
 
-    // A directory with no project-local config yields nothing.
     let empty = temp.path().join("empty-project");
     std::fs::create_dir_all(&empty).unwrap();
     assert!(McpConfig::load_project_locals(&empty).servers.is_empty());
@@ -652,7 +650,6 @@ fn stdio_entry_still_overrides_an_existing_http_entry() {
 
 #[test]
 fn stdio_entry_of_same_transport_still_overrides_by_precedence() {
-    // Same-transport collisions keep the existing last-writer-wins behavior.
     let temp = tempfile::tempdir().expect("tempdir");
     let project = temp.path();
     std::fs::create_dir_all(project.join(".jcode")).unwrap();
@@ -1051,7 +1048,6 @@ fn malformed_output_schema_and_annotations_never_break_tools_list() {
     }))
     .unwrap();
     assert!(list.tools.iter().all(|tool| tool.output_schema.is_none()));
-    // A string where a bool belongs is not a read-only claim.
     assert!(list.tools.iter().all(|tool| !tool.is_read_only()));
 }
 
@@ -1103,7 +1099,6 @@ fn approval_matrix() {
     let write = tool_def("write", Some(false));
     let bare = tool_def("bare", None);
 
-    // Default is off, whatever the annotations say.
     let off = server(serde_json::json!({}));
     assert_eq!(off.approval, McpApproval::Off);
     assert!(
@@ -1140,7 +1135,6 @@ fn unknown_approval_values_fail_closed_without_breaking_the_file() {
     assert_eq!(config.servers["b"].approval, McpApproval::Off);
     assert_eq!(config.servers["c"].approval, McpApproval::Annotations);
     assert_eq!(config.servers["d"].approval, McpApproval::Off);
-    // Defaults stay out of a saved file so existing configs do not churn.
     let saved = serde_json::to_value(&config.servers["d"]).unwrap();
     assert!(saved.get("approval").is_none() && saved.get("approve_free").is_none());
 }
@@ -1157,12 +1151,10 @@ fn server_approval_ignores_grants_and_leaves_only_read_only_tools_free() {
     .unwrap();
     let fixture = &config.servers["fixture"];
     assert_eq!(fixture.approval, McpApproval::Server);
-    // "*" and a per-tool grant do not free a write: the server decides per call.
     for write in [tool_def("slack_post", Some(false)), tool_def("bare", None)] {
         assert_eq!(fixture.call_approval(&write), CallApproval::AskEveryTime);
         assert!(fixture.requires_approval(&write));
     }
-    // A declared read-only tool (approval_check among them) needs no check.
     let read = tool_def(APPROVAL_CHECK_TOOL, Some(true));
     assert_eq!(fixture.call_approval(&read), CallApproval::Free);
     assert_eq!(

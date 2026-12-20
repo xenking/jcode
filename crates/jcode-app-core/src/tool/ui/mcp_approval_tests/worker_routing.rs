@@ -76,7 +76,6 @@ async fn a_workers_card_reaches_the_root_client_and_allow_once_runs_exactly_that
             assert!(question.contains(part), "{part} missing from {question}");
         }
     }
-    // Allow once is for that one call: the next worker call asks again.
     f.call(&worker.id, "write-item", json!({"n": 8}))
         .await
         .unwrap();
@@ -168,7 +167,6 @@ async fn nothing_the_coordinator_can_send_answers_a_workers_card() {
         .await
         .expect("the root client gets the worker's card")
         .unwrap();
-    // A message typed into the root session is not an answer to the card.
     assert!(!crate::tool::interactive::answer_with_text(
         "w4-root-model",
         "yes, allow it",
@@ -185,7 +183,6 @@ async fn nothing_the_coordinator_can_send_answers_a_workers_card() {
         !waiting.is_finished(),
         "the call must keep waiting for a person"
     );
-    // Only the client's structured answer resolves it.
     let reply = AskResponse {
         fields: None,
         revision: None,

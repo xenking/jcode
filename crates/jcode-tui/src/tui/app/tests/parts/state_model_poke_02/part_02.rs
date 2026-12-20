@@ -93,8 +93,6 @@ fn test_agents_ctrl_g_toggles_scope_and_saves_to_the_chosen_scope() {
         app.submit_input();
         assert!(!app.agent_models_global_scope);
 
-        // Toggle to the global default and pick "inherit coordinator". The
-        // reopen reads the remote catalog configured above.
         app.handle_inline_interactive_key(KeyCode::Char('g'), KeyModifiers::CONTROL)
             .unwrap();
         assert!(app.agent_models_global_scope);
@@ -120,7 +118,6 @@ fn test_agents_ctrl_g_toggles_scope_and_saves_to_the_chosen_scope() {
         );
         assert!(app.session.agent_model_overrides().is_empty());
 
-        // The role list toggles too, and the next save stays in session scope.
         app.input = "/agents default".into();
         app.submit_input();
         assert!(app.agent_models_global_scope);
@@ -177,7 +174,6 @@ fn test_agents_global_scope_and_distinct_session_clear_and_inherit() {
         assert_eq!(crate::config::Config::load().autoreview.model, None);
         assert!(app.session.agent_model_overrides().is_empty());
 
-        // Locally, the global scope still saves this machine's config.
         app.input = "/agents default review".into();
         app.submit_input();
         app.is_remote = false;
@@ -524,8 +520,6 @@ fn test_model_picker_preview_enter_selects_model() {
         app.handle_key(KeyCode::Char(c), KeyModifiers::empty())
             .unwrap();
     }
-    // Enter from preview mode focuses the picker on the chosen model and opens
-    // its reasoning levels: the picker stays open for the second step.
     app.handle_key(KeyCode::Enter, KeyModifiers::empty())
         .unwrap();
     let picker = app
@@ -546,7 +540,6 @@ fn test_model_picker_preview_enter_selects_model() {
     assert!(app.input().is_empty());
     assert_eq!(app.cursor_pos(), 0);
 
-    // The second Enter applies the model and its level, and closes the picker.
     app.handle_key(KeyCode::Enter, KeyModifiers::empty())
         .unwrap();
     assert!(app.inline_interactive_state.is_none());

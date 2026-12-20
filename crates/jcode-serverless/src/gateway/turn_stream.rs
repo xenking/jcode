@@ -199,7 +199,6 @@ impl Emitter {
             self.sent_preview = true;
         }
         if workers_changed {
-            // Empty is an explicit clear. Missing means unchanged.
             event["worker_live"] = serde_json::json!(&self.worker_live);
         }
         if !delta.is_empty() {

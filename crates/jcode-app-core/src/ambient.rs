@@ -25,10 +25,6 @@ pub use prompt::{
 
 use crate::storage;
 
-// ---------------------------------------------------------------------------
-// Types
-// ---------------------------------------------------------------------------
-
 /// Context passed from the ambient runner to a visible TUI cycle.
 /// Saved to `~/.jcode/ambient/visible_cycle.json`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -186,10 +182,6 @@ pub struct ScheduleRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub additional_context: Option<String>,
 }
-
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
 
 #[cfg(test)]
 #[path = "ambient_tests.rs"]

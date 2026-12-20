@@ -12,7 +12,6 @@ fn resumed_local_snapshot_keeps_polling_so_card_does_not_go_stale() {
         })
         .to_string()
     };
-    // Resume seeds an authoritative snapshot, after which disk is ignored.
     assert!(app.receive_remote_todos("resumed-local-snapshot".into(), payload("in_progress")));
     assert!(
         !app.receive_remote_todos("resumed-local-snapshot".into(), payload("in_progress")),

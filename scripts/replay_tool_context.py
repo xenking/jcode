@@ -160,8 +160,6 @@ def load_journal(session, journal):
 
 
 def recorded_boundaries(requests, session, openai_min_ttl, claude_min_ttl):
-    # Usage is recorded at response completion. Completion-to-completion gaps
-    # overstate idle time, useful for ruling out (not proving) a cache expiry.
     cold = []
     for old, new in zip(requests, requests[1:]):
         provider = old[1].lower()
@@ -173,8 +171,6 @@ def recorded_boundaries(requests, session, openai_min_ttl, claude_min_ttl):
             continue
         if new[0] - old[0] >= ttl:
             cold.append(new[0])
-    # Count all compaction dividers, including a no-op notice, rather than
-    # omitting a possible checkpoint based on optional event fields.
     checkpoints = [
         stamp(event["timestamp"])
         for event in session.get("replay_events", [])

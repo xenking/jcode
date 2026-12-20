@@ -104,8 +104,6 @@ async fn formal_recovery_stop_after_owner_read_prevents_continuation() -> Result
         }
     })
     .await?;
-    // Recovery holds the agent while registering its interrupt queue. Queue
-    // our lock first, then let it read owner_live and park at was_interrupted.
     let agent_gate = agent.lock();
     tokio::pin!(agent_gate);
     assert!(futures::poll!(&mut agent_gate).is_pending());

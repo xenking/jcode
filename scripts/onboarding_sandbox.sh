@@ -257,7 +257,6 @@ seed_real_logins() {
     ".config/cursor/User/globalStorage/state.vscdb"
   )
 
-  # Transcript stores the "continue where you left off" picker reads.
   local transcript_dirs=(
     ".codex/sessions"
     ".claude/projects"

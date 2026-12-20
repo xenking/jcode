@@ -321,8 +321,6 @@ impl App {
             }
         } else {
             let query = picker.filter.trim();
-            // Prepare the query once per keystroke instead of re-parsing and
-            // re-lowercasing it for every entry.
             let prepared = jcode_fuzzy::PreparedTokenQuery::new(&picker.filter);
             let query_words: Vec<String> =
                 query.split_whitespace().map(|w| w.to_lowercase()).collect();

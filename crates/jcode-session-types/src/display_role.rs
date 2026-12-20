@@ -108,8 +108,6 @@ pub mod wire {
         interruption_notice: Option<bool>,
     }
 
-    // Keep the base enum readable by the rollback binary. The extra field is
-    // optional, and the old "swarm" enum value is still accepted on read.
     pub fn serialize<S: serde::Serializer>(
         role: &Option<StoredDisplayRole>,
         serializer: S,

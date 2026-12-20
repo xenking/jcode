@@ -24,7 +24,6 @@ OLD_WRAP="$OLD_DIR/jcode-linux-x86_64"
 
 [ -x "$NEW_BIN" ] || { echo "missing new client binary: $NEW_BIN (run: cargo build -p jcode --bin jcode)"; exit 2; }
 
-# Fetch + extract the real old release binary if it is not already present.
 if [ ! -x "$OLD_WRAP" ]; then
   mkdir -p "$OLD_DIR"
   url="$(curl -fsSL "https://api.github.com/repos/1jehuang/jcode/releases/tags/$OLD_VERSION" \
@@ -39,10 +38,7 @@ fi
 SANDBOX="$(mktemp -d /tmp/jcode-stale-sandbox.XXXXXX)"
 export JCODE_HOME="$SANDBOX/home"
 export JCODE_RUNTIME_DIR="$SANDBOX/runtime"
-# Hard isolation: pin the socket explicitly so we can NEVER touch the real
-# global daemon at /run/user/<uid>/jcode.sock.
 export JCODE_SOCKET="$SANDBOX/runtime/jcode.sock"
-# Make the new client's clean release version comparable (debug build is dirty).
 export JCODE_TEST_CLIENT_VERSION_OVERRIDE="v0.22.0 (sandbox)"
 mkdir -p "$JCODE_HOME" "$JCODE_RUNTIME_DIR"
 
@@ -52,7 +48,6 @@ mkdir -p "$BUILDS/versions/0.14.6" "$BUILDS/versions/0.22.0" \
 
 log() { printf '\n=== %s ===\n' "$*"; }
 
-# --- Install the OLD binary (with bundled libs) as version 0.14.6 ----------
 cp "$OLD_DIR/jcode-linux-x86_64.bin" "$OLD_DIR/libssl.so.10" \
    "$OLD_DIR/libcrypto.so.10" "$BUILDS/versions/0.14.6/"
 cat > "$BUILDS/versions/0.14.6/jcode" <<'WRAP'
@@ -69,7 +64,6 @@ exec "$self_dir/jcode-linux-x86_64.bin" "$@"
 WRAP
 chmod +x "$BUILDS/versions/0.14.6/jcode"
 
-# --- Install the NEW binary as version 0.22.0 (newer mtime) ----------------
 cp "$NEW_BIN" "$BUILDS/versions/0.22.0/jcode"
 touch -d "+1 minute" "$BUILDS/versions/0.22.0/jcode"
 
@@ -96,17 +90,14 @@ cleanup() {
 trap cleanup EXIT
 
 server_version_via_socket() {
-  # Ask the running daemon (via the new client's debug surface) its version.
   "$NEW_BIN" --no-update debug server:info 2>/dev/null \
     | grep -oE '"version":[[:space:]]*"[^"]*"' | head -1
 }
 
-# --- 1) Start the REAL old v0.14.6 daemon ----------------------------------
 log "Starting OLD v0.14.6 daemon"
 "$BUILDS/shared-server/jcode" --no-update --provider antigravity serve \
   >"$SANDBOX/server.log" 2>&1 &
 SERVER_PID=$!
-# Wait for the socket to appear.
 for _ in $(seq 1 40); do
   [ -S "$JCODE_SOCKET" ] && break
   sleep 0.25
@@ -117,19 +108,16 @@ echo "server.log tail:"; tail -8 "$SANDBOX/server.log" 2>/dev/null || true
 BEFORE="$(server_version_via_socket)"
 echo "server version BEFORE (via socket): ${BEFORE:-<none>}"
 
-# --- 2) New client: jcode server reload (repairs channel, then reloads) ----
 log "Running NEW client: jcode server reload"
 "$NEW_BIN" --no-update server reload 2>&1 | sed 's/^/[server reload] /' || true
 echo "shared-server-version after repair: $(cat "$BUILDS/shared-server-version")"
 
-# Give the handoff a moment.
 for _ in $(seq 1 40); do
   [ -S "$JCODE_SOCKET" ] && break
   sleep 0.25
 done
 sleep 2
 
-# --- 3) Verify the running daemon is now v0.22.x ---------------------------
 AFTER="$(server_version_via_socket)"
 echo "server version AFTER (via socket): ${AFTER:-<none>}"
 echo "server.log tail (post-reload):"; tail -8 "$SANDBOX/server.log" 2>/dev/null || true

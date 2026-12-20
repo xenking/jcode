@@ -257,8 +257,6 @@ ls -lh "$out_dir/$artifact" "$out_dir/$artifact.tar.gz"
 # artifact built at 268913473 reporting c9ccb4f01). Provenance that is wrong is
 # worse than provenance that is missing.
 if [[ -n "$git_hash" ]]; then
-  # `version` prints e.g. "version\tv0.61.2 (268913473)", so take the whole
-  # value rather than just the first whitespace-separated field.
   embedded="$("$out_dir/$artifact.bin" --no-update --no-selfdev version 2>/dev/null \
     | awk -F'\t' '$1 == "version" { print $2 }')"
   if [[ -n "$embedded" && "$embedded" != *"$git_hash"* ]]; then

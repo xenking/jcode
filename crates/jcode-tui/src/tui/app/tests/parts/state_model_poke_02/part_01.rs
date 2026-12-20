@@ -157,7 +157,6 @@ fn test_ctrl_mouse_scroll_over_tool_side_panel_zooms_images() {
 fn test_mouse_scroll_events_are_classified_as_scroll_only() {
     let mut app = create_test_app();
     app.diff_mode = crate::config::DiffDisplayMode::File;
-    // The File diff pane is only drawn once an edit exists to show.
     app.display_edit_tool_message_count = 1;
 
     crate::tui::ui::record_layout_snapshot(
@@ -575,7 +574,6 @@ fn test_is_scroll_only_key_detects_navigation_inputs() {
         KeyModifiers::empty()
     ));
 
-    // Alt+G opens the commit log overlay, which needs a full redraw.
     assert!(!super::input::is_scroll_only_key(
         &app,
         KeyCode::Char('g'),

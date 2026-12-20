@@ -479,7 +479,6 @@ mod tests {
                 .contains("chatgpt-account-id: acct-business-workspace"),
             "the catalog request must name the workspace like every other Codex call"
         );
-        // A model absent from every fallback array is still discovered.
         assert_eq!(catalog.available_models, ["gpt-6.2-sol", "gpt-9-future"]);
     }
 

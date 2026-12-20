@@ -189,8 +189,6 @@ pub(super) fn draw(
         );
         transcript.height -= 1;
     }
-    // The live idle layout keeps a status row immediately above the composer.
-    // No live processing state belongs to this selected-session snapshot.
     if transcript.height > 1 {
         transcript.height -= 1;
     }

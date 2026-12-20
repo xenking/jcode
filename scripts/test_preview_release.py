@@ -482,7 +482,6 @@ class PreviewWorkflowTests(unittest.TestCase):
         self.assertNotIn('continue-on-error:', workflow)
         for forbidden in ('quick-release', 'npm ', 'brew ', 'DEPLOY_KEY', 'latest.json', 'push origin', 'secrets.PAT'):
             self.assertNotIn(forbidden, workflow)
-        # Only publication writes contents, no PAT capable of recursive tag jobs.
         self.assertEqual(workflow.count('contents: write'), 1)
         self.assertIn('GH_TOKEN: ${{ github.token }}', workflow)
         self.assertIn('needs: publish', workflow)

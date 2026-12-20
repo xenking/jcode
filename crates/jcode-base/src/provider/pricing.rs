@@ -260,7 +260,6 @@ fn catalog_pricing_for_source(
     model: &str,
     service_tier: Option<&str>,
 ) -> Option<RouteCheapnessEstimate> {
-    // 1. Curated static tables.
     let static_estimate = match source_key {
         "claude:api-key" => core_pricing::anthropic_api_pricing_with_tier(model, service_tier),
         "openai:api-key" => core_pricing::openai_api_pricing_with_tier(model, service_tier),
@@ -288,7 +287,6 @@ fn catalog_pricing_for_source(
         return Some(estimate);
     }
 
-    // 3. Live models.dev catalog (disk cache; refreshes in the background).
     let (cost, matched) = crate::model_pricing::lookup_with_provenance(source_key, model)?;
     // A price borrowed from other providers' listings (reseller fallback) is
     // a reasonable estimate, not the route's own published rate.
@@ -353,7 +351,6 @@ pub fn attempt_usage_cost_micros(
     usage: AttemptTokenUsage,
     service_tier: Option<&str>,
 ) -> Option<u64> {
-    // Round up so repeated sub-microdollar requests still consume budget.
     usage_cost_micros(source_key, model, usage, service_tier).map(|micros| micros.ceil() as u64)
 }
 
@@ -435,7 +432,6 @@ fn usage_cost_micros(
             |price| cache_write as f64 * price * 1_000_000.0,
         );
 
-    // Apply the published context rate to the whole request, including cache.
     let prompt = metered_prompt_tokens(source_key, input, cache_read, cache_write);
     let (input_multiplier, output_multiplier) = if openai {
         core_pricing::openai_usage_context_multipliers(model, prompt, service_tier)
@@ -613,7 +609,6 @@ mod tests {
         )
         .unwrap();
         assert!((anthropic - (3.0 + 1.5 + 0.3)).abs() < 1e-9, "{anthropic}");
-        // Unpriced routes are unknown, never $0.
         assert!(metered_usage_cost_usd("cursor", "whatever", 1, 1, 0, 0).is_none());
     }
 
@@ -726,7 +721,7 @@ mod tests {
         };
         assert_eq!(
             attempt_usage_cost_micros("openrouter", &format!("{model}@Sail Research"), usage, None),
-            Some(360) // 100 × .5 + 800 × .1 + 100 × .8 + 100 × 1.5 µUSD.
+            Some(360)
         );
         assert_eq!(pinned.output_price_per_mtok_micros, Some(1_500_000));
 
@@ -793,8 +788,6 @@ mod tests {
                     "anthropic",
                     "claude-sonnet-4-6",
                     crate::model_pricing::ModelCost {
-                        // Deliberately wrong so the test proves the curated
-                        // static table wins over the catalog.
                         input_usd_per_mtok: 99.0,
                         output_usd_per_mtok: 99.0,
                         cache_read_usd_per_mtok: None,
@@ -819,7 +812,6 @@ mod tests {
             assert_eq!(sonnet.source, RouteCostSource::PublicApiPricing);
             assert_eq!(sonnet.input_price_per_mtok_micros, Some(3_000_000));
 
-            // Compatible profiles resolve through the models.dev catalog.
             let flash =
                 metered_pricing_for_source("openai-compatible:deepseek", "deepseek-v4-flash")
                     .expect("priced model");
@@ -828,7 +820,6 @@ mod tests {
             assert_eq!(flash.output_price_per_mtok_micros, Some(280_000));
             assert_eq!(flash.cache_read_price_per_mtok_micros, Some(2_800));
 
-            // Unknown models return None instead of a fabricated price.
             assert!(
                 metered_pricing_for_source("openai-compatible:deepseek", "unknown-model").is_none()
             );

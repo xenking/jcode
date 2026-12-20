@@ -23,7 +23,6 @@ fn a_send_refused_mid_turn_answers_that_send_and_leaves_the_turn_running() {
     let value = serde_json::to_value(frame).unwrap();
     assert_eq!(value["ev"], "error");
     assert_eq!(value["code"], "invalid_request");
-    // The first message's turn still ends as its own.
     let done = state.legacy_event_to_api(&json!({"type": "done", "id": first_id}));
     assert!(
         done.iter()

@@ -324,7 +324,6 @@ fn parse_wham_window(window: &serde_json::Value, fallback_name: &str) -> Option<
         .get("used_percent")
         .and_then(parse_f32_value)
         .map(clamp_percent)?;
-    // Epoch seconds need f64: an f32 cannot hold a current timestamp to the minute.
     let resets_at = obj
         .get("reset_at")
         .and_then(|value| {

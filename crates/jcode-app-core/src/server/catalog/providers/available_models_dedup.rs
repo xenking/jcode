@@ -35,8 +35,6 @@ pub(super) fn available_models_dedup_key(event: &ServerEvent) -> String {
     let routes: Vec<_> = available_model_routes
         .iter()
         .map(|route| {
-            // Exhaustive destructuring makes additions to ModelRoute require a
-            // deliberate dedup decision rather than silently hiding changes.
             let crate::provider::ModelRoute {
                 model,
                 provider,
@@ -92,7 +90,6 @@ pub(super) fn strip_relative_age_text(text: &str) -> String {
             copied = end + 1 + AGE_SUFFIX.len();
             i = copied;
         } else {
-            // Consume each digit run once, avoiding quadratic suffix scans.
             i = end;
         }
     }

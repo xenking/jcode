@@ -7,15 +7,10 @@ fn test_truncate_line_preserves_width_for_ascii() {
     assert_eq!(truncated.width(), 11);
 }
 
-// ---- Mermaid side panel rendering tests ----
-
 const TEST_FONT: Option<(u16, u16)> = Some((8, 16));
 
 #[test]
 fn test_vcenter_fitted_image_wide_image_in_narrow_pane() {
-    // Wide image (800x200) in a narrow side panel (40 cols x 30 rows).
-    // The image width should be the constraining dimension, so the
-    // fitted image should fill the panel width.
     let area = Rect {
         x: 0,
         y: 0,
@@ -34,11 +29,6 @@ fn test_vcenter_fitted_image_wide_image_in_narrow_pane() {
 
 #[test]
 fn test_vcenter_fitted_image_square_image_fills_width() {
-    // Square image (400x400) in a side panel (40 cols x 40 rows).
-    // With typical 8x16 font, terminal cells are 2:1 aspect.
-    // 40 cols = 320px, 40 rows = 640px.
-    // scale = min(320/400, 640/400) = min(0.8, 1.6) = 0.8
-    // fitted_w = (400 * 0.8) / 8 = 40 cells -> fills width
     let area = Rect {
         x: 0,
         y: 0,
@@ -56,8 +46,6 @@ fn test_vcenter_fitted_image_square_image_fills_width() {
 
 #[test]
 fn test_vcenter_fitted_image_tall_image_in_wide_pane() {
-    // Tall image (200x800) in a wide pane (80 cols x 30 rows).
-    // Height is constraining. Image won't fill width.
     let area = Rect {
         x: 0,
         y: 0,
@@ -81,7 +69,6 @@ fn test_vcenter_fitted_image_tall_image_in_wide_pane() {
 
 #[test]
 fn test_vcenter_fitted_image_centering_horizontal() {
-    // Tall image centered in a wide area - should have x_offset > 0
     let area = Rect {
         x: 10,
         y: 5,
@@ -101,7 +88,6 @@ fn test_vcenter_fitted_image_centering_horizontal() {
 
 #[test]
 fn test_vcenter_fitted_image_centering_vertical() {
-    // Wide image centered vertically - should have y_offset > 0
     let area = Rect {
         x: 0,
         y: 0,
@@ -213,9 +199,6 @@ fn test_vcenter_fitted_image_never_exceeds_area() {
 
 #[test]
 fn test_vcenter_fitted_image_typical_mermaid_in_side_panel() {
-    // Typical mermaid diagram: wider than tall (e.g., flowchart LR).
-    // Side panel is narrow and tall (e.g., 50 cols x 40 rows).
-    // The image should fill the width of the panel.
     let inner = Rect {
         x: 81,
         y: 1,
@@ -235,7 +218,6 @@ fn test_vcenter_fitted_image_typical_mermaid_in_side_panel() {
 
 #[test]
 fn test_estimate_pinned_diagram_pane_width_wide_image() {
-    // A very wide image should get a wider pane
     let diagram = info_widget::DiagramInfo {
         hash: 10,
         width: 1600,
@@ -252,7 +234,6 @@ fn test_estimate_pinned_diagram_pane_width_wide_image() {
 
 #[test]
 fn test_estimate_pinned_diagram_pane_width_tall_image() {
-    // A tall image should get a narrower pane (height-constrained)
     let diagram = info_widget::DiagramInfo {
         hash: 11,
         width: 200,
@@ -260,17 +241,11 @@ fn test_estimate_pinned_diagram_pane_width_tall_image() {
         label: None,
     };
     let width = estimate_pinned_diagram_pane_width_with_font(&diagram, 30, 24, Some((8, 16)));
-    // Height-constrained: 30 rows - 2 border = 28 inner rows
-    // image_w_cells = ceil(200/8) = 25
-    // image_h_cells = ceil(1600/16) = 100
-    // fit_w_cells = ceil(25*28/100) = 7
-    // pane_width = 7 + 2 = 9, but clamped to min 24
     assert_eq!(width, 24, "tall image should be clamped to minimum width");
 }
 
 #[test]
 fn test_estimate_pinned_diagram_pane_width_zero_font_size() {
-    // With None font size, should use default (8, 16)
     let diagram = info_widget::DiagramInfo {
         hash: 12,
         width: 800,
@@ -284,8 +259,6 @@ fn test_estimate_pinned_diagram_pane_width_zero_font_size() {
 
 #[test]
 fn test_estimate_pinned_diagram_pane_height_wide_image() {
-    // Wide image (1600x200) in a pane 80 cols wide.
-    // Should need less height since the image is short.
     let diagram = info_widget::DiagramInfo {
         hash: 13,
         width: 1600,
@@ -302,8 +275,6 @@ fn test_estimate_pinned_diagram_pane_height_wide_image() {
 
 #[test]
 fn test_estimate_pinned_diagram_pane_height_tall_image() {
-    // Tall image (200x1600) in a pane 80 cols wide.
-    // Width-constrained, so height depends on the width scaling.
     let diagram = info_widget::DiagramInfo {
         hash: 14,
         width: 200,
@@ -320,9 +291,6 @@ fn test_estimate_pinned_diagram_pane_height_tall_image() {
 
 #[test]
 fn test_side_panel_layout_ratio_capping() {
-    // Test that diagram_width respects the auto-width cap.
-    // area = 120 cols, cap = 75% -> cap = 90
-    // If estimated pane width exceeds 90, it should be capped at 90.
     let diagram = info_widget::DiagramInfo {
         hash: 20,
         width: 2000,
@@ -370,12 +338,10 @@ fn test_side_panel_layout_ratio_capping() {
 
 #[test]
 fn test_side_panel_layout_narrow_terminal() {
-    // On a very narrow terminal (50 cols), side panel should still work
-    // or gracefully degrade.
     let area_width: u16 = 50;
     let min_diagram_width: u16 = 24;
     let min_chat_width: u16 = 20;
-    let max_diagram = area_width.saturating_sub(min_chat_width); // 30
+    let max_diagram = area_width.saturating_sub(min_chat_width);
 
     let diagram = info_widget::DiagramInfo {
         hash: 21,
@@ -389,7 +355,7 @@ fn test_side_panel_layout_narrow_terminal() {
         min_diagram_width,
         Some((8, 16)),
     );
-    let ratio_cap = ((area_width as u32 * 50) / 100) as u16; // 25
+    let ratio_cap = ((area_width as u32 * 50) / 100) as u16;
     let diagram_width = needed
         .min(ratio_cap)
         .max(min_diagram_width)
@@ -444,7 +410,6 @@ fn test_side_panel_image_width_utilization() {
         .max(min_diagram_width)
         .min(max_diagram);
 
-    // Inner area after borders (1 cell each side)
     let inner = Rect {
         x: area_width.saturating_sub(diagram_width) + 1,
         y: 1,
@@ -505,7 +470,6 @@ fn test_side_panel_image_width_various_aspect_ratios() {
 
         let render_area = vcenter_fitted_image_with_font(inner, img_w, img_h, TEST_FONT);
 
-        // For any diagram, at least one dimension should be well-utilized
         let w_util = render_area.width as f64 / inner.width as f64;
         let h_util = render_area.height as f64 / inner.height as f64;
         let max_util = w_util.max(h_util);
@@ -527,7 +491,6 @@ fn test_side_panel_image_width_various_aspect_ratios() {
 
 #[test]
 fn test_is_diagram_poor_fit_wide_in_side_pane() {
-    // A very wide diagram in a side pane (narrow+tall) should be a poor fit
     let diagram = info_widget::DiagramInfo {
         hash: 40,
         width: 1600,
@@ -549,7 +512,6 @@ fn test_is_diagram_poor_fit_wide_in_side_pane() {
 
 #[test]
 fn test_is_diagram_poor_fit_tall_in_top_pane() {
-    // A very tall diagram in a top pane (wide+short) should be a poor fit
     let diagram = info_widget::DiagramInfo {
         hash: 41,
         width: 100,
@@ -571,7 +533,6 @@ fn test_is_diagram_poor_fit_tall_in_top_pane() {
 
 #[test]
 fn test_is_diagram_poor_fit_good_fit_cases() {
-    // Normal aspect ratio diagrams should not be poor fits
     let diagram = info_widget::DiagramInfo {
         hash: 42,
         width: 600,
@@ -668,14 +629,12 @@ fn test_estimate_pinned_diagram_pane_width_various_fonts() {
     let w_8x16 = estimate_pinned_diagram_pane_width_with_font(&diagram, 30, 24, Some((8, 16)));
     let w_10x20 = estimate_pinned_diagram_pane_width_with_font(&diagram, 30, 24, Some((10, 20)));
     let w_16x32 = estimate_pinned_diagram_pane_width_with_font(&diagram, 30, 24, Some((16, 32)));
-    // With a substantially larger font, we should need noticeably fewer cells
     assert!(
         w_16x32 <= w_8x16,
         "much larger font should need fewer or equal cells: 16x32={}, 8x16={}",
         w_16x32,
         w_8x16
     );
-    // All should respect the minimum
     assert!(w_8x16 >= 24);
     assert!(w_10x20 >= 24);
     assert!(w_16x32 >= 24);
@@ -683,14 +642,6 @@ fn test_estimate_pinned_diagram_pane_width_various_fonts() {
 
 #[test]
 fn test_side_panel_full_pipeline_width_check() {
-    // End-to-end: simulate the entire side panel width calculation pipeline
-    // and verify the image render area is reasonable.
-    //
-    // This mimics what draw_inner + draw_pinned_diagram do:
-    // 1. estimate_pinned_diagram_pane_width -> pane width
-    // 2. Rect with that width -> block.inner -> inner
-    // 3. vcenter_fitted_image(inner, img_w, img_h) -> render_area
-    // 4. render_image_widget_scale(render_area) -> image displayed
 
     let terminal_width: u16 = 120;
     let terminal_height: u16 = 40;
@@ -702,7 +653,6 @@ fn test_side_panel_full_pipeline_width_check() {
     };
     let font = Some((8u16, 16u16));
 
-    // Step 1: compute pane width (mimics Side branch in draw_inner)
     let min_diagram_width: u16 = 24;
     let min_chat_width: u16 = 20;
     let max_diagram = terminal_width.saturating_sub(min_chat_width);
@@ -730,10 +680,8 @@ fn test_side_panel_full_pipeline_width_check() {
         height: terminal_height.saturating_sub(2),
     };
 
-    // Step 3: compute render area
     let render_area = vcenter_fitted_image_with_font(inner, diagram.width, diagram.height, font);
 
-    // Step 4: verify the render area is reasonable
     assert!(
         render_area.width > 0 && render_area.height > 0,
         "render area should be non-empty"

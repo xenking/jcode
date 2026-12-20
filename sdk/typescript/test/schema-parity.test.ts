@@ -32,13 +32,10 @@ function enumVariants(file: string, enumName: string): string[] {
   const source = fs.readFileSync(path.join(rustCrate, file), "utf8");
   const start = source.indexOf(`pub enum ${enumName} {`);
   assert.notEqual(start, -1, `enum ${enumName} not found in ${file}`);
-  // Stop at the enum's closing brace (column 0) so later enums in the same
-  // file, such as ErrorCode, cannot leak into the comparison.
   const rest = source.slice(start);
   const end = rest.indexOf("\n}");
   const body = end === -1 ? rest : rest.slice(0, end);
   const variants: string[] = [];
-  // Variants are at one indent level inside the enum body.
   for (const line of body.split("\n")) {
     const match = /^ {4}([A-Z][A-Za-z0-9]*)\s*[{(,]/.exec(line);
     if (match && match[1] !== "Unknown") variants.push(snakeCase(match[1]));

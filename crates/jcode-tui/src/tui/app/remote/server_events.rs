@@ -470,9 +470,6 @@ fn handle_server_event_inner(
                 app.connection_phase_started = None;
                 ProcessingStatus::Streaming
             } else {
-                // Start the "suspiciously long" timer when we first enter the
-                // connecting group so later round-trips in a turn don't inherit
-                // the whole-turn elapsed and immediately render yellow.
                 if !matches!(app.status, ProcessingStatus::Connecting(_)) {
                     app.connection_phase_started = Some(Instant::now());
                 }
@@ -486,10 +483,6 @@ fn handle_server_event_inner(
         }
         ServerEvent::SpeedReported { .. } => false,
         ServerEvent::ServiceTierReported { requested, tier } => {
-            // `auto` is an unresolved routing policy, not the tier ultimately
-            // used for a response. It can precede a resolved `default` report
-            // on every request. Do not turn that into a mismatch, replace a
-            // resolved report, or consume an explicit confirmation request.
             if tier == "auto" {
                 return false;
             }
@@ -519,8 +512,6 @@ fn handle_server_event_inner(
                     && matches!(tier.as_str(), "priority" | "fast"))
                 || (matches!(requested_label, "off" | "auto" | "default")
                     && matches!(tier.as_str(), "default" | "standard"));
-            // Keep the badge current on every report, but only interrupt the
-            // transcript when confirming an explicit speed change.
             if pending {
                 let message = if matches {
                     format!("Provider reports service tier: {tier}.")
@@ -821,8 +812,6 @@ fn handle_server_event_inner(
             // guardrail stops and stop auto-poke/overnight loops that would
             // otherwise re-send the refused request forever.
             app.turn_guardrail_stopped = true;
-            // Plain text prefix: U+1F6E1 shield renders poorly in some
-            // terminals (kitty shows a narrow monochrome glyph).
             app.push_display_message(DisplayMessage::system(format!("[guardrail] {}", message)));
             app.set_status_notice(format!("Provider guardrail: {}", label));
             // Guardrail refusals are model-side policy stops: retrying the
@@ -1031,9 +1020,6 @@ fn handle_server_event_inner(
             if images.is_empty() {
                 return false;
             }
-            // Append the freshly-produced images so the inline transcript
-            // updates immediately, without waiting for the next full History
-            // reload. A later History payload replaces this list wholesale.
             let added = images.len();
             app.append_live_inline_images(images);
             crate::logging::info(&format!(
@@ -1197,9 +1183,6 @@ fn handle_server_event_inner(
             false
         }
         ServerEvent::ModelChangePending { id, model } => {
-            // The turn owns the session, so the switch waits for it. The
-            // session keeps the model it has, which stays in the header, and
-            // the held prompt (if any) goes out on the new model afterwards.
             let current = app
                 .remote_provider_model
                 .clone()
@@ -1315,8 +1298,6 @@ fn handle_server_event_inner(
             if outcome.provider_meta_changed {
                 app.update_terminal_title();
             }
-            // A picker opened before the catalog landed is showing placeholder
-            // rows; rebuild it in place now that real routes exist.
             app.refresh_open_model_picker_after_catalog_update();
             // The catalog event can arrive while the client is otherwise idle.
             // Returning false here leaves the updated picker, refresh summary,

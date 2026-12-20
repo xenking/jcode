@@ -91,7 +91,6 @@ mod tests {
         std::os::unix::fs::symlink(&real, &alias).unwrap();
         let home = Path::new("/jcode-home");
 
-        // The worktrees do not exist yet, as in a dry run.
         let cli = checkout_target_dir(home, &alias.join("jcode")).unwrap();
         let desktop = checkout_target_dir(home, &real.join("jcode-desktop")).unwrap();
         assert_eq!(cli, checkout_target_dir(home, &real.join("jcode")).unwrap());

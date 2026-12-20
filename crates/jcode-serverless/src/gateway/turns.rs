@@ -10,7 +10,6 @@ mod tests;
 #[derive(serde::Serialize, serde::Deserialize, Default)]
 pub(super) struct StoredTranscript {
     pub(super) turns: Vec<StoredTurn>,
-    // Written atomically with the last reply. Never infer identity from prompt text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_turn_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -422,7 +421,6 @@ pub(super) async fn handle_live_turn(
             .plain(stream, "400 Bad Request", "invalid turn json")
             .await;
     };
-    // A handoff resumes already committed work, not a fresh chat submission.
     if migration.resume.is_none()
         && let Err(warning) = req.guard_chat_keys()
     {
@@ -516,9 +514,6 @@ pub(super) async fn handle_live_turn(
         .unwrap_or_else(|e| e.into_inner())
         .draining
         .clone();
-    // Only migrate work that predates cutover. A fresh turn or resume that
-    // reached an already draining fallback could otherwise migrate to itself
-    // after every tool round, with no healthy successor to take over.
     let can_migrate =
         migration.enabled && !token.is_empty() && !drain.load(std::sync::atomic::Ordering::Acquire);
     let boundary = handoff::Boundary {
@@ -582,7 +577,6 @@ pub(super) async fn handle_live_turn(
         context: req.context.clone(),
         prompt: req.prompt.clone(),
         provider: req.provider.clone(),
-        // Never recover a consumed continuation by replaying the original prompt.
         in_flight: migration.resume.is_none(),
         pending_turn_id: turn_id.map(str::to_owned),
         pending_dispatch: (migration.resume.is_none()
@@ -619,12 +613,10 @@ pub(super) async fn handle_live_turn(
         let mut result = tokio::select! {
             biased;
             _ = active.signal.wait_for(|cancelled| *cancelled) => {
-                // Do not recover an explicitly stopped turn after a restart.
                 seal_dispatch(ctx, &checkpoint, false).map_err(|error| ("500 Internal Server Error", error))?;
                 return Err(("409 Conflict", anyhow::anyhow!("turn explicitly cancelled")));
             }
             result = async {
-                // Waiting for a draining generation is cancellable and not billable.
                 let _guard = match admission {
                     Some(acquire) => Some(acquire(ctx.clone(), session_id.to_owned()).await?),
                     None => None,
@@ -1085,7 +1077,6 @@ fn client_error_body(detail: &str) -> String {
     if let Some(stop) = jcode_provider_core::recovery::turn_stop(detail) {
         let marker = stop.marker();
         let summary = if detail.contains("[jcode-provider-failover]") {
-            // A suppressed consent envelope is not safe to display as prose.
             marker.to_owned()
         } else if detail.starts_with(marker) {
             sanitized_error_detail(detail)
@@ -1103,8 +1094,6 @@ fn client_error_body(detail: &str) -> String {
         return prompt.to_error_message();
     }
 
-    // Keep the exact missing-account marker for the relay's one-time vault
-    // repair. These other failures require user action, not another retry.
     let detail = if detail == VaultRouteError::PoolUnavailable.message() {
         "None of the accounts enabled for automatic switching are available. Check /account for usage and reset times, or select an account with /model."
     } else if detail.starts_with("Anthropic API error (403")

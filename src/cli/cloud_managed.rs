@@ -148,7 +148,6 @@ fn write_ssh_files(host: &str, learn: bool) -> Result<Vec<String>> {
         && let Some(namespace) = namespace.as_deref()
         && remembered_user(namespace, host).is_none()
     {
-        // Remembers the login as a side effect. Offline, the default stands.
         let _ = learn_login(host);
     }
     let user = namespace
@@ -261,7 +260,6 @@ fn self_hosted_path(namespace: &str) -> Result<PathBuf> {
 /// control plane. Such a machine keeps the jcode its owner installed: Jcode
 /// must not install a release into `/opt` there.
 pub(crate) fn is_self_hosted(host: &str) -> bool {
-    // Learns the machine's login and kind once per account.
     let _ = write_ssh_files(host, true);
     if named(host).is_some() {
         return true;
@@ -543,7 +541,6 @@ fn connect_unless(
         let reply = timed_managed_stage("cloud connect API request", || {
             request("POST", "cloud/host/connect", Some(body.clone()))
         })?;
-        // A control plane that ignores `host` would hand out its default machine.
         if let Some(name) = named(host)
             && reply.name.as_deref() != Some(name)
         {
@@ -630,7 +627,6 @@ pub(crate) fn run_proxy(machine: Option<String>) -> Result<()> {
         && assumed != actual
         && valid_user(actual)
     {
-        // Rewrite the config so the retry logs in as the right user.
         write_ssh_files(host, false)?;
         bail!(
             "Jcode Cloud machine logs in as `{actual}`, not `{assumed}`. That is saved now: run the command again."
@@ -656,7 +652,6 @@ fn ssh_parent_watch() -> impl Fn() -> bool {
                 "Cannot watch for SSH parent termination during relay: {error}"
             ));
         }
-        // Also catches a parent that died before the prctl.
         move || jcode_sys::getppid() != parent
     }
     #[cfg(not(unix))]
@@ -1158,8 +1153,6 @@ mod tests {
 
     #[test]
     fn api_client_is_built_once_per_process() {
-        // A client per poll re-read the system certificate store every
-        // POLL_INTERVAL for as long as a proxy waited.
         let first = api_client().unwrap();
         let second = api_client().unwrap();
         assert!(std::ptr::eq(first, second));
@@ -1174,7 +1167,6 @@ mod tests {
 
     #[test]
     fn prepare_ssh_cli_is_hidden_and_only_prepares_local_files() {
-        // Parsing the whole CLI in a debug build overflows the 2 MiB test stack.
         std::thread::Builder::new()
             .stack_size(16 * 1024 * 1024)
             .spawn(prepare_ssh_only_prepares_local_files)
@@ -1285,7 +1277,6 @@ mod tests {
         // Updated in place: kernel reports "(deleted)" but the path has a new file.
         let deleted = PathBuf::from(format!("{} (deleted)", live.display()));
         assert_eq!(proxy_executable(deleted), live);
-        // Gone entirely: never return the deleted marker path.
         let gone = PathBuf::from(format!("{} (deleted)", dir.path().join("old").display()));
         assert!(
             !proxy_executable(gone)

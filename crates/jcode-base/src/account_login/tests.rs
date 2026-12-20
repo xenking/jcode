@@ -220,7 +220,7 @@ async fn explicit_save_and_current_account_are_sandboxed_without_paid_plan() {
     let LoginPoll::Approved(approved) = poll(&client, &flow).await.unwrap() else {
         panic!("not approved")
     };
-    assert!(!has_credentials()); // Approval is cancellable until explicitly saved.
+    assert!(!has_credentials());
     save(&approved).unwrap();
     assert!(has_credentials());
     assert!(!subscription_catalog::is_runtime_mode_enabled());

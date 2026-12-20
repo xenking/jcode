@@ -357,16 +357,10 @@ fn redraw_interval_focused_policy(
     let animation_interval = fps_to_duration(policy.animation_fps);
     let fast_interval = fps_to_duration(policy.redraw_fps);
 
-    // Preview receivers have no independent event-loop notification. Poll
-    // promptly until drained, regardless of decorative-animation policy.
     if session_picker_preview_redraw_active(state) {
         return Duration::from_millis(16);
     }
 
-    // A retained/collapsing reasoning trace used to need animation cadence here;
-    // anchored traces are static transcript messages now. The tail-follow
-    // catch-up slide still needs smooth frames and must skip the deep-idle
-    // short-circuits below.
     if ui::tail_catchup_active() {
         return match policy.tier {
             crate::perf::PerformanceTier::Minimal => fast_interval,
@@ -374,7 +368,6 @@ fn redraw_interval_focused_policy(
         };
     }
 
-    // A held drag scrolls a line per tick: pace the tick, not the fps.
     if state.copy_selection_edge_autoscroll_active() {
         return REDRAW_COPY_AUTOSCROLL;
     }
@@ -454,11 +447,6 @@ fn redraw_interval_focused_policy(
         };
     }
 
-    // Swarm status spinners animate at a fixed 12.5 fps off the wall clock.
-    // Streaming/scroll branches below already repaint faster than this, but
-    // both the quiet-coordinator case and the processing-without-streaming
-    // case (which otherwise idles at the 1s passive-liveness cadence) need
-    // this to keep agent spinners smooth while the swarm works.
     if (swarm_spinner_redraw_active(state) || session_picker_spinner_redraw_active(state))
         && state.streaming_text().is_empty()
         && !state.has_pending_mouse_scroll_animation()

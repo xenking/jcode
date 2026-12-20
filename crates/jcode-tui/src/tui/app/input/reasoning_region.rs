@@ -21,10 +21,8 @@ impl App {
         if self.reasoning_streaming {
             return;
         }
-        // Separate the reasoning block from any prior content with a blank line.
         if !self.streaming.streaming_text.is_empty() {
             if self.streaming.streaming_text.ends_with("\n\n") {
-                // already separated
             } else if self.streaming.streaming_text.ends_with('\n') {
                 self.append_streaming_text("\n");
             } else {
@@ -74,7 +72,6 @@ impl App {
         if !self.reasoning_streaming {
             self.open_reasoning_region();
         }
-        // Drop the previous live tail; we rebuild committed lines + a fresh tail.
         self.strip_reasoning_partial_tail();
         let mut committed = String::new();
         for ch in text.chars() {
@@ -88,7 +85,6 @@ impl App {
         if !committed.is_empty() {
             self.streaming.streaming_text_mut().push_str(&committed);
         }
-        // Re-append the live tail for the in-progress (partial) line.
         let partial = jcode_tui_markdown::reasoning_partial_markup(&self.reasoning_pending_line);
         self.reasoning_partial_len = partial.len();
         self.streaming.streaming_text_mut().push_str(&partial);
@@ -102,7 +98,6 @@ impl App {
         if !self.reasoning_streaming {
             return;
         }
-        // Replace the live tail with the committed (newline-terminated) line.
         self.strip_reasoning_partial_tail();
         let pending = std::mem::take(&mut self.reasoning_pending_line);
         if !pending.is_empty() {
@@ -112,19 +107,11 @@ impl App {
         }
         self.reasoning_streaming = false;
 
-        // In `current` mode, reasoning is ephemeral: it is never written to the
-        // persistent transcript. The closed block is sliced out of the live
-        // stream and anchored *in place* as a display-only reasoning message in
-        // the transcript flow: it never moves again (no bottom-following, no
-        // hoisting), stays readable for the rest of the turn, and is removed
-        // when the next user prompt starts a new turn.
         if self.reasoning_current_mode() {
             self.anchor_current_reasoning_block();
             return;
         }
 
-        // Terminate the reasoning block with a blank line so following output
-        // renders as a normal paragraph.
         if !self.streaming.streaming_text.ends_with("\n\n") {
             if self.streaming.streaming_text.ends_with('\n') {
                 self.streaming.streaming_text_mut().push('\n');
@@ -157,11 +144,7 @@ impl App {
         // snap it to a character boundary (see issues #632/#633/#635).
         let block_start = self.reasoning_block_start.take().unwrap_or(0);
         let block_start = floor_char_boundary(&self.streaming.streaming_text, block_start);
-        // Everything from the block start onward is the reasoning markup. Split it
-        // off so the preceding answer text (if any) stays in the live stream.
         let block = self.streaming.streaming_text_mut().split_off(block_start);
-        // Drop the separator the open path added before the reasoning block so the
-        // surrounding answer text rejoins cleanly.
         while self.streaming.streaming_text.ends_with('\n') {
             self.streaming.streaming_text_mut().pop();
         }
@@ -182,10 +165,6 @@ impl App {
         self.turn_reasoning_traces
             .push(crate::tui::app::TurnReasoningTrace {
                 display_index: self.display_messages.len(),
-                // Snapshot the transcript height when this trace anchors. The trace
-                // begins life at the viewport tail; once the transcript grows a
-                // full viewport beyond this point the trace is provably off-screen
-                // (while tail-following) and can be GC'd without visible motion.
                 wrapped_lines_at_anchor: crate::tui::ui::last_total_wrapped_lines(),
             });
         self.push_display_message(DisplayMessage::reasoning(block));

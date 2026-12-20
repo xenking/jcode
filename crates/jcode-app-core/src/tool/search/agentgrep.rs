@@ -105,7 +105,6 @@ struct AgentGrepInput {
     // `pattern` accepted for legacy grep-tool calls aliased to agentgrep.
     #[serde(default, alias = "pattern")]
     query: Option<String>,
-    // `file_path` accepted because agents frequently pass it instead of `file`.
     #[serde(default, alias = "file_path")]
     file: Option<String>,
     #[serde(default)]
@@ -366,8 +365,6 @@ async fn await_or_background_search(
             let manager = crate::background::global();
             #[cfg(unix)]
             if let Some(job) = detached {
-                // Searching is read-only. Stop the time-limited foreground
-                // attempt, then run that same request in the detached worker.
                 drop(owner);
                 let info = manager.reserve_task_info();
                 super::background_worker::start(
@@ -393,8 +390,6 @@ async fn await_or_background_search(
                     &session_id,
                     true,
                     false,
-                    // Transfer, do not cancel: the background manager becomes
-                    // the sole owner, including while adoption is awaiting.
                     owner
                         .0
                         .take()
@@ -541,13 +536,6 @@ fn execute_linked_agentgrep(
                 run_grep(&root, &args).map_err(anyhow::Error::msg)?,
                 exact_file.as_deref(),
             );
-            // Bound the rendered matches by default. `find` and `outline` already
-            // default to 5 files / 6 regions, but grep passed `None` straight
-            // through, so one unscoped query over a repo containing large data
-            // files rendered every match: a search for a common key across 2,027
-            // benchmark transcripts produced 923k chars in a single call. The
-            // header still reports the true total, so the caller sees that more
-            // matches exist and can raise the cap deliberately.
             let max_regions = params.max_regions.or(Some(DEFAULT_GREP_MAX_REGIONS));
             let mut output = render_grep_output(&result, &args, max_regions);
             if exact_file.is_some()

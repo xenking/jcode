@@ -65,7 +65,6 @@ impl GrokBuildProvider {
         tools: &[ToolDefinition],
         system: &str,
     ) -> Result<EventStream> {
-        // The chat proxy is stateless per request: always send full history.
         self.inner.complete(messages, tools, system, None).await
     }
 }
@@ -185,7 +184,6 @@ impl Provider for GrokBuildProvider {
         };
         let inner = match first {
             Ok(stream) => stream,
-            // Already retried once: return the replayed stream as-is.
             Err(error) if is_unauthorized_text(&format!("{error:#}")) => return retry().await,
             Err(error) => return Err(error),
         };
@@ -464,7 +462,6 @@ mod tests {
                     .unwrap();
                 let mut raw = Vec::new();
                 let mut buf = [0u8; 65536];
-                // Read headers plus the full Content-Length body.
                 loop {
                     match stream.read(&mut buf) {
                         Ok(0) | Err(_) => break,

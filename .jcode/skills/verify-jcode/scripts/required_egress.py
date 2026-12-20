@@ -186,7 +186,7 @@ required = {str(action != 'optional').lower()}
                 if action != "optional":
                     client.until(lambda event: event["type"] == "connection_phase" and event["phase"] == WAIT)
                     if action == "midstream":
-                        proxy = None  # The response handler stopped the listener.
+                        proxy = None
                         assert any(e["type"] == "retry_rollback" for e in client.observed[start:])
                     if action in ("auto", "manual"):
                         # Stay down past the legacy 1s + 2s + 4s budget.

@@ -13,8 +13,6 @@ struct Totals {
     requests: u64,
     input: u64,
     output: u64,
-    // At least one response reported this direction, including explicit zero.
-    // None is reserved for ledgers predating directional evidence.
     #[serde(skip_serializing_if = "Option::is_none")]
     input_reported: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -905,7 +903,7 @@ mod tests {
         let mut legacy: Totals =
             serde_json::from_str(r#"{"requests":1,"incomplete_requests":1}"#).unwrap();
         assert!(legacy.display().starts_with("tokens unknown"));
-        legacy.requests = 2; // At least one complete measurement, even with old zero counters.
+        legacy.requests = 2;
         assert!(legacy.display().starts_with("0 in · 0 out"));
     }
 

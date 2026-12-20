@@ -26,8 +26,6 @@ impl OpenAIProvider {
         if matches!(mode, OpenAITransportMode::HTTPS) {
             return;
         }
-        // An existing response chain is more useful than a speculative prefix.
-        // Never contend with active generation or keepalive for its socket.
         match self.persistent_ws.try_lock() {
             Ok(guard) if guard.is_none() => {}
             _ => return,

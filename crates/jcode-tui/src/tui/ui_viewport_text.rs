@@ -3,8 +3,6 @@ use super::*;
 
 pub(crate) fn truncate_line_in_place_to_width(line: &mut Line<'static>, max_width: usize) {
     let mut remaining = max_width;
-    // Copy badges are prepared during rendering. Retain the existing span
-    // storage instead of draining into a newly allocated vector each time.
     let mut kept = 0;
 
     for span in &mut line.spans {
@@ -81,7 +79,6 @@ pub(crate) fn truncate_line_for_copy_badge(line: &mut Line<'static>, max_content
 mod allocation_tests {
     use super::*;
 
-    // Preserve the pre-optimization implementation as the output oracle.
     fn legacy_truncate(line: &mut Line<'static>, max_width: usize) {
         let mut remaining = max_width;
         let mut kept = Vec::new();

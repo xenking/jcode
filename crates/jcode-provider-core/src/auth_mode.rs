@@ -364,8 +364,6 @@ mod tests {
 
     #[test]
     fn cross_vocabulary_aliases_resolve_consistently() {
-        // The whole point: route-vocabulary strings and runtime-env strings for
-        // the same concept resolve to the same structured route.
         for (a, b) in [
             ("claude", "claude-oauth"),
             ("claude-api", "anthropic-api-key"),
@@ -467,7 +465,6 @@ mod tests {
                 ModelRouteApiMethod::from_auth_route(route),
                 "route {route:?} api_method must round-trip through ModelRouteApiMethod",
             );
-            // And every alias vocabulary maps to the same ModelRouteApiMethod.
             for token in [
                 route.runtime_provider_key(),
                 route.model_prefix(),

@@ -9,8 +9,6 @@
 #          script standing in for `ssh <host>`.
 set -euo pipefail
 
-# Re-exec with an allowlisted environment before starting any client or daemon.
-# Even a caller-supplied W is only a parent: never reuse or delete an old run.
 if [[ ${1:-} != --isolated ]]; then
   JCODE_BIN=$(realpath -e "${JCODE_BIN:?set JCODE_BIN to the jcode binary under test}")
   SCRIPT=$(realpath -e "$0")
@@ -78,7 +76,6 @@ fail() { printf '  \033[31mFAIL\033[0m %s\n' "$*"; exit 1; }
 check() { local what=$1; shift; if "$@"; then pass "$what"; else fail "$what"; fi; }
 lease_is_here() { [[ -f $1 ]] && ! grep -q away_host "$1"; }
 
-# ---- fake cloud transport ------------------------------------------------
 {
   printf '#!/usr/bin/env bash\n'
   printf 'CLOUD_HOME=%q\nCLOUD_REPO=%q\nREPO=%q\nBINARY=%q\nWORKSPACE=%q\n' \
@@ -101,7 +98,6 @@ EOF
 chmod +x "$W/cloud-transport"
 
 export JCODE_HOME=$W/local-home
-# The product splits transport strings on whitespace, so resolve by PATH.
 export PATH="$W:$PATH"
 export JCODE_CLOUD_TRANSPORT=cloud-transport
 export JCODE_CLOUD_HOST_LABEL=laptop-e2e
@@ -109,15 +105,12 @@ export JCODE_NO_AUTO_UPDATE=1
 export JCODE_NO_TELEMETRY=1
 unset JCODE_SESSION_ID JCODE_SOCKET
 J() { timeout --kill-after=5s 90s "$JCODE_BIN" --no-update --no-selfdev "$@"; }
-# Local client used for returns. Set RETURN_JCODE_BIN to simulate a local
-# update between `cloud move` and `cloud return`.
 JR() { timeout --kill-after=5s 90s "${RETURN_JCODE_BIN:-$JCODE_BIN}" --no-update --no-selfdev "$@"; }
 CLOUD() { timeout --kill-after=5s 90s "$W/cloud-transport" "JCODE_HOME=/home/cloud/.jcode $*"; }
 RB=(--host cloud-e2e --remote-binary /opt/jcode/jcode-under-test)
 
 echo "== workspace: $W"
 
-# ---- test repo with committed, staged, unstaged, untracked and ignored state
 mkdir -p "$REPO"; cd "$REPO"
 git init -q -b main
 git config user.name "E2E Tester"; git config user.email e2e@example.invalid
@@ -133,7 +126,6 @@ echo "SECRET_TOKEN=abc" > .env                                       # ignored b
 mkdir -p target; echo junk > target/big.bin                          # ignored build output
 LOCAL_HEAD=$(git rev-parse HEAD)
 
-# ---- a real session JSON in the isolated local home ---------------------
 SID=session_e2e_$(date +%s)
 mkdir -p "$JCODE_HOME/sessions" "$JCODE_HOME/todos"
 python3 - "$JCODE_HOME/sessions/$SID.json" "$SID" "$REPO" <<'PY'
@@ -199,7 +191,6 @@ J cloud where --session "$SID" | tee "$W/where.txt"
 check "where shows cloud-e2e" grep -q cloud-e2e "$W/where.txt"
 
 echo "== 4. work happens on both sides"
-# cloud agent: commits the wip + adds a new file, leaves one uncommitted edit
 CLOUD "cd $REPO_Q && git add -A && git commit -qm 'cloud: finish v2' && echo 'cloud feature' > cloud.txt && git add cloud.txt && git commit -qm 'cloud: add cloud.txt' && printf 'shared line 1\nshared line 2\nshared line 3 edited in cloud\n' > notes.txt"
 # append a cloud-side turn to the transcript (what the cloud agent would do)
 CLOUD "python3 - <<'PY'
@@ -209,14 +200,12 @@ s=json.load(open(p))
 s['messages'].append({'id':'message_cloud','role':'assistant','content':[{'type':'text','text':'Done on the cloud: committed v2 and added cloud.txt.'}]})
 json.dump(s,open(p,'w'))
 PY"
-# meanwhile the user keeps editing locally in a non-conflicting spot
 cd "$REPO"
 printf 'shared line 1 edited locally\nshared line 2\nshared line 3\n' > notes.txt
 echo "local only" > local.txt
 
 echo "== 5. return merges both sides"
 if [ -n "${CLOUD_UPGRADE_TO:-}" ]; then
-  # Simulate the cloud host's jcode being updated while the session lives there.
   [ -n "${CLOUD_JCODE_BIN:-}" ] || fail "CLOUD_UPGRADE_TO needs a writable CLOUD_JCODE_BIN copy"
   cp "$CLOUD_UPGRADE_TO" "$CLOUD_JCODE_BIN.next" && mv -f "$CLOUD_JCODE_BIN.next" "$CLOUD_JCODE_BIN"
   pass "cloud jcode upgraded mid-session to $(CLOUD '/opt/jcode/jcode-under-test --no-update --version')"

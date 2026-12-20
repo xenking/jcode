@@ -29,9 +29,6 @@ fn cursor_session_id_from_path_uses_uuid_stem() {
 
 #[test]
 fn cursor_cwd_decodes_project_dir_with_hyphenated_segment() {
-    // The greedy decoder commits prefixes that exist on disk and rejoins the
-    // rest with literal hyphens. With no real dirs it returns the all-slash
-    // best-effort decode of the first segment plus a hyphen-joined tail.
     let decoded = cursor_cwd_from_project_dir("tmp-cursor-demo").unwrap();
     assert!(
         decoded.starts_with('/'),

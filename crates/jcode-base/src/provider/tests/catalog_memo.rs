@@ -305,7 +305,6 @@ fn model_routes_memo_serves_repeats_and_invalidates_on_auth_and_model_changes() 
             "auth invalidation must advance the pricing generation"
         );
 
-        // A model switch drops the memo outright.
         let model = known_openai_model_ids()
             .first()
             .expect("at least one OpenAI model")
@@ -408,7 +407,6 @@ fn effort_suffixed_ids_from_any_provider_collapse_to_one_row_and_select_the_conc
         let rt = enter_test_runtime();
         let _runtime_guard = rt.enter();
         let provider = test_multi_provider_with_openai();
-        // A runtime that serves the future ids the catalog lists.
         let served: &'static [&'static str] = Box::leak(Box::new([
             "gpt-future-plain",
             "gpt-future-think-low",
@@ -454,7 +452,6 @@ fn effort_suffixed_ids_from_any_provider_collapse_to_one_row_and_select_the_conc
             row.reasoning_efforts.as_deref(),
             Some(&["low", "medium", "high"].map(String::from)[..])
         );
-        // Ids with no level pair stay as they are.
         assert_eq!(rows("gpt-future-plain"), 1);
         assert_eq!(rows("gpt-future-lone-high"), 1);
 
@@ -465,10 +462,8 @@ fn effort_suffixed_ids_from_any_provider_collapse_to_one_row_and_select_the_conc
         provider.set_reasoning_effort("low").unwrap();
         assert_eq!(provider.model(), "gpt-future-think-low");
         assert_eq!(provider.reasoning_effort().as_deref(), Some("low"));
-        // Picking the row again keeps the level the session already runs at.
         provider.set_model("openai:gpt-future-think").unwrap();
         assert_eq!(provider.model(), "gpt-future-think-low");
-        // A concrete id from an old session passes straight through.
         provider.set_model("gpt-future-think-medium").unwrap();
         assert_eq!(provider.model(), "gpt-future-think-medium");
     });

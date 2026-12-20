@@ -155,8 +155,6 @@ fn distinct_tool_ids_are_untouched() {
 
 #[test]
 fn message_left_empty_by_dedupe_is_dropped_and_roles_stay_valid() {
-    // The duplicate is the sole block of its message; dropping it must not
-    // leave an empty message in the request.
     let messages = vec![
         text_msg(Role::User, "Q"),
         tool_use("toolu_1"),

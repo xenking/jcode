@@ -52,7 +52,6 @@ pub(crate) fn render_todo_item_line(
     let chip_width = width_of(&chip);
     let head_width = width_of(&spans);
     if head_width + chip_width > inner_width {
-        // Shrink the task text (last span) so the emoji chip still fits.
         let fixed: usize = width_of(&spans[..spans.len().saturating_sub(1)]);
         let keep = inner_width.saturating_sub(fixed + chip_width + 1);
         if let Some(content) = spans.last_mut() {

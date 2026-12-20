@@ -64,7 +64,6 @@ fn deterministic_failures_are_never_retried() {
         "turn failed (502 Bad Gateway): turn execution or persistence failed: invalid_request (cyber_policy): rejected",
         "content_policy_violation",
         "Interrupted by user",
-        // Unknown failures are not retried: guessing could loop forever.
         "something odd happened",
     ] {
         assert_eq!(
@@ -175,12 +174,10 @@ fn bridge_turn_done_after_failure_keeps_the_retry() {
     let mut retry = TurnRetry::default();
     retry.observe(&stopped(TurnStopReason::Failure), now);
     assert!(scheduled(&retry.observe(&error("connection reset"), now)).is_some());
-    // Held until the failed turn closes, even after the delay.
     assert!(!retry.take_due(now + Duration::from_secs(5)));
     assert_eq!(retry.observe(&done(), now), RetryDecision::None);
     assert_eq!(retry.attempts(), 1);
     assert!(retry.take_due(now + Duration::from_secs(5)));
-    // The retried turn succeeds: the budget resets.
     retry.observe(&done(), now);
     assert_eq!(retry.attempts(), 0);
 }

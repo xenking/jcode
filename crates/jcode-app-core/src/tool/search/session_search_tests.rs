@@ -569,7 +569,6 @@ fn session_search_prefers_todo_plan_title_over_prompt_title() {
             Some("Bootstrap rust-kernel Repository")
         );
 
-        // Metadata hits should render the todo plan title as Title:.
         let meta_results = run_search(home, "todo-title-session", &options);
         assert!(
             meta_results
@@ -581,7 +580,6 @@ fn session_search_prefers_todo_plan_title_over_prompt_title() {
             "expected todo plan title in metadata snippet"
         );
 
-        // Explicit custom_title still takes precedence over todo plan title.
         session.set_custom_title_for_tests(Some("Explicit Custom Name".to_string()));
         session.save().expect("save custom title");
         let custom_results = run_search(home, "unique-needle-xyz", &options);
@@ -616,8 +614,6 @@ fn system_reminders_are_hidden_by_default_and_opt_in_searchable() {
             vec![text("swarm-display-role-needle")],
             Some(StoredDisplayRole::Swarm),
         );
-        // Only hidden messages here, so bypass the untouched-session gate
-        // (783c979a0) to exercise search over persisted hidden content.
         session.save_prepared().expect("save system session");
 
         let options = SearchOptions::for_test("current-session");

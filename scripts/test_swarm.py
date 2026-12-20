@@ -98,7 +98,6 @@ def test_coordinator_election():
     print(f"Session 1 (first): {s1[:20]}...")
     print(f"Session 2 (second): {s2[:20]}...")
 
-    # First-created session should be coordinator
     actual_coordinator = get_coordinator(swarm_id)
     print(f"Actual coordinator: {actual_coordinator[:20]}...")
 
@@ -108,7 +107,6 @@ def test_coordinator_election():
     else:
         print("✗ Coordinator is not the first-created session")
 
-    # Also verify via swarm:roles
     ok, output, _ = send_cmd("swarm:roles")
     if ok:
         roles = json.loads(output)
@@ -140,7 +138,6 @@ def test_communication():
 
     success = True
 
-    # Test broadcast
     ok, output, err = send_cmd(f"swarm:broadcast:{swarm_id} Hello swarm!", s1)
     print(f"Broadcast: ok={ok}")
     if ok:
@@ -150,7 +147,6 @@ def test_communication():
         print(f"  Error: {err or output}")
         success = False
 
-    # Test DM (notify)
     ok, output, err = send_cmd(f"swarm:notify:{s2} Hello agent!", s1)
     print(f"DM: ok={ok}")
     if ok:
@@ -160,7 +156,6 @@ def test_communication():
         print(f"  Error: {err or output}")
         success = False
 
-    # Test list members
     ok, output, err = send_cmd("swarm:members")
     print(f"Members list: ok={ok}")
     if ok:
@@ -283,7 +278,6 @@ def test_plan_approval():
 
     success = True
 
-    # Get plan item count before approval
     ok, output, _ = send_cmd(f"swarm:plan_version:{swarm_id}")
     items_before = 0
     if ok:
@@ -305,14 +299,12 @@ def test_plan_approval():
         print(f"  Error: {err or output}")
         success = False
 
-    # Verify proposal is in context
     ok, output, err = send_cmd(f"swarm:context:{swarm_id}:{proposal_key}")
     print(f"Read proposal: ok={ok}")
     if not ok:
         print(f"  Error: {err or output}")
         success = False
 
-    # Coordinator approves
     ok, output, err = send_cmd(f"swarm:approve_plan:{coordinator} {agent}")
     print(f"Approve plan: ok={ok}")
     if ok:
@@ -323,7 +315,6 @@ def test_plan_approval():
         print(f"  Error: {err or output}")
         success = False
 
-    # Verify proposal was removed from context
     ok, _, _ = send_cmd(f"swarm:context:{swarm_id}:{proposal_key}")
     proposal_removed = not ok
     print(f"Proposal removed after approval: {proposal_removed}")
@@ -331,7 +322,6 @@ def test_plan_approval():
         print("  ✗ Proposal still exists after approval")
         success = False
 
-    # Verify plan grew
     ok, output, _ = send_cmd(f"swarm:plan_version:{swarm_id}")
     if ok:
         data = json.loads(output)
@@ -370,7 +360,6 @@ def test_plan_rejection():
 
     success = True
 
-    # Get plan version before
     ok, output, _ = send_cmd(f"swarm:plan_version:{swarm_id}")
     version_before = 0
     if ok:
@@ -387,7 +376,6 @@ def test_plan_rejection():
         print(f"  Error: {err}")
         success = False
 
-    # Coordinator rejects the plan
     ok, output, err = send_cmd(
         f"swarm:reject_plan:{coordinator} {agent} Not aligned with goals"
     )
@@ -399,14 +387,12 @@ def test_plan_rejection():
         print(f"  Error: {err or output}")
         success = False
 
-    # Verify proposal was removed
     ok, _, _ = send_cmd(f"swarm:context:{swarm_id}:{proposal_key}")
     proposal_removed = not ok
     print(f"Proposal removed after rejection: {proposal_removed}")
     if not proposal_removed:
         success = False
 
-    # Verify plan version didn't change (rejected plans don't modify the plan)
     ok, output, _ = send_cmd(f"swarm:plan_version:{swarm_id}")
     if ok:
         version_after = json.loads(output).get('version', 0)
@@ -442,7 +428,6 @@ def test_coordinator_only_approval():
     print(f"Coordinator: {coordinator[:20]}...")
     print(f"Non-coordinator: {non_coordinator[:20]}...")
 
-    # Try to approve from non-coordinator
     ok, output, err = send_cmd(
         f"swarm:approve_plan:{non_coordinator} {coordinator}"
     )
@@ -498,7 +483,6 @@ def main():
             traceback.print_exc()
             results.append((name, False))
 
-    # Summary
     print("\n" + "=" * 60)
     print("Summary")
     print("=" * 60)

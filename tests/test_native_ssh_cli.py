@@ -299,7 +299,6 @@ def tui_acceptance(config, env, local_cwd, session_id, sentinel, *, exit_mode="q
                     return
                 output.extend(chunk)
                 require(len(output) <= 32 * 1024 * 1024, "Unbounded TUI output")
-                # A minimal real terminal's replies, not application event mocks.
                 for query, reply in [(b"\x1b[6n", b"\x1b[1;1R"), (b"\x1b[?u", b"\x1b[?0u"),
                                      (b"\x1b[c", b"\x1b[?1;2c"), (b"\x1b[>c", b"\x1b[>0;0;0c")]:
                     for match in re.finditer(re.escape(query), output):

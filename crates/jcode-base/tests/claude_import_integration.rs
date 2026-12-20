@@ -76,10 +76,6 @@ fn all_text(session: &Session) -> String {
         .join("\n")
 }
 
-// ---------------------------------------------------------------------------
-// Image tool_result imports as a placeholder, never base64 (edge cases 1 + 9)
-// ---------------------------------------------------------------------------
-
 #[test]
 fn import_array_tool_result_with_image_uses_placeholder_not_base64() {
     let _guard = ENV_LOCK
@@ -92,9 +88,7 @@ fn import_array_tool_result_with_image_uses_placeholder_not_base64() {
     let big = "Z".repeat(80_000);
     let path = project_dir.join("img-session.jsonl");
     let line_user = r#"{"type":"user","uuid":"u1","sessionId":"img-session","cwd":"/tmp/demo","message":{"role":"user","content":"take a screenshot"},"timestamp":"2026-05-01T10:00:00Z"}"#;
-    // assistant requests the screenshot tool
     let line_tooluse = r#"{"type":"assistant","uuid":"a1","parentUuid":"u1","sessionId":"img-session","message":{"role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"tool_use","id":"call_1","name":"screenshot","input":{}}]},"timestamp":"2026-05-01T10:00:01Z"}"#;
-    // user delivers an ARRAY-form tool_result with text + a huge base64 image
     let line_toolresult = format!(
         r#"{{"type":"user","uuid":"u2","parentUuid":"a1","sessionId":"img-session","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"call_1","content":[{{"type":"text","text":"captured"}},{{"type":"image","source":{{"type":"base64","media_type":"image/png","data":"{big}"}}}}]}}]}},"timestamp":"2026-05-01T10:00:02Z"}}"#
     );
@@ -106,7 +100,6 @@ fn import_array_tool_result_with_image_uses_placeholder_not_base64() {
 
     let session = import_session_from_file(&path, "img-session").unwrap();
 
-    // All three message lines survived (none dropped).
     assert_eq!(
         session.message_count(),
         3,
@@ -138,10 +131,6 @@ fn jcode_session_file(home: &Path, claude_id: &str) -> PathBuf {
     home.join(format!("sessions/{id}.json"))
 }
 
-// ---------------------------------------------------------------------------
-// null / missing tool_result content (edge case 1)
-// ---------------------------------------------------------------------------
-
 #[test]
 fn import_tool_result_null_and_missing_content_does_not_drop_lines() {
     let _guard = ENV_LOCK
@@ -155,10 +144,8 @@ fn import_tool_result_null_and_missing_content_does_not_drop_lines() {
     let lines = concat!(
         r#"{"type":"user","uuid":"u1","sessionId":"nullc","message":{"role":"user","content":"hi"},"timestamp":"2026-05-01T10:00:00Z"}"#,
         "\n",
-        // tool_result content == null, plus a sibling text block so the message is non-empty
         r#"{"type":"user","uuid":"u2","parentUuid":"u1","sessionId":"nullc","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":null},{"type":"text","text":"after null"}]},"timestamp":"2026-05-01T10:00:01Z"}"#,
         "\n",
-        // tool_result content missing entirely, plus sibling text
         r#"{"type":"assistant","uuid":"a1","parentUuid":"u2","sessionId":"nullc","message":{"role":"assistant","content":[{"type":"tool_result","tool_use_id":"t2"},{"type":"text","text":"after missing"}]},"timestamp":"2026-05-01T10:00:02Z"}"#,
         "\n",
     );
@@ -170,10 +157,6 @@ fn import_tool_result_null_and_missing_content_does_not_drop_lines() {
     assert!(text.contains("after null"));
     assert!(text.contains("after missing"));
 }
-
-// ---------------------------------------------------------------------------
-// Sidechain exclusion through the import pipeline (edge case 4)
-// ---------------------------------------------------------------------------
 
 #[test]
 fn import_excludes_sidechain_messages() {
@@ -206,10 +189,6 @@ fn import_excludes_sidechain_messages() {
     assert_eq!(session.message_count(), 2);
 }
 
-// ---------------------------------------------------------------------------
-// Malformed JSON lines skipped individually (edge case 6)
-// ---------------------------------------------------------------------------
-
 #[test]
 fn import_skips_only_malformed_lines() {
     let _guard = ENV_LOCK
@@ -224,7 +203,7 @@ fn import_skips_only_malformed_lines() {
         r#"{"type":"user","uuid":"u1","sessionId":"mixed","message":{"role":"user","content":"good one"},"timestamp":"2026-05-01T10:00:00Z"}"#,
         "\n",
         "{ this is not valid json at all }\n",
-        "\n", // blank line
+        "\n",
         r#"{"type":"assistant","uuid":"a1","parentUuid":"u1","sessionId":"mixed","message":{"role":"assistant","content":"good two"},"timestamp":"2026-05-01T10:00:02Z"}"#,
         "\n",
     );
@@ -241,10 +220,6 @@ fn import_skips_only_malformed_lines() {
     assert!(text.contains("good two"));
 }
 
-// ---------------------------------------------------------------------------
-// Empty / meta-only transcripts filtered from the session list (edge case 7)
-// ---------------------------------------------------------------------------
-
 #[test]
 fn list_filters_empty_and_meta_only_transcripts() {
     let _guard = ENV_LOCK
@@ -254,9 +229,7 @@ fn list_filters_empty_and_meta_only_transcripts() {
     let _home = EnvVarGuard::set_path("JCODE_HOME", temp.path());
     let project_dir = make_project_dir(temp.path());
 
-    // Empty file.
     std::fs::write(project_dir.join("empty.jsonl"), "").unwrap();
-    // Only summary / system meta lines, no user/assistant messages.
     std::fs::write(
         project_dir.join("meta-only.jsonl"),
         concat!(
@@ -267,7 +240,6 @@ fn list_filters_empty_and_meta_only_transcripts() {
         ),
     )
     .unwrap();
-    // A real session that SHOULD show up.
     std::fs::write(
         project_dir.join("real.jsonl"),
         concat!(
@@ -293,11 +265,6 @@ fn list_filters_empty_and_meta_only_transcripts() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// sessions-index.json pointing at a missing path -> fallback to sibling file
-// (edge case 8, resolve_claude_session_path)
-// ---------------------------------------------------------------------------
-
 #[test]
 fn index_with_missing_full_path_falls_back_to_sibling_jsonl() {
     let _guard = ENV_LOCK
@@ -307,7 +274,6 @@ fn index_with_missing_full_path_falls_back_to_sibling_jsonl() {
     let _home = EnvVarGuard::set_path("JCODE_HOME", temp.path());
     let project_dir = make_project_dir(temp.path());
 
-    // The actual transcript lives next to the index under <id>.jsonl ...
     let transcript = project_dir.join("renamed-session.jsonl");
     std::fs::write(
         &transcript,
@@ -318,7 +284,6 @@ fn index_with_missing_full_path_falls_back_to_sibling_jsonl() {
     )
     .unwrap();
 
-    // ... but the index points fullPath at a stale/missing location.
     std::fs::write(
         project_dir.join("sessions-index.json"),
         concat!(
@@ -343,15 +308,10 @@ fn index_with_missing_full_path_falls_back_to_sibling_jsonl() {
         .expect("session must resolve via sibling-file fallback");
     assert_eq!(found.full_path, transcript.to_string_lossy());
 
-    // And it must actually import from the recovered path.
     let imported = import_session("renamed-session").unwrap();
     assert_eq!(imported.message_count(), 2);
     assert!(all_text(&imported).contains("recovered"));
 }
-
-// ---------------------------------------------------------------------------
-// Lazy lister tolerates a huge/odd transcript without choking (robustness)
-// ---------------------------------------------------------------------------
 
 #[test]
 fn lazy_lister_handles_array_tool_result_session() {
@@ -369,7 +329,6 @@ fn lazy_lister_handles_array_tool_result_session() {
     );
     std::fs::write(&path, format!("{line}\n")).unwrap();
 
-    // Should not panic and should surface the session id.
     let sessions = list_claude_code_sessions_lazy(50).unwrap();
     assert!(
         sessions.iter().any(|s| s.session_id == "lazy"),

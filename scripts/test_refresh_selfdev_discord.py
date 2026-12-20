@@ -71,7 +71,6 @@ class RefreshTest(unittest.TestCase):
         self.fetch.return_value = release
         stable_args = {**self.args, 'tag': tag}
 
-        # 1. Existing message matching release URL uses single-part override when available.
         self.message['content'] = f'# jcode {tag}\nOld blurb\nDownload: <{url}>'
         with patch.object(refresh.announcements, 'load_announcement', return_value=['# jcode v1.0.3\n\nSynced!']):
             refresh.refresh(**stable_args)
@@ -79,7 +78,6 @@ class RefreshTest(unittest.TestCase):
         req = self.http.call_args.args[0]
         self.assertEqual(json.loads(req.data)['content'], '# jcode v1.0.3\n\nSynced!')
 
-        # 2. Existing message matching heading falls back to format_message when no override.
         self.http.reset_mock()
         self.message['content'] = f'## {tag}\nOld auto-formatted body'
         with patch.object(refresh.announcements, 'load_announcement', return_value=None):
@@ -91,7 +89,6 @@ class RefreshTest(unittest.TestCase):
             refresh.announcements.format_message(tag=tag, name=tag, body=release['body'], url=url),
         )
 
-        # 3. Prefix collision (v1.0.30) must be rejected.
         self.http.reset_mock()
         self.message['content'] = '## v1.0.30\nDifferent release'
         with self.assertRaises(ValueError):
@@ -108,7 +105,6 @@ class RefreshTest(unittest.TestCase):
         self.assertEqual(self.methods(), ['GET', 'PATCH'])
         self.assertEqual(json.loads(self.http.call_args.args[0].data)['content'], 'first\n\nsecond')
 
-        # Never rewrite one piece of a historical split post or a different ID.
         self.http.reset_mock()
         other = refresh.announcements.multipart_marker(tag, 'digest', 2, 'sent:123')
         for records in [receipt + '\n' + other, receipt.replace(self.mid, '123')]:

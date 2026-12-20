@@ -2136,7 +2136,6 @@ fn runtime_display_name_tracks_active_openai_compatible_profile() {
 
     let provider = MultiProvider::new_with_auth_status(crate::auth::AuthStatus::default());
 
-    // Switch to a NVIDIA NIM model via the profile-prefixed model request.
     provider
         .set_model("nvidia-nim:nvidia/llama-3.1-nemotron-ultra-253b-v1")
         .expect("switch to nvidia-nim profile");

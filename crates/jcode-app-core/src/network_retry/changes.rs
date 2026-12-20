@@ -48,7 +48,6 @@ enum Monitor {
 impl Monitor {
     fn start() -> Self {
         use std::process::Stdio;
-        // Unit tests use explicit events, never the machine's network state.
         if cfg!(test) {
             return Self::Unavailable;
         }

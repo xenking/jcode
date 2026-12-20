@@ -35,8 +35,6 @@ TIMEOUT_SECS = 10
 POLL_INTERVAL = 0.05
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 
-# ── socket helpers ─────────────────────────────────────────────────────────────
-
 def jcode_debug_socket():
     """Find the active jcode debug socket path."""
     runtime_dir = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
@@ -96,8 +94,6 @@ def destroy_session(session_id):
     dbg(f"destroy_session:{session_id}")
 
 
-# ── test framework ─────────────────────────────────────────────────────────────
-
 class TestResult:
     def __init__(self, name):
         self.name = name
@@ -143,8 +139,6 @@ def test(name):
         return wrapper
     return decorator
 
-
-# ── tests ─────────────────────────────────────────────────────────────────────
 
 @test("1. Debug socket reachable - sessions listing works")
 def test_debug_socket():
@@ -254,13 +248,10 @@ def test_reload_context_session_filter():
     }
     try:
         ctx_path.write_text(json.dumps(test_ctx))
-        # Simulate peek_for_session: load and check session_id
         loaded = json.loads(ctx_path.read_text())
-        # Matching session
         assert loaded["session_id"] == "session_should_match"
-        # Non-matching session should not consume
         if loaded["session_id"] != "session_other":
-            pass  # correct - would not consume
+            pass
     finally:
         if original is not None:
             ctx_path.write_text(original)
@@ -370,7 +361,6 @@ def test_create_destroy_session():
     if verbose:
         print(f"     Created: {sess}")
 
-    # Verify it appears in sessions list
     sessions = get_sessions()
     ids = [s["session_id"] for s in sessions]
     # Headless sessions may not appear in 'sessions' (which filters for connected clients)
@@ -394,7 +384,6 @@ def test_multiple_sessions_responsive():
 
         assert len(sessions) == N, f"Only created {len(sessions)}/{N} sessions"
 
-        # Server should still respond quickly with multiple sessions
         start = time.monotonic()
         r = dbg("swarm:members")
         elapsed = time.monotonic() - start
@@ -450,12 +439,9 @@ def test_stale_reload_info():
         print(f"     reload-info content: {content!r}")
         print(f"     reload-info age: {age:.0f}s")
 
-    if age > 600:  # older than 10 minutes
-        # This is likely stale - flag it as a warning
-        # (not a hard failure since it may be from a previous test run)
+    if age > 600:
         if verbose:
             print(f"     ⚠️  WARNING: reload-info is {age:.0f}s old (may be stale)")
-    # Don't assert-fail on stale file; just report it
 
 
 @test("16. help command returns full command reference")
@@ -503,7 +489,6 @@ def test_reload_signal_chain_integrity():
     - swarm_members status tracking is accurate
     - Interrupt signals map is populated for active sessions
     """
-    # If the chain is intact, the server responds normally
     members = json.loads(dbg("swarm:members")["output"])
     running = [m for m in members if m["status"] == "running"]
 
@@ -512,16 +497,12 @@ def test_reload_signal_chain_integrity():
         for m in running:
             print(f"       {m['session_id'][:30]} ({m.get('friendly_name', '?')})")
 
-    # Check that the server is alive and processing
     assert isinstance(members, list)
 
-    # Verify server isn't stuck processing (rapid ping)
     for _ in range(3):
         r = dbg("sessions", timeout=2)
         assert r.get("ok") is not False, "Server blocked during chain integrity check"
 
-
-# ── pre-flight ─────────────────────────────────────────────────────────────────
 
 def check_server_up():
     dbg_sock = jcode_debug_socket()
@@ -539,8 +520,6 @@ def check_server_up():
         raise RuntimeError("Debug socket exists but server not responding (timeout)")
     print(f"  Server up: {dbg_sock}")
 
-
-# ── main ──────────────────────────────────────────────────────────────────────
 
 def main():
     global verbose

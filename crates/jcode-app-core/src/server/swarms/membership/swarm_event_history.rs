@@ -42,7 +42,6 @@ pub(in crate::server) async fn record_swarm_event(
     if history.len() > MAX_EVENT_HISTORY {
         history.pop_front();
     }
-    // Replay retains the event even when there is no live subscriber.
     let _live_subscribers = swarm_event_tx.send(swarm_event);
 }
 

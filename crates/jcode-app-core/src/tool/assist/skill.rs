@@ -124,7 +124,6 @@ impl Tool for SkillTool {
                 let loaded = self
                     .load_skill(params.name.clone(), ctx.working_dir.as_deref())
                     .await;
-                // A skill the agent loaded is not worth suggesting again.
                 if loaded.is_ok()
                     && let Ok(name) = normalize_skill_name(params.name, "load")
                     && let Err(error) = crate::skill::advice::record_used(&ctx.session_id, &name)
@@ -270,7 +269,6 @@ impl SkillTool {
 
         match registry.reload(&name) {
             Ok(true) => {
-                // Re-read to get updated info
                 if let Some(skill) = registry.get(&name) {
                     ensure_model_invocable(&name, Some(skill))?;
                     Ok(ToolOutput::new(format!(
@@ -397,7 +395,6 @@ fn append_endorsed_skills(
 
     output.push_str("\nEndorsed skills (recommended by jcode)\n");
 
-    // Group by category, preserving first-seen order.
     let mut category_order: Vec<&str> = Vec::new();
     for skill in &endorsed {
         if !category_order.contains(&skill.category) {
@@ -520,8 +517,6 @@ mod tests {
     #[tokio::test]
     async fn test_list_empty() {
         let tool = create_test_tool();
-        // Project skill dirs resolve against the working dir, and `None` means the
-        // process cwd: a checkout with `.jcode/skills` would make this "not empty".
         let empty_project = tempfile::tempdir().unwrap();
         let mut ctx = create_test_context();
         ctx.working_dir = Some(empty_project.path().to_path_buf());
@@ -529,7 +524,6 @@ mod tests {
 
         let result = tool.execute(input, ctx).await.unwrap();
         assert!(result.output.contains("No skills loaded"));
-        // Even with no skills loaded, the endorsed catalog should be listed.
         assert!(result.output.contains("Endorsed skills"));
     }
 
@@ -540,7 +534,6 @@ mod tests {
         let input = json!({"action": "list"});
 
         let result = tool.execute(input, ctx).await.unwrap();
-        // Every endorsed skill should appear with an install-status marker.
         for endorsed in crate::skill::endorsed_skills() {
             assert!(
                 result.output.contains(&format!("/{}", endorsed.name)),
@@ -549,7 +542,6 @@ mod tests {
                 result.output
             );
         }
-        // No skills are loaded in this tool, so they should be "not installed".
         assert!(result.output.contains("[not installed]"));
     }
 
@@ -708,8 +700,6 @@ mod tests {
         let input = json!({"action": "reload_all"});
 
         let result = tool.execute(input, ctx).await.unwrap();
-        // The output format is "Reloaded N skills" where N is any number
-        // (depends on what skills exist on the system)
         assert!(
             result.output.contains("Reloaded"),
             "Expected 'Reloaded' in output, got: {}",
@@ -750,7 +740,6 @@ mod tests {
         write_project_skill(repo_a.path(), "repo-a-skill");
         write_project_skill(repo_b.path(), "repo-b-skill");
 
-        // Immediately visible in each session without any reload.
         let list_a = tool
             .execute(
                 json!({"action": "list"}),
@@ -789,7 +778,6 @@ mod tests {
         );
         drop(shared);
 
-        // Skill file edits are visible without any reload/restart.
         let skill_md = repo_a.path().join(".agents/skills/repo-a-skill/SKILL.md");
         std::fs::write(
             &skill_md,

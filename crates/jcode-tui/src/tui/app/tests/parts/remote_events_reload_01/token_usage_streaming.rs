@@ -288,9 +288,6 @@ fn test_connection_phase_elapsed_resets_per_attempt_not_per_turn() {
     app.processing_started = Some(Instant::now() - Duration::from_secs(120));
     assert!(crate::tui::TuiState::elapsed(&app).unwrap() > Duration::from_secs(60));
 
-    // A later round-trip enters the connecting phase. The per-attempt timer
-    // must start fresh, so it reads as a brief connect (well under 10s) instead
-    // of inheriting the 120s whole-turn elapsed and rendering yellow.
     app.handle_server_event(
         crate::protocol::ServerEvent::ConnectionPhase {
             phase: "connecting".to_string(),
@@ -323,7 +320,6 @@ fn test_connection_phase_elapsed_resets_per_attempt_not_per_turn() {
         "sub-phase transitions should keep the same per-attempt start"
     );
 
-    // Streaming clears the per-attempt timer.
     app.handle_server_event(
         crate::protocol::ServerEvent::ConnectionPhase {
             phase: "streaming".to_string(),

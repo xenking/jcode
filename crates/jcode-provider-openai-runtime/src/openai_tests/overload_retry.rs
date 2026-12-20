@@ -82,7 +82,6 @@ async fn overload_public_retry_case(recover: bool, partial: bool, large_input: b
     });
     let provider = OpenAIProvider::new(prewarm_test_credentials());
     provider.set_transport("https").unwrap();
-    // Keep the fixture independent of the user's cached model catalog.
     *provider.model.write().await = "gpt-5.6-sol".into();
     let messages = [ChatMessage::user(&prompt)];
     let mut stream = provider

@@ -189,16 +189,13 @@ fn mode_state_comes_from_todos_before_the_judge() {
     let mut advice = AdviceState::default();
     advice.sync_pins(vec![flow_mode()]);
 
-    // No todos and no judge: no state.
     assert!(advice.snapshot(&[]).mode_states.is_empty());
 
-    // The judge fills in when todos say nothing.
     advice.apply_verdict(&verdict(None, 0.0, Some("PLAN")), &[], 0.6, "");
     let judged = advice.snapshot(&[todo("unrelated", "in_progress", None, None)]);
     assert_eq!(judged.mode_states[0].state, "plan");
     assert_eq!(judged.mode_states[0].source, ModeStateSource::Judge);
 
-    // An in-progress item named after a state wins, case-insensitively.
     let item = advice.snapshot(&[todo("Build", "in_progress", None, None)]);
     assert_eq!(
         item.mode_states[0],
@@ -211,14 +208,12 @@ fn mode_state_comes_from_todos_before_the_judge() {
         }
     );
 
-    // A lane of open work in the active phase.
     let lane = advice.snapshot(&[
         todo("done", "completed", Some("plan"), Some(1)),
         todo("write code", "pending", Some("build"), Some(2)),
     ]);
     assert_eq!(lane.mode_states[0].state, "build");
 
-    // The active phase itself.
     let phase = advice.snapshot(&[
         todo("a", "completed", None, Some(1)),
         todo("b", "pending", None, Some(2)),
@@ -226,7 +221,6 @@ fn mode_state_comes_from_todos_before_the_judge() {
     assert_eq!(phase.mode_states[0].state, "phase-2");
     assert_eq!(phase.mode_states[0].source, ModeStateSource::Todo);
 
-    // An undeclared judge state is ignored.
     let mut fresh = AdviceState::default();
     fresh.sync_pins(vec![flow_mode()]);
     fresh.apply_verdict(&verdict(None, 0.0, Some("unknown")), &[], 0.6, "");
@@ -261,13 +255,11 @@ fn suggestion_requires_threshold_candidate_and_not_excluded() {
     let shown = advice.snapshot(&[]).suggestion.expect("at threshold");
     assert_eq!((shown.skill.as_str(), shown.is_mode), ("flow-mode", true));
 
-    // The same skill keeps its id; a null verdict clears it.
     advice.apply_verdict(&verdict(Some("flow-mode"), 0.8, None), &candidates, 0.6, "");
     assert_eq!(advice.snapshot(&[]).suggestion.unwrap().id, shown.id);
     advice.apply_verdict(&verdict(None, 0.9, None), &candidates, 0.6, "");
     assert!(advice.snapshot(&[]).suggestion.is_none());
 
-    // Used skills are never proposed; using a pending one resolves it.
     advice.apply_verdict(
         &verdict(Some("review-helper"), 0.9, None),
         &candidates,
@@ -410,7 +402,6 @@ fn judge_runs_every_third_turn_and_dismissals_and_mute_persist() {
         let request = plan(&task_a).expect("third turn runs the judge");
         assert!(request.user_prompt().contains("- review-helper: Reviews"));
         assert!(request.system_prompt().contains("JSON"));
-        // A malformed reply is dropped and changes nothing.
         assert!(request.apply(session, "not json", 0.6).is_err());
         assert!(snapshot(session, &task_a).suggestion.is_none());
         let reply =
@@ -418,7 +409,6 @@ fn judge_runs_every_third_turn_and_dismissals_and_mute_persist() {
         request.apply(session, reply, 0.6).unwrap();
         let first = snapshot(session, &task_a).suggestion.expect("proposed");
 
-        // A stale id changes nothing; the real one is dismissed for this task.
         assert!(!dismiss(session, "sug-999", false, &task_a).unwrap());
         assert!(dismiss(session, &first.id, false, &task_a).unwrap());
         assert!(snapshot(session, &task_a).suggestion.is_none());
@@ -427,8 +417,6 @@ fn judge_runs_every_third_turn_and_dismissals_and_mute_persist() {
             ["review-helper"]
         );
 
-        // The dismissal survives a reload: the next prompt names it and the
-        // skill is no candidate for this task.
         for _ in 0..2 {
             assert!(plan(&task_a).is_none());
         }
@@ -448,7 +436,6 @@ fn judge_runs_every_third_turn_and_dismissals_and_mute_persist() {
         let again = snapshot(session, &task_b).suggestion.expect("new task");
         assert_ne!(again.id, first.id);
 
-        // Mute persists and blocks suggestions; unmute lifts it.
         assert!(dismiss(session, &again.id, true, &task_b).unwrap());
         let muted = snapshot(session, &task_b);
         assert!(muted.muted && muted.suggestion.is_none());
@@ -570,7 +557,6 @@ fn reading_a_skill_file_by_path_marks_it_used() {
         );
         let todos = TodoView::default();
 
-        // Another file, even in the skill's directory, is not a load.
         let notes = skill_dir.join("notes.md");
         std::fs::write(&notes, "notes").unwrap();
         assert_eq!(record_skill_read(session, &notes, &registry).unwrap(), None);
@@ -579,7 +565,6 @@ fn reading_a_skill_file_by_path_marks_it_used() {
             Some("review-helper/notes.md")
         );
 
-        // A different spelling of the same path still resolves.
         let spelled = skill_dir.join("..").join("review-helper").join("SKILL.md");
         assert_eq!(
             record_skill_read(session, &spelled, &registry)

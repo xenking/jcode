@@ -109,7 +109,7 @@ def native_render(value):
     levels = [max(0.0, min(1.0, float(v)))
               if isinstance(v, (int, float)) and not isinstance(v, bool)
               and math.isfinite(v) else 0.0 for v in levels]
-    interval = value.get("sample_interval_ms", 200)  # Original clients published at 5 Hz.
+    interval = value.get("sample_interval_ms", 200)
     interval = interval if isinstance(interval, int) and not isinstance(interval, bool) else 200
     sequence = value.get("sequence", 0)
     sequence = sequence if isinstance(sequence, int) and not isinstance(sequence, bool) else 0
@@ -134,7 +134,7 @@ def toggle(directory):
             fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
             os.close(fd)
         except FileExistsError:
-            pass  # Repeated clicks coalesce; never toggle a pending retry off.
+            pass
         except OSError:
             return "Could not request a retry. Use /voice in the Jarvis client."
         return None

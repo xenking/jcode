@@ -46,7 +46,6 @@ def open_session(sock_path: str, cwd: str, abrupt: bool = False, realistic: bool
     req = {"type": "subscribe", "id": 1, "working_dir": cwd}
     s.sendall((json.dumps(req) + "\n").encode())
     if realistic:
-        # Follow-up requests a TUI sends right after attaching.
         for i, kind in enumerate(("get_history", "get_model_catalog", "state", "ping"), start=2):
             s.sendall((json.dumps({"type": kind, "id": i}) + "\n").encode())
     if abrupt:
@@ -56,7 +55,6 @@ def open_session(sock_path: str, cwd: str, abrupt: bool = False, realistic: bool
     s.settimeout(15)
     buf = b""
     end = time.time() + 15
-    # Wait for the subscribe to be acknowledged (Done for id 1) or history.
     while time.time() < end:
         try:
             chunk = s.recv(1 << 16)
@@ -129,7 +127,6 @@ def main() -> int:
         if not wait_for(sock, 30):
             print("server socket never appeared", file=sys.stderr)
             return 1
-        # Warm-up: one session open/close so one-time init is excluded.
         open_session(sock, str(work)).close()
         time.sleep(args.settle)
         base = mem(server.pid)
@@ -163,7 +160,6 @@ def main() -> int:
                 "live_sessions": live, "swarm_members": members,
             }), flush=True)
         if os.path.exists(dbg):
-            # Distinguish retained-but-free allocator pages from live growth.
             subprocess.run(["sudo", "-n", "gdb", "-p", str(server.pid), "-batch", "-ex",
                             "call (int)malloc_trim(0)"], capture_output=True)
             trimmed = mem(server.pid)

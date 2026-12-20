@@ -197,7 +197,6 @@ async fn only_a_grant_the_provider_reports_usable_is_offered() {
         |block| block["grants"][1]["resets_left"] = 0.into(),
         |block| block["grants"][1]["ends_at"] = "2020-01-01T00:00:00Z".into(),
         |block| block["eligible"] = false.into(),
-        // The spent November grant is not the server's pick.
         |block| block["next_grant_id"] = "full-reset-2611".into(),
     ];
     for edit in edits {

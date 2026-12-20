@@ -76,7 +76,6 @@ export async function oauthAccount(request, env, check) {
         EXISTS(SELECT 1 FROM oauth_accounts WHERE telemetry_id = ? AND provider = ? AND email_hash = ?) AS email_tracked`)
         .bind(body.id, body.id, body.id, body.id, body.provider, hash).first();
       const known = Boolean(row?.installation_known);
-      // Membership is always installation-scoped, never a global email lookup.
       return reply({ installation_known: known, email_tracked: known && Boolean(row?.email_tracked) });
     }
     // Per-installation deduplication is atomic even if the client preflight raced.
@@ -85,10 +84,8 @@ export async function oauthAccount(request, env, check) {
       VALUES (?, ?, ?, ?)
       ON CONFLICT(telemetry_id, provider, email_hash) DO NOTHING`)
       .bind(body.id, body.provider, email, hash).run();
-    // Do not expose insertion/dedup status as an account-membership oracle.
     return reply({ ok: true });
   } catch {
-    // Never echo database errors, payloads, email addresses, or private digests.
     return reply({ error: "Account storage unavailable" }, 503);
   }
 }

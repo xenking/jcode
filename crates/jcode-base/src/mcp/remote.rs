@@ -160,8 +160,6 @@ impl RemoteState {
             Value::Object(ref map) => {
                 let is_response = map.contains_key("result") || map.contains_key("error");
                 if !is_response {
-                    // Server-initiated request or notification. We advertise no
-                    // client capabilities, so there is nothing to act on.
                     crate::logging::debug(&format!(
                         "MCP [{}]: ignoring server message {}",
                         self.name,
@@ -766,8 +764,6 @@ async fn streamable_post_inner(
             .unwrap_or_else(|p| p.into_inner())
             .is_some()
     {
-        // The server dropped our session. Mark the connection dead so the next
-        // tool call reconnects with a fresh `initialize`.
         let message = format!(
             "MCP server '{}' session expired; reconnect to start a new session",
             state.name

@@ -7,7 +7,6 @@ pub(super) fn render_widget_content(
     inner: Rect,
 ) -> Framed {
     let framed = match kind {
-        // Image/map/paged widgets are handled specially in render_single_widget.
         WidgetKind::Diagrams | WidgetKind::WorkspaceMap | WidgetKind::Overview => {
             return Framed::default();
         }

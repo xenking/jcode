@@ -87,8 +87,6 @@ fn wire_request(
                 messages, false, &tools, true, dynamic, true,
             ))
             .unwrap();
-            // Breakpoints deliberately move as stable history grows. Compare
-            // the prompt bytes, not the placement of these transport controls.
             for item in items.as_array_mut().unwrap() {
                 for block in item["content"].as_array_mut().unwrap() {
                     block.as_object_mut().unwrap().remove("cache_control");
@@ -426,7 +424,6 @@ async fn desktop_attach_after_restart_preserves_provider_tool_hash() {
         Registry::new(Arc::new(dialect)).await,
         _home.1.path().to_str(),
     );
-    // The applet tool is only advertised while the `native-ui` mode is pinned.
     agent.mode_command("native-ui").unwrap();
     append_text(&mut agent, Role::User, "Before reload.");
     let before = request(&mut agent, dialect).await;
@@ -522,7 +519,6 @@ async fn user_response_setting_applies_at_session_start_and_cold_unlock() {
         let first = request(&mut agent, dialect).await;
         assert_eq!(has_user_response(&first), enabled, "session start");
 
-        // A flip mid-session waits for a cold unlock, even across a rebuild.
         set_user_response_setting(_home.1.path(), !enabled);
         agent.unlock_tools();
         append_text(&mut agent, Role::Assistant, "Reply.");
@@ -572,12 +568,10 @@ async fn legacy_user_response_survives_restart_until_compaction() {
     let id = agent.session_id().to_owned();
     drop(agent);
 
-    // What the previous daemon sent: the same surface with `user_response`.
     let sidecar = crate::session::session_path(&id)
         .unwrap()
         .with_extension("tool-surface");
     let mut surface: Value = serde_json::from_slice(&std::fs::read(&sidecar).unwrap()).unwrap();
-    // Eager definitions lead; deferred ones follow, as the lock replays them.
     let tools = surface["tools"].as_array_mut().unwrap();
     let eager_end = tools
         .iter()
@@ -888,7 +882,6 @@ async fn compaction_in_process_makes_one_expected_rewrite_then_a_stable_prefix()
     .await
     .unwrap();
 
-    // First request after the compaction: everything is written, nothing read.
     append_text(&mut agent, Role::User, "After compaction");
     let first = canonical(&request(&mut agent, dialect).await);
     agent.begin_kv_cache_monitor_request(&event, &model);
@@ -901,7 +894,6 @@ async fn compaction_in_process_makes_one_expected_rewrite_then_a_stable_prefix()
         "{miss:?}"
     );
 
-    // From the second request on, the prefix is stable and the cache is read.
     append_text(&mut agent, Role::Assistant, "Working on it.");
     append_text(&mut agent, Role::User, "Continue");
     let second = canonical(&request(&mut agent, dialect).await);

@@ -159,9 +159,7 @@ fn digest_reports_a_point_that_never_resolved() {
         .expect("an unresolved point should be surfaced");
     assert!(digest.starts_with(TODO_GATE_DIGEST_PREFIX));
     assert!(digest.contains("what the user actually wants"));
-    // Framed as verification, since by turn end the work is already done.
     assert!(digest.contains("double-check"));
-    // Private calibration stays private.
     assert!(!digest.to_ascii_lowercase().contains("threshold"));
 }
 
@@ -214,7 +212,6 @@ fn digest_separates_goals_by_group() {
     assert_eq!(digest.matches("\n- ").count(), 2);
     assert!(digest.contains("transcode"));
     assert!(digest.contains("render"));
-    // The repeated goal is collapsed and counted, the single one is not.
     assert!(digest.contains("(flagged 2 times this turn)"));
 }
 
@@ -419,15 +416,12 @@ fn completion_continuation_names_the_failing_todos() {
     assert!(message.starts_with(TODO_COMPLETION_CONTINUATION_MESSAGE));
     assert!(message.contains("\"write the parser\""));
     assert!(message.contains("\"wire up the CLI flag\""));
-    // Passing and unfinished todos are not what the gate is asking about.
     assert!(!message.contains("\"rename the module\""));
     assert!(!message.contains("\"ship it\""));
     for disclosure in ["70", "99", "threshold"] {
         assert!(!message.contains(disclosure), "disclosed {disclosure}");
     }
 
-    // Only the weighted average failed: no individual item is nameable, so
-    // the fallback still tells the model what to do.
     let average_only = build_todo_completion_continuation_message(&[strong]);
     assert!(average_only.starts_with(TODO_COMPLETION_CONTINUATION_MESSAGE));
     assert!(average_only.contains("Validate further:"));
@@ -501,9 +495,7 @@ fn gate_continuations_have_short_user_facing_summaries() {
         assert!(!summary.contains("completion_confidence"));
     }
 
-    // The incomplete-todos poke is already short and its count is useful.
     assert!(auto_poke_display_summary(&build_auto_poke_message(3)).is_none());
-    // Real user prompts are never rewritten.
     assert!(auto_poke_display_summary("fix the login bug").is_none());
 }
 
@@ -688,7 +680,6 @@ fn difficulty_is_descriptive_and_never_raises_the_delivery_bar() {
         &[hard],
     ));
 
-    // Delivered work passes regardless of difficulty.
     for difficulty in [None, Some(Difficulty::Trivial), Some(Difficulty::Routine)] {
         let mut goal = delivery_goal(Some("ship"), Some(DeliveryState::Delivered));
         goal.difficulty = difficulty;
@@ -914,8 +905,6 @@ fn ownership_continuation_identifies_each_failing_field_and_goal() {
     assert!(!message.contains("workflow_validated"));
     assert!(!message.contains("necessary_followthrough"));
     assert!(!message.contains("outcome_reached"));
-    // PlateauConfirmed is terminal, so it must not also be diagnosed as an
-    // iteration_maturity failure. Its missing evidence is the exact defect.
     assert!(!message.contains("remaining hypotheses"));
     assert!(is_auto_poke_message(&message));
 }

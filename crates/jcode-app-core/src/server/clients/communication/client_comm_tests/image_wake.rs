@@ -228,7 +228,6 @@ async fn image_wake_gets_its_own_turn_when_the_running_turn_closes_first() {
     let home = ImageHome::new();
     let (fixture, busy) = wake_busy_worker(format!("see [#{}]", home.image_id)).await;
 
-    // The turn ends without reaching another safe point.
     drop(busy);
 
     assert_delivered_once(&fixture).await;
@@ -255,7 +254,6 @@ async fn image_wake_remains_durable_until_the_previous_turn_releases_its_lease()
     let session_id = busy.session_id().to_owned();
     let previous = busy.claim_server_turn().expect("previous turn lease");
 
-    // The producer releases the agent before the event publisher drains.
     drop(busy);
     tokio::time::sleep(Duration::from_millis(100)).await;
     let durable_pending = crate::soft_interrupt_store::load(&session_id).unwrap();

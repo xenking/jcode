@@ -651,7 +651,6 @@ mod tests {
         assert_eq!(registered.len(), 1, "the turn must follow the rename");
         assert!(registered[0].same_instance(&signal));
 
-        // A cancel routed through the new id now reaches the running turn.
         for found in active_turn_signals(new_id) {
             found.fire();
         }

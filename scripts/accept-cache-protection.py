@@ -151,7 +151,6 @@ def exercise(binary, root, provider, *, atomic=False):
                 assert command(client, 7, "resume") == {"resumed": True}
                 time.sleep(0.5)
             assert provider.hits == 3, provider.hits
-            # The UI may have no locally owned task when a worker report is about to wake it.
             client.send(type="cancel", id=77)
             client.until(lambda e: e.get("type") == "interrupted")
             stop_file = history / "stopped-sessions" / (hashlib.sha256(session.encode()).hexdigest() + ".json")

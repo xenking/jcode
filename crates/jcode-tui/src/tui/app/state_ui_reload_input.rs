@@ -93,9 +93,6 @@ impl App {
                 };
             let mut queued_messages = self.queued_messages.clone();
             let mut hidden_queued_system_messages = self.hidden_queued_system_messages.clone();
-            // apply_restored_reload_input prepends the unsent interleave and
-            // unacknowledged interrupts to the normal queue, in that order.
-            // Store one parallel list of payloads in exactly that order too.
             let mut queued_images = Vec::new();
             if self
                 .interleave_message

@@ -4,8 +4,6 @@ use crate::tui::app::swarm_subtree::{filter_inline_swarm_subtree, has_inline_swa
 
 #[test]
 fn boolean_matches_filter_exhaustive_small_graphs() {
-    // All ordered lists through four records, including duplicate IDs,
-    // missing parents, self loops, cycles, and a parent with no record.
     let ids = ["me", "a", "b"];
     let parents = [None, Some("me"), Some("a"), Some("b"), Some("missing")];
     for len in 0..=4 {
@@ -172,7 +170,6 @@ fn includes_direct_children_but_not_self() {
         member("child_b", Some("me")),
         member("stranger", None),
     ];
-    // The viewing session ("me") is excluded; only its spawned children show.
     assert_eq!(
         ids(filter_inline_swarm_subtree(&members, "me")),
         vec!["child_a", "child_b"]
@@ -213,8 +210,6 @@ fn excludes_siblings_and_unrelated_sessions() {
 
 #[test]
 fn session_with_no_children_shows_nothing() {
-    // A session that spawned no one (even if it is itself a swarm member)
-    // produces an empty list so the strip is hidden entirely.
     let members = vec![
         member("me", None),
         member("stranger", None),

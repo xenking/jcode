@@ -222,8 +222,6 @@ pub(super) async fn spawn_swarm_agent(
     }
     let agents_config = &crate::config::config().agents;
     let failover = agents_config.failover_policy();
-    // Agent profile: the explicit spawn choice, then the lane's. Resolved
-    // before any model or effort default so an unknown name fails fast.
     let requested_profile = grants::requested_profile(requested_profile, grant.as_ref())?;
     let profile_name = match (requested_profile, lane_id.as_deref()) {
         (Some(name), _) => Some(name),

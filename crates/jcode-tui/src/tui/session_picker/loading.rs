@@ -396,8 +396,6 @@ fn send_session_list_updates_with_discovery(
         return;
     }
     if let Some((mut groups, mut orphans)) = load_cached_sessions_grouped() {
-        // Do not let an older cached snapshot remove or roll back the recovered
-        // session while the full refresh is still running.
         let ids: HashSet<_> = recent.iter().map(|s| s.id.as_str()).collect();
         for group in &mut groups {
             group.sessions.retain(|s| !ids.contains(s.id.as_str()));
@@ -806,8 +804,6 @@ fn parse_jcode_session_info(
     stem: &str,
     catchup_seen: &crate::catchup::CatchupSeenSnapshot,
 ) -> Option<SessionInfo> {
-    // Imported stems are filtered out by `collect_recent_session_candidates`, but
-    // keep the cheap defensive check so this helper is safe to call directly.
     if stem.starts_with("imported_cc_")
         || stem.starts_with("imported_codex_")
         || stem.starts_with("imported_pi_")
@@ -880,8 +876,6 @@ fn parse_jcode_session_info(
         user_message_count,
         assistant_message_count,
         created_at: session.created_at,
-        // Newest message, falling back to the save time for old snapshots
-        // whose messages predate per-message timestamps (or empty sessions).
         last_message_time: session
             .messages
             .newest_message_at()
@@ -1263,13 +1257,9 @@ pub(super) fn load_cursor_external_preview(path: &Path) -> Option<ExternalPrevie
 }
 
 fn load_cursor_session_stub(path: &Path) -> Result<Option<SessionInfo>> {
-    // Cursor nests subagent runs under `agent-transcripts/<parent>/subagents/`.
-    // Those are not independently resumable, so skip them in the resume list.
     if crate::import::is_cursor_subagent_transcript(path) {
         return Ok(None);
     }
-    // Cursor transcripts have no header line: the session id is the file stem
-    // (a UUID) and metadata is enriched from the path / file mtime.
     let session_id = crate::import::cursor_session_id_from_path(path);
     if session_id.is_empty() {
         return Ok(None);
@@ -1432,8 +1422,6 @@ fn include_cloud_sessions(
             sessions.push(session);
         }
         if let Some(session) = sessions.iter_mut().find(|session| session.id == id) {
-            // A migrated local snapshot is historical. Verified cloud metadata
-            // must win for display, project scoping, sorting, and search.
             if let Some(title) = mobile_inventory::title(id) {
                 session.title = title;
                 session.working_dir = lease.repo_root.clone();
@@ -1455,7 +1443,6 @@ fn include_cloud_sessions(
             }
             session.server_name = Some(format!("cloud: {host}"));
             session.server_icon = Some("☁".to_string());
-            // Host metadata, not transcript text from the preceding section.
             push_mark(&mut session.search_index, Source::Other);
             session
                 .search_index
@@ -1539,7 +1526,6 @@ pub fn load_sessions_grouped() -> Result<(Vec<ServerGroup>, Vec<SessionInfo>)> {
     let mut orphan_sessions: Vec<SessionInfo> = Vec::new();
 
     for mut session in all_sessions {
-        // Remote ownership wins over a stale entry in the local live registry.
         if session.server_icon.as_deref() == Some("☁")
             && let Some(name) = session.server_name.clone()
         {
@@ -1581,7 +1567,6 @@ pub fn load_sessions_grouped() -> Result<(Vec<ServerGroup>, Vec<SessionInfo>)> {
                 icon: "☁".to_string(),
                 version: String::new(),
                 git_hash: String::new(),
-                // The lease records ownership, not whether the remote daemon is live.
                 is_running: false,
                 sessions,
             }),

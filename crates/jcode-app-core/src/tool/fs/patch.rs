@@ -87,8 +87,6 @@ impl Tool for PatchTool {
         let config_watch = super::config_edit_notice::ConfigEditWatch::begin();
         let mut results = Vec::new();
 
-        // Validate every file and every hunk before any filesystem mutation.
-        // Never apply a later failure after silently overwriting earlier files.
         let mut prepared = Vec::new();
         let mut mutations = Vec::new();
         let mut seen = std::collections::HashSet::new();
@@ -143,7 +141,6 @@ fn parse_patch(text: &str) -> Result<Vec<FilePatch>> {
     let mut i = 0;
 
     while i < lines.len() {
-        // Look for --- line
         if lines[i].starts_with("---") {
             let old_file = lines[i]
                 .strip_prefix("--- ")
@@ -165,7 +162,6 @@ fn parse_patch(text: &str) -> Result<Vec<FilePatch>> {
                 .next()
                 .unwrap_or("");
 
-            // Determine the actual file path
             let path = if new_file == "/dev/null" {
                 old_file.strip_prefix("a/").unwrap_or(old_file).to_string()
             } else {
@@ -188,7 +184,6 @@ fn parse_patch(text: &str) -> Result<Vec<FilePatch>> {
 
             i += 1;
 
-            // Parse hunks
             let mut hunks = Vec::new();
             while i < lines.len() && !lines[i].starts_with("---") {
                 if lines[i].starts_with("@@") {
@@ -615,7 +610,6 @@ mod tests {
         let eof = "--- a/f\n+++ b/f\n@@ -1 +1 @@\n-old\n\\ No newline at end of file\n+new\n\\ No newline at end of file\n";
         assert_eq!(render(eof, "old").unwrap(), "new");
         assert!(render(eof, "old\n").is_err());
-        // A source line beginning with -- is not another file header.
         assert_eq!(
             render("--- a/f\n+++ b/f\n@@ -1 +1 @@\n--- old\n+new\n", "-- old\n").unwrap(),
             "new\n"

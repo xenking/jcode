@@ -348,9 +348,6 @@ fn scan_patterns(
     if ids.is_empty() {
         return;
     }
-    // Neighbor LCPs in lexical order give a distinguishing prefix for every
-    // pattern. This avoids building hundreds of trie states per long excerpt.
-    // Hits are verified against the complete bytes before being recorded.
     #[cfg(test)]
     let scan_started = std::time::Instant::now();
     let mut order: Vec<_> = (0..ids.len()).collect();
@@ -585,7 +582,6 @@ pub(super) fn build_snapcompact_index_with_previous(
             }
         }
     }
-    // Reuse unspent bucket budgets for sparse archives, still prioritizing rules.
     for priority in 0..=1 {
         for (i, (_, p, entry)) in candidates.iter().enumerate() {
             if !chosen[i] && *p == priority && used + entry.len() <= INDEX_LIMIT {

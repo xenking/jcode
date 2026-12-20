@@ -259,7 +259,6 @@ fn verified_allowance_persists_upgrades_and_downgrades_without_resetting_usage()
         .unwrap();
     assert!(Store(tenant_store.clone()).reserve(now).is_err());
     set_verified_allowance(&tenant_store, Some(100 * 3600)).unwrap();
-    // A fresh store instance, as on another process or restart, sees the upgrade.
     let reloaded = crate::TenantStore::for_tenant(dir.path(), tenant).unwrap();
     Store(reloaded.clone())
         .transaction(now, |s, limit, _| {
@@ -277,7 +276,7 @@ fn verified_allowance_persists_upgrades_and_downgrades_without_resetting_usage()
     set_verified_allowance(&reloaded, None).unwrap();
     assert!(!ledger_path.join("verified_allowance.json").exists());
     assert!(Store(tenant_store.clone()).reserve(now).is_err());
-    set_verified_allowance(&reloaded, None).unwrap(); // idempotent removal
+    set_verified_allowance(&reloaded, None).unwrap();
 }
 
 #[test]

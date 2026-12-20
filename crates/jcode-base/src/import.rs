@@ -259,7 +259,6 @@ pub fn list_claude_code_sessions() -> Result<Vec<ClaudeCodeSessionInfo>> {
         }
     }
 
-    // Sort by modified date descending
     all_sessions.sort_by(|a, b| {
         let a_date = a.modified.or(a.created);
         let b_date = b.modified.or(b.created);
@@ -734,10 +733,8 @@ fn import_session_from_file_with_target(
     }
     let ordered_entries = ordered_claude_code_message_entries(&entries);
 
-    // Extract metadata from entries
     let first_entry = ordered_entries.first().copied();
     let working_dir = first_entry.and_then(|e| e.cwd.clone());
-    // Get model from first assistant message (user messages don't have model)
     let model = ordered_entries
         .iter()
         .find(|e| e.entry_type == "assistant")
@@ -760,7 +757,6 @@ fn import_session_from_file_with_target(
                 .and_then(|text| claude_title_candidate(&text))
         })
         .or_else(|| {
-            // Try to get from index
             list_claude_code_sessions()
                 .ok()?
                 .into_iter()
@@ -780,12 +776,10 @@ fn import_session_from_file_with_target(
 
             let content_blocks = convert_content_blocks(&msg.content);
 
-            // Skip empty messages
             if content_blocks.is_empty() {
                 continue;
             }
 
-            // Generate message ID from uuid or create new
             let msg_id = entry
                 .uuid
                 .clone()

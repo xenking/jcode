@@ -16,7 +16,6 @@ pub(crate) fn compute_image_regions(
     }
 
     let len = wrapped_lines.len();
-    // blank_run[i] = number of consecutive blank lines starting at index i.
     let mut blank_run = vec![0usize; len + 1];
     for idx in (0..len).rev() {
         blank_run[idx] = if is_blank_line(&wrapped_lines[idx]) {
@@ -29,15 +28,12 @@ pub(crate) fn compute_image_regions(
     let mut image_regions = Vec::new();
     for (idx, line) in wrapped_lines.iter().enumerate() {
         if let Some(hash) = super::super::mermaid::parse_image_placeholder(line) {
-            // The placeholder line plus the blank run immediately after it.
             let height = (1 + blank_run[idx + 1]).min(u16::MAX as usize) as u16;
             image_regions.push(ImageRegion {
                 abs_line_idx: idx,
                 end_line: idx + height as usize,
                 hash,
                 height,
-                // Mermaid crop regions don't know their rendered width here;
-                // 0 = treat the rows as fully occupied for layout purposes.
                 width: 0,
                 render: jcode_tui_messages::ImageRegionRender::Crop,
             });

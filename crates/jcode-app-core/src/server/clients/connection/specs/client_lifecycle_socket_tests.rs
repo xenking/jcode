@@ -136,7 +136,6 @@ async fn sdk_socket_cancel_workflow(
         "bootstrap must be negotiated"
     );
     {
-        // A stored todo change pushes to the attached client without polling.
         let session_id = sessions.snapshot().await.keys().next().unwrap().clone();
         let todos: Vec<crate::todo::TodoItem> = serde_json::from_value(json!([
             {"id":"pushed","content":"Pushed without a poll","priority":"high","status":"in_progress"}
@@ -267,7 +266,6 @@ async fn sdk_socket_cancel_workflow(
             queued_test,
             Some("hold_complete" | "hold_rollback" | "hold_reattach" | "hold_cancel")
         ) {
-            // A runtime update is draining: new turns for this session wait.
             let activity = crate::turn_activity::global();
             let cancelling = queued_test == Some("hold_cancel");
             let (hold, cancellation, _registered) =
@@ -276,7 +274,6 @@ async fn sdk_socket_cancel_workflow(
             rollout::assert_held_control_responsive(&mut client_writer, &mut client_reader).await;
             let is_held_notice = |event: &ServerEvent| rollout::is_held_notice(event, cancelling);
 
-            // A plain message and a queued prompt are parked, with visible status.
             send(
                 &mut client_writer,
                 json!({"type":"message","id":2,"content":"plain during update"}),
@@ -316,13 +313,9 @@ async fn sdk_socket_cancel_workflow(
                 "no turn may start while the update holds new turns"
             );
 
-            // Completion lifts the hold when the replacement takes the fence;
-            // rollback drops it with the executor. Either releases the queue.
             let (mut client_writer, mut client_reader, server_task) = if queued_test
                 == Some("hold_reattach")
             {
-                // The daemon was replaced: its connections are gone, so nobody
-                // sees the release. The prompts start when a client reattaches.
                 drop(client_writer);
                 drop(client_reader);
                 server_task.abort();
@@ -368,9 +361,6 @@ async fn sdk_socket_cancel_workflow(
             .await
             .expect("released prompts must start a turn");
             terminal_provider.finish_first.notify_one();
-            // Reattach starts the parked message as a turn; its completion wakes
-            // the next queued prompt. Wait for both the expected requests and
-            // their completion, not for the idle gap between the two turns.
             let turns = if queued_test == Some("hold_reattach") {
                 2
             } else {
@@ -398,7 +388,6 @@ async fn sdk_socket_cancel_workflow(
                     .count()
             };
             if turns == 2 {
-                // The second request replays the first turn as history.
                 assert_eq!(count(0, "plain during update"), 1, "{per_turn:?}");
                 assert_eq!(count(0, "queued during update"), 0, "{per_turn:?}");
                 assert_eq!(count(1, "queued during update"), 1, "{per_turn:?}");
@@ -439,8 +428,6 @@ async fn sdk_socket_cancel_workflow(
         .await
         .unwrap();
         if queued_test == Some("catalog") {
-            // A second client explicitly refreshes the already-fresh catalog while
-            // the long-lived session owns its agent lock. No daemon restart.
             send(
                 &mut legacy_writer,
                 json!({"type":"refresh_models", "id": 88}),
@@ -675,9 +662,6 @@ async fn sdk_socket_cancel_workflow(
                 matches!(event, ServerEvent::Done { id: 42 })
             })
             .await;
-            // The peer still shows the card: it must be told the answer came
-            // from elsewhere, or a later click there is rejected as stale. The
-            // notice and the tool's completion reach it in either order.
             let (mut closed, mut completed) = (None, false);
             tokio::time::timeout(Duration::from_secs(2), async {
                 while closed.is_none() || !completed {
@@ -787,7 +771,6 @@ async fn sdk_socket_cancel_workflow(
                 matches!(event, ServerEvent::Ack { id: 51 })
             })
             .await;
-            // Retrying the same id after an uncertain acknowledgment is idempotent.
             send(&mut client_writer, request).await;
             until(&mut client_reader, |event| {
                 matches!(event, ServerEvent::Ack { id: 51 })
@@ -873,7 +856,6 @@ async fn sdk_socket_cancel_workflow(
             } else {
                 terminal_provider.finish_first.notify_one();
                 if mode == "steer" {
-                    // A real tool completes before steering is delivered.
                     until(&mut client_reader, |event| match event {
                         ServerEvent::SoftInterruptInjected { point, .. } => point == "C" || point == "D",
                         ServerEvent::TurnEvent { event, .. } => matches!(event.as_ref(), ServerEvent::SoftInterruptInjected { point, .. } if point == "C" || point == "D"),
@@ -1030,8 +1012,6 @@ async fn sdk_socket_cancel_workflow(
         )
         .await
         .unwrap();
-        // Park the actor inside GetState, independently of the processing task
-        // and event fanout. Its Ack proves it has already selected this request.
         let sessions_guard = sessions.write_for_test().await;
         send(&mut client_writer, json!({"type":"state","id":3})).await;
         until(&mut client_reader, |e| {
@@ -1082,8 +1062,6 @@ async fn sdk_socket_cancel_workflow(
             home._home.path(),
         )
         .await;
-        // This test exercises tool availability, not the 30-second retention of
-        // idle unsaved sessions. Remove the isolated fixture before detaching.
         sessions.clear_for_test().await;
         drop(client_writer);
         drop(client_reader);
@@ -1216,16 +1194,12 @@ async fn sdk_socket_cancel_workflow(
         "detach must release owner: {ack:?}"
     );
 
-    // Switching the owner to B must leave A unavailable, not route A's
-    // callback to B. The first client keeps A's Agent alive throughout.
     let mut other_session =
         crate::session::Session::create_with_id("sdk_other_session".into(), None, None);
     other_session.apply_workspace(crate::session::Workspace {
         working_dir: Some(home._home.path().to_string_lossy().into_owned()),
         ..other_session.workspace()
     });
-    // An existing session, not an empty panel: empty untitled sessions are
-    // never written to disk and get a 30s reconnect grace on disconnect.
     other_session.apply_titles(crate::session::Titles {
         title: Some("sdk other session".into()),
         ..other_session.titles()

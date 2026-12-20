@@ -75,7 +75,6 @@ impl ChannelRegistry {
                 config.jade_relay_session_id.clone(),
             ) {
                 (Some(api_base), Some(token), Some(session_id)) => {
-                    // user_id defaults to the token id when not explicitly set.
                     let user_id = config
                         .jade_relay_user_id
                         .clone()
@@ -157,10 +156,6 @@ impl ChannelRegistry {
             .collect()
     }
 }
-
-// ---------------------------------------------------------------------------
-// Telegram channel
-// ---------------------------------------------------------------------------
 
 pub struct TelegramChannel {
     token: String,
@@ -287,10 +282,6 @@ impl MessageChannel for TelegramChannel {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Discord channel
-// ---------------------------------------------------------------------------
-
 pub struct DiscordChannel {
     token: String,
     channel_id: String,
@@ -404,7 +395,6 @@ impl MessageChannel for DiscordChannel {
     async fn reply_loop(&self, inbound: Arc<dyn InboundMessages>) {
         let mut last_seen_id: Option<String> = None;
 
-        // Get the latest message ID on startup so we don't replay old messages
         match self.poll_messages(None).await {
             Ok(msgs) => {
                 if let Some(latest) = msgs.first() {
@@ -428,12 +418,10 @@ impl MessageChannel for DiscordChannel {
                     for msg in msgs {
                         last_seen_id = Some(msg.id.clone());
 
-                        // Skip messages from bots (including ourselves)
                         if msg.author.bot.unwrap_or(false) {
                             continue;
                         }
 
-                        // If we know our bot user ID, also skip our own messages
                         if let Some(ref bot_id) = self.bot_user_id
                             && msg.author.id == *bot_id
                         {
@@ -495,10 +483,6 @@ impl MessageChannel for DiscordChannel {
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// Jade cloud relay channel
-// ---------------------------------------------------------------------------
 
 /// Remote control via the Jade cloud relay (an append-only per-session event
 /// log in AWS). Unlike the WebSocket gateway, nothing listens on this machine:
@@ -666,8 +650,6 @@ impl MessageChannel for JadeRelayChannel {
     }
 
     async fn send(&self, text: &str) -> anyhow::Result<()> {
-        // Cloud notifications (e.g. ambient cycle summaries) are posted as a
-        // response event with request_seq=0 (not tied to a specific prompt).
         self.post_response(text, 0).await
     }
 
@@ -680,7 +662,6 @@ impl MessageChannel for JadeRelayChannel {
             "jade relay reply loop started channel={}/{}",
             self.user_id, self.session_id
         ));
-        // Start after the latest existing prompt so we don't replay history.
         let mut after: i64 = match self.poll_prompts(0, 0).await {
             Ok((_, next)) => next,
             Err(e) => {
@@ -832,12 +813,10 @@ mod tests {
 
     #[test]
     fn test_relay_registry_wiring() {
-        // Disabled: not registered.
         let cfg = SafetyConfig::default();
         let reg = ChannelRegistry::from_config(&cfg);
         assert!(!reg.channel_names().iter().any(|n| n == "jade_relay"));
 
-        // Enabled but incomplete: skipped with a warning.
         let mut cfg = SafetyConfig {
             jade_relay_enabled: true,
             ..SafetyConfig::default()
@@ -845,7 +824,6 @@ mod tests {
         let reg = ChannelRegistry::from_config(&cfg);
         assert!(!reg.channel_names().iter().any(|n| n == "jade_relay"));
 
-        // Enabled and complete: registered.
         cfg.jade_relay_api_base = Some("https://example.com/".to_string());
         cfg.jade_relay_token = Some("tok".to_string());
         cfg.jade_relay_session_id = Some("sess-1".to_string());
@@ -883,14 +861,11 @@ mod tests {
             true,
         );
 
-        // 1) heartbeat (device register)
         ch.heartbeat("jcode-test-device").await;
 
-        // 2) baseline cursor: no prompts yet
         let (events, after) = ch.poll_prompts(0, 0).await.expect("baseline poll");
         eprintln!("baseline: {} events, next_after={}", events.len(), after);
 
-        // 3) simulate a cloud client posting a prompt by POSTing a prompt event
         let prompt_text = format!(
             "hello from rust live test {}",
             chrono::Utc::now().timestamp()
@@ -919,7 +894,6 @@ mod tests {
             resp.status()
         );
 
-        // 4) the channel polls and sees the prompt
         let (events, after2) = ch.poll_prompts(after, 5).await.expect("poll after prompt");
         assert!(!events.is_empty(), "expected at least one prompt event");
         let prompt_ev = events
@@ -928,13 +902,11 @@ mod tests {
             .expect("our prompt event present");
         eprintln!("received prompt seq={} after2={}", prompt_ev.seq, after2);
 
-        // 5) the channel posts a response tied to that prompt's seq
         let reply = format!("rust live reply to seq {}", prompt_ev.seq);
         ch.post_response(&reply, prompt_ev.seq)
             .await
             .expect("post response");
 
-        // 6) verify the response is visible (poll all event types via raw GET)
         let verify_url = ch.url(&format!(
             "v1/sessions/{}/events?user_id={}&after=0&types=response&wait=5",
             urlencoding_encode(&session_id),

@@ -149,7 +149,6 @@ impl StopLog {
 
     pub(super) fn finish(&mut self, session: &str, identity: &TurnIdentity) {
         if !self.emitted {
-            // A missing terminal event is not evidence of a crash.
             self.log(session, identity, None, self.reason.unwrap_or("unknown"));
             self.final_reason = Some(self.reason.unwrap_or("unknown"));
             self.emitted = true;
@@ -187,7 +186,6 @@ mod tests {
             log.outcome(&ServerEvent::Done { id: 2 }),
             Some((2, "normal"))
         );
-        // No MessageEnd at all (dropped stream) is still not assumed normal.
         let mut dropped = StopLog::default();
         assert_eq!(
             dropped.outcome(&ServerEvent::Done { id: 2 }),

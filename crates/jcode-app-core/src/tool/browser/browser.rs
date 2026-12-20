@@ -620,9 +620,6 @@ async fn ensure_firefox_ready(
     // verify the live bridge before launching an action because the browser or
     // the extension may have stopped or become incompatible since then.
     let name = target.kind.display_name();
-    // Bridge updates are installer work that `jcode companion` does in the
-    // background. Only without a companion (headless/standalone) check here,
-    // still throttled to every few hours.
     let update_note = if companion_updates_bridge().await {
         None
     } else {
@@ -767,8 +764,6 @@ async fn recover_slow_navigation(
     if let Some(tab) = params.get("tabId") {
         read.insert("tabId".into(), tab.clone());
     }
-    // This is recovery for an already failed navigation, so retain that original
-    // error if the read-only fallback also fails.
     let content =
         match firefox_run_bridge_command("getContent", Value::Object(read), browser, ctx).await {
             Ok(content) => content,
@@ -787,7 +782,6 @@ async fn recover_slow_navigation(
     if text.trim().is_empty() {
         return None;
     }
-    // Never report the previous page as the navigation result.
     let host = |u: &str| match url::Url::parse(u) {
         Ok(url) => url.host_str().map(str::to_owned),
         Err(error) => {
@@ -829,7 +823,6 @@ async fn firefox_run_bridge_command(
     }
 
     let params_json = serde_json::to_string(&params)?;
-    // jcode manages the session daemon unless the user pinned BROWSER_SESSION.
     let managed_session = cfg!(not(windows)) && jcode_env::var("BROWSER_SESSION").is_err();
     // A session bound to its own window scopes untargeted listings to that
     // window, which hid every tab the user already had open (and logged in)
@@ -889,7 +882,6 @@ async fn firefox_run_bridge_command(
 async fn reset_session_off_worker(session_id: &str, browser: Option<&str>) {
     let session_id = session_id.to_owned();
     let browser = browser.map(str::to_owned);
-    // Reset is best-effort after a bridge failure, but a worker panic matters.
     if let Err(error) = tokio::task::spawn_blocking(move || {
         crate::browser::reset_browser_session_for(&session_id, browser.as_deref())
     })
@@ -1103,7 +1095,6 @@ fn browser_error_diagnostic(error: &anyhow::Error) -> String {
 fn render_result_json(result: &Value) -> String {
     serde_json::to_string_pretty(result).unwrap_or_else(|error| {
         crate::logging::warn(&format!("Could not format browser JSON result: {error}"));
-        // Preserve the result in compact form rather than returning empty output.
         result.to_string()
     })
 }

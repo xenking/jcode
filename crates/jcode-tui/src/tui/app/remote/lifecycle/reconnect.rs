@@ -549,7 +549,6 @@ pub(in crate::tui::app) async fn connect_with_retry(
     session_to_resume: Option<&str>,
     remote_working_dir: Option<&str>,
 ) -> Result<ConnectOutcome> {
-    // A new connection knows nothing about routing until the next decision.
     app.routing_owns_failover = false;
 
     crate::server_spawn::BACKGROUND_STARTUP.pending()?;
@@ -776,9 +775,6 @@ pub(in crate::tui::app) async fn connect_with_retry(
     }
 }
 
-// A slow but bounded cloud bootstrap is not a lost connection. Keep probing
-// promptly until it completes instead of backing off for 30 seconds just as
-// its socket becomes ready.
 fn reconnect_backoff(initial_start: bool, attempts: u32, startup_pending: bool) -> Duration {
     if startup_pending || (initial_start && attempts <= 20) || attempts <= 2 {
         Duration::from_millis(100)

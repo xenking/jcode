@@ -57,12 +57,8 @@ impl SessionPicker {
         };
 
         let diff_mode = crate::config::config().display.diff_mode;
-        // The narrow preview is always left-aligned, independently of the main
-        // chat's alignment preference.
         let align = Alignment::Left;
 
-        // Draw the bordered block first so we know the inner rect (which drives
-        // wrapping width and the scrollbar decision) before building content.
         let preview_border_color = if self.focus == PaneFocus::Preview {
             rgb(130, 130, 160)
         } else {
@@ -74,7 +70,6 @@ impl SessionPicker {
             .title(" Preview ")
             .border_style(Style::default().fg(preview_border_color));
         let inner = if self.reserved_panel_area.is_some() {
-            // The conversation is the canvas, not a boxed second pane.
             area
         } else {
             let inner = block.inner(area);
@@ -93,8 +88,6 @@ impl SessionPicker {
         let selected_id = session.id.clone();
         if preview_still_loading {
             if let Some(shown_ref) = self.held_preview_ref(&selected_id) {
-                // Most previews load within a frame or two. Keep the last one
-                // up meanwhile instead of flashing a loading placeholder.
                 let scroll = Some(self.scroll_offset as usize);
                 self.draw_selected_view(frame, inner, shown_ref, scroll);
                 self.latency_transcript_rendered = false;
@@ -133,7 +126,6 @@ impl SessionPicker {
                 _ => None,
             }
         } else if self.scroll_offset >= self.preview_max_scroll {
-            // Parked at the bottom: keep following a transcript that grows.
             None
         } else {
             Some(self.scroll_offset as usize)

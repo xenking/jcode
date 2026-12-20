@@ -145,8 +145,6 @@ pub fn ocr(region: Option<[f64; 4]>) -> Result<ToolOutput> {
     std::fs::write(&tmp, &bytes).context("failed to write OCR capture to temp file")?;
     let img_path = tmp.to_string_lossy().to_string();
 
-    // Convert the requested point rect to a pixel crop rect, clamped to the
-    // captured image bounds. Origin is top-left in image (pixel) space.
     let crop = region.and_then(|[x, y, w, h]| {
         if w <= 0.0 || h <= 0.0 || pixel_w == 0 || pixel_h == 0 {
             return None;
@@ -270,7 +268,6 @@ try? handler.perform([req])
         .find_map(|l| l.strip_prefix("ocr_image_size "))
         .map(str::to_string);
     let raw = String::from_utf8_lossy(&out.stdout);
-    // Each line: x,y,w,h\ttext (bbox normalized, origin bottom-left).
     let header = match img_size {
         Some(size) => format!(
             "Recognized text in {size} px image (bbox normalized 0..1, origin bottom-left; \
@@ -294,7 +291,6 @@ fn which_swift() -> Option<String> {
             return Some(p.to_string());
         }
     }
-    // try PATH
     let out = jcode_env::command("/usr/bin/which")
         .arg("swift")
         .output()

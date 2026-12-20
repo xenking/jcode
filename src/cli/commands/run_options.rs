@@ -208,7 +208,6 @@ pub(in crate::cli) struct RunOutput<'a> {
 }
 
 pub(super) fn write_last_message(path: &Path, messages: &[StoredMessage]) -> Result<()> {
-    // A turn answered by a shown `user_response` has no closing text.
     if let Some(answer) = jcode_session_types::assistant_text::shown_user_response(messages) {
         return write_text(path, answer);
     }

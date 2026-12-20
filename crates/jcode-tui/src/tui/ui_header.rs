@@ -242,8 +242,6 @@ pub(crate) fn build_preview_header(
             None,
         ));
     }
-    // Resuming a local transcript runs in this client, so its version belongs
-    // to the preview too. Historical daemon versions are not persisted.
     if session.server_name.is_none() {
         lines.push(standalone_version_line());
     }
@@ -416,8 +414,6 @@ fn prettify_model_id(model: &str) -> String {
     }
 
     fn is_acronym(part: &str) -> bool {
-        // Well-known initialisms that contain vowels and would otherwise be
-        // title-cased as words.
         const KNOWN: &[&str] = &["oss", "ai", "moe", "vl", "it", "fp8", "awq", "exp"];
         if KNOWN.contains(&part.to_ascii_lowercase().as_str()) {
             return true;
@@ -433,7 +429,6 @@ fn prettify_model_id(model: &str) -> String {
     }
 
     fn is_param_size(part: &str) -> bool {
-        // 70b / 8x7b / 32k style size or context markers.
         part.len() >= 2
             && part
                 .chars()
@@ -448,7 +443,6 @@ fn prettify_model_id(model: &str) -> String {
     let parts: Vec<String> = model
         .split(['-', '_'])
         .filter(|part| !part.is_empty())
-        // Drop date/snapshot suffixes like 20241022.
         .filter(|part| !(part.len() >= 6 && part.chars().all(|c| c.is_ascii_digit())))
         .map(|part| {
             if is_acronym(part) || is_param_size(part) {
@@ -515,8 +509,6 @@ fn header_model_display_name(model: &str, provider_name: &str) -> String {
     let short_model = shorten_model_name(raw);
     let curated = format_model_name(&short_model, provider_name);
     if curated == short_model {
-        // No curated pretty name matched; title-case the raw model id
-        // instead of showing the mangled short form (`claudefable5`).
         prettify_model_id(raw)
     } else {
         curated
@@ -610,8 +602,6 @@ fn header_provider_auth_tag(
         use crate::auth::{ActiveCredential, resolve_dual_credential_auth};
         match resolve_dual_credential_auth(provider, auth, runtime_provider.as_deref()) {
             Some(resolved) => {
-                // The app's live answer wins over the env heuristic; the env
-                // var is frequently absent in the TUI client process.
                 let credential = active.get(provider).unwrap_or(resolved.active);
                 // Report exactly the credential the next request will use. The
                 // "both configured" inventory now lives in the auth status line
@@ -810,17 +800,11 @@ fn build_persistent_header_with_auth(
         status_items.push(badge);
     }
 
-    // Labeled versions for the `server:` / `client:` lines. Lots of users run
-    // mismatched client/server binaries, so both lines carry their own version
-    // label (and highlight on mismatch) instead of relying on the single
-    // ambiguous version line at the bottom.
     let server_version_full = app.server_display_version();
     let client_version_full = server_name
         .as_ref()
         .map(|_| jcode_build_meta::version().to_string());
 
-    // First line: `jcode` (+ `self-dev` when running a dev/canary build),
-    // followed by any remaining status badges rendered dimly.
     {
         lines.push(product_header_line(is_canary, &status_items));
     }
@@ -909,8 +893,6 @@ fn build_persistent_header_with_auth(
         ));
     }
 
-    // When there is no server/client version labeling (standalone mode),
-    // still surface the running version on the jcode line's own row.
     if client_version_full.is_none() {
         lines.push(standalone_version_line());
     }
@@ -944,8 +926,6 @@ fn router_provider_name(app: &dyn TuiState) -> String {
             || (credential == Some(crate::auth::ActiveCredential::OAuth)
                 && app.startup_oauth_account_label().is_none())
         {
-            // Keep inventory visible, but never guess the gateway's active row
-            // from a local default login or from the model name alone.
             return name;
         }
     }
@@ -1132,7 +1112,6 @@ fn updates_box_lines_from_entries(
         return Vec::new();
     }
 
-    // Budget for content lines inside the box (borders take 2 lines).
     let content_budget = (max_lines - 2).min(8);
     let has_more = new_entries.len() > content_budget;
     let display_count = if has_more {

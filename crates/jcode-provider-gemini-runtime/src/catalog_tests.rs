@@ -409,9 +409,6 @@ fn developer_api_streams_thoughts_live_over_sse() {
                     .unwrap();
                 stream.flush().await.unwrap();
 
-                // Hold the stream open until the client actually receives the
-                // first ThinkingDelta! Proves incremental live streaming (not
-                // buffered until EOF).
                 release_chunk2_rx.await.unwrap();
 
                 stream
@@ -469,7 +466,6 @@ fn developer_api_streams_thoughts_live_over_sse() {
                     StreamEvent::ThinkingDelta(delta) => {
                         thoughts.push(delta);
                         if let Some(tx) = release_tx.take() {
-                            // Received live BEFORE server wrote chunk 2!
                             let _ = tx.send(());
                         }
                     }
@@ -480,7 +476,6 @@ fn developer_api_streams_thoughts_live_over_sse() {
                         assert_eq!(stop_reason.as_deref(), Some("stop"));
                         let spend = jcode_base::provider_activity::spend_snapshot("gemini").unwrap();
                         assert_eq!(prices, vec![Some(252_000)]);
-                        // 4 fresh, 8 cached, 4 answer and 20 thought tokens.
                         assert!((spend.all_time_usd - 0.000252).abs() < 1e-12, "{spend:?}");
                         assert_eq!(spend.all_time_unpriced_requests, 0);
                         saw_message_end = true;

@@ -266,7 +266,6 @@ async fn render_svg_pipeline(
     }
     std::fs::create_dir_all(&tmp_dir)?;
 
-    // Deduplicate frames: hash each buffer and only render unique ones
     let mut unique_by_hash: HashMap<u64, usize> = HashMap::new();
     let mut unique_frames: Vec<(usize, &Buffer)> = Vec::new();
     let mut frame_indices: Vec<usize> = Vec::new();
@@ -287,7 +286,6 @@ async fn render_svg_pipeline(
         frames.len()
     );
 
-    // Render unique SVGs and convert to PNG in parallel
     let png_dir = tmp_dir.join("png");
     std::fs::create_dir_all(&png_dir)?;
 
@@ -521,7 +519,6 @@ fn find_mermaid_regions(buf: &Buffer) -> Vec<MermaidRegion> {
     let mut regions = Vec::new();
 
     for y in 0..height {
-        // Build row text while tracking byte-offset-to-column mapping
         let mut row_text = String::new();
         let mut byte_to_col: Vec<u16> = Vec::new();
         for x in 0..width {
@@ -532,7 +529,6 @@ fn find_mermaid_regions(buf: &Buffer) -> Vec<MermaidRegion> {
             row_text.push_str(sym);
         }
 
-        // Try both marker formats
         let (hash, marker_byte_pos) = if let Some(start) = row_text.find("\x00MERMAID_IMAGE:") {
             let after = start + "\x00MERMAID_IMAGE:".len();
             let h = row_text[after..]
@@ -550,7 +546,6 @@ fn find_mermaid_regions(buf: &Buffer) -> Vec<MermaidRegion> {
         };
 
         if let Some(hash) = hash {
-            // Convert byte offset to cell column using the mapping
             let marker_x = marker_byte_pos
                 .and_then(|bp| byte_to_col.get(bp).copied())
                 .unwrap_or(0);
@@ -571,10 +566,9 @@ fn find_mermaid_regions(buf: &Buffer) -> Vec<MermaidRegion> {
                         break;
                     }
                 }
-                rx // right boundary (exclusive) - the border column
+                rx
             };
 
-            // Count consecutive empty rows below for image height
             let mut region_height = 1u16;
             for y2 in (y + 1)..height {
                 let mut empty = true;
@@ -592,7 +586,6 @@ fn find_mermaid_regions(buf: &Buffer) -> Vec<MermaidRegion> {
                 }
             }
 
-            // Look up cached PNG
             if let Some((png_path, img_w, img_h)) = crate::tui::mermaid::get_cached_png(hash) {
                 regions.push(MermaidRegion {
                     start_row: y,
@@ -621,9 +614,7 @@ fn buffer_to_svg(
     let img_w = cell_w * width as u32;
     let img_h = cell_h * height as u32;
 
-    // Find mermaid image regions
     let mermaid_regions = find_mermaid_regions(buf);
-    // Track which cell ranges to skip (row -> (start_x, end_x))
     let mut skip_ranges: std::collections::HashMap<u16, Vec<(u16, u16)>> =
         std::collections::HashMap::new();
     for region in &mermaid_regions {
@@ -641,7 +632,6 @@ fn buffer_to_svg(
         img_w, img_h, img_w, img_h
     ));
 
-    // Background
     svg.push_str(&format!(
         r##"<rect width="{}" height="{}" fill="#000000"/>"##,
         img_w, img_h
@@ -663,10 +653,7 @@ text.emoji {{ font-family: "Noto Color Emoji", "Symbols Nerd Font", "{}", sans-s
         font_px,
     ));
 
-    // Render cells: batch adjacent cells with same bg color into rectangles,
-    // then render text on top
     for y in 0..height {
-        // Check if this row has mermaid skip ranges
         let skip = skip_ranges.get(&y);
         let should_skip_cell = |x: u16| -> bool {
             if let Some(ranges) = skip {
@@ -676,7 +663,6 @@ text.emoji {{ font-family: "Noto Color Emoji", "Symbols Nerd Font", "{}", sans-s
             }
         };
 
-        // Background rectangles (batch runs of same bg color)
         let mut x = 0u16;
         while x < width {
             if should_skip_cell(x) {
@@ -703,7 +689,6 @@ text.emoji {{ font-family: "Noto Color Emoji", "Symbols Nerd Font", "{}", sans-s
             ));
         }
 
-        // Text and box-drawing characters
         x = 0;
         while x < width {
             if should_skip_cell(x) {
@@ -741,7 +726,6 @@ text.emoji {{ font-family: "Noto Color Emoji", "Symbols Nerd Font", "{}", sans-s
             if is_box_drawing(first_char) {
                 let fg = color_to_hex(cell.fg);
 
-                // Batch consecutive horizontal line chars (─, ━) into single lines
                 if first_char == '─' || first_char == '━' {
                     let start_x = x;
                     let thick = first_char == '━';
@@ -783,7 +767,6 @@ text.emoji {{ font-family: "Noto Color Emoji", "Symbols Nerd Font", "{}", sans-s
             let fg = color_to_hex(cell.fg);
             let bold = cell.modifier.contains(ratatui::style::Modifier::BOLD);
 
-            // Batch consecutive non-box-drawing chars with same style
             let start_x = x;
             let mut text_run = String::new();
             while x < width && !should_skip_cell(x) {
@@ -793,7 +776,6 @@ text.emoji {{ font-family: "Noto Color Emoji", "Symbols Nerd Font", "{}", sans-s
                     x += 1;
                     continue;
                 }
-                // Stop batching if we hit a box-drawing char
                 let ch = s.chars().next().unwrap_or(' ');
                 if is_box_drawing(ch) {
                     break;
@@ -826,7 +808,6 @@ text.emoji {{ font-family: "Noto Color Emoji", "Symbols Nerd Font", "{}", sans-s
         }
     }
 
-    // Embed mermaid PNG images
     for region in &mermaid_regions {
         if let Ok(png_data) = std::fs::read(&region.png_path) {
             let b64 = base64::engine::general_purpose::STANDARD.encode(&png_data);
@@ -925,7 +906,6 @@ fn render_special_text_cell(
 
 fn is_box_drawing(ch: char) -> bool {
     ('\u{2500}'..='\u{257F}').contains(&ch) || ('\u{2580}'..='\u{259F}').contains(&ch)
-    // block elements
 }
 
 /// Render a single box-drawing character as SVG path/line elements.
@@ -943,15 +923,10 @@ fn box_drawing_to_svg(
     let b = py + ch_h;
     let right = px + cw;
 
-    // Line thickness
     let t = 1.5_f64;
-    let t2 = 2.5_f64; // thick/double
+    let t2 = 2.5_f64;
 
-    // Helper: horizontal and vertical line segments
-    // For each box-drawing char, we draw lines from center to edges
-    // L=left, R=right, U=up, D=down
     let (left, right_seg, up, down, thick) = match ch {
-        // Light lines
         '─' => (true, true, false, false, false),
         '│' => (false, false, true, true, false),
         '┌' => (false, true, false, true, false),
@@ -963,11 +938,7 @@ fn box_drawing_to_svg(
         '┬' => (true, true, false, true, false),
         '┴' => (true, true, true, false, false),
         '┼' => (true, true, true, true, false),
-        // Rounded corners - quarter-circle arcs connecting to adjacent ─ and │ cells
-        // Uses SVG arc (A) for perfect quarter circles
-        // Each corner draws: straight segment → arc → straight segment
         '╭' => {
-            // Top-left: goes right and down
             let r = cw.min(ch_h) / 2;
             return Some(format!(
                 r#"<path d="M {right},{cy} L {arcx},{cy} A {r},{r} 0 0 0 {cx},{arcy} L {cx},{b}" fill="none" stroke="{color}" stroke-width="{t}" stroke-linecap="round"/>"#,
@@ -983,7 +954,6 @@ fn box_drawing_to_svg(
             ));
         }
         '╮' => {
-            // Top-right: goes left and down
             let r = cw.min(ch_h) / 2;
             return Some(format!(
                 r#"<path d="M {px},{cy} L {arcx},{cy} A {r},{r} 0 0 1 {cx},{arcy} L {cx},{b}" fill="none" stroke="{color}" stroke-width="{t}" stroke-linecap="round"/>"#,
@@ -999,7 +969,6 @@ fn box_drawing_to_svg(
             ));
         }
         '╰' => {
-            // Bottom-left: goes up and right
             let r = cw.min(ch_h) / 2;
             return Some(format!(
                 r#"<path d="M {cx},{py} L {cx},{arcy} A {r},{r} 0 0 0 {arcx},{cy} L {right},{cy}" fill="none" stroke="{color}" stroke-width="{t}" stroke-linecap="round"/>"#,
@@ -1015,7 +984,6 @@ fn box_drawing_to_svg(
             ));
         }
         '╯' => {
-            // Bottom-right: goes up and left
             let r = cw.min(ch_h) / 2;
             return Some(format!(
                 r#"<path d="M {cx},{py} L {cx},{arcy} A {r},{r} 0 0 1 {arcx},{cy} L {px},{cy}" fill="none" stroke="{color}" stroke-width="{t}" stroke-linecap="round"/>"#,
@@ -1030,7 +998,6 @@ fn box_drawing_to_svg(
                 t = t
             ));
         }
-        // Heavy lines
         '━' => (true, true, false, false, true),
         '┃' => (false, false, true, true, true),
         '┏' => (false, true, false, true, true),
@@ -1042,7 +1009,6 @@ fn box_drawing_to_svg(
         '┳' => (true, true, false, true, true),
         '┻' => (true, true, true, false, true),
         '╋' => (true, true, true, true, true),
-        // Double lines
         '═' => {
             let g = 1u32;
             return Some(format!(
@@ -1085,7 +1051,6 @@ fn box_drawing_to_svg(
                 t,
             ));
         }
-        // Block elements
         '█' => {
             return Some(format!(
                 r#"<rect x="{}" y="{}" width="{}" height="{}" fill="{}"/>"#,

@@ -198,9 +198,6 @@ fn transfer_session(
         ..session.workspace()
     });
     for message in messages {
-        // Imported tool entries are historical text, not executable tool calls
-        // or unmatched tool results. Never elevate synced system text into the
-        // new VM's system prompt.
         let (role, text) = match message.role.as_str() {
             "assistant" => (Role::Assistant, message.text),
             "user" => (Role::User, message.text),
@@ -403,7 +400,6 @@ fn cloud_turn_args(args: impl IntoIterator<Item = String>) -> Vec<String> {
 
 /// Extract the session id from `jcode run --ndjson` output.
 pub fn session_id_from_ndjson_line(line: &str) -> Option<String> {
-    // Non-JSON stdout is not a session-start event.
     let Ok(value) = serde_json::from_str::<serde_json::Value>(line.trim()) else {
         return None;
     };
@@ -470,8 +466,6 @@ fn completion_request(
     let request = client
         .post(format!("{base}/mobile/commands/{id}/complete"))
         .bearer_auth(key);
-    // json() serializes synchronously into the request body. Neither the
-    // borrowed payload nor the formatted error survives into the network await.
     let request = match outcome {
         Ok(session) => request.json(&CompletionPayload::Done {
             session_id: session,
@@ -636,8 +630,6 @@ where
 {
     loop {
         let delay = match run().await {
-            // A completed command is evidence of activity. Drain existing work
-            // without another five-second gap, then return to normal idle load.
             Ok(true) => continue,
             Ok(false) => POLL_INTERVAL,
             Err(error) => {
@@ -836,7 +828,6 @@ mod tests {
                         "[CLOUD_TIMING] operation=mobile_runner stage={stage} outcome={outcome} duration_ms=23"
                     )
                 );
-                // These are exactly the fixed-label fields consumed by cloud_latency_report.
                 assert_eq!(record.split_whitespace().count(), 5);
                 assert!(!record.contains("elapsed_ms="));
             }

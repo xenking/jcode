@@ -48,8 +48,6 @@ pub(crate) fn render_usage_message(
     if !boxed {
         return content;
     }
-    // render_rounded_box already fits its contents, but returns nothing when
-    // both the title and every content row are shorter than six cells.
     if content.iter().all(|line| line.width() < 6) {
         let padding = 6 - content[0].width();
         content[0].spans.push(Span::raw(" ".repeat(padding)));
@@ -308,8 +306,6 @@ impl<'a> ProviderCard<'a> {
         let box_width = if width >= 14 { width - 4 } else { width }.min(CARD_MAX_WIDTH);
         let status = self.status_spans(display_used);
         if box_width < 18 {
-            // Too narrow for a frame. Reflow rather than losing a login name,
-            // cost qualifier or the end of a percentage to an ellipsis.
             let mut lines = vec![Line::from(card_title_spans(title)), Line::from(status)];
             lines.extend(self.body_lines(width, display_used));
             return usage_wrap_lines(lines, width);
@@ -321,7 +317,6 @@ impl<'a> ProviderCard<'a> {
             card_top_border(&title_rows[0], status.clone(), box_width, border);
         let mut body = Vec::new();
         if !status_in_border {
-            // Keep the status in the first row even on multi-row account names.
             body.extend(usage_wrap_lines(vec![Line::from(status)], inner));
         }
         // The qualifier can be the only difference between two logins.
@@ -352,7 +347,7 @@ impl<'a> ProviderCard<'a> {
     fn body_lines(&self, inner: usize, display_used: bool) -> Vec<Line<'static>> {
         use crate::tui::info_widget::LimitBar;
         const MIN_BAR: usize = 6;
-        const PERCENT: usize = 10; // " 100% left"
+        const PERCENT: usize = 10;
         let label_style = Style::default().fg(rgb(LABEL_STYLE.0, LABEL_STYLE.1, LABEL_STYLE.2));
         let value_style = Style::default().fg(rgb(VALUE_STYLE.0, VALUE_STYLE.1, VALUE_STYLE.2));
         let countdown_style = Style::default().fg(rgb(110, 110, 125));
@@ -374,11 +369,7 @@ impl<'a> ProviderCard<'a> {
             } => Some(2 + countdown(reset).width()),
             _ => None,
         });
-        // Gauges sit on one row (label, bar, percent, countdown) when they all
-        // fit. Otherwise each label moves above its bar with the countdown
-        // right-aligned beside it, so nothing is truncated or dropped.
         let inline = gauge_label.max(detail_key) + 2 + MIN_BAR + PERCENT + countdown_width <= inner;
-        // Details align with the gauge labels when gauges are inline.
         let column = if inline {
             gauge_label.max(detail_key)
         } else {
@@ -438,9 +429,6 @@ impl<'a> ProviderCard<'a> {
                     if inline {
                         lines.push(bar(label, column + 2, countdown_width));
                     } else {
-                        // Label above the bar, wrapped rather than clipped, with
-                        // the countdown right-aligned on the label's last line
-                        // (or its own line when the card is very narrow).
                         let tail = match reset {
                             Some(reset) => countdown(reset),
                             None => String::new(),
@@ -757,7 +745,6 @@ fn card_top_border(
 ) -> (Line<'static>, bool) {
     let status_width: usize = status.iter().map(|span| span.width()).sum();
     let title_line = Line::from(card_title_spans(title));
-    // Spend decorative cells before moving status or losing a login name.
     let space = box_width.saturating_sub(title_line.width() + status_width);
     let mut spans = vec![Span::styled("╭─ ", border)];
     spans.extend(title_line.spans.iter().cloned());
@@ -920,7 +907,6 @@ pub(crate) fn usage_styled_line(raw: &str) -> Line<'static> {
             return Line::from(spans);
         }
     }
-    // Reset credits are actionable counts, unlike passive reset countdowns.
     for label in ["  Banked resets: ", "  Session resets: "] {
         if let Some(rest) = raw.strip_prefix(label)
             && let Some((count, suffix)) = rest.split_once(' ')

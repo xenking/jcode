@@ -89,8 +89,6 @@ fn restart_command(
         RestartMode::Preserve => reexec_command(exe),
         RestartMode::Local => {
             let mut cmd = jcode_env::command(exe);
-            // --no-serverless clears session state at startup, but socket_path()
-            // still honors JCODE_SOCKET ahead of the runtime directory default.
             for key in crate::serverless_client::SERVERLESS_SESSION_ENV {
                 cmd.env_remove(key);
             }
@@ -319,7 +317,6 @@ const UPDATE_FETCH_INTERVAL_SECS: u64 = 15 * 60;
 
 fn claim_update_fetch_slot() -> bool {
     let Ok(base) = crate::storage::jcode_dir() else {
-        // Cannot coordinate without a home dir; fall back to probing.
         return true;
     };
     let marker = base.join("update-fetch.stamp");
@@ -330,7 +327,6 @@ fn claim_update_fetch_slot() -> bool {
     {
         return false;
     }
-    // Touch before fetching so a spawn burst collapses to ~one fetch.
     crate::storage::touch_stamp(&marker).is_ok()
 }
 
@@ -360,7 +356,6 @@ pub(super) fn check_for_updates_in(
     if claim_fetch() {
         source_update_git(repo_dir, &["fetch", "-q"])?;
     }
-    // When another process claimed the slot, use the fresh-enough local refs.
     let behind = source_update_git(repo_dir, &["rev-list", "--count", "HEAD..@{u}"])?;
     let count: u64 = behind.parse()?;
     Ok(Some(count > 0))
@@ -443,9 +438,6 @@ pub fn run_auto_update() -> Result<()> {
         version: version.clone(),
     }));
 
-    // With a live TUI session, let the app reload gracefully (input line
-    // saved, current turn finished, session resumed) instead of exec-ing over
-    // the running interface, which visibly resets the screen.
     if let Some(session_id) = crate::get_current_session() {
         use crate::bus::{ClientMaintenanceAction, SessionUpdateStatus};
         crate::logging::info(&format!(
@@ -729,7 +721,6 @@ mod tests {
         }
         crate::env::set_var(RESUMING, "1");
 
-        // Inspect the command, never replace the test process or spawn a client.
         let mut cmd = reexec_command(std::path::Path::new("jcode-test-binary"));
         cmd.args(["--resume", "test-session"]);
         let args: Vec<_> = cmd.get_args().map(|arg| arg.to_os_string()).collect();

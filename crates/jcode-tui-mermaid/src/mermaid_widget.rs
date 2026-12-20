@@ -32,7 +32,7 @@ pub(super) fn draw_left_border(buf: &mut Buffer, area: Rect) {
     if clamped.width == 0 || clamped.height == 0 {
         return;
     }
-    let border_style = Style::default().fg(rgb(100, 100, 100)); // DIM_COLOR
+    let border_style = Style::default().fg(rgb(100, 100, 100));
     let y_end = clamped.y.saturating_add(clamped.height);
     for row in clamped.y..y_end {
         set_cell_if_visible(buf, clamped.x, row, '│', Some(border_style));
@@ -99,15 +99,12 @@ pub fn render_image_widget(
         return 0;
     }
 
-    // Skip if area is too small (need room for border + image)
     if area.width <= BORDER_WIDTH {
         return 0;
     }
 
-    // Draw left border (vertical bar like code blocks)
     draw_left_border(buf, area);
 
-    // Adjust area for image (after border)
     let image_area = Rect {
         x: area.x + BORDER_WIDTH,
         y: area.y,
@@ -115,7 +112,6 @@ pub fn render_image_widget(
         height: area.height,
     };
 
-    // Skip if image area is too small
     if image_area.width == 0 {
         return area.height;
     }
@@ -131,9 +127,7 @@ pub fn render_image_widget(
         (0, None)
     };
 
-    // Calculate the actual render area (potentially centered within image_area)
     let render_area = if centered && img_width > 0 {
-        // Calculate actual rendered width in terminal cells
         let rendered_width = if let Some(Some(picker)) = PICKER.get() {
             let font_size = picker.font_size();
             let img_width_cells = (img_width as f32 / font_size.0 as f32).ceil() as u16;
@@ -142,7 +136,6 @@ pub fn render_image_widget(
             image_area.width
         };
 
-        // Center horizontally within image_area
         let x_offset = (image_area.width.saturating_sub(rendered_width)) / 2;
         Rect {
             x: image_area.x + x_offset,
@@ -178,7 +171,6 @@ pub fn render_image_widget(
         };
     }
 
-    // Try to render from existing state - single lock for the whole operation
     {
         let mut state = IMAGE_STATE
             .lock()
@@ -199,13 +191,11 @@ pub fn render_image_widget(
         if let Some(img_state) = state.get_mut(hash) {
             img_state.resize_mode = ResizeMode::Crop;
             img_state.last_viewport = None;
-            // Always use Crop mode - no rescaling during scroll
             let crop_opts = CropOptions {
                 clip_top: crop_top,
                 clip_left: false,
             };
 
-            // If crop direction changed, force a re-encode so we don't reuse stale data
             if img_state.last_crop_top != crop_top {
                 img_state
                     .protocol
@@ -213,7 +203,6 @@ pub fn render_image_widget(
                 img_state.last_crop_top = crop_top;
             }
 
-            // Track whether this is a geometry-identical frame (for skipped_renders stat).
             let same_area = img_state.last_area == Some(render_area);
             let state_key = LastRenderState {
                 area: render_area,
@@ -255,7 +244,6 @@ pub fn render_image_widget(
         }
     }
 
-    // State miss - need to load image from cache
     if let Some(path) = path
         && let Some(Some(picker)) = PICKER.get()
         && let Ok(img) = image::open(&path)
@@ -301,7 +289,6 @@ pub fn render_image_widget(
         }
     }
 
-    // Render failed - clear the area to avoid showing stale content
     let clr_area = area.intersection(buf_area);
     if clr_area.width > 0 && clr_area.height > 0 {
         jcode_tui_workspace::color_support::clear_buf(clr_area, buf);
@@ -455,7 +442,6 @@ fn render_image_widget_fit_inner(
         if let Some(img_state) = state.get_mut(hash) {
             img_state.resize_mode = target_mode;
             img_state.last_viewport = None;
-            // Track identical-geometry frames for skipped_renders stat.
             let same_area = img_state.last_area == Some(render_area);
             let state_key = LastRenderState {
                 area: render_area,

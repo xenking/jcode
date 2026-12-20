@@ -27,7 +27,7 @@ async def relay(reader, writer, key, idle):
             await asyncio.gather(outgoing, return_exceptions=True)
             outgoing = None
         if proc:
-            proc.stdin.close()  # worker aborts outstanding tasks on EOF
+            proc.stdin.close()
             await asyncio.wait_for(proc.wait(), 15)
             proc = None
 
@@ -65,7 +65,7 @@ async def relay(reader, writer, key, idle):
                         stdout=asyncio.subprocess.PIPE, limit=MAX_FRAME)
                     outgoing = asyncio.create_task(proc.stdout.readline())
                 if frame['type'] == 'cancel':
-                    pending.discard(frame['id'])  # aborted calls do not send a result
+                    pending.discard(frame['id'])
                 else:
                     frame['working_dir'] = '/workspace'
                     line = json.dumps(frame, separators=(',', ':')).encode() + b'\n'
@@ -117,7 +117,6 @@ async def attach(args):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--session', required=True)
-    # The fork ships no hosted gateway, so the operator names one.
     parser.add_argument('--gateway', required=True)
     parser.add_argument('--idle-seconds', type=int, default=60)
     asyncio.run(attach(parser.parse_args()))

@@ -131,7 +131,6 @@ impl Agent {
             let Some(turn) = turns.last_mut() else {
                 continue;
             };
-            // An answered question is where the user picks a workflow.
             if let Some(answered) = stored.ask.as_deref().and_then(|ask| ask.human_turn()) {
                 turn.push_choice(&answered);
             }
@@ -235,7 +234,6 @@ pub(crate) fn after_user_turn(agent: Arc<tokio::sync::Mutex<Agent>>, session_id:
                 let reply = judge
                     .complete(request.system_prompt(), request.user_prompt())
                     .await;
-                // One line per run; never the digest.
                 logging::info(&request.finish(
                     &session_id,
                     &judge.model(),

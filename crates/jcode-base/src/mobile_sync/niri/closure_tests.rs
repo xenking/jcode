@@ -236,7 +236,6 @@ fn wait_out_disconnect_grace_then_retire_a_retry_if_ownership_returns() {
     fs::remove_file(&owner).unwrap();
     assert!(no_windows(&mut tracker, settled + TimeDelta::seconds(10)).is_empty());
 
-    // A new mapping after the original EOF cannot play back that close.
     let mut reopened = previously_mapped(&["a"], settled);
     assert!(no_windows(&mut reopened, settled - TimeDelta::seconds(5)).is_empty());
     assert!(no_windows(&mut reopened, settled).is_empty());

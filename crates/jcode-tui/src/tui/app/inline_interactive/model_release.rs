@@ -43,8 +43,6 @@ pub(super) fn model_releases<'a>(
             .copied()
             .or_else(|| model_created_timestamp_from_index(base, timestamps))
             .or_else(|| snapshot_timestamp(base, now));
-        // With no evidence either way, put the model between recent and old
-        // releases rather than treating a missing timestamp as ancient.
         let rank = match created {
             Some(ts) => ReleaseRank(Reverse(ts), usize::MAX),
             None => ReleaseRank(Reverse(old_threshold), 0),

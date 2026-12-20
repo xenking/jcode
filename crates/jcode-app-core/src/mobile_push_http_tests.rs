@@ -29,7 +29,6 @@ async fn fixture_with_body_delay(
             socket.set_nodelay(true).unwrap();
             count.fetch_add(1, Ordering::SeqCst);
             tokio::spawn(async move {
-                // Artificial connection setup cost, not an APNs latency model.
                 tokio::time::sleep(delay).await;
                 loop {
                     let mut request = Vec::new();
@@ -91,7 +90,6 @@ fn payload() -> PushPayload {
 
 #[tokio::test]
 async fn mobile_push_http_eight_push_connections() {
-    // Control mirrors the original per-notification client construction.
     let (base, connections, task) =
         fixture(200, r#"{"sent":1,"devices":1}"#, Duration::from_millis(60)).await;
     let start = Instant::now();

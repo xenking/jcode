@@ -113,7 +113,6 @@ fn test_prefix_reuse_tail_edit_matches_full_build() {
         messages_version: 1,
         ..Default::default()
     };
-    // Tail (last assistant) edited in place; prefix of 3 messages unchanged.
     let edited_state = TestState {
         display_messages: vec![
             DisplayMessage::user("first prompt"),
@@ -215,7 +214,6 @@ fn test_prefix_reuse_truncation_matches_full_build() {
     assert_eq!(k, 2);
     let mut reuse = base;
     super::super::prepare::truncate_prepared_to_boundary(Arc::make_mut(&mut reuse), k);
-    // After truncation alone (no new tail to append) it must already match.
     let full = super::super::prepare::prepare_body(&short_state, width, false);
     assert_prepared_equivalent(&reuse, &full, "truncation");
 }
@@ -266,7 +264,6 @@ fn test_prepare_body_with_math_never_blocks_on_a_stalled_tex_toolchain() {
     jcode_env::set_var("JCODE_PDFLATEX_COMMAND", &stub);
     jcode_env::set_var("JCODE_PDFTOCAIRO_COMMAND", &stub);
 
-    // Unique formulas so no previously cached artifact short-circuits this.
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()

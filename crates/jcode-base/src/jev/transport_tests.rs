@@ -212,7 +212,6 @@ async fn gateway_plan_quota_is_not_retried_and_becomes_upgrade_prompt() {
             .to_string()
             .contains("https://gateway.example/upgrade")
     );
-    // One /me preflight and exactly one decision: plan quotas are never retried.
     assert_eq!(worker.join().unwrap().len(), 2);
 }
 

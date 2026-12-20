@@ -1,6 +1,5 @@
 use super::*;
 
-// Keep pool selection and command provenance in a single registry snapshot.
 pub(super) enum Target<'a> {
     Local,
     Offline,

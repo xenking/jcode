@@ -404,7 +404,6 @@ impl Store {
         if remove.is_empty() {
             return Ok(());
         }
-        // Keep the manual fallback on disk, not as an alternate app for its ID.
         if let Some((_, path)) = keep {
             rollout_desktop::unregister_bundle(&path);
         }
@@ -798,7 +797,6 @@ async fn execute(
     // Draining is also accepted for a journal written by an older daemon.
     if matches!(journal.phase, Phase::Waiting | Phase::Draining) {
         let deadline = tokio::time::Instant::now() + timeout;
-        // Without CLI replacement there is no successor to own a parked turn.
         while same_commit(jcode_build_meta::git_hash(), &journal.intent.cli)
             && !(journal.intent.reviewed && journal.intent.now)
         {
@@ -861,8 +859,6 @@ async fn execute(
             )?;
             journal.reload_id = Some(request);
             store.save(journal)?;
-            // Keep the transaction lock until exec, not just until the request
-            // is acknowledged. Startup of the replacement owns the next step.
             loop {
                 tokio::time::sleep(Duration::from_millis(100)).await;
                 if let Some(state) = super::recent_reload_state(Duration::from_secs(60))

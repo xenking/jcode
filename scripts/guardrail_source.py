@@ -23,7 +23,6 @@ def rust_sources(directory: Path) -> list[Path]:
 
 
 def production_code(path: Path) -> str:
-    # Same length/line offsets as the source, except an irrelevant final newline.
     return "\n".join(production_lines(path))
 
 

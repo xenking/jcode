@@ -25,7 +25,6 @@ class PublishMacosReleaseDirectTest(unittest.TestCase):
             bin_dir.mkdir()
             calls = root / 'calls.log'
 
-            # Stub justrust that writes a minimal valid 64-bit ARM64 Mach-O header.
             justrust = bin_dir / 'justrust'
             justrust.write_text('''#!/usr/bin/env bash
 set -euo pipefail

@@ -28,8 +28,6 @@ pub fn register_bundled_docs(docs: BundledDocs) {
 
 /// The executable's registered corpus, or an explicit setup error.
 pub fn bundled_docs() -> Result<BundledDocs> {
-    // Unit tests exercise the real corpus, without making normal app-core or
-    // TUI builds depend on that changing data.
     #[cfg(test)]
     DOCUMENTS.get_or_init(jcode_docs_data::documents);
     DOCUMENTS

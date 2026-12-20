@@ -101,7 +101,6 @@ behind() {
   git -C "$src" rev-list --count "origin/$branch..upstream/$branch"
 }
 
-# Worktree for $name at $WT/<dir>; the merge branch is xk/upsync-<name>-<date>.
 ensure_worktree() {
   local name=$1 src branch _up dir
   read -r src branch _up < <(fork_info "$name")
@@ -212,7 +211,6 @@ run_checks() (
   if [ "$name" = jcode ]; then
     (
       run justrust check -p jcode --bins
-      # Fork-only features (AGENTS.md "Fork notes") and the stack fixes they rely on.
       run justrust test -p jcode-codemode
       run justrust test -p jcode-voice --lib --features desktop-test-support
       run justrust test -p jcode-base --lib mcp
@@ -264,7 +262,6 @@ cleanup() {
   [ -e "$dir" ] || return 0
   wbranch=$(git -C "$dir" branch --show-current)
   git -C "$src" worktree remove --force "$dir"
-  # -d, not -D: after a push the branch is merged into origin, so a refusal means something was not shipped.
   [ -z "$wbranch" ] || git -C "$src" branch -q -d "$wbranch"
 }
 
@@ -305,7 +302,6 @@ for n in "${names[@]}"; do
   synced+=("$n")
 done
 
-# Desktop builds against ../jcode: give it the merged CLI, or origin/master if the CLI had nothing to merge.
 if [[ " ${synced[*]+${synced[*]}} " == *" desktop "* ]] && [ ! -e "$WT/jcode" ]; then
   git -C "$ROOT/jcode" worktree add -q --detach "$WT/jcode" origin/master
 fi

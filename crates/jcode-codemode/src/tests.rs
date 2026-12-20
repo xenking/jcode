@@ -488,8 +488,6 @@ async fn dropping_the_future_cancels() {
     );
     let res = tokio::time::timeout(Duration::from_millis(100), fut).await;
     assert!(res.is_err());
-    // The worker thread notices the cancel flag and exits; nothing to assert
-    // beyond not hanging the test runtime.
 }
 
 #[test]
@@ -711,8 +709,6 @@ async fn time_spent_waiting_on_a_person_does_not_count_against_the_deadline() {
         timeout: Duration::from_millis(400),
         ..Limits::default()
     };
-    // Ten 80ms human waits: twice the 400ms budget in total, with room for
-    // timer scheduling jitter before each completed wait is credited.
     let host = Arc::new(HumanHost {
         clock: Arc::default(),
         wait: Duration::from_millis(80),

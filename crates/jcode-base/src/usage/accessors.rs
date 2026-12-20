@@ -82,7 +82,6 @@ fn try_spawn_refresh(usage: Arc<RwLock<UsageData>>) {
 pub async fn get() -> UsageData {
     let usage = get_usage().await;
 
-    // Check if we need to refresh
     let (should_refresh, current_data) = {
         let data = usage.read().await;
         (data.is_stale(), data.clone())
@@ -574,9 +573,7 @@ pub async fn fetch_usage_for_access_token(
 
 /// Get usage data synchronously (returns cached data, triggers refresh if stale)
 pub fn get_sync() -> UsageData {
-    // Try to get cached data
     if let Some(usage) = USAGE.get() {
-        // Return current cached value (blocking read)
         if let Ok(data) = usage.try_read() {
             if data.is_stale() {
                 try_spawn_refresh(usage.clone());
@@ -585,7 +582,6 @@ pub fn get_sync() -> UsageData {
         }
     }
 
-    // Not initialized yet - trigger initialization
     if tokio::runtime::Handle::try_current().is_ok() {
         tokio::spawn(async {
             let _ = get().await;

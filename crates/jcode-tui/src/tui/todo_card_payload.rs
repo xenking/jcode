@@ -25,7 +25,6 @@ pub(crate) fn load_current_session_todos(session_id: Option<&str>) -> Vec<TodoIt
     }))
 }
 
-// Project live lists without rewriting old snapshots or replay events.
 pub(crate) fn visible_todos(mut items: Vec<TodoItem>) -> Vec<TodoItem> {
     items.retain(|item| !crate::todo::todo_status_is_cancelled(&item.status));
     items

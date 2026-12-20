@@ -117,9 +117,6 @@ pub(super) async fn handle_comm_propose_plan(
                 .entry(swarm_id.clone())
                 .or_insert_with(VersionedPlan::new);
             plan.participants.insert(req_session_id.clone());
-            // A lane plan is re-derived from the todo list on every launch;
-            // keep the status and owner of lanes already in flight so the plan
-            // mirrors the todos without forgetting running work.
             let mut items = items.clone();
             if !items.is_empty()
                 && items
@@ -518,8 +515,6 @@ pub(super) async fn handle_comm_approve_plan(
             items.len(),
             proposer_session
         );
-        // Release swarm_members before queueing interrupts and persisting
-        // (persist re-reads it); see the coordinator direct-update path.
         let mut recipients = Vec::new();
         {
             let members = swarm_members.read().await;

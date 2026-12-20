@@ -112,7 +112,6 @@ fn spawn_prewarm_with_min_bytes(session_ids: Vec<String>, min_bytes: u64) {
 }
 
 fn prewarm_one(session_id: &str) {
-    // `None`: claimed by a resume that loaded it directly.
     let Some(claim) = store::begin_parse(session_id) else {
         return;
     };
@@ -221,7 +220,6 @@ mod tests {
         let mut session = saved_session("session_prewarm_stale", "old");
         spawn_prewarm_with_min_bytes(vec!["session_prewarm_stale".into()], 0);
         wait_ready("session_prewarm_stale");
-        // Ensure a distinct mtime even on coarse-timestamp filesystems.
         std::thread::sleep(Duration::from_millis(20));
         session.append_stored_message(StoredMessage {
             memory: None,
@@ -279,7 +277,6 @@ mod tests {
             "must not wait"
         );
         assert!(!store::probe::contains("session_prewarm_queued"));
-        // The prewarm thread then skips it instead of parsing a claimed session.
         prewarm_one("session_prewarm_queued");
         assert!(!store::probe::contains("session_prewarm_queued"));
     }

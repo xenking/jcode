@@ -174,10 +174,8 @@ async fn reload_notifies_clients_across_independent_sessions() -> Result<()> {
         let (mut client_b, _sid_b) = subscribe_new_session(&socket_path).await?;
         let (mut client_c, _sid_c) = subscribe_new_session(&socket_path).await?;
 
-        // Let all three senders register.
         tokio::time::sleep(Duration::from_millis(150)).await;
 
-        // Only client A asks for the reload.
         client_a.reload().await?;
 
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -222,10 +220,8 @@ async fn reload_notifies_successor_after_session_takeover() -> Result<()> {
         start_inprocess_server("takeover", provider).await?;
 
     let result = async {
-        // Original owner.
         let (mut client_a, session_id) = subscribe_new_session(&socket_path).await?;
 
-        // Successor reconnects to the same session with takeover semantics.
         let mut client_b = server::Client::connect_with_path(socket_path.clone()).await?;
         subscribe_client(&mut client_b).await?;
         let resume_b = client_b
@@ -235,7 +231,6 @@ async fn reload_notifies_successor_after_session_takeover() -> Result<()> {
 
         tokio::time::sleep(Duration::from_millis(150)).await;
 
-        // The successor triggers the reload.
         client_b.reload().await?;
 
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -306,10 +301,8 @@ async fn reload_interrupts_in_flight_streaming_turn_without_hanging() -> Result<
     let result = async {
         let (mut client, _session_id) = subscribe_new_session(&socket_path).await?;
 
-        // Kick off the streaming turn.
         let msg_id = client.send_message("please stream a lot").await?;
 
-        // Wait until the stream is actually flowing before reloading.
         let mut saw_text = false;
         let stream_deadline = Instant::now() + Duration::from_secs(3);
         while Instant::now() < stream_deadline {
@@ -325,7 +318,6 @@ async fn reload_interrupts_in_flight_streaming_turn_without_hanging() -> Result<
         }
         assert!(saw_text, "streaming turn should emit text before reload");
 
-        // Reload while the turn is in flight.
         client.reload().await?;
 
         // The client must reach a terminal state quickly: either Reloading,

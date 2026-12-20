@@ -87,7 +87,6 @@ fn mode_picker_rows_carry_live_description_mode_flag_and_pin_state() {
         app.skill_suggestion_info("/zz-optout-mode")
             .is_some_and(|info| !info.mode)
     );
-    // Registered commands keep their registered help.
     assert!(app.skill_suggestion_info("/model").is_none());
     assert!(app.skill_suggestion_info("/mode off").is_none());
 }
@@ -145,7 +144,6 @@ fn a_skill_typed_in_full_is_submitted_as_typed_not_completed_to_a_toggle() {
         mode_picker_rows(&mut app, "/mode zz-plain")[0],
         "/mode zz-plain"
     );
-    // Enter on the row that equals the input is not consumed as a completion.
     app.input = "/mode zz-plain".into();
     app.cursor_pos = app.input.len();
     app.advance_command_suggestions_epoch();

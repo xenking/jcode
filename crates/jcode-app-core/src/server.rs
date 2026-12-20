@@ -333,9 +333,6 @@ async fn retire_stopped_session_if_unattached(
     client_connections: &RwLock<HashMap<String, ClientConnectionInfo>>,
     session_id: &str,
 ) {
-    // Callers hold the session reservation and have closed the Agent.
-    // Live claims use this lock before looking up the Agent. Keep the Agent
-    // published until the last attachment is gone, even after a close request.
     let connections = client_connections.write().await;
     if connections
         .values()
@@ -896,8 +893,6 @@ impl Server {
         };
         crate::process_title::set_server_title(&identity.name);
 
-        // Initialize the background runner even when ambient mode is disabled so
-        // session-targeted scheduled tasks still have a live delivery loop.
         let ambient_runner = {
             let safety = Arc::new(crate::safety::SafetySystem::new());
             let handle = AmbientRunnerHandle::new(safety).with_delivery_gate(
@@ -1080,8 +1075,6 @@ impl Server {
             crate::logging::error(&format!("rollout startup reconciliation failed: {error:#}"));
         }
 
-        // Older snapshots predate the resume index. Backfill off the first-frame
-        // path. Lookups retain an authoritative fallback until it completes.
         if !temporary_server {
             crate::recent_session_index::backfill_resume_metadata_in_background();
         }
@@ -1103,7 +1096,6 @@ impl Server {
         reminders::start(&self.handles, runtime.cancellation_token());
         live_turn::deferred_wake::resume_deferred_wakes(&self.handles);
         comm_session::worker_budget_control::start(&self.handles, runtime.cancellation_token());
-        // Reconcile the roster before evaluating persisted awaits.
         comm_await::resume_background_awaits(
             &self.handles.swarm_state.members,
             &self.handles.swarm_state.swarms_by_id,
@@ -1154,9 +1146,6 @@ impl Server {
     /// active power plan. The display can turn off. When no session is running,
     /// the guard is released so normal power management resumes immediately.
     fn spawn_power_inhibitor(swarm_members: Arc<RwLock<HashMap<String, SwarmMember>>>) {
-        // Reconcile interval. Short enough that the inhibitor engages promptly
-        // when a turn starts and releases promptly when work finishes, but cheap
-        // (a read lock + a scan) so it adds no meaningful load.
         const RECONCILE_INTERVAL: Duration = Duration::from_secs(5);
 
         let mut inhibitor = crate::power_inhibit::PowerInhibitor::new();
@@ -1185,8 +1174,6 @@ impl Server {
             loop {
                 interval.tick().await;
 
-                // Re-evaluate the config each tick so toggling it at runtime
-                // takes effect without restarting the daemon.
                 let power = &crate::config::config().power;
                 let enabled = power.prevent_sleep_while_streaming;
                 let block_lid = enabled && power.block_lid_close;
@@ -1202,8 +1189,6 @@ impl Server {
                 }
                 inhibitor.set_active(active);
                 let want_lid = active && block_lid;
-                // Re-send while active so a companion started mid-turn engages
-                // too. Idle state is sent once.
                 if want_lid || lid_reported != Some(false) {
                     let reported = crate::companion_client::request_async(
                         crate::companion_client::CompanionRequest::PowerActivity {
@@ -1260,7 +1245,6 @@ impl Server {
             crate::logging::info(&format!("Server binary: {}", binary.display()));
         }
         crate::mcp::approvals::warn_inert_config_toml_once();
-        // Ensure socket directory exists (for named sockets like /run/user/1000/jcode/)
         if let Some(parent) = self.socket_path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -1292,8 +1276,6 @@ impl Server {
             mark_close_on_exec(&debug_listener)?;
         }
 
-        // Preserve an in-flight reload marker for exec-based reloads owned by this
-        // process, but clear stale markers from unrelated/stale processes.
         clear_reload_marker_if_stale_for_pid(
             std::process::id(),
             reload_marker_policy(&self.socket_path),
@@ -1315,9 +1297,6 @@ impl Server {
             });
         reload_recovery::collect_garbage();
 
-        // Sessions the previous process image owned are about to reconnect.
-        // Parse the large ones in the background before their markers are
-        // pruned, so resume skips the parse on the critical path.
         runtime_upgrade::prewarm_owned_sessions();
         let (pruned_active_pids, failed_active_pids) =
             crate::storage::prune_active_pids_owned_by(std::process::id());
@@ -1334,10 +1313,8 @@ impl Server {
         // generation guard. Capture only after the listener is finalized.
         account_usage::initialize_startup_snapshot(&self.socket_path, &self.handles.identity.id);
 
-        // Set logging context for this server
         crate::logging::set_server(&self.handles.identity.name);
 
-        // Log server identity
         crate::logging::info(&format!(
             "Server {} starting ({})",
             self.handles.identity.display_name(),
@@ -1368,9 +1345,6 @@ impl Server {
 
         let _stop_runtime_on_drop = runtime.cancel_on_drop();
 
-        // If either listener exits unexpectedly, stop accepting work and wait
-        // for every owned connection task before returning. The normal daemon
-        // path runs until process shutdown or exec-based reload.
         let mut main_handle = main_handle;
         let mut debug_handle = debug_handle;
         tokio::select! {

@@ -5,14 +5,11 @@ set -euo pipefail
 : "${JCODE_BIN:?Set JCODE_BIN to the rebuilt binary}"
 JCODE_BIN=$(realpath "$JCODE_BIN")
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
-# Viewer intentionally refuses all paths beneath .jcode, including agent scratch.
-# These small, short-lived fixtures therefore live in the private runtime directory.
 W=$(mktemp -d "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/ssh-slash-workflows.XXXXXX")
 for prerequisite in ssh sshd ssh-keygen tmux python3; do
     command -v "$prerequisite" >/dev/null || { echo "Missing $prerequisite" >&2; exit 1; }
 done
 mkdir -p "$W"/{local-home,remote-home,local-run,remote-run,ssh,bin,project,local-project,frames,control}
-# Avoid fixed ports, including collisions with other concurrent acceptance tests.
 read -r SSH_PORT MODEL_PORT < <(python3 - <<'PY'
 import socket
 sockets = [socket.socket(), socket.socket()]
@@ -80,7 +77,6 @@ PATH="$W/bin:$PATH" ssh -o BatchMode=yes slash-fixture 'printf fixture-ready' > 
 grep -Fq fixture-ready "$W/probe" || fail 'real SSH authentication failed'
 printf 'host-file-sentinel\n' > "$W/project/host.txt"
 printf 'client-file-sentinel\n' > "$W/local-project/host.txt"
-# Different client bytes prove commands did not accidentally use laptop paths.
 mkdir -p "$W/local-home/.jcode"
 printf '[display]\ncentered = false\n' > "$W/local-home/.jcode/config.toml"
 cp "$W/local-home/.jcode/config.toml" "$W/local-config-before"
@@ -157,7 +153,6 @@ for ((i=0; i<120; i++)); do
 done
 [[ -f $W/control/slashloop.held ]] || fail 'workflow did not reach held provider request'
 command_ui '/improve stop' 'Stopped /improve at the next turn boundary' workflow-stop
-# Stop disarms continuation, but must not cancel the current turn.
 touch "$W/control/slashloop.release"
 wait_for '[workflow] ack.'
 command_ui '/debug-visual on' 'Visual debug' client-presentation
@@ -178,7 +173,6 @@ PY
     sleep 0.25
 done
 [[ $RELOADED == true ]] || fail 'client did not re-exec with the original remote identity'
-# Wait for the new client's transport bootstrap, not the previous screen contents.
 BOOTSTRAPPED=false
 for ((i=0; i<120; i++)); do
     if grep -Fq 'resumed=true, request=subscribe_resume' "$W/local-home/.jcode/logs/"*.log; then

@@ -45,9 +45,6 @@ pub fn api_base_uses_localhost(raw: &str) -> bool {
         return true;
     }
 
-    // A bare IP names one machine, like loopback: a self-hosted inference
-    // server reached by address needs no key by default, whether that address
-    // is private or public.
     ip_addr_from_host(&host).is_some()
 }
 
@@ -108,8 +105,6 @@ pub(crate) fn resolve_openai_compatible_profile_endpoint(
 
     apply_profile_key_based_endpoint_overrides(profile, &mut resolved, api_key_hint);
 
-    // `[api_key_profiles.<id>] base_url` points a built-in profile at a proxy
-    // or a loopback fixture.
     if profile.id != OPENAI_COMPAT_PROFILE.id
         && let Some(base) = crate::config::config().api_key_profile_base_url(profile.id)
     {
@@ -611,7 +606,6 @@ pub fn openai_compatible_profile_static_models(profile: OpenAiCompatibleProfile)
             push("gpt-oss-120b");
             push("zai-glm-4.7");
         }
-        // Keep coding models selectable while Novita's live catalog refreshes.
         "novita" => {
             push("zai-org/glm-5.3");
             push("zai-org/glm-5.3-flash");
@@ -632,16 +626,10 @@ pub fn openai_compatible_profile_static_models(profile: OpenAiCompatibleProfile)
             push("mimo-v2-flash");
             push("mimo-v2-omni");
         }
-        // Meta's catalog is authenticated, so expose the documented Muse Spark
-        // models immediately after login while the live refresh completes.
         "meta-muse" => {
             push("muse-spark-1.2");
             push("muse-spark-1.1");
         }
-        // MiniMax's `/models` endpoint is authenticated and live, but post-login
-        // model activation should not depend on the catalog refresh completing
-        // before the picker/routes are rebuilt. Keep the documented text models
-        // selectable immediately after saving a key.
         "minimax" => {
             push("MiniMax-M2.7");
             push("MiniMax-M2.7-highspeed");
@@ -1163,8 +1151,6 @@ pub(crate) fn parse_bool_like(value: &str) -> bool {
 ///
 /// Returns `(api_key_env, env_file)` describing where to look for the key.
 pub fn active_named_provider_profile_credential_source() -> Option<(String, String)> {
-    // Presence of this var marks an active named profile (set by
-    // `apply_named_provider_profile_env`).
     let _profile_name = jcode_env::var("JCODE_NAMED_PROVIDER_PROFILE")
         .ok()
         .map(|v| v.trim().to_string())

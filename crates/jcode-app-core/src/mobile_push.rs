@@ -17,7 +17,6 @@ pub const MIN_TURN_DURATION_FOR_PUSH: Duration = Duration::from_secs(20);
 /// Back-off after the API reports no registered devices.
 pub const NO_DEVICES_SUPPRESS: Duration = Duration::from_secs(10 * 60);
 const SEND_TIMEOUT: Duration = Duration::from_secs(5);
-// Allow the TUI's three-second automatic failover countdown to restart work.
 const ERROR_PUSH_GRACE: Duration = Duration::from_secs(10);
 static PENDING_ERRORS: Mutex<Option<HashMap<String, Arc<AtomicBool>>>> = Mutex::new(None);
 
@@ -222,7 +221,6 @@ pub(crate) fn origin_label() -> &'static str {
 /// Short human name for a machine: the hardware model without its SKU code
 /// (`XPS 14 DA14260` reads as `XPS 14`), else the hostname, else `Local`.
 fn machine_label(product_name: Option<&str>, host_name: Option<&str>) -> String {
-    // SKU codes mix letters and digits in one long token; model words do not.
     let is_sku = |token: &str| {
         token.chars().count() >= 5
             && token.chars().any(|c| c.is_ascii_digit())
@@ -321,7 +319,6 @@ pub fn build_payload_with(
         .filter(|t| !t.is_empty())
         .map(plain_inline)
         .or_else(|| lookup_session_title(session_id));
-    // An answer that ends by asking the user something is waiting on them.
     let (kind, summary) = match kind {
         PushKind::TurnDone => match trailing_question(body) {
             Some(question) => (PushKind::NeedsInput, question),
@@ -606,7 +603,6 @@ pub(crate) fn turn_prompt(
         return None;
     }
     if text.contains("<system-reminder>") {
-        // The existing title cleaner removes complete model-only envelopes.
         let visible = crate::session::prompt_title(text)?;
         return (!visible.contains("<system-reminder>")).then_some(visible);
     }
@@ -718,7 +714,6 @@ pub(crate) fn notify_turn(
             return;
         };
         let mut attempt = send(&key, &base, &payload).await;
-        // Transient network failures (DNS, reset, timeout) get one retry.
         if attempt.0 == "error" && attempt.2.is_none() {
             tokio::time::sleep(Duration::from_secs(3)).await;
             attempt = send(&key, &base, &payload).await;
@@ -771,7 +766,6 @@ fn record(
     crate::logging::info(&format!(
         "mobile push {:?} {outcome}{}",
         payload.map(|p| p.kind).unwrap_or(requested),
-        // No detail is a normal outcome, not a failed operation.
         match detail {
             Some(detail) => format!(": {detail}"),
             None => String::new(),
@@ -787,7 +781,6 @@ fn record(
         return;
     }
     let path = dir.join("mobile-push.jsonl");
-    // Keep the history bounded: rotate once past 5 MB.
     if std::fs::metadata(&path).is_ok_and(|m| m.len() > 5 * 1024 * 1024)
         && let Err(error) = std::fs::rename(&path, dir.join("mobile-push.1.jsonl"))
     {

@@ -144,9 +144,6 @@ pub(crate) fn invalidate_git_info_cache() {
     if let Ok(mut guard) = GIT_INFO_CACHE.lock()
         && let Some((ts, _cached, refreshing)) = guard.as_mut()
     {
-        // Backdate the timestamp past the TTL so the next `gather_git_info`
-        // treats the entry as expired and spawns a refresh, while still
-        // returning the last-known value (no flicker to empty).
         *ts = backdated_now(Duration::from_secs(3600));
         *refreshing = false;
     }
@@ -670,8 +667,6 @@ pub(super) fn spawn_ssh_child_in_new_terminal(session_id: &str) -> anyhow::Resul
     .spawn_env("JCODE_CLOUD_CONTINUE_MESSAGE", "")
     .spawn_env("JCODE_CLOUD_HANDOFF_PREVIEW_SESSION", "");
     if jcode_env::var("JCODE_SSH_LOCAL_IS_SOURCE").as_deref() != Ok("1") {
-        // Our cached client cwd is inherited by the child. It was never
-        // authorized as a migration source, so it must not become one there.
         command = command.spawn_env("JCODE_SSH_LOCAL_INHERITED", "1");
     }
     crate::terminal_launch::spawn_command_in_new_terminal(&command, &cwd)
@@ -765,7 +760,6 @@ fn spawn_command_in_new_terminal(
     let mut command = crate::terminal_launch::TerminalCommand::new(program, args.to_vec())
         .title(title.to_string());
     if args.iter().any(|arg| arg == "--ssh") {
-        // Resuming is an attachment, never a request to start another turn.
         command = command
             .spawn_env("JCODE_CLOUD_CONTINUE_MESSAGE", "")
             .spawn_env("JCODE_CLOUD_HANDOFF_PREVIEW_SESSION", "");
@@ -909,7 +903,6 @@ pub(super) fn copy_image_to_clipboard(media_type: &str, base64_data: &str) -> bo
 pub(super) fn extract_image_url(text: &str) -> Option<String> {
     let trimmed = text.trim();
 
-    // Check for <img src="..."> pattern (Discord web copies)
     if let Some(start) = trimmed.find("<img") {
         if let Some(src_start) = trimmed[start..].find("src=\"") {
             let url_start = start + src_start + 5;
@@ -931,7 +924,6 @@ pub(super) fn extract_image_url(text: &str) -> Option<String> {
         }
     }
 
-    // Check for bare image URL
     if trimmed.starts_with("http")
         && (trimmed.contains(".png")
             || trimmed.contains(".jpg")
@@ -939,7 +931,6 @@ pub(super) fn extract_image_url(text: &str) -> Option<String> {
             || trimmed.contains(".gif")
             || trimmed.contains(".webp"))
     {
-        // Strip query params for extension check but return full URL
         return Some(trimmed.to_string());
     }
 
@@ -960,7 +951,6 @@ pub(super) fn download_image_url(url: &str) -> Option<(String, String)> {
         return None;
     }
 
-    // Detect image type from magic bytes
     let data = &output.stdout;
     let media_type = if data.starts_with(&[0x89, 0x50, 0x4E, 0x47]) {
         "image/png"
@@ -1038,7 +1028,6 @@ pub(super) fn gather_git_info() -> Option<GitInfo> {
                 if *refreshing {
                     return cached.clone();
                 }
-                // The inotify watcher refreshes on change. Nothing to poll.
                 if git_watch::is_healthy() {
                     *ts = std::time::Instant::now();
                     return cached.clone();
@@ -1351,7 +1340,6 @@ pub(crate) fn parse_recent_commits(
             };
             let subject = fields.next().unwrap_or("").trim().to_string();
             let (mut added, mut removed) = (None, None);
-            // " 3 files changed, 12 insertions(+), 4 deletions(-)"
             for part in lines.flat_map(|l| l.split(',')) {
                 let part = part.trim();
                 let n = part.split_whitespace().next().and_then(|n| n.parse().ok());

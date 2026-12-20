@@ -465,7 +465,6 @@ async fn governance_transcript_stream_resumes_restarts_and_caps_items() {
     assert_eq!(json["item"]["kind"], "transcript_prompt");
     assert_eq!(json["item"]["seat"], serde_json::to_value(seat).unwrap());
 
-    // Reconnect from every position: the remainder arrives exactly once.
     for cut in 0..=items.len() {
         let mut positions = HashMap::new();
         positions_after(&items[..cut], &mut positions);
@@ -490,7 +489,6 @@ async fn governance_transcript_stream_resumes_restarts_and_caps_items() {
     drop(gov);
     tokio::time::sleep(Duration::from_millis(50)).await;
 
-    // Daemon restart: the durable journal continues at the same positions.
     let gov = Governance::open(home.path(), sessions, context()).unwrap();
     let mut events = insert_member(&gov, &session).await;
     for cut in 0..=items.len() {
@@ -513,7 +511,6 @@ async fn governance_transcript_stream_resumes_restarts_and_caps_items() {
         assert!(task.await.unwrap_err().is_cancelled());
     }
 
-    // A second turn proves the item cap and position continuity.
     let last_before = positions_after_all(&items);
     let mut resume = HashMap::new();
     positions_after(&items, &mut resume);
@@ -595,8 +592,6 @@ async fn governance_transcript_stream_resumes_restarts_and_caps_items() {
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());
 
-    // A seat outside this swarm yields nothing; a known seat at its last
-    // position is quiet.
     let rogue = SeatId(OpId::from_bytes([99; 16]));
     let quiet = vec![
         TranscriptResume {
@@ -674,7 +669,6 @@ async fn governance_without_transcript_permission_gets_only_statuses() {
     };
     let (mut watcher, watcher_task) = tests::stream(&gov, WATCHER, &subscribe).await;
 
-    // Enroll CLIENT with transcript first, then revoke it before the turn.
     enroll(
         home.path(),
         CLIENT,
@@ -734,7 +728,6 @@ async fn governance_without_transcript_permission_gets_only_statuses() {
     .await
     .expect("watcher never saw the turn statuses");
 
-    // The revoked stream stays status-only.
     no_transcript(&mut revoked, Duration::from_millis(900)).await;
     watcher_task.abort();
     assert!(watcher_task.await.unwrap_err().is_cancelled());

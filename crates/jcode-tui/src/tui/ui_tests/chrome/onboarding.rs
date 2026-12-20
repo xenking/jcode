@@ -95,7 +95,6 @@ fn onboarding_welcome_renders_on_tiny_area_without_panicking() {
 
 #[test]
 fn onboarding_welcome_centers_within_tall_area() {
-    // A tall area should leave blank padding above the telemetry header.
     let state = onboarding_state();
     let text = render_onboarding(&state, 80, 40);
     let first_nonblank = text

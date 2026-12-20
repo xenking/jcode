@@ -132,8 +132,6 @@ impl SharedMcpPool {
                     }
                 }
                 Err(error_msg) => {
-                    // The failure ledger warns once per state change; a per-attempt
-                    // error here flooded the log on every registration.
                     crate::logging::debug(&format!(
                         "Failed to connect to MCP server '{}': {}",
                         name, error_msg
@@ -331,8 +329,6 @@ impl SharedMcpPool {
             }
             handles.remove(name);
         }
-        // Preserve reference counts held by existing sessions, but release the
-        // dead transport before starting a fresh initialization handshake.
         self.clients.lock().await.remove(name);
 
         let notify = Arc::new(Notify::new());
@@ -341,8 +337,6 @@ impl SharedMcpPool {
     }
 
     async fn finish_connect(&self, name: &str, notify: Arc<Notify>, result: Result<McpClient>) {
-        // Failures are recorded by the leader in `ensure_connected`, which knows
-        // the config needed to explain them.
         if let Ok(client) = result {
             let handle = client.handle();
             {
@@ -376,7 +370,6 @@ impl SharedMcpPool {
         config: McpServerConfig,
     ) -> std::result::Result<bool, String> {
         if let Some(record) = self.recent_failure(&name).await {
-            // Quiet by design: the ledger already warned when the server failed.
             return Err(format!(
                 "{} (retry suppressed for ~{}s after recent failure)",
                 record.message,

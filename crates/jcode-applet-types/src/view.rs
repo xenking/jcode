@@ -76,7 +76,6 @@ impl Node {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum NodeKind {
-    // Layout
     Stack {
         #[serde(default)]
         direction: Axis,
@@ -124,7 +123,6 @@ pub enum NodeKind {
     Spacer,
     Divider,
 
-    // Content
     Text {
         text: String,
         #[serde(default)]
@@ -199,7 +197,6 @@ pub enum NodeKind {
         retry: Option<Action>,
     },
 
-    // Controls (always pills)
     Button {
         label: String,
         #[serde(default)]
@@ -506,8 +503,6 @@ impl<'de> Deserialize<'de> for Node {
             .ok_or_else(|| D::Error::custom("applet node is missing a string `type`"))?
             .to_owned();
         let kind = if KNOWN_TYPES.contains(&type_name.as_str()) {
-            // Known types are strict: a malformed known node is an error, not
-            // silently unknown.
             serde_json::from_value(value)
                 .map_err(|error| D::Error::custom(format!("invalid `{type_name}` node: {error}")))?
         } else {

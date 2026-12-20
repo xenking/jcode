@@ -2,8 +2,6 @@
 use std::collections::BTreeSet;
 use std::sync::Mutex;
 
-// Also bounded when no background worker runs or mobile sync is disabled.
-// Evicted hints are recovered by the periodic snapshot/journal reconciliation.
 pub(crate) const MAX_DIRTY_SESSIONS: usize = 1024;
 static PERSISTED: tokio::sync::Notify = tokio::sync::Notify::const_new();
 static PRIORITY_WAKE: tokio::sync::Notify = tokio::sync::Notify::const_new();

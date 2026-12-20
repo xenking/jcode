@@ -90,7 +90,6 @@ impl ClientConnection {
             return false;
         }
         let client_id = client_id.unwrap_or_else(|| crate::id::new_id("held"));
-        // Explicitly sent, so it starts even if the last turn was stopped.
         let queued = self
             .session_control
             .enqueue_user_prompt_with_skill(
@@ -142,7 +141,6 @@ impl ClientConnection {
                     "client_lifecycle: held for update",
                 );
             } else {
-                // The update finished between accepting the prompt and saving it.
                 crate::bus::Bus::global().publish(crate::bus::BusEvent::TurnReleased(
                     self.client_session_id.clone(),
                 ));

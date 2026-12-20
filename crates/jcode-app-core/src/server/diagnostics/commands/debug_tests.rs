@@ -53,8 +53,6 @@ mod tests {
         use crate::server::Server;
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-        // A child test process isolates the global gate from other tests' turns
-        // and keeps all fixture sessions and leases outside user directories.
         const CHILD: &str = "JCODE_TEST_SCOPED_TRANSFER_CHILD";
         if jcode_env::var_os(CHILD).is_none() {
             let home = tempfile::tempdir().unwrap();

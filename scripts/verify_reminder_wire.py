@@ -234,7 +234,6 @@ def run(binary, output, expect_old, saved):
             provider.release_workers.set()
             for turn in range(1, 41):
                 if turn in (5, 15, 25):
-                    # These waits time out on ready workers and re-emit the same reports.
                     command(client, "comm_await_members", "comm_await_members_response",
                             session_id=coordinator, session_ids=workers, mode="all", target_status=["stopped"],
                             timeout_secs=2, background=True, notify=True, wake=True)

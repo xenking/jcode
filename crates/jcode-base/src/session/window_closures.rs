@@ -66,9 +66,6 @@ fn snapshot(dir: &Path, now: DateTime<Utc>, window: Duration) -> HashMap<String,
         .flatten()
         .flatten()
         .filter_map(|entry| {
-            // Old sessions should cost a stat, not an open + JSON parse on
-            // every picker refresh. Do not unlink here: the server could
-            // replace an expired marker concurrently with a new close.
             if let Some(age) = entry
                 .metadata()
                 .map_or_else(

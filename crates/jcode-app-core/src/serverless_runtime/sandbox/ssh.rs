@@ -70,8 +70,6 @@ async fn connect(address: SocketAddrV4, pin: Pin, key: Arc<PrivateKey>) -> Resul
     ensure!(auth.success(), "sandbox did not authorize the runtime");
     let channel = session.channel_open_session().await?;
     channel.exec(true, COMMAND).await?;
-    // The owned channel keeps the session sender alive. Closing both halves
-    // of the worker pump releases the channel and disconnects the transport.
     Ok(Box::new(channel.into_stream()))
 }
 

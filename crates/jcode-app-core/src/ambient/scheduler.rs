@@ -7,15 +7,7 @@ use chrono::{Duration as ChronoDuration, Utc};
 use std::path::PathBuf;
 use std::time::Duration;
 
-// ---------------------------------------------------------------------------
-// Usage record types
-// ---------------------------------------------------------------------------
-
 pub use jcode_ambient_types::{RateLimitInfo, UsageRecord, UsageSource};
-
-// ---------------------------------------------------------------------------
-// Usage log — rolling, persisted to disk
-// ---------------------------------------------------------------------------
 
 /// How often to auto-save (every N records added).
 const SAVE_INTERVAL: usize = 10;
@@ -112,8 +104,6 @@ impl UsageLog {
         Ok(())
     }
 
-    // -- internal helpers ---------------------------------------------------
-
     fn rate_per_minute(&self, source: UsageSource, window: Duration) -> f32 {
         let cutoff = Utc::now() - ChronoDuration::from_std(window).unwrap_or_default();
         let total: u64 = self
@@ -136,10 +126,6 @@ impl UsageLog {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Scheduler config
-// ---------------------------------------------------------------------------
-
 #[derive(Debug, Clone)]
 pub struct AmbientSchedulerConfig {
     pub min_interval_minutes: u32,
@@ -160,10 +146,6 @@ impl Default for AmbientSchedulerConfig {
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// Adaptive scheduler
-// ---------------------------------------------------------------------------
 
 pub struct AdaptiveScheduler {
     pub usage_log: UsageLog,
@@ -186,20 +168,18 @@ impl AdaptiveScheduler {
         let max = Duration::from_secs(self.config.max_interval_minutes as u64 * 60);
         let min = Duration::from_secs(self.config.min_interval_minutes as u64 * 60);
 
-        // If no rate limit info, fall back to max interval.
         let info = match rate_limit_info {
             Some(i) => i,
             None => return self.apply_backoff(max),
         };
 
-        // window_remaining = reset_time - now
         let window_remaining_secs = info
             .reset_at
             .map(|r| {
                 let diff = r - Utc::now();
                 diff.num_seconds().max(0) as f64
             })
-            .unwrap_or(3600.0); // default 1 hour if unknown
+            .unwrap_or(3600.0);
 
         let tokens_remaining = info.remaining_tokens.unwrap_or(0) as f64;
 
@@ -207,7 +187,6 @@ impl AdaptiveScheduler {
             return self.apply_backoff(max);
         }
 
-        // Estimate user consumption from rolling history (last hour).
         let user_rate = self
             .usage_log
             .user_rate_per_minute(Duration::from_secs(3600)) as f64;
@@ -216,7 +195,6 @@ impl AdaptiveScheduler {
         let window_remaining_minutes = window_remaining_secs / 60.0;
         let user_projected = user_rate * window_remaining_minutes;
 
-        // Ambient budget = (remaining - user_projected) * (1 - reserve)
         let ambient_fraction = 1.0 - self.config.user_budget_reserve as f64;
         let ambient_budget = (tokens_remaining - user_projected) * ambient_fraction;
 
@@ -225,11 +203,10 @@ impl AdaptiveScheduler {
             return self.apply_backoff(max);
         }
 
-        // Estimate cost per ambient cycle from recent cycles.
         let tokens_per_cycle = self
             .usage_log
             .avg_tokens_per_ambient_cycle(5)
-            .unwrap_or(10_000.0); // conservative default
+            .unwrap_or(10_000.0);
 
         let cycles_available = ambient_budget / tokens_per_cycle;
 
@@ -258,8 +235,6 @@ impl AdaptiveScheduler {
         self.backoff_multiplier = 1;
     }
 
-    // -- internal --
-
     fn apply_backoff(&self, interval: Duration) -> Duration {
         let min = Duration::from_secs(self.config.min_interval_minutes as u64 * 60);
         let max = Duration::from_secs(self.config.max_interval_minutes as u64 * 60);
@@ -267,10 +242,6 @@ impl AdaptiveScheduler {
         adjusted.clamp(min, max)
     }
 }
-
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests {
@@ -294,14 +265,12 @@ mod tests {
             unsaved_count: 0,
         };
 
-        // Add 3 user records in the last 30 minutes, 1000 tokens each.
         for i in 0..3 {
             log.records
                 .push(make_record(UsageSource::User, 1000, i * 10));
         }
 
         let rate = log.user_rate_per_minute(Duration::from_secs(3600));
-        // 3000 tokens over 60 minutes = 50 tokens/min
         assert!((rate - 50.0).abs() < 1.0, "got {}", rate);
     }
 
@@ -333,7 +302,6 @@ mod tests {
             unsaved_count: 0,
         };
 
-        // No ambient records => None.
         assert!(log.avg_tokens_per_ambient_cycle(5).is_none());
 
         log.records
@@ -394,8 +362,6 @@ mod tests {
         };
 
         let interval = scheduler.calculate_interval(Some(&info));
-        // With 500k remaining, 0 user rate, 20% for ambient = 100k budget.
-        // Default 10k per cycle => 10 cycles in 60 min => 6 min per cycle.
         let mins = interval.as_secs() as f64 / 60.0;
         assert!(
             (5.0..=10.0).contains(&mins),
@@ -425,7 +391,6 @@ mod tests {
         scheduler.on_rate_limit_hit();
         let after = scheduler.calculate_interval(Some(&info));
 
-        // After one hit, interval should roughly double (clamped).
         assert!(
             after >= before,
             "after backoff should be >= before: {:?} vs {:?}",
@@ -467,7 +432,6 @@ mod tests {
             unsaved_count: 0,
         };
 
-        // Record from 25 hours ago (should be pruned).
         log.records.push(UsageRecord {
             timestamp: Utc::now() - ChronoDuration::hours(25),
             source: UsageSource::User,
@@ -476,7 +440,6 @@ mod tests {
             provider: "test".to_string(),
         });
 
-        // Recent record (should survive).
         log.records.push(make_record(UsageSource::User, 200, 5));
 
         log.prune();

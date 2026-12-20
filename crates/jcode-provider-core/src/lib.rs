@@ -1665,8 +1665,6 @@ pub fn model_route_metadata_is_recommended(
         return false;
     }
     let api_method = ModelRouteApiMethod::parse(api_method);
-    // Recommendations track the curated quality-first defaults so the picker
-    // highlights the newest flagship automatically when the defaults move.
     match model {
         DEFAULT_OPENAI_MODEL => {
             matches!(&api_method, ModelRouteApiMethod::OpenAIOAuth)

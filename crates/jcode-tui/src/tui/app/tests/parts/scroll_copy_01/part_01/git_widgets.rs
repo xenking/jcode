@@ -45,7 +45,6 @@ fn agent_edited_paths_come_from_transcript_edit_tools() {
         "reads are not edits"
     );
 
-    // Cached until the transcript changes, then refreshed.
     let again = app.info_widget_data().agent_edited;
     assert!(std::sync::Arc::ptr_eq(&data.agent_edited, &again));
     app.display_messages.push(tool(
@@ -102,15 +101,14 @@ fn changes_widget_end_to_end_on_real_git_repo() {
     git(&["add", "."]);
     git(&["commit", "-q", "-m", "init"]);
 
-    // Oldest to newest modification.
-    write("logo.bin", &[0u8, 9, 9, 9, 9]); // binary modify
+    write("logo.bin", &[0u8, 9, 9, 9, 9]);
     sleep();
-    std::fs::remove_file(root.join("gone.txt")).unwrap(); // delete (no mtime)
-    git(&["mv", "src/old_name.rs", "src/new_name.rs"]); // staged rename
+    std::fs::remove_file(root.join("gone.txt")).unwrap();
+    git(&["mv", "src/old_name.rs", "src/new_name.rs"]);
     sleep();
-    write("nested/dir/new.rs", b"1\n2\n3\n"); // untracked in new dir
+    write("nested/dir/new.rs", b"1\n2\n3\n");
     sleep();
-    write("src/lib.rs", b"a\nB\nc\nd\ne\nf\n"); // +3 -1, newest
+    write("src/lib.rs", b"a\nB\nc\nd\ne\nf\n");
 
     let info = crate::tui::app::helpers::gather_git_info_in(Some(&root)).expect("repo");
     let find = |p: &str| {
@@ -165,7 +163,6 @@ fn changes_widget_end_to_end_on_real_git_repo() {
     assert!(!init.unpushed, "no upstream means ahead=0");
     assert!(init.timestamp > 0 && init.hash.len() >= 7);
 
-    // Real App frame: transcript edited src/lib.rs relative to the repo.
     crate::tui::app::helpers::seed_git_info_cache_for_tests(Some(info));
     crate::tui::info_widget::clear_widget_placements_for_tests();
     let (mut app, mut terminal) = create_scroll_test_app(140, 40, 0, 0);
@@ -217,7 +214,6 @@ fn changes_widget_end_to_end_on_real_git_repo() {
         "legend explains the dot when one is shown:\n{frame}"
     );
 
-    // Without any agent edits there is no dot, so no legend either.
     let info = crate::tui::app::helpers::gather_git_info_in(Some(&root)).expect("repo");
     crate::tui::app::helpers::seed_git_info_cache_for_tests(Some(info));
     crate::tui::info_widget::clear_widget_placements_for_tests();
