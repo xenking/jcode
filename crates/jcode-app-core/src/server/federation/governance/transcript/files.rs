@@ -4,7 +4,7 @@ use std::{collections::BTreeMap, fs::OpenOptions, io::Write, path::Path};
 
 use anyhow::{Context, Result};
 
-use super::{JournalLine, MAX_RETAINED_ITEMS, SeatFloor, seat_key};
+use super::{JournalLine, MAX_RETAINED_ITEMS, SeatFloor, SwarmJournal, seat_key};
 
 fn encode_lines(lines: &[JournalLine]) -> Result<String> {
     let mut body = String::new();
@@ -37,14 +37,26 @@ pub(super) fn trim(
     true
 }
 
-fn open_owner_file(path: &Path, truncate: bool) -> Result<std::fs::File> {
-    let mut options = OpenOptions::new();
-    options.create(true).write(true);
-    if truncate {
-        options.truncate(true);
-    } else {
-        options.append(true);
+fn sync_file(file: &std::fs::File) -> std::io::Result<()> {
+    #[cfg(test)]
+    if FAIL_SYNC.replace(false) {
+        return Err(std::io::Error::other("simulated journal sync failure"));
     }
+    file.sync_all()
+}
+
+fn sync_parent(path: &Path) -> std::io::Result<()> {
+    if cfg!(unix)
+        && let Some(dir) = path.parent()
+    {
+        std::fs::File::open(dir)?.sync_all()?;
+    }
+    Ok(())
+}
+
+fn open_for_append(path: &Path) -> Result<std::fs::File> {
+    let mut options = OpenOptions::new();
+    options.create(true).append(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -62,18 +74,20 @@ fn open_owner_file(path: &Path, truncate: bool) -> Result<std::fs::File> {
     Ok(file)
 }
 
-pub(super) fn rewrite(path: &Path, lines: &[JournalLine]) -> Result<()> {
-    let temporary = path.with_extension("jsonl.tmp");
-    let body = encode_lines(lines)?;
-    let mut file = open_owner_file(&temporary, true)?;
-    file.write_all(body.as_bytes())
-        .with_context(|| format!("write transcript journal {}", temporary.display()))?;
-    file.flush()
-        .with_context(|| format!("flush transcript journal {}", temporary.display()))?;
-    drop(file);
-    std::fs::rename(&temporary, path)
+pub(super) fn rewrite(path: &Path, state: &Path, journal: &SwarmJournal) -> Result<()> {
+    let dir = path.parent().context("missing transcript directory")?;
+    let body = encode_lines(&journal.entries)?;
+    let mut temporary = tempfile::NamedTempFile::new_in(dir)?;
+    temporary
+        .write_all(body.as_bytes())
+        .with_context(|| format!("write retained transcript {}", path.display()))?;
+    sync_file(temporary.as_file())
+        .with_context(|| format!("sync retained transcript {}", path.display()))?;
+    crate::storage::write_json_secret(state, &journal.floors)?;
+    temporary
+        .persist(path)
         .with_context(|| format!("replace transcript journal {}", path.display()))?;
-    Ok(())
+    sync_parent(path).with_context(|| format!("sync transcript directory {}", dir.display()))
 }
 
 pub(super) fn truncate_to(path: &Path, len: u64) -> Result<()> {
@@ -82,6 +96,7 @@ pub(super) fn truncate_to(path: &Path, len: u64) -> Result<()> {
         .open(path)
         .with_context(|| format!("open {} for truncation", path.display()))?;
     file.set_len(len)
+        .and_then(|()| sync_file(&file))
         .with_context(|| format!("truncate {}", path.display()))
 }
 
@@ -95,8 +110,17 @@ pub(super) fn append(path: &Path, lines: &[JournalLine]) -> Result<()> {
                 .with_context(|| format!("stat transcript journal {}", path.display()));
         }
     };
-    let mut file = open_owner_file(path, false)?;
-    let write = file.write_all(body.as_bytes()).and_then(|()| file.flush());
+    let mut file = open_for_append(path)?;
+    let write = file
+        .write_all(body.as_bytes())
+        .and_then(|()| sync_file(&file))
+        .and_then(|()| {
+            if original == 0 {
+                sync_parent(path)
+            } else {
+                Ok(())
+            }
+        });
     if let Err(error) = write {
         if let Err(truncate_error) = truncate_to(path, original) {
             crate::logging::warn(&format!(
@@ -107,3 +131,11 @@ pub(super) fn append(path: &Path, lines: &[JournalLine]) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+thread_local! {
+    static FAIL_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+mod tests;

@@ -9,7 +9,6 @@
 //! durable per-seat position, bounded retention and a gap marker, and delivery
 //! wakes on an append instead of polling.
 
-#[path = "transcript_files.rs"]
 mod files;
 
 use std::{
@@ -925,13 +924,11 @@ impl Transcript {
                 }
             }
         }
-        let trimmed = files::trim(&mut journal.entries, &mut journal.floors);
-        if trimmed {
-            files::rewrite(&path, &journal.entries)?;
+        if files::trim(&mut journal.entries, &mut journal.floors) {
+            files::rewrite(&path, &state_path, journal)?;
             journal.rewrite_pending = 0;
-        }
-        if trimmed || dirty {
-            crate::storage::write_json_secret_cache(&state_path, &journal.floors)?;
+        } else if dirty {
+            crate::storage::write_json_secret(&state_path, &journal.floors)?;
         }
         journal.loaded = true;
         Ok(())
@@ -999,9 +996,6 @@ impl Transcript {
                 },
             });
         }
-        if records == 0 && !floor.gap_pending {
-            return Ok(0);
-        }
         if records == 0 {
             return Ok(0);
         }
@@ -1014,7 +1008,7 @@ impl Transcript {
             floor.gap_pending = true;
             journal.floors.insert(key.clone(), floor);
             if let Err(state_error) =
-                crate::storage::write_json_secret_cache(&self.state_path(swarm), &journal.floors)
+                crate::storage::write_json_secret(&self.state_path(swarm), &journal.floors)
             {
                 crate::logging::warn(&format!(
                     "governance transcript state write failed: {state_error:#}"
@@ -1028,12 +1022,14 @@ impl Transcript {
         journal.floors.insert(key, floor);
         if files::trim(&mut journal.entries, &mut journal.floors) {
             journal.rewrite_pending = journal.rewrite_pending.saturating_add(1);
-            if journal.rewrite_pending >= REWRITE_BATCH {
-                files::rewrite(&path, &journal.entries)?;
-                journal.rewrite_pending = 0;
-            }
         }
-        crate::storage::write_json_secret_cache(&self.state_path(swarm), &journal.floors)?;
+        let state = self.state_path(swarm);
+        if journal.rewrite_pending >= REWRITE_BATCH {
+            files::rewrite(&path, &state, journal)?;
+            journal.rewrite_pending = 0;
+        } else {
+            crate::storage::write_json_secret_cache(&state, &journal.floors)?;
+        }
         if self.notify.send(()).is_err() {
             crate::logging::debug("governance transcript notify had no receiver");
         }
