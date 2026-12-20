@@ -13,6 +13,10 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 
 #[cfg(unix)]
 mod shared_stdio;
+mod skills;
+
+pub use super::protocol::{DEFAULT_MCP_REQUEST_TIMEOUT, request_timeout_for};
+pub use skills::McpSkill;
 
 /// Shared communication handle for an MCP server.
 /// Multiple sessions can hold clones of this and send concurrent requests.
@@ -52,24 +56,12 @@ impl Drop for PendingRequest {
     }
 }
 
-/// Default reply timeout when a server config does not set `timeout_secs`.
-pub const DEFAULT_MCP_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-
 /// A separate budget for the complete remote connection, including OAuth refresh.
 const REMOTE_MCP_HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Cap on the stateless-era probe so a silent legacy server leaves time for
 /// the `initialize` fallback inside the handshake budget.
 const DISCOVER_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
-
-/// Resolve the per-request reply timeout for a server config.
-pub fn request_timeout_for(config: &McpServerConfig) -> std::time::Duration {
-    config
-        .timeout_secs
-        .filter(|secs| *secs > 0)
-        .map(std::time::Duration::from_secs)
-        .unwrap_or(DEFAULT_MCP_REQUEST_TIMEOUT)
-}
 
 impl McpHandle {
     /// Send a request and wait for response
@@ -175,6 +167,14 @@ impl McpHandle {
 
     /// Refresh the list of available tools
     pub async fn refresh_tools(&self) -> Result<()> {
+        if !self
+            .capabilities
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .should_list_tools()
+        {
+            return Ok(());
+        }
         let response = self.request("tools/list", None).await?;
 
         if let Some(result) = response.result {
@@ -667,10 +667,7 @@ impl McpClient {
             let result = response.result.context("server/discover has no result")?;
             let discover: DiscoverResult = serde_json::from_value(result)?;
             anyhow::ensure!(
-                discover
-                    .supported_versions
-                    .iter()
-                    .any(|v| v == STATELESS_PROTOCOL_VERSION),
+                discover.supports(STATELESS_PROTOCOL_VERSION),
                 "server does not support {STATELESS_PROTOCOL_VERSION}"
             );
             Ok::<_, anyhow::Error>(discover)

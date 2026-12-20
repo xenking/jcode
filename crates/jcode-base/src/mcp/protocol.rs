@@ -3,6 +3,18 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// Default reply timeout when a server config does not set `timeout_secs`.
+pub const DEFAULT_MCP_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Resolve the per-request reply timeout for a server config.
+pub fn request_timeout_for(config: &McpServerConfig) -> std::time::Duration {
+    config
+        .timeout_secs
+        .filter(|secs| *secs > 0)
+        .map(std::time::Duration::from_secs)
+        .unwrap_or(DEFAULT_MCP_REQUEST_TIMEOUT)
+}
+
 /// JSON-RPC request
 #[derive(Debug, Clone, Serialize)]
 pub struct JsonRpcRequest {
@@ -92,7 +104,7 @@ pub struct InitializeResult {
     pub server_info: Option<ServerInfo>,
 }
 
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
 pub struct ServerCapabilities {
     #[serde(default)]
     pub tools: Option<ToolsCapability>,
@@ -100,15 +112,33 @@ pub struct ServerCapabilities {
     pub resources: Option<ResourcesCapability>,
     #[serde(default)]
     pub prompts: Option<PromptsCapability>,
+    #[serde(default)]
+    extensions: Option<Value>,
 }
 
-#[derive(Debug, Clone, Deserialize, Default)]
+impl ServerCapabilities {
+    pub(crate) fn should_list_tools(&self) -> bool {
+        // Legacy servers sometimes forget to declare their tools capability.
+        self.tools.is_some() || !self.supports_skills()
+    }
+
+    pub(crate) fn supports_skills(&self) -> bool {
+        self.resources.is_some()
+            && self
+                .extensions
+                .as_ref()
+                .and_then(|ext| ext.get("io.modelcontextprotocol/skills"))
+                .is_some_and(Value::is_object)
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
 pub struct ToolsCapability {
     #[serde(rename = "listChanged", default)]
     pub list_changed: bool,
 }
 
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
 pub struct ResourcesCapability {
     #[serde(default)]
     pub subscribe: bool,
@@ -116,7 +146,7 @@ pub struct ResourcesCapability {
     pub list_changed: bool,
 }
 
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
 pub struct PromptsCapability {
     #[serde(rename = "listChanged", default)]
     pub list_changed: bool,
@@ -136,7 +166,7 @@ pub const STATELESS_PROTOCOL_VERSION: &str = "2026-07-28";
 #[derive(Debug, Clone, Deserialize)]
 pub struct DiscoverResult {
     #[serde(rename = "supportedVersions")]
-    pub supported_versions: Vec<String>,
+    supported_versions: Vec<String>,
     #[serde(default)]
     pub capabilities: ServerCapabilities,
     #[serde(rename = "_meta", default)]
@@ -144,6 +174,10 @@ pub struct DiscoverResult {
 }
 
 impl DiscoverResult {
+    pub(crate) fn supports(&self, version: &str) -> bool {
+        self.supported_versions.iter().any(|v| v == version)
+    }
+
     pub fn server_info(&self) -> Option<ServerInfo> {
         // Optional display metadata is not a capability or protocol identity.
         // A malformed advisory name must not reject otherwise valid discovery.

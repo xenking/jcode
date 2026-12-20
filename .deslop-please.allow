@@ -3,7 +3,6 @@
 module-cycle jcode::cli::account,jcode::cli::acp,jcode::cli::args,jcode::cli::auth_import,jcode::cli::cloud_ephemeral,jcode::cli::cloud_move,jcode::cli::cloud_runtime,jcode::cli::commands,jcode::cli::compatible_runtime,jcode::cli::dispatch,jcode::cli::login,jcode::cli::mcp,jcode::cli::proctitle,jcode::cli::provider_init,jcode::cli::review,jcode::cli::rollout_host,jcode::cli::routing,jcode::cli::selfdev,jcode::cli::ssh,jcode::cli::ssh_transport,jcode::cli::startup,jcode::cli::telemetry,jcode::cli::terminal,jcode::cli::tui_launch,jcode::cli::worktree_launch
 module-cycle jcode_applet_types::message,jcode_applet_types::patch
 module-cycle jcode_base::compaction::snap_decisions,jcode_base::compaction::summary_generation
-module-cycle jcode_base::mcp::client,jcode_base::mcp::remote
 module-cycle jcode_base::mobile_sync::thumbnail_cache,jcode_base::mobile_sync::wire_payload
 module-cycle jcode_base::provider::accessors,jcode_base::provider::account_failover,jcode_base::provider::account_selection,jcode_base::provider::catalog_memo,jcode_base::provider::catalog_routes,jcode_base::provider::catalog_scheduler,jcode_base::provider::direct_profile_routes,jcode_base::provider::dispatch,jcode_base::provider::failover,jcode_base::provider::models,jcode_base::provider::multi_provider,jcode_base::provider::pricing,jcode_base::provider::route_builders,jcode_base::provider::routing,jcode_base::provider::selection,jcode_base::provider::startup,jcode_base::provider::state
 module-cycle jcode_base::provider::models::catalog,jcode_base::provider::models::catalog_refresh,jcode_base::provider::models::model_catalog_state
@@ -109,7 +108,6 @@ field-leak jcode_base::gateway::control::RemoteStatus::devices
 field-leak jcode_base::gateway::registry::DeviceRegistry::devices
 field-leak jcode_base::gmail::MessagePayload::headers
 field-leak jcode_base::mcp::manager::McpManager::config
-field-leak jcode_base::mcp::protocol::DiscoverResult::supported_versions
 field-leak jcode_base::mobile_runner::MobileCommand::images
 field-leak jcode_base::mobile_runner::MobileCommand::text
 field-leak jcode_base::mobile_runner::StageTimer::outcome

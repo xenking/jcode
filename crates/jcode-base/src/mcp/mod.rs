@@ -19,7 +19,8 @@ pub mod schema_cache;
 mod tool;
 
 pub use client::{
-    DEFAULT_MCP_REQUEST_TIMEOUT, McpClient, McpHandle, interactive_connect, request_timeout_for,
+    DEFAULT_MCP_REQUEST_TIMEOUT, McpClient, McpHandle, McpSkill, interactive_connect,
+    request_timeout_for,
 };
 pub use manager::{McpAttachment, McpManager};
 pub use pool::{SharedMcpPool, get_shared_pool, init_shared_pool};
