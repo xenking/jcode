@@ -179,17 +179,29 @@ async fn persistent_cancellation_waiting_lock_preserves_current_owner() {
 }
 
 #[tokio::test]
-async fn persistent_cancellation_drains_unseen_tools_and_replays_on_same_socket() {
+async fn persistent_cancellation_drains_unseen_tools_and_resumes_from_previous_completion() {
+    interrupted_continuation(false).await;
+}
+
+#[tokio::test]
+async fn persistent_cancellation_expired_previous_id_replays_without_unseen_tools() {
+    interrupted_continuation(true).await;
+}
+
+async fn interrupted_continuation(stale: bool) {
     let _env_lock = jcode_base::storage::lock_test_env();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
+    let _base = EnvVarGuard::set("JCODE_OPENAI_API_BASE", &format!("http://{addr}/v1"));
     let messages = vec![
         ChatMessage::user("original"),
         ChatMessage::assistant_text("earlier"),
         ChatMessage::user("next"),
     ];
     let input = build_responses_input(&messages);
-    let expected_input = input.clone();
+    let mut resumed = messages.clone();
+    resumed.push(ChatMessage::user("interrupt and redirect"));
+    let expected_input = build_responses_input(&resumed);
     let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
     let server = tokio::spawn(async move {
         let (tcp, _) = listener.accept().await.unwrap();
@@ -224,15 +236,32 @@ async fn persistent_cancellation_drains_unseen_tools_and_replays_on_same_socket(
         ] {
             ws.send(WsMessage::Text(event.to_string())).await.unwrap();
         }
-        // A second request must arrive on this very connection, not a fresh
-        // handshake, and contain exactly the caller's complete history.
+        // Resume after the confirmed answer, excluding everything generated
+        // by the cancelled attempt, including its unseen tool call.
         let replay: Value =
             serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
-        assert!(replay.get("previous_response_id").is_none(), "{replay}");
-        assert_eq!(replay["input"], serde_json::json!(expected_input));
+        assert_eq!(replay["previous_response_id"], "resp_previous");
+        assert_eq!(replay["input"], serde_json::json!(&expected_input[2..]));
         assert_eq!(replay["instructions"], first["instructions"]);
         assert_eq!(replay["tools"], first["tools"]);
         assert_eq!(replay["prompt_cache_key"], first["prompt_cache_key"]);
+        if stale {
+            ws.send(WsMessage::Text(
+                serde_json::json!({"type":"error","error":{
+                    "code":"previous_response_not_found","message":"Previous response not found."
+                }})
+                .to_string(),
+            ))
+            .await
+            .unwrap();
+            let (tcp, _) = listener.accept().await.unwrap();
+            ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            let fresh: Value =
+                serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+            assert!(fresh.get("previous_response_id").is_none());
+            assert_eq!(fresh["input"], serde_json::json!(expected_input));
+            assert_eq!(fresh["prompt_cache_key"], first["prompt_cache_key"]);
+        }
         for event in [
             serde_json::json!({"type":"response.created","response":{"id":"resp_recovered"}}),
             serde_json::json!({"type":"response.output_text.delta","delta":"recovered"}),
@@ -264,10 +293,10 @@ async fn persistent_cancellation_drains_unseen_tools_and_replays_on_same_socket(
         last_response_completed_at: Instant::now(),
         message_count: 1,
         last_input_item_count: 1,
-        last_response_output: Vec::new(),
+        last_response_output: vec![input[1].clone()],
         last_request_options: None,
-            turn_state: Arc::new(StdMutex::new(None)),
-            last_input_item_hashes: persistent_ws_input_item_hashes(&input[..1]),
+        turn_state: Arc::new(StdMutex::new(None)),
+        last_input_item_hashes: persistent_ws_input_item_hashes(&input[..1]),
     });
     let mut stream = provider
         .complete(&messages, &[], "fixture", None)
@@ -286,7 +315,7 @@ async fn persistent_cancellation_drains_unseen_tools_and_replays_on_same_socket(
     cancel_tx.send(()).unwrap();
     tokio::time::timeout(Duration::from_secs(2), async {
         let mut next = provider
-            .complete(&messages, &[], "fixture", None)
+            .complete(&resumed, &[], "fixture", None)
             .await
             .unwrap();
         let mut text = String::new();
@@ -310,7 +339,7 @@ async fn persistent_cancellation_drains_unseen_tools_and_replays_on_same_socket(
         );
     })
     .await
-    .expect("cancelled response should recover its transport without a reconnect");
+    .expect("interrupted continuation should complete");
     server.await.unwrap();
 }
 
