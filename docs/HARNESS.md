@@ -47,10 +47,11 @@ true`, `auto_poke = true`, and `todo_gate_digest = false`. The explicit policy
 persists across attach and daemon restart. It does not disable the todo tool or
 display-only completion reports.
 
-On an idle attached session, read the effective policy with `runtime_command`,
-`command: "followup_policy"`, and no `args`. Replace it using one argument
-containing a JSON object with all three booleans. `runtime_command_result.data`
-returns the effective policy. Use the attached session's ID in `session_id`.
+On an attached session, even during a turn, read the effective policy with
+`runtime_command`, `command: "followup_policy"`, and no `args`. To replace it,
+wait until the session is idle and send one argument containing a JSON object
+with all three booleans. `runtime_command_result.data` returns the effective
+policy. Use the attached session's ID in `session_id`.
 
 ## Session subprocess environment
 
