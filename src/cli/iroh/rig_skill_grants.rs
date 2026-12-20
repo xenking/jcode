@@ -1,5 +1,5 @@
 //! `$JCODE_HOME/iroh/rig-skill-grants.json`: which owner-device key may
-//! install OpenRig skills or merge managed guidance for a seat and generation.
+//! install OpenRig skills or merge managed guidance for a seat.
 //!
 //! ```json
 //! [{"peer": "<endpoint id>", "seat": "<seat id>", "generation": "<generation>",
@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, ensure};
 use iroh::EndpointId;
 use jcode_harness_api_server::{RigSkillAccess, RigSkillGrant};
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
 const FILE: &str = "rig-skill-grants.json";
 
@@ -26,10 +26,19 @@ struct Entry {
     #[serde(default, alias = "rig")]
     rig_id: Option<String>,
     seat: String,
-    generation: String,
+    #[serde(default, deserialize_with = "present_generation")]
+    generation: Option<String>,
+    #[serde(default)]
+    seat_scoped: bool,
     root: PathBuf,
     #[serde(default)]
     allow_agents_merge: bool,
+}
+
+fn present_generation<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    String::deserialize(deserializer).map(Some)
 }
 
 /// Skill installs for an authenticated owner-device `peer`, or `None` when
@@ -100,17 +109,34 @@ fn parse(text: &str) -> Result<Vec<RigSkillGrant>> {
                 entry.root.is_absolute(),
                 "grant {index}: root must be an absolute path"
             );
-            let mut grant =
-                RigSkillGrant::new(peer.to_string(), entry.seat, entry.generation, entry.root);
-            if let Some(rig_id) = entry.rig_id {
+            if let Some(rig_id) = &entry.rig_id {
                 ensure!(
                     !rig_id.is_empty()
                         && rig_id.len() <= 256
                         && !rig_id.chars().any(char::is_control),
                     "grant {index}: invalid rig_id"
                 );
-                grant = grant.with_rig(rig_id);
             }
+            let peer = peer.to_string();
+            let grant = if entry.seat_scoped {
+                ensure!(
+                    entry.generation.is_none(),
+                    "grant {index}: seat_scoped forbids generation"
+                );
+                let rig_id = entry
+                    .rig_id
+                    .with_context(|| format!("grant {index}: seat_scoped requires rig_id"))?;
+                RigSkillGrant::new_seat_scoped(peer, rig_id, entry.seat, entry.root)
+            } else {
+                let generation = entry
+                    .generation
+                    .with_context(|| format!("grant {index}: missing generation"))?;
+                let grant = RigSkillGrant::new(peer, entry.seat, generation, entry.root);
+                match entry.rig_id {
+                    Some(rig_id) => grant.with_rig(rig_id),
+                    None => grant,
+                }
+            };
             Ok(if entry.allow_agents_merge {
                 grant.with_agents_merge()
             } else {
@@ -146,6 +172,58 @@ mod tests {
         ] {
             assert!(parse(&bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn seat_scoped_grants_require_explicit_opt_in_and_no_generation_field() {
+        use serde_json::json;
+
+        let id = iroh::SecretKey::generate().public().to_string();
+        let base = json!({"peer": id, "rig_id": "rig", "seat": "s", "root": "/srv/b"});
+        let parse_entry = |entry| parse(&json!([entry]).to_string());
+        let mut pinned = base.clone();
+        pinned["generation"] = json!("g1");
+        assert_eq!(
+            parse_entry(pinned).unwrap(),
+            vec![
+                RigSkillGrant::new(id.clone(), "s".into(), "g1".into(), "/srv/b".into())
+                    .with_rig("rig".into())
+            ]
+        );
+
+        let mut durable = base.clone();
+        durable["seat_scoped"] = json!(true);
+        let expected =
+            RigSkillGrant::new_seat_scoped(id, "rig".into(), "s".into(), "/srv/b".into());
+        assert_eq!(
+            parse_entry(durable.clone()).unwrap(),
+            vec![expected.clone()]
+        );
+        durable["allow_agents_merge"] = json!(true);
+        assert_eq!(
+            parse_entry(durable.clone()).unwrap(),
+            vec![expected.with_agents_merge()]
+        );
+
+        assert!(parse_entry(base.clone()).is_err());
+        for (key, value) in [
+            ("rig_id", json!(null)),
+            ("rig_id", json!("")),
+            ("generation", json!("g1")),
+            ("generation", json!(null)),
+            ("seat_scoped", json!(false)),
+            ("seat_scoped", json!("true")),
+        ] {
+            let mut invalid = durable.clone();
+            invalid[key] = value;
+            assert!(parse_entry(invalid.clone()).is_err(), "{invalid}");
+        }
+        let mut missing_rig = durable;
+        missing_rig.as_object_mut().unwrap().remove("rig_id");
+        assert!(parse_entry(missing_rig).is_err());
+        let mut null_generation = base;
+        null_generation["generation"] = json!(null);
+        assert!(parse_entry(null_generation).is_err());
     }
 
     #[cfg(unix)]

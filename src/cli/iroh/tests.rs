@@ -1026,7 +1026,7 @@ async fn rig_skill_install_binds_the_grant_to_the_transport_peer_and_role() {
             {"peer": owner.public().to_string(), "seat": "seat-1", "generation": "g1",
               "root": root, "allow_agents_merge": true},
             {"peer": owner.public().to_string(), "rig_id": "rig-a", "seat": "seat-1",
-              "generation": "g1", "root": scoped_root},
+              "seat_scoped": true, "root": scoped_root, "allow_agents_merge": true},
         ])
         .to_string(),
     )
@@ -1056,7 +1056,7 @@ async fn rig_skill_install_binds_the_grant_to_the_transport_peer_and_role() {
     scoped_install["operation_id"] = "install-probe".into();
     let prune = json!({
         "v": 1, "id": 4, "req": "prune_rig_skills", "rig_id": "rig-a",
-        "seat_id": "seat-1", "seat_generation": "g1", "target_cwd": scoped_root,
+        "seat_id": "seat-1", "seat_generation": "g2", "target_cwd": scoped_root,
         "active_skill_names": [], "operation_id": "prune-probe",
     });
     let skill = root.join(".jcode/skills/probe/SKILL.md");
@@ -1143,6 +1143,31 @@ async fn rig_skill_install_binds_the_grant_to_the_transport_peer_and_role() {
         assert_eq!(installed["ev"], "rig_skill_installed", "{installed}");
         let scoped_skill = scoped_root.join(".agents/skills/probe/SKILL.md");
         assert!(scoped_skill.is_file());
+        let mut reused = scoped_install.clone();
+        reused["generation"] = "g2".into();
+        let (_, conflict) = rig_skill_call(owner.clone(), addr.clone(), &reused);
+        assert_eq!(conflict["code"], "invalid_request", "{conflict}");
+        assert!(
+            conflict["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("operation_id_conflict:"),
+            "{conflict}"
+        );
+
+        let mut scoped_guidance = guidance.clone();
+        scoped_guidance["rig_id"] = "rig-a".into();
+        scoped_guidance["generation"] = "g2".into();
+        scoped_guidance["working_dir"] = scoped_install["working_dir"].clone();
+        scoped_guidance["operation_id"] = "merge-probe".into();
+        let (_, merged) = rig_skill_call(owner.clone(), addr.clone(), &scoped_guidance);
+        assert_eq!(merged["ev"], "rig_agents_merged", "{merged}");
+        assert_eq!(merged["generation"], "g2");
+        assert!(
+            std::fs::read_to_string(scoped_root.join("AGENTS.md"))
+                .unwrap()
+                .contains("\nmanaged remote guidance\n")
+        );
         let mut wrong_rig = prune.clone();
         wrong_rig["rig_id"] = "rig-b".into();
         let (_, denied) = rig_skill_call(owner.clone(), addr.clone(), &wrong_rig);

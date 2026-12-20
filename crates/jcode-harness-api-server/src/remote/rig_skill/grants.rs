@@ -7,25 +7,49 @@ use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use super::root::Root;
 
-/// An authenticated peer's permission for exactly one seat, generation and root.
+/// An authenticated peer's permission for one seat and exact root.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RigSkillGrant {
     peer: String,
-    rig_id: Option<String>,
     seat: String,
-    generation: String,
+    scope: GrantScope,
     root: PathBuf,
     allow_agents_merge: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum GrantScope {
+    Generation {
+        rig_id: Option<String>,
+        generation: String,
+    },
+    Seat {
+        rig_id: String,
+    },
+}
+
 impl RigSkillGrant {
-    /// `peer` must be in the same canonical form the transport reports.
+    /// Grant one generation. `peer` must match the transport's canonical identity.
     pub fn new(peer: String, seat: String, generation: String, root: PathBuf) -> Self {
         Self {
             peer,
-            rig_id: None,
             seat,
-            generation,
+            scope: GrantScope::Generation {
+                rig_id: None,
+                generation,
+            },
+            root,
+            allow_agents_merge: false,
+        }
+    }
+
+    /// Grant all generations of this exact rig and seat at this root.
+    /// `peer` must match the transport's canonical identity.
+    pub fn new_seat_scoped(peer: String, rig_id: String, seat: String, root: PathBuf) -> Self {
+        Self {
+            peer,
+            seat,
+            scope: GrantScope::Seat { rig_id },
             root,
             allow_agents_merge: false,
         }
@@ -33,7 +57,12 @@ impl RigSkillGrant {
 
     /// Bind this grant to one rig. A legacy grant authorizes only unscoped requests.
     pub fn with_rig(mut self, rig_id: String) -> Self {
-        self.rig_id = Some(rig_id);
+        match &mut self.scope {
+            GrantScope::Generation {
+                rig_id: current, ..
+            } => *current = Some(rig_id),
+            GrantScope::Seat { rig_id: current } => *current = rig_id,
+        }
         self
     }
 
@@ -41,6 +70,21 @@ impl RigSkillGrant {
     pub fn with_agents_merge(mut self) -> Self {
         self.allow_agents_merge = true;
         self
+    }
+
+    fn rig_id(&self) -> Option<&str> {
+        match &self.scope {
+            GrantScope::Generation { rig_id, .. } => rig_id.as_deref(),
+            GrantScope::Seat { rig_id } => Some(rig_id),
+        }
+    }
+
+    #[cfg(unix)]
+    fn matches_generation(&self, requested: &str) -> bool {
+        match &self.scope {
+            GrantScope::Generation { generation, .. } => generation == requested,
+            GrantScope::Seat { .. } => true,
+        }
     }
 }
 
@@ -73,7 +117,7 @@ impl RigSkillAccess {
         let mut grants = grants.iter().filter(|grant| grant.peer == self.peer);
         (
             grants.clone().any(|grant| grant.allow_agents_merge),
-            grants.any(|grant| grant.rig_id.is_some()),
+            grants.any(|grant| grant.rig_id().is_some()),
         )
     }
 
@@ -87,11 +131,11 @@ impl RigSkillAccess {
         let grants =
             (self.grants)().map_err(|_| Refusal::Denied("OpenRig grants are unreadable".into()))?;
         let same_tenant = |grant: &RigSkillGrant| {
-            grant.peer == self.peer && scope.matches_tenant(grant.rig_id.as_deref(), &grant.seat)
+            grant.peer == self.peer && scope.matches_tenant(grant.rig_id(), &grant.seat)
         };
         let exact = |grant: &RigSkillGrant| {
             same_tenant(grant)
-                && scope.generation() == grant.generation
+                && grant.matches_generation(scope.generation())
                 && grant.root.as_os_str() == path.as_os_str()
         };
         let mut matching = grants.iter().filter(|grant| exact(grant));

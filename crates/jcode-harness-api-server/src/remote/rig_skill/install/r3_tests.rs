@@ -175,6 +175,100 @@ fn replay_conflicts_on_changed_input_kind_or_scope_and_reauthorizes() {
 }
 
 #[test]
+fn durable_grant_matches_only_its_peer_rig_seat_and_exact_root() {
+    let f = Fixture::new();
+    let grant =
+        RigSkillGrant::new_seat_scoped("owner".into(), "rig".into(), "seat".into(), f.root.clone());
+    let merge = f.merge("merge", Value::Null, "guidance\n");
+    let skill_only = RigSkillAccess::new(
+        "owner".into(),
+        Box::new({
+            let grant = grant.clone();
+            move || Ok(vec![grant.clone()])
+        }),
+    );
+    assert_eq!(call(&skill_only, &merge)["code"], "permission_denied");
+
+    let grant = grant.with_agents_merge();
+    let new_access = |peer: &str| {
+        let grant = grant.clone();
+        RigSkillAccess::new(peer.into(), Box::new(move || Ok(vec![grant.clone()])))
+    };
+    let sibling = f.root.with_file_name("sibling");
+    fs::create_dir(&sibling).unwrap();
+    assert_eq!(
+        call(&new_access("other-owner"), &merge)["code"],
+        "permission_denied"
+    );
+    let access = new_access("owner");
+    for (field, value) in [
+        ("rig_id", json!("other-rig")),
+        ("rig_id", Value::Null),
+        ("seat_id", json!("other-seat")),
+        ("target_cwd", json!(sibling)),
+        ("target_cwd", json!(format!("{}/.", f.root.display()))),
+    ] {
+        let mut wrong = merge.clone();
+        wrong[field] = value;
+        if wrong["rig_id"].is_null() {
+            wrong.as_object_mut().unwrap().remove("operation_id");
+        }
+        assert_eq!(
+            call(&access, &wrong)["code"],
+            "permission_denied",
+            "{wrong}"
+        );
+    }
+    let mut missing_generation = merge.clone();
+    missing_generation
+        .as_object_mut()
+        .unwrap()
+        .remove("seat_generation");
+    assert_eq!(
+        call(&access, &missing_generation)["code"],
+        "invalid_request"
+    );
+    assert!(!f.root.join("AGENTS.md").exists());
+    assert!(!sibling.join("AGENTS.md").exists());
+    assert_eq!(call(&access, &merge)["ev"], guidance::EVENT);
+}
+
+#[test]
+fn durable_grants_do_not_override_duplicate_or_overlapping_grants() {
+    let f = Fixture::new();
+    let grant = |peer: &str, rig: &str, seat: &str, root| {
+        RigSkillGrant::new_seat_scoped(peer.into(), rig.into(), seat.into(), root)
+            .with_agents_merge()
+    };
+    let durable = grant("owner", "rig", "seat", f.root.clone());
+    let nested = f.root.join("other-seat");
+    fs::create_dir(&nested).unwrap();
+    let legacy = |generation: &str| {
+        RigSkillGrant::new(
+            "owner".into(),
+            "seat".into(),
+            generation.into(),
+            f.root.clone(),
+        )
+        .with_rig("rig".into())
+    };
+    let request = f.merge("merge", Value::Null, "guidance\n");
+    for competing in [
+        durable.clone(),
+        legacy("g1"),
+        legacy("g2"),
+        grant("other-owner", "rig", "seat", f.root.clone()),
+        grant("owner", "other-rig", "seat", f.root.clone()),
+        grant("owner", "rig", "other-seat", nested),
+    ] {
+        let grants = vec![durable.clone(), competing];
+        let access = RigSkillAccess::new("owner".into(), Box::new(move || Ok(grants.clone())));
+        assert_eq!(call(&access, &request)["code"], "permission_denied");
+    }
+    assert!(!f.root.join("AGENTS.md").exists());
+}
+
+#[test]
 fn prune_preserves_edits_and_unmanaged_skills_and_replays_removals() {
     let f = Fixture::new();
     let access = f.access();
