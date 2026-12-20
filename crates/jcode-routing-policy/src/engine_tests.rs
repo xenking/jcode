@@ -911,10 +911,10 @@ fn without_forecast_history_priority_decides_and_nothing_is_use_or_lose() {
             1.0,
         )
     };
-    let absent = Snapshot {
-        forecast_units_per_sec: None,
-        ..state()
-    };
+    let mut absent = state();
+    for account in absent.accounts.values_mut() {
+        account.forecast_units_per_sec = None;
+    }
     assert_eq!(
         used(&decide(
             &policy,
@@ -1123,7 +1123,9 @@ fn pace_pair() -> (Policy, Snapshot, AccountId) {
         id("claude:fox"),
         capacity_state(two_readings(60.0, NOW + 10 * 3_600), vec![]),
     );
-    snap.forecast_units_per_sec = hourly(1.0);
+    for account in snap.accounts.values_mut() {
+        account.forecast_units_per_sec = hourly(1.0);
+    }
     (policy, snap, id("claude:otter"))
 }
 
@@ -1201,14 +1203,11 @@ fn weekly_grant_for(window: Window, expires_at: i64) -> crate::Grant {
 }
 
 fn states_snapshot(entries: Vec<(&str, AccountState)>, forecast_hourly: f64) -> Snapshot {
-    let mut snap = Snapshot {
-        accounts: entries
-            .into_iter()
-            .map(|(raw, state)| (id(raw), state))
-            .collect(),
-        ..Snapshot::default()
-    };
-    snap.forecast_units_per_sec = hourly(forecast_hourly);
+    let mut snap = Snapshot::default();
+    for (raw, mut state) in entries {
+        state.forecast_units_per_sec = hourly(forecast_hourly);
+        snap.accounts.insert(id(raw), state);
+    }
     snap
 }
 
@@ -1416,14 +1415,14 @@ fn measured_scale_refines_the_plan_prior() {
         ],
         vec![],
     );
-    let mut own = capacity_state(two_readings(94.0, NOW + 8 * 3_600), vec![]);
+    let own = capacity_state(two_readings(94.0, NOW + 8 * 3_600), vec![]);
     let mut snap = states_snapshot(
         vec![
             (
                 "claude:other",
                 capacity_state(two_readings(0.0, NOW + 150 * 3_600), vec![]),
             ),
-            ("claude:own", own.clone()),
+            ("claude:own", own),
         ],
         5.0,
     );
@@ -1438,10 +1437,10 @@ fn measured_scale_refines_the_plan_prior() {
         )),
         "claude:other"
     );
+    let own = snap.accounts.get_mut(&id("claude:own")).unwrap();
     own.measured_scale = Some(20.0);
     own.effective_scale = Some(20.0);
     own.scale_source = crate::ScaleSource::Measured;
-    snap.accounts.insert(id("claude:own"), own);
     // 6% x 20x = 120 units >= 40 absorbed in 8h: use-or-lose wins.
     assert_eq!(
         used(&decide(

@@ -246,7 +246,6 @@ shallow-module jcode_provider_antigravity
 shallow-module jcode_provider_core
 shallow-module jcode_provider_gemini
 shallow-module jcode_provider_metadata
-shallow-module jcode_routing_meters
 shallow-module jcode_session_types
 shallow-module jcode_storage
 shallow-module jcode_swarm_core

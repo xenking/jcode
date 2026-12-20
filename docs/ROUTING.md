@@ -344,6 +344,9 @@ room; the shorter (for example 5h) windows cap throughput:
   deadline, throughput the shorter windows allow in that time)`. The forecast
   is the owner's own trailing 7-day API-equivalent spend across all accounts of
   the routed provider divided by 604800 seconds (nights and weekends included).
+  The status view and request routing use the same provider families. For
+  example, Codex and OpenAI share one forecast. A Claude account with no
+  priced history keeps an unknown forecast even when OpenAI has recent spend.
   Throughput is each shorter window's current room plus full window capacity
   for each reset inside the deadline; without a shorter window the forecast
   term alone bounds absorb.
