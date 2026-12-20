@@ -136,7 +136,7 @@ pub(super) fn parse(frame: serde_json::Value) -> Result<InstallRequest, String> 
     })
 }
 
-fn check_label(field: &str, value: &str) -> Result<(), String> {
+pub(super) fn check_label(field: &str, value: &str) -> Result<(), String> {
     if value.is_empty() || value.len() > MAX_LABEL_BYTES || value.chars().any(char::is_control) {
         return Err(format!(
             "{field} must be 1 to {MAX_LABEL_BYTES} bytes without control characters"
@@ -165,7 +165,7 @@ fn check_name(name: &str) -> Result<(), String> {
     }
 }
 
-fn is_sha256_hex(digest: &str) -> bool {
+pub(super) fn is_sha256_hex(digest: &str) -> bool {
     digest.len() == 64
         && digest
             .bytes()

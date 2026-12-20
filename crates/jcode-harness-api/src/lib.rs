@@ -143,6 +143,9 @@ pub const AGENT_MESSAGES_RECIPIENT_SWARM_CAPABILITY: &str = "agent_messages_reci
 /// OpenRig skill projection into a root this daemon granted to that peer, seat
 /// and generation. Never offered on the local socket.
 pub const RIG_SKILL_INSTALL_CAPABILITY: &str = "rig_skill_install_v1";
+/// An Iroh owner-device peer may send `merge_rig_agents` for its explicitly
+/// granted seat, generation and root. Never offered on the local socket.
+pub const RIG_AGENTS_MERGE_CAPABILITY: &str = "rig_agents_merge_v1";
 
 /// Envelope wrapping every client-to-server frame.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

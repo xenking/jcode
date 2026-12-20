@@ -1023,8 +1023,11 @@ async fn rig_skill_install_binds_the_grant_to_the_transport_peer_and_role() {
     std::fs::create_dir(&root).unwrap();
     std::fs::write(
         temp.path().join("rig-skill-grants.json"),
-        json!([{"peer": owner.public().to_string(), "seat": "seat-1", "generation": "g1", "root": root}])
-            .to_string(),
+        json!([{
+            "peer": owner.public().to_string(), "seat": "seat-1", "generation": "g1",
+            "root": root, "allow_agents_merge": true,
+        }])
+        .to_string(),
     )
     .unwrap();
     std::fs::set_permissions(
@@ -1048,14 +1051,22 @@ async fn rig_skill_install_binds_the_grant_to_the_transport_peer_and_role() {
     });
     let request = rig_skill_request(&root);
     let skill = root.join(".jcode/skills/probe/SKILL.md");
+    let agents = root.join("AGENTS.md");
+    std::fs::write(&agents, "local user guidance\n").unwrap();
+    let guidance = json!({
+        "v": 1, "id": 3, "req": "merge_rig_agents", "seat": "seat-1",
+        "generation": "g1", "working_dir": root, "expected_sha256": null,
+        "content": "managed remote guidance\n",
+    });
     tokio::task::spawn_blocking(move || {
         let cap = json!("rig_skill_install_v1");
+        let guidance_cap = json!("rig_agents_merge_v1");
         // A daemon peer never sees the capability and is refused by role.
-        let (hello, refused) = rig_skill_call(peer_daemon, addr.clone(), &request);
+        let (hello, refused) = rig_skill_call(peer_daemon.clone(), addr.clone(), &request);
         assert!(!hello["capabilities"].as_array().unwrap().contains(&cap));
         assert_eq!(refused["code"], "permission_denied", "{refused}");
         // Another owner device holds no grant, whatever the request claims.
-        let (hello, refused) = rig_skill_call(other_owner, addr.clone(), &request);
+        let (hello, refused) = rig_skill_call(other_owner.clone(), addr.clone(), &request);
         assert!(hello["capabilities"].as_array().unwrap().contains(&cap));
         assert_eq!(refused["code"], "permission_denied", "{refused}");
         assert!(!skill.exists());
@@ -1066,8 +1077,36 @@ async fn rig_skill_install_binds_the_grant_to_the_transport_peer_and_role() {
                 .unwrap()
                 .contains("marker r1-7f3a")
         );
-        let (_, again) = rig_skill_call(owner, addr, &request);
+        let (_, again) = rig_skill_call(owner.clone(), addr.clone(), &request);
         assert_eq!(again, installed);
+        for key in [peer_daemon, other_owner] {
+            let (hello, denied) = rig_skill_call(key, addr.clone(), &guidance);
+            assert!(
+                !hello["capabilities"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&guidance_cap)
+            );
+            assert_eq!(denied["code"], "permission_denied", "{denied}");
+        }
+        assert_eq!(
+            std::fs::read_to_string(&agents).unwrap(),
+            "local user guidance\n"
+        );
+        let (hello, merged) = rig_skill_call(owner.clone(), addr.clone(), &guidance);
+        assert!(
+            hello["capabilities"]
+                .as_array()
+                .unwrap()
+                .contains(&guidance_cap)
+        );
+        assert_eq!(merged["ev"], "rig_agents_merged", "{merged}");
+        let saved = std::fs::read_to_string(&agents).unwrap();
+        assert!(saved.starts_with("local user guidance\n"));
+        assert!(saved.contains("\nmanaged remote guidance\n"));
+        let (_, retry) = rig_skill_call(owner, addr, &guidance);
+        assert_eq!(retry, merged);
+        assert_eq!(std::fs::read_to_string(&agents).unwrap(), saved);
     })
     .await
     .unwrap();
@@ -1077,6 +1116,7 @@ async fn rig_skill_install_binds_the_grant_to_the_transport_peer_and_role() {
             "an install reached the daemon"
         );
         assert!(!frame.to_string().contains("install_rig_skill"));
+        assert!(!frame.to_string().contains("merge_rig_agents"));
     }
     endpoint.close().await;
     accepts.await.unwrap();

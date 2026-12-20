@@ -5,41 +5,31 @@
 
 use super::Refusal;
 use super::projection::{InstallRequest, Receipt, sha256_hex};
-use jcode_sys::{
-    dup, exists_at_nofollow, fchmod, mkdirat, open, openat, renameat_noreplace, unlinkat,
-};
+use super::root::{CREATE_FLAGS, DIR_FLAGS, READ_FLAGS, Root, stage_name};
+use jcode_sys::{dup, exists_at_nofollow, fchmod, mkdirat, openat, renameat_noreplace, unlinkat};
 use std::{
     collections::BTreeSet,
     ffi::CString,
     fs::File,
     io::{self, Read, Write},
-    path::{Component, Path},
-    sync::atomic::{AtomicU64, Ordering},
+    os::fd::AsFd,
 };
 
 /// Inside the installed skill. Request paths never start with a dot, so no
 /// projected file can collide with it.
 const RECEIPT: &str = ".rig-skill-receipt.json";
-const STAGE_PREFIX: &str = ".rig-skill-stage-";
-const DIR_FLAGS: i32 = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
-/// Nonblocking, so a FIFO planted where a file should be cannot stall the open.
-const READ_FLAGS: i32 = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
-const CREATE_FLAGS: i32 =
-    libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC;
 const MAX_READ_BYTES: u64 = 2 * 1024 * 1024;
 
 /// Install `request` under its working directory, which the caller has
 /// already matched to a grant. Returns the receipt now on disk.
-pub(super) fn install(request: &InstallRequest) -> Result<Receipt, Refusal> {
-    let root = open_root(&request.working_dir)?;
-    let jcode = open_or_create_dir(&root, ".jcode")?;
+pub(super) fn install(root: &Root, request: &InstallRequest) -> Result<Receipt, Refusal> {
+    let jcode = open_or_create_dir(root, ".jcode")?;
     let skills = open_or_create_dir(&jcode, "skills")?;
     let name = c_name(&request.receipt.name)?;
     if let Some(receipt) = installed(&skills, &name, &request.receipt)? {
         return Ok(receipt);
     }
-    let stage_name = stage_name();
-    let stage = c_name(&stage_name)?;
+    let stage = stage_name(".rig-skill-stage-");
     // Private while it fills. It becomes 0755 just before publishing.
     mkdirat(&jcode, &stage, 0o700)
         .map_err(|error| internal("create the staging directory", error))?;
@@ -138,30 +128,11 @@ fn read_at(dir: &File, path: &str) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// Open the root one component at a time from `/`, refusing any link or
-/// `..` on the way, and hold it so later steps work relative to the directory
-/// that was checked. A renamed ancestor cannot redirect a held descriptor.
-fn open_root(path: &Path) -> Result<File, Refusal> {
-    let denied = || Refusal::Denied("working_dir is not a usable canonical directory".into());
-    let mut dir = open(c"/", DIR_FLAGS, 0).map_err(|_| denied())?;
-    for component in path.components() {
-        match component {
-            Component::RootDir => {}
-            Component::Normal(name) => {
-                let name = CString::new(name.as_encoded_bytes()).map_err(|_| denied())?;
-                dir = openat(&dir, &name, DIR_FLAGS, 0).map_err(|_| denied())?;
-            }
-            _ => return Err(denied()),
-        }
-    }
-    Ok(dir)
-}
-
 /// Open a child directory, creating it if absent. A link or a file in its
 /// place is refused and left alone.
-fn open_or_create_dir(parent: &File, name: &str) -> Result<File, Refusal> {
+fn open_or_create_dir(parent: impl AsFd, name: &str) -> Result<File, Refusal> {
     let c = c_name(name)?;
-    match mkdirat(parent, &c, 0o755) {
+    match mkdirat(&parent, &c, 0o755) {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
         Err(error) => return Err(internal(&format!("create {name}"), error)),
@@ -221,15 +192,6 @@ fn parent_of(dir: &File, path: &str, create: bool) -> io::Result<(File, CString)
         current = openat(&current, &component, DIR_FLAGS, 0)?;
     }
     Ok((current, leaf))
-}
-
-fn stage_name() -> String {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_nanos());
-    let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
-    format!("{STAGE_PREFIX}{}-{nanos}-{sequence}", std::process::id())
 }
 
 fn c_string(name: &str) -> io::Result<CString> {

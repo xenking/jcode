@@ -54,11 +54,25 @@ An `owner-device` peer can install one OpenRig skill projection into a seat root
 [{"peer": "<owner endpoint ID>", "seat": "<seat ID>", "generation": "<generation>", "root": "/canonical/absolute/root"}]
 ```
 
-The daemon reads the file for every install, and a file that does not parse refuses them all. It must be a regular file owned by the daemon user with mode `0600` (no group or other access), at most 256 KiB, and not a link. The peer is the connection's authenticated endpoint ID, never a request field. The request's `seat`, `generation` and `working_dir` must match one grant exactly. A root that contains or lies inside a root granted to another peer or seat is refused. The root must be canonical, with no link in any component, so on macOS write `/private/var/...`, not `/var/...`.
+The daemon reads the file for every install, and a file that does not parse refuses them all. It must be a regular file owned by the daemon user with mode `0600` (no group or other access), at most 256 KiB, and not a link. The peer is the connection's authenticated endpoint ID, never a request field. The request's `seat`, `generation` and `working_dir` must match one grant exactly. A root that equals, contains or lies inside a root granted to another peer or seat is refused. An unverifiable competing root also blocks the install. Roots must be canonical, with no link in any component, so on macOS write `/private/var/...`, not `/var/...`.
 
 The request carries the skill's `name`, `version: 1` and up to 64 `files`, each with a relative `path`, its lowercase `sha256` and `content_base64`. The files total at most 1 MiB decoded and include exactly one top-level `SKILL.md`. Path components use `[A-Za-z0-9._-]`, none start with a dot, and no two paths collide case-insensitively. Every digest is checked before anything is written.
 
 The skill lands in `<root>/.jcode/skills/<name>/` with a receipt, `.rig-skill-receipt.json`. Every directory is opened from `/` down without following links. The files are staged in `<root>/.jcode/.rig-skill-stage-*` and published with one rename that never replaces an existing entry, so the skill is absent or complete. A failed install removes only the entries it staged, through the held directory. If anything else appeared there, the hidden stage stays behind, unpublished and never loaded. The reply is `rig_skill_installed` with the seat, generation, name and files sorted by path. Repeating the same request returns the same reply. Anything already at the destination that is not this install, including a user's own skill or a locally edited file, is a `conflict:` error and stays as it was. Updates are not supported yet.
+
+## Merge managed guidance on a remote seat
+
+Set `"allow_agents_merge": true` on the exact entry in `rig-skill-grants.json` to let its Iroh `owner-device` peer merge one OpenRig-managed block in the root's `AGENTS.md`. The field defaults to false and does not change skill-install permissions. Only peers with an opt-in entry see `rig_agents_merge_v1` in `hello_ok`. Authorization rereads the grants for each request, including retries, and again just before publishing. Duplicate, overlapping or unverifiable competing roots block the merge, including overlap with another generation or a skill-only grant. Use dedicated directories without mount aliases, owned by the daemon user and not writable by group or others.
+
+```json
+{"v":1,"id":7,"req":"merge_rig_agents","seat":"seat-1","generation":"g1","working_dir":"/canonical/absolute/root","expected_sha256":null,"content":"Managed Markdown guidance.\n"}
+```
+
+`expected_sha256` is required. Use `null` for first insertion or the last acknowledged lowercase SHA-256 for updates. The digest covers only the UTF-8 `content` bytes, including the required final LF. Content is limited to 64 KiB and cannot contain NUL or the reserved `OPENRIG MANAGED GUIDANCE` marker text. The receiver chooses the only target, `<root>/AGENTS.md`, and refuses additional request fields. It refuses links, non-regular files and documents over 2 MiB. User bytes outside the managed block are preserved, with one separating LF added if necessary on insertion.
+
+The receiver owns the `<!-- BEGIN OPENRIG MANAGED GUIDANCE -->` and `<!-- END OPENRIG MANAGED GUIDANCE -->` lines and an integrity comment between the opening line and content. It refuses edited bodies, malformed or duplicate markers and stale preconditions as `invalid_request` with `conflict:`. Success replies with `{"v":1,"reply_to":7,"ev":"rig_agents_merged","seat":"seat-1","generation":"g1","sha256":"<body digest>"}`. An exact retry of the last successful merge returns the same digest and doesn't rewrite the file. A deliberate deletion of all markers is indistinguishable from an unmanaged document. A request with a non-null precondition will reject it.
+
+Receiver writes to the same root are serialized. The receiver rechecks the file, then atomically publishes it relative to the opened root without following links. Do not edit `AGENTS.md` concurrently with a merge: Unix replacement cannot atomically test for an uncoordinated editor in the final check-to-rename window.
 
 ## Proxy a remote Harness API on loopback
 

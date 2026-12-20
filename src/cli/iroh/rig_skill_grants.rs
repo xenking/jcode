@@ -1,9 +1,9 @@
 //! `$JCODE_HOME/iroh/rig-skill-grants.json`: which owner-device key may
-//! install OpenRig skills for which seat, generation and root.
+//! install OpenRig skills or merge managed guidance for a seat and generation.
 //!
 //! ```json
 //! [{"peer": "<endpoint id>", "seat": "<seat id>", "generation": "<generation>",
-//!   "root": "/canonical/absolute/root"}]
+//!   "root": "/canonical/absolute/root", "allow_agents_merge": true}]
 //! ```
 //!
 //! Without the file, owner devices get the plain bridge and no
@@ -26,6 +26,8 @@ struct Entry {
     seat: String,
     generation: String,
     root: PathBuf,
+    #[serde(default)]
+    allow_agents_merge: bool,
 }
 
 /// Skill installs for an authenticated owner-device `peer`, or `None` when
@@ -69,7 +71,11 @@ fn read_private(path: &Path) -> Result<String> {
     );
     ensure!(meta.len() <= MAX_BYTES, "larger than {MAX_BYTES} bytes");
     let mut text = String::new();
-    file.take(MAX_BYTES).read_to_string(&mut text)?;
+    file.take(MAX_BYTES + 1).read_to_string(&mut text)?;
+    ensure!(
+        text.len() as u64 <= MAX_BYTES,
+        "larger than {MAX_BYTES} bytes"
+    );
     Ok(text)
 }
 
@@ -92,12 +98,13 @@ fn parse(text: &str) -> Result<Vec<RigSkillGrant>> {
                 entry.root.is_absolute(),
                 "grant {index}: root must be an absolute path"
             );
-            Ok(RigSkillGrant::new(
-                peer.to_string(),
-                entry.seat,
-                entry.generation,
-                entry.root,
-            ))
+            let grant =
+                RigSkillGrant::new(peer.to_string(), entry.seat, entry.generation, entry.root);
+            Ok(if entry.allow_agents_merge {
+                grant.with_agents_merge()
+            } else {
+                grant
+            })
         })
         .collect()
 }

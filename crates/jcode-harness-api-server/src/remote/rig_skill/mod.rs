@@ -1,73 +1,40 @@
-//! `rig_skill_install_v1`: an Iroh owner-device peer installs one OpenRig
-//! skill projection into a root this daemon granted to that peer, seat and
-//! generation. The peer identity comes from the authenticated transport, never
-//! from the request, and the grants are read again for every install.
-//!
-//! The gate sits between the peer and an ordinary bridge. It answers
-//! `install_rig_skill` itself, adds the capability to `hello_ok`, and passes
-//! every other frame through unchanged.
+//! OpenRig mutations for Iroh owner devices. The gate uses the authenticated
+//! transport identity, answers mutations itself against current daemon grants,
+//! and passes ordinary harness traffic through to the bridge.
 
 use super::AbortOnDrop;
 use crate::{read_frame_bytes, run_bridge_stream};
 use anyhow::{Context, Result};
 use jcode_harness_api::{
-    API_VERSION_MAJOR, ApiEvent, ErrorCode, RIG_SKILL_INSTALL_CAPABILITY, ServerFrame,
+    API_VERSION_MAJOR, ApiEvent, ErrorCode, RIG_AGENTS_MERGE_CAPABILITY,
+    RIG_SKILL_INSTALL_CAPABILITY, ServerFrame,
 };
 use serde_json::{Map, Value};
 use std::{path::PathBuf, sync::Arc};
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
-    sync::mpsc,
+    sync::{mpsc, oneshot},
 };
 
+mod grants;
+pub use grants::{RigSkillAccess, RigSkillGrant, RigSkillGrantSource};
+mod guidance;
+#[cfg(unix)]
+mod guidance_file;
+#[cfg(all(test, unix))]
+mod guidance_tests;
 #[cfg(unix)]
 mod install;
 mod projection;
+#[cfg(unix)]
+mod root;
 #[cfg(all(test, unix))]
 mod tests;
 
 const INSTALL_REQUEST: &str = "install_rig_skill";
 const INSTALLED_EVENT: &str = "rig_skill_installed";
 
-/// One entry of the daemon's grant list: this peer may install skills for
-/// this seat and generation into exactly this root.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RigSkillGrant {
-    peer: String,
-    seat: String,
-    generation: String,
-    root: PathBuf,
-}
-
-impl RigSkillGrant {
-    /// `peer` must be in the same canonical form the transport reports.
-    pub fn new(peer: String, seat: String, generation: String, root: PathBuf) -> Self {
-        Self {
-            peer,
-            seat,
-            generation,
-            root,
-        }
-    }
-}
-
-/// Reads the whole grant list. An error refuses every install.
-pub type RigSkillGrantSource = Box<dyn Fn() -> Result<Vec<RigSkillGrant>> + Send + Sync>;
-
-/// Skill installs for one authenticated peer.
-pub struct RigSkillAccess {
-    peer: String,
-    grants: RigSkillGrantSource,
-}
-
-impl RigSkillAccess {
-    /// `peer` is the transport-authenticated identity of the connection.
-    pub fn new(peer: String, grants: RigSkillGrantSource) -> Self {
-        Self { peer, grants }
-    }
-}
-
-/// Why an install did not happen. Nothing was written in any case.
+/// Why a mutation could not be acknowledged.
 #[derive(Debug, PartialEq, Eq)]
 enum Refusal {
     Denied(String),
@@ -128,15 +95,20 @@ where
     let (from_bridge, mut to_bridge) = tokio::io::split(bridge);
     let mut from_bridge = BufReader::new(from_bridge);
     let (answers, mut direct_answers) = mpsc::channel::<Vec<u8>>(4);
+    let (hello_ready, hello_ok) = oneshot::channel();
+    let mut hello_ready = Some(hello_ready);
     let forward = async {
         to_bridge.write_all(&hello).await?;
+        if hello_ok.await.is_err() {
+            return anyhow::Ok(());
+        }
         let mut frame = Vec::new();
         while read_frame_bytes(&mut peer, &mut frame).await? != 0 {
-            if let Some(request) = install_request(&frame) {
+            if let Some(request) = mutation_request(&frame) {
                 let access = Arc::clone(&access);
-                let answer = tokio::task::spawn_blocking(move || answer(&access, request))
+                let answer = tokio::task::spawn_blocking(move || request.answer(&access))
                     .await
-                    .context("rig skill install task")?;
+                    .context("OpenRig mutation task")?;
                 if answers.send(answer).await.is_err() {
                     break;
                 }
@@ -150,7 +122,6 @@ where
     };
     tokio::pin!(forward);
     let mut forwarding = true;
-    let mut hello_answered = false;
     let mut frame = Vec::new();
     loop {
         tokio::select! {
@@ -166,11 +137,12 @@ where
                 if read? == 0 {
                     break;
                 }
-                if !hello_answered {
-                    hello_answered = advertise(&mut frame);
-                }
+                let hello_answered = hello_ready.is_some() && advertise(&mut frame, &access).await?;
                 peer_out.write_all(&frame).await?;
                 peer_out.flush().await?;
+                if hello_answered && let Some(ready) = hello_ready.take() {
+                    let _ = ready.send(());
+                }
                 frame.clear();
             }
         }
@@ -184,41 +156,71 @@ where
 
 /// Add the capability to a `hello_ok` frame and report whether it was one.
 /// Any other frame is left as is.
-fn advertise(frame: &mut Vec<u8>) -> bool {
+async fn advertise(frame: &mut Vec<u8>, access: &Arc<RigSkillAccess>) -> Result<bool> {
     let Ok(mut reply) = serde_json::from_slice::<Map<String, Value>>(frame) else {
-        return false;
+        return Ok(false);
     };
     if reply.get("ev").and_then(Value::as_str) != Some("hello_ok") {
-        return false;
+        return Ok(false);
     }
     if let Some(Value::Array(capabilities)) = reply.get_mut("capabilities") {
         capabilities.push(RIG_SKILL_INSTALL_CAPABILITY.into());
+        let access = Arc::clone(access);
+        if cfg!(unix) && tokio::task::spawn_blocking(move || access.offers_guidance()).await? {
+            capabilities.push(RIG_AGENTS_MERGE_CAPABILITY.into());
+        }
         *frame = Value::Object(reply).to_string().into_bytes();
         frame.push(b'\n');
     }
-    true
+    Ok(true)
 }
 
-/// The parsed frame if it is an install request. Only frames that mention
-/// the request name are parsed, so other traffic costs one byte scan.
-fn install_request(frame: &[u8]) -> Option<Value> {
-    let needle = INSTALL_REQUEST.as_bytes();
-    if !frame.windows(needle.len()).any(|window| window == needle) {
+enum DirectRequest {
+    Skill(Value),
+    Guidance { id: u64, bytes: Vec<u8> },
+}
+
+impl DirectRequest {
+    fn answer(self, access: &RigSkillAccess) -> Vec<u8> {
+        match self {
+            Self::Skill(request) => answer(access, request),
+            Self::Guidance { id, bytes } => reply_line(id, guidance::EVENT, merge(access, &bytes)),
+        }
+    }
+}
+
+fn mutation_request(frame: &[u8]) -> Option<DirectRequest> {
+    if ![INSTALL_REQUEST, guidance::REQUEST].iter().any(|name| {
+        frame
+            .windows(name.len())
+            .any(|window| window == name.as_bytes())
+    }) {
         return None;
     }
     let request: Value = serde_json::from_slice(frame).ok()?;
-    (request.get("req").and_then(Value::as_str) == Some(INSTALL_REQUEST)).then_some(request)
+    match request.get("req").and_then(Value::as_str)? {
+        INSTALL_REQUEST => Some(DirectRequest::Skill(request)),
+        guidance::REQUEST => Some(DirectRequest::Guidance {
+            id: request.get("id").and_then(Value::as_u64).unwrap_or(0),
+            bytes: frame.to_vec(),
+        }),
+        _ => None,
+    }
 }
 
 /// The reply line for one install request.
 fn answer(access: &RigSkillAccess, request: Value) -> Vec<u8> {
     let id = request.get("id").and_then(Value::as_u64).unwrap_or(0);
-    let reply = match install(access, request) {
+    reply_line(id, INSTALLED_EVENT, install(access, request))
+}
+
+fn reply_line(id: u64, event: &str, result: Result<impl serde::Serialize, Refusal>) -> Vec<u8> {
+    let reply = match result {
         Ok(receipt) => {
             let mut reply = serde_json::to_value(receipt).expect("a receipt always serializes");
             reply["v"] = API_VERSION_MAJOR.into();
             reply["reply_to"] = id.into();
-            reply["ev"] = INSTALLED_EVENT.into();
+            reply["ev"] = event.into();
             reply
         }
         Err(refusal) => serde_json::to_value(ServerFrame::reply(id, refusal.into_event()))
@@ -229,47 +231,39 @@ fn answer(access: &RigSkillAccess, request: Value) -> Vec<u8> {
     line
 }
 
+#[cfg(unix)]
 fn install(access: &RigSkillAccess, request: Value) -> Result<projection::Receipt, Refusal> {
     let request = projection::parse(request).map_err(Refusal::Invalid)?;
-    let grants = (access.grants)()
-        .map_err(|error| Refusal::Denied(format!("rig skill grants are unreadable: {error:#}")))?;
-    authorize(&grants, &access.peer, &request)?;
-    #[cfg(unix)]
-    return install::install(&request);
-    #[cfg(not(unix))]
+    let root = access.authorize(
+        grants::Mutation::Skill,
+        &request.receipt.seat,
+        &request.receipt.generation,
+        &request.working_dir,
+    )?;
+    install::install(&root, &request)
+}
+
+#[cfg(not(unix))]
+fn install(_: &RigSkillAccess, _: Value) -> Result<projection::Receipt, Refusal> {
     Err(Refusal::Internal(
         "rig skill install is not supported on this platform".into(),
     ))
 }
 
-/// The exact grant must exist, and no other peer or seat may hold a root
-/// that contains or lies inside this one.
-fn authorize(
-    grants: &[RigSkillGrant],
-    peer: &str,
-    request: &projection::InstallRequest,
-) -> Result<(), Refusal> {
-    let receipt = &request.receipt;
-    let root = &request.working_dir;
-    let granted = grants.iter().any(|grant| {
-        grant.peer == peer
-            && grant.seat == receipt.seat
-            && grant.generation == receipt.generation
-            && grant.root == *root
-    });
-    if !granted {
-        return Err(Refusal::Denied(
-            "no rig skill grant matches this peer, seat, generation and working_dir".into(),
-        ));
-    }
-    let shared = grants.iter().any(|grant| {
-        (grant.peer != peer || grant.seat != receipt.seat)
-            && (grant.root.starts_with(root) || root.starts_with(&grant.root))
-    });
-    if shared {
-        return Err(Refusal::Denied(
-            "working_dir overlaps a root granted to another peer or seat".into(),
-        ));
-    }
-    Ok(())
+#[cfg(unix)]
+fn merge(access: &RigSkillAccess, bytes: &[u8]) -> Result<Value, Refusal> {
+    let request = guidance::MergeRequest::parse(bytes)?;
+    let sha256 = guidance_file::merge(access, &request)?;
+    Ok(serde_json::json!({
+        "seat": request.seat,
+        "generation": request.generation,
+        "sha256": sha256,
+    }))
+}
+
+#[cfg(not(unix))]
+fn merge(_: &RigSkillAccess, _: &[u8]) -> Result<Value, Refusal> {
+    Err(Refusal::Internal(
+        "guidance merge is not supported on this platform".into(),
+    ))
 }
