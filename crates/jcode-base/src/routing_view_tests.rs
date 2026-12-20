@@ -333,7 +333,11 @@ fn capacity_carries_use_or_lose_and_absorb_from_the_snapshot_forecast() {
         &egress(),
         |policy| {
             let mut snapshot = snapshot(policy);
-            snapshot.forecast_units_per_sec = Some(0.01);
+            snapshot
+                .accounts
+                .get_mut(&id("claude:team"))
+                .unwrap()
+                .forecast_units_per_sec = Some(0.01);
             snapshot
         },
         &Fixture(BTreeMap::new()),

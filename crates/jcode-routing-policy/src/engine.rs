@@ -54,6 +54,7 @@ pub struct AccountState {
     /// Where `effective_scale` came from: its own measurement, a calibrated
     /// sibling's provider base, or the $1 plan default.
     pub scale_source: ScaleSource,
+    pub forecast_units_per_sec: Option<f64>,
 }
 
 /// Everything measured, gathered by the daemon before each decision. Accounts
@@ -69,10 +70,6 @@ pub struct Snapshot {
     /// Credit balances the providers state, per account. A balance is a pool
     /// of its own: it needs no capacity, only what remains.
     pub balances: BTreeMap<AccountId, Vec<Balance>>,
-    /// The owner's trailing 7-day spend across all accounts of the routed
-    /// provider, in absolute units per wall-clock second. `None` without
-    /// usable history: priority decides and no account is use-or-lose.
-    pub forecast_units_per_sec: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -319,7 +316,6 @@ fn capacity_of(
     state: Option<&AccountState>,
     readings: &[&Reading],
     grants: &[&Grant],
-    forecast: Option<f64>,
     is_current: bool,
     now: i64,
 ) -> Capacity {
@@ -428,7 +424,9 @@ fn capacity_of(
             .unwrap_or(f64::INFINITY)
     };
     let absorb_units = match (
-        forecast.filter(|rate| rate.is_finite() && *rate > 0.0),
+        state
+            .and_then(|s| s.forecast_units_per_sec)
+            .filter(|rate| rate.is_finite() && *rate > 0.0),
         deadline_secs,
     ) {
         (Some(forecast), Some(secs)) => Some((forecast * secs).min(throughput)),
@@ -485,7 +483,6 @@ pub fn account_capacity(
         state,
         &readings,
         &grants,
-        snapshot.forecast_units_per_sec,
         current == Some(&account.id),
         now,
     )
@@ -1055,7 +1052,6 @@ fn stand<'p>(
         state,
         &readings,
         &grant_refs,
-        snapshot.forecast_units_per_sec,
         request.current == Some(&account.id),
         now,
     );

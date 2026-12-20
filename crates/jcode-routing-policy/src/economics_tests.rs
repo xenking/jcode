@@ -383,7 +383,9 @@ fn a_wasting_grant_that_leaves_room_use_or_lose_beats_priority() {
         &policy,
         &{
             let mut snap = snapshot(state(30.0, vec![]), state(50.0, vec![]));
-            snap.forecast_units_per_sec = Some(1.0 / 3_600.0);
+            for account in snap.accounts.values_mut() {
+                account.forecast_units_per_sec = Some(1.0 / 3_600.0);
+            }
             snap
         },
         &Intents::default(),
@@ -395,7 +397,9 @@ fn a_wasting_grant_that_leaves_room_use_or_lose_beats_priority() {
         state(30.0, vec![]),
         state(50.0, vec![weekly_grant(NOW + DAY)]),
     );
-    with_snap.forecast_units_per_sec = Some(1.0 / 3_600.0);
+    for account in with_snap.accounts.values_mut() {
+        account.forecast_units_per_sec = Some(1.0 / 3_600.0);
+    }
     let with = decide(&policy, &with_snap, &Intents::default(), fresh, NOW);
     assert_eq!(account_of(&with), "claude:b");
 }

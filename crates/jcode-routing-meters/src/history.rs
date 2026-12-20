@@ -6,7 +6,7 @@
 //! routed login), token counters and API-equivalent cost (micros USD). Nothing
 //! new is persisted: the routing snapshot reads this existing history.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -68,27 +68,41 @@ impl UsageHistory {
         }
     }
 
-    /// The owner's trailing 7-day spend on `providers` (all accounts of those
-    /// providers), in absolute units per wall-clock second. One unit is one
-    /// API-equivalent dollar, matching the 1% of a 1x weekly window unit.
-    pub fn forecast_units_per_sec(&self, providers: &[String], now: i64) -> Option<f64> {
+    pub(crate) fn forecasts(
+        &self,
+        providers: &[String],
+        now: i64,
+    ) -> Option<BTreeMap<String, f64>> {
         let families = provider_filters(providers);
         if families.is_empty() {
             return None;
         }
         self.read(|db| {
-            let from = iso(now - WEEK_SECS);
-            let to = iso(now);
             let placeholders = placeholders(3, families.len());
             let mut stmt = db.prepare(&forecast_sql(&placeholders))?;
-            let mut params: Vec<String> = vec![from, to];
+            let mut params = vec![iso(now - WEEK_SECS), iso(now)];
             params.extend(families);
-            let (priced, micros): (i64, i64) = stmt
-                .query_row(params_from_iter(params.iter()), |row| {
-                    Ok((row.get(0)?, row.get(1)?))
-                })?;
-            // No priced history is unknown, never zero demand.
-            Ok((priced > 0).then(|| micros.max(0) as f64 / 1_000_000.0 / WEEK_SECS as f64))
+            let mut rows = stmt.query(params_from_iter(params.iter()))?;
+            let mut costs = BTreeMap::<String, i128>::new();
+            while let Some(row) = rows.next()? {
+                let name: String = row.get(0)?;
+                let micros: i64 = row.get(1)?;
+                let name = name.to_ascii_lowercase();
+                let family =
+                    provider_family(name.strip_prefix("openai-compatible:").unwrap_or(&name));
+                *costs.entry(family).or_default() += i128::from(micros);
+            }
+            Ok(Some(
+                costs
+                    .into_iter()
+                    .map(|(family, micros)| {
+                        (
+                            family,
+                            micros.max(0) as f64 / 1_000_000.0 / WEEK_SECS as f64,
+                        )
+                    })
+                    .collect(),
+            ))
         })
     }
 
@@ -167,10 +181,11 @@ fn measured_scale(
 // both predicates; wrapping either column in a function forces a full scan.
 pub(crate) fn forecast_sql(placeholders: &str) -> String {
     format!(
-        "SELECT COUNT(s.cost_micros), COALESCE(SUM(s.cost_micros), 0)
-         FROM requests r LEFT JOIN request_stats s USING(request_id)
+        "SELECT r.provider, SUM(s.cost_micros)
+         FROM requests r JOIN request_stats s USING(request_id)
          WHERE r.provider COLLATE NOCASE IN ({placeholders})
-           AND r.at >= ?1 AND r.at <= ?2"
+           AND r.at >= ?1 AND r.at <= ?2 AND s.cost_micros IS NOT NULL
+         GROUP BY r.provider COLLATE NOCASE"
     )
 }
 

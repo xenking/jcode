@@ -682,9 +682,7 @@ fn request_history_forecasts_owner_demand_and_calibrates_multiplier() {
         Some(900_000_000),
     );
     let history = UsageHistory::at(&path);
-    let forecast = history
-        .forecast_units_per_sec(&["claude".into()], NOW)
-        .unwrap();
+    let forecast = history.forecasts(&["claude".into()], NOW).unwrap()["claude"];
     // $800 from team turns plus $100 from own, $900 across all accounts.
     let expected = 900.0 / 604_800.0;
     assert!(
@@ -856,7 +854,7 @@ fn request_history_reports_failed_reads_without_fabricating_demand() {
     let history = UsageHistory::at(&path).with_read_error_reporter(|_| {
         REPORTED_ERRORS.fetch_add(1, Ordering::Relaxed);
     });
-    assert_eq!(history.forecast_units_per_sec(&providers, NOW), None);
+    assert!(history.forecasts(&providers, NOW).is_none());
     assert_eq!(REPORTED_ERRORS.load(Ordering::Relaxed), 0);
 
     // An existing SQLite database without the ledger schema fails query preparation.
@@ -864,7 +862,7 @@ fn request_history_reports_failed_reads_without_fabricating_demand() {
     db.execute_batch("CREATE TABLE unrelated (id INTEGER)")
         .unwrap();
     drop(db);
-    assert_eq!(history.forecast_units_per_sec(&providers, NOW), None);
+    assert!(history.forecasts(&providers, NOW).is_none());
     assert_eq!(REPORTED_ERRORS.load(Ordering::Relaxed), 1);
 }
 
@@ -905,11 +903,11 @@ fn build_joins_request_history_into_the_snapshot() {
     )]));
     let snapshot = build(&policy, NOW, &meters, None, Some(&history), &Utc);
     assert!(
-        snapshot
+        snapshot.accounts[&team]
             .forecast_units_per_sec
             .is_some_and(|rate| (rate - 800.0 / 604_800.0).abs() < 1e-12),
         "{:?}",
-        snapshot.forecast_units_per_sec
+        snapshot.accounts[&team].forecast_units_per_sec
     );
     assert_eq!(snapshot.accounts[&team].measured_scale, Some(20.0));
     assert_eq!(snapshot.accounts[&team].effective_scale, Some(20.0));
@@ -1129,4 +1127,47 @@ fn several_calibrated_accounts_use_their_median_base_for_siblings() {
         snapshot.accounts[&seat].scale_source,
         jcode_routing_policy::ScaleSource::DerivedFrom(vec![ten.clone(), twenty.clone()])
     );
+}
+
+#[test]
+fn mixed_policy_capacity_matches_provider_only_routing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("request-usage-v1.sqlite3");
+    let db = request_history(&path);
+    let history = UsageHistory::at(&path);
+    let config = |name: &str| format!("[[routing.accounts]]\nid = \"{name}\"\npriority = 1\n");
+    let names = ["claude:team", "openai:team", "openai:other"];
+    let mixed = policy(&names.map(config).join(""));
+    let weekly = reading(Window::days(7), 1.0, Some(NOW + 86_400));
+    let meters = Fixed(names.map(|name| (id(name), vec![weekly.clone()])).into());
+    let capacity = |policy: &Policy, name: &str| {
+        let snapshot = build(policy, NOW, &meters, None, Some(&history), &Utc);
+        jcode_routing_policy::account_capacity(
+            &snapshot,
+            policy.account(&id(name)).unwrap(),
+            None,
+            None,
+            NOW,
+        )
+    };
+    let request =
+        |key, provider, method, cost| add_request(&db, key, NOW - 100, provider, method, cost);
+    request("main", "OpenAI", "openai-oauth@team", Some(70_000_000));
+    request("other", "codex", "openai-oauth@other", Some(70_000_000));
+    request("unpriced", "claude", "claude-oauth@team", None);
+    let unknown = capacity(&mixed, names[0]);
+    assert_eq!(unknown.absorb_units, None);
+    assert!(!unknown.use_or_lose);
+    request(
+        "claude",
+        "Anthropic",
+        "claude-oauth@team",
+        Some(700_000_000),
+    );
+    for (name, expected) in names.into_iter().zip([100.0, 20.0, 20.0]) {
+        let cap = capacity(&mixed, name);
+        assert_eq!(cap, capacity(&policy(&config(name)), name));
+        assert!((cap.absorb_units.unwrap() - expected).abs() < 1e-9);
+        assert_eq!(cap.use_or_lose, expected < 99.0);
+    }
 }

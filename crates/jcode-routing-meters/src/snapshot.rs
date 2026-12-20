@@ -105,6 +105,13 @@ pub fn build<Tz: TimeZone>(
             bases.insert(family, (base, accounts));
         }
     }
+    let forecasts = history.and_then(|history| {
+        let providers: Vec<_> = pending
+            .iter()
+            .map(|item| item.id.provider().to_owned())
+            .collect();
+        history.forecasts(&providers, now)
+    });
     for item in pending {
         let family = provider_family(item.id.provider());
         let (effective_scale, scale_source) = match item.measured_scale {
@@ -123,19 +130,15 @@ pub fn build<Tz: TimeZone>(
                 readings: item.readings,
                 grants: item.grants,
                 measured_scale: item.measured_scale,
+                forecast_units_per_sec: forecasts
+                    .as_ref()
+                    .and_then(|rates| rates.get(&family))
+                    .copied(),
                 effective_scale: Some(effective_scale),
                 scale_source,
                 ..AccountState::default()
             },
         );
-    }
-    if let Some(history) = history {
-        let providers: Vec<String> = policy
-            .accounts
-            .iter()
-            .map(|account| account.id.provider().to_string())
-            .collect();
-        snapshot.forecast_units_per_sec = history.forecast_units_per_sec(&providers, now);
     }
     if let Some(ledger) = ledger {
         for budget in policy
